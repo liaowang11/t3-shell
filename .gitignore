@@ -1,0 +1,4 @@
+/node_modules/
+/dist/
+*.elc
+/tests/stock/web/node_modules/

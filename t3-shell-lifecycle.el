@@ -1,0 +1,677 @@
+;;; t3-shell-lifecycle.el --- Thread lifecycle commands for T3 Shell -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; What you do to a thread rather than in it: fork a response, open side chats and merge
+;; forks back, rename, archive, delete, rewind to an earlier prompt, copy its link, and start
+;; drafts in a new worktree or with no project.  Every command acts on the shell's own thread
+;; on its own environment, and every new thread opens in its own shell.
+;;
+;; Keys live under `C-c C-x' in `t3-shell-mode' (see `t3-shell-thread-map').
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 't3-shell-client)
+(require 't3-shell-session)
+(require 't3-shell-compose)
+(require 'diff-mode)
+
+(declare-function t3-shell-open-thread "t3-shell")
+(declare-function t3-shell-new "t3-shell")
+(declare-function t3-shell-rerender "t3-shell")
+(declare-function t3-shell--input "t3-shell")
+(declare-function t3-shell--rename "t3-shell")
+(defvar t3-shell--session)
+(defvar t3-shell--input-start)
+
+;;;; Helpers
+
+(declare-function t3-shell-links-copy-thread-link "t3-shell-links")
+(defun t3-shell-lifecycle--session ()
+  (or t3-shell--session (user-error "Not in a T3 Shell buffer")))
+
+(defun t3-shell-lifecycle--live-session ()
+  (let ((session (t3-shell-lifecycle--session)))
+    (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+    session))
+
+(defun t3-shell-row-at-point ()
+  "The visible turn row (sourceThreadId, sourceItemId, item) at or before point."
+  (or (get-text-property (point) 't3-shell-row)
+      (when-let* ((pos (previous-single-property-change (point) 't3-shell-row)))
+        (or (get-text-property pos 't3-shell-row)
+            (and (> pos (point-min)) (get-text-property (1- pos) 't3-shell-row))))))
+
+(defun t3-shell-lifecycle--open-result (session)
+  "A callback that opens the result's thread in its own shell.
+The shell is on SESSION's environment."
+  (lambda (result failure)
+    (if failure (message "T3: %s" failure)
+      (when-let* ((id (alist-get 'threadId result)))
+        (t3-shell-open-thread (t3-shell-session-env session) id t)))))
+
+(defun t3-shell-lifecycle--completed-response-p (row)
+  (let ((item (alist-get 'item row)))
+    (and (alist-get 'sourceThreadId row) (alist-get 'sourceItemId row)
+         (equal (alist-get 'type item) "assistant_message")
+         (equal (alist-get 'status item) "completed")
+         (alist-get 'runId item))))
+
+;;;; Fork, side chats, merge back
+
+(defun t3-shell-fork-at-point ()
+  "Fork the completed response at point into a new thread and open it."
+  (interactive)
+  (let ((session (t3-shell-lifecycle--live-session))
+        (row (t3-shell-row-at-point)))
+    (unless (t3-shell-lifecycle--completed-response-p row)
+      (user-error "Move to a completed response to fork"))
+    (t3-shell-lifecycle--fork session row)))
+
+(defun t3-shell-fork ()
+  "Fork this thread at its latest completed response and open the fork."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (rows (append (alist-get 'visibleTurnItems (t3-shell-session-projection session)) nil))
+         (row (seq-find #'t3-shell-lifecycle--completed-response-p (reverse rows))))
+    (unless row (user-error "No completed response to fork yet"))
+    (t3-shell-lifecycle--fork session row)))
+
+(defun t3-shell-lifecycle--fork (session row)
+  (t3-shell-session-call session "fork-response"
+                         `((sourceThreadId . ,(alist-get 'sourceThreadId row))
+                           (sourceItemId . ,(alist-get 'sourceItemId row)))
+                         (t3-shell-lifecycle--open-result session)))
+
+(defun t3-shell-side-chat (&optional text)
+  "Ask a side question about this thread in a new side-chat shell.
+With TEXT, send it at once; interactively, open an unsent side-chat draft."
+  (interactive)
+  (let ((session (t3-shell-lifecycle--live-session)))
+    (when-let* ((reason (t3-shell-lifecycle-side-refusal session))) (user-error "Side chat not started: %s" reason))
+    (if text
+        (t3-shell-session-call session "side-chat-create" `((text . ,text)) (t3-shell-lifecycle--open-result session))
+      (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
+                    (list :side-parent (t3-shell-session-thread-id session)) t))))
+
+(defun t3-shell-lifecycle-side-refusal (session)
+  "Why SESSION cannot start a side chat now, or nil.
+Stock's `sideChatDisabledReason': a side chat cannot start another, and a
+draft has no conversation to ask about until its first message."
+  (cond ((or (plist-get (t3-shell-session-draft session) :side-parent)
+             (t3-shell-truthy (alist-get 'sideChat (alist-get 'lineage (t3-shell-session-thread session)))))
+         "Side chats cannot start side chats.")
+        ((not (t3-shell-session-thread-id session)) "Side chats start after the first message.")))
+
+(defun t3-shell-lifecycle-check-side-command (session text)
+  "Refuse TEXT when it is /side or /btw and SESSION cannot start a side chat.
+Signals a `user-error' naming the reason, as stock's \"Side chat not started\"
+toast does; nothing is sent and the prompt stays."
+  (when-let* (((t3-shell-compose-side-question text))
+              (reason (t3-shell-lifecycle-side-refusal session)))
+    (user-error "Side chat not started: %s" reason)))
+
+(defun t3-shell-lifecycle-launch-side-chat (session composition callback)
+  "Create SESSION's side chat from COMPOSITION; CALLBACK gets (RESULT FAILURE)."
+  (let* ((parent (plist-get (t3-shell-session-draft session) :side-parent))
+         (parent-session (t3-shell-find-session (t3-shell-session-env session) parent)))
+    (if (not (and parent-session (t3-shell-session-live-p parent-session)))
+        (funcall callback nil "Open the parent thread again to start this side chat")
+      (t3-shell-request (t3-shell-session-env session) "side-chat-create"
+                        `((threadId . ,parent) (text . ,(plist-get composition :text))
+                          ,@(t3-shell-compose-params composition))
+                        callback))))
+
+(defun t3-shell-side-chats ()
+  "Open one of this thread's side chats."
+  (interactive)
+  (let ((session (t3-shell-lifecycle--live-session)))
+    (t3-shell-session-call
+     session "side-chat-list" nil
+     (lambda (rows failure)
+       (cond (failure (message "T3: %s" failure))
+             ((null rows) (message "No side chats on this thread"))
+             (t (run-at-time
+                 0 nil
+                 (lambda ()
+                   (let* ((choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)
+                                                                       (propertize (alist-get 'threadId row) 'face 't3-shell-dim))
+                                                               (alist-get 'threadId row)))
+                                           rows))
+                          (id (cdr (assoc (completing-read "Side chat: " choices nil t) choices))))
+                     (t3-shell-open-thread (t3-shell-session-env session) id t))))))))))
+
+(defun t3-shell-parent ()
+  "Open the thread this side chat, subagent or fork came from.
+For a delegated task, open the thread on another server that delegated it."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (env (t3-shell-session-env session))
+         (thread (t3-shell-session-thread session))
+         (parent (t3-shell-string (alist-get 'parentThreadId (alist-get 'lineage thread)))))
+    (unless parent
+      (pcase (t3-shell-row-delegator env thread)
+        (`(nil ,_ ,title) (user-error "Delegated from %s, on a server not connected here" (or title "a thread")))
+        (`(,delegator ,id ,_) (setq env delegator parent id))))
+    (unless parent (user-error "This thread has no parent"))
+    (t3-shell-open-thread env parent t)))
+
+(defun t3-shell-merge-back ()
+  "Merge this fork's latest completed run back into its source thread and open it."
+  (interactive)
+  (let ((session (t3-shell-lifecycle--live-session)))
+    (t3-shell-session-call session "merge-back" nil (t3-shell-lifecycle--open-result session))))
+
+;;;; Title, archive, delete
+
+(defun t3-shell-rename (title)
+  "Rename this thread to TITLE."
+  (interactive (list (read-string "Title: " (t3-shell-session-title (t3-shell-lifecycle--live-session)))))
+  (when (string-blank-p title) (user-error "A title cannot be empty"))
+  (t3-shell-session-call (t3-shell-lifecycle--live-session) "thread-organize" `((action . "rename") (title . ,title))
+                         (lambda (_r failure) (when failure (message "T3: %s" failure)))))
+
+(defun t3-shell-regenerate-title ()
+  "Ask T3 to write a new title for this thread."
+  (interactive)
+  (t3-shell-session-call (t3-shell-lifecycle--live-session) "thread-organize" '((action . "regenerate-title"))
+                         (lambda (_r failure) (if failure (message "T3: %s" failure) (message "T3 is retitling the thread")))))
+
+(defun t3-shell-archive ()
+  "Archive this thread; \\[t3-shell-unarchive] brings it back."
+  (interactive)
+  (t3-shell-session-call (t3-shell-lifecycle--live-session) "thread-organize" '((action . "archive"))
+                         (lambda (_r failure) (if failure (message "T3: %s" failure) (message "Archived")))))
+
+(defun t3-shell-unarchive ()
+  "Restore this archived thread."
+  (interactive)
+  (t3-shell-session-call (t3-shell-lifecycle--live-session) "thread-organize" '((action . "restore"))
+                         (lambda (_r failure) (if failure (message "T3: %s" failure) (message "Restored")))))
+
+(defun t3-shell-delete ()
+  "Delete this thread after confirmation; offer to remove a worktree only it used."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (buffer (current-buffer)))
+    (unless (yes-or-no-p (format "Permanently delete thread %S? " (t3-shell-session-title session)))
+      (user-error "Not deleted"))
+    (let ((delete (lambda (path)
+                    (t3-shell-session-call
+                     session "thread-organize" `((action . "delete") ,@(and path `((worktreePath . ,path))))
+                     (lambda (result failure)
+                       (if failure (message "T3: %s" failure)
+                         (when-let* ((warning (alist-get 'warning result))) (message "T3: %s" warning))
+                         (when (buffer-live-p buffer)
+                           ;; The server already dropped the thread; do not send close for it.
+                           (setf (t3-shell-session-thread-id session) nil)
+                           (kill-buffer buffer))))))))
+      (if (not (alist-get 'worktreePath (t3-shell-session-thread session)))
+          (funcall delete nil)
+        (t3-shell-session-call
+         session "thread-delete-worktree" nil
+         (lambda (path failure)
+           (if failure (message "T3: %s" failure)
+             (run-at-time 0 nil
+                          (lambda ()
+                            (funcall delete
+                                     (and (stringp path)
+                                          (yes-or-no-p (format "Also permanently remove worktree %s? " path))
+                                          path)))))))))))
+
+;;;; Rewind
+
+(defun t3-shell-lifecycle-recalled-text (text records)
+  "TEXT of a rewound prompt carrying its thread reference RECORDS.
+The records ride on the text as `t3-shell-links-records', so a resend passes
+them back as threadReferences, as the old UI and stock's draft restore do."
+  (if records
+      (propertize text 't3-shell-links-records records 'rear-nonsticky '(t3-shell-links-records))
+    text))
+
+(defun t3-shell-rewind-at-point ()
+  "Rewind the thread to before the prompt at point.
+Put that prompt back in the input. Asks whether to keep the workspace files or
+restore the recorded checkpoint."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (buffer (current-buffer))
+         (row (t3-shell-row-at-point))
+         (params `((sourceItemId . ,(alist-get 'sourceItemId row)))))
+    (unless (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session))
+                 (equal "user_message" (alist-get 'type (alist-get 'item row))))
+      (user-error "Move to one of this thread's prompts to rewind"))
+    (t3-shell-session-call
+     session "rewind-plan" params
+     (lambda (plan failure)
+       (if failure (message "T3: %s" failure)
+         (run-at-time
+          0 nil
+          (lambda ()
+            (when (buffer-live-p buffer)
+              (with-current-buffer buffer
+                (let* ((keep "Rewind and keep files")
+                       (restore "Rewind and restore files")
+                       (worktree (alist-get 'worktree plan))
+                       (choice (completing-read
+                                (if worktree
+                                    (format "Rewind before this prompt? Restoring files in %s also discards your edits: " worktree)
+                                  "Rewind before this prompt? ")
+                                (if worktree (list "Cancel" keep restore) (list "Cancel" keep)) nil t nil nil "Cancel")))
+                  (unless (equal choice "Cancel")
+                    (t3-shell-lifecycle--rewind session params plan (equal choice restore)))))))))))))
+
+(defun t3-shell-lifecycle--rewind (session params plan restore)
+  (let* ((buffer (t3-shell-session-buffer session))
+         (directory (t3-shell-compose--temp-dir-for "rewind-")))
+    (message "Rewinding…")
+    (t3-shell-session-call
+     session "rewind-prompt"
+     (append params `((plan . ,plan) (restoreFiles . ,(if restore t :false))
+                      (attachmentCount . ,(length t3-shell-compose--files)) (directory . ,directory)))
+     (lambda (result failure)
+       (if failure (message "T3: %s" failure)
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (dolist (file (append (alist-get 'files result) nil))
+               (t3-shell-compose--stage (alist-get 'path file) t))
+             (let ((text (or (alist-get 'text result) ""))
+                   (records (alist-get 'records result))
+                   (inhibit-read-only t))
+               ;; The send hook that turns records into threadReferences lives in t3-shell-links.
+               (when records (require 't3-shell-links))
+               (unless (string-empty-p text)
+                 (goto-char (point-max))
+                 (unless (string-empty-p (t3-shell--input)) (insert "\n\n"))
+                 (insert (t3-shell-lifecycle-recalled-text text records))))
+             (t3-shell-rerender)))
+         (message "Rewound; the prompt is back in the input, unsent"))))))
+
+;;;; Links
+
+(defun t3-shell-copy-link (&optional id-only)
+  "Copy this thread's T3 link; with prefix ID-ONLY copy its id."
+  (interactive "P")
+  (let ((session (t3-shell-lifecycle--live-session)))
+    (if id-only
+        (progn (kill-new (t3-shell-session-thread-id session)) (message "Copied the thread id"))
+      (t3-shell-session-call session "thread-link" nil
+                             (lambda (result failure)
+                               (if failure (message "T3: %s" failure)
+                                 (kill-new (alist-get 'text result))
+                                 (message "Copied %s" (alist-get 'text result))))))))
+
+;;;; New drafts: worktree and scratch
+
+(defun t3-shell-new-worktree (env project-id)
+  "Open a new draft on ENV in PROJECT-ID that will run in a new worktree.
+The worktree branches off a chosen branch."
+  (let* ((refs (t3-shell-request-sync env "draft-list-refs" `((projectId . ,project-id))))
+         (branches (seq-remove (lambda (ref) (t3-shell-truthy (alist-get 'isRemote ref))) (append refs nil)))
+         (default (alist-get 'name (or (seq-find (lambda (r) (t3-shell-truthy (alist-get 'current r))) branches)
+                                       (car branches))))
+         (base (completing-read (format "Base branch (default %s): " default)
+                                (mapcar (lambda (r) (alist-get 'name r)) branches) nil t nil nil default)))
+    (t3-shell-new env project-id
+                  (list :workspace-strategy `((type . "worktree") (baseRef . ,base) (startFromOrigin . :false)))
+                  t)))
+
+(defun t3-shell-new-scratch (env)
+  "Open a new draft on ENV with no project; T3 gives it a scratch workspace."
+  (t3-shell-new env nil nil t))
+
+;;;; Checkpoint patch
+
+(defvar-local t3-shell-checkpoint-files nil
+  "Alist of server paths and their file-header positions in a checkpoint patch.")
+
+(defun t3-shell-lifecycle--patch-path (name &optional side)
+  "Git's file NAME from a patch header, unquoted, without the SIDE prefix."
+  (let* ((name (string-trim-right name "\t+"))
+         (name (if (string-prefix-p "\"" name)
+                   (ignore-errors (decode-coding-string (string-to-unibyte (car (read-from-string name))) 'utf-8))
+                 name)))
+    (when (and name (not (string-empty-p name)) (not (equal name "/dev/null")))
+      (if (and side (string-prefix-p side name)) (substring name (length side)) name))))
+
+(defun t3-shell-checkpoint-index ()
+  "Each file section of the Git patch in this buffer as (PATH . START)."
+  (save-excursion
+    (goto-char (point-min))
+    (let (files)
+      (while (re-search-forward "^diff --git \\(.*\\)$" nil t)
+        (let ((start (match-beginning 0))
+              (header (match-string-no-properties 1))
+              (next (save-excursion (if (re-search-forward "^diff --git " nil t) (match-beginning 0) (point-max))))
+              old new)
+          (forward-line 1)
+          (while (and (< (point) next) (not (looking-at-p "^@@")))
+            (cond ((looking-at "^\\(?:rename to\\|copy to\\) \\(.*\\)$")
+                   (setq new (t3-shell-lifecycle--patch-path (match-string-no-properties 1))))
+                  ((looking-at "^[+][+][+] \\(.*\\)$")
+                   (setq new (t3-shell-lifecycle--patch-path (match-string-no-properties 1) "b/")))
+                  ((looking-at "^--- \\(.*\\)$")
+                   (setq old (t3-shell-lifecycle--patch-path (match-string-no-properties 1) "a/"))))
+            (forward-line 1))
+          (when-let* ((name (or new old
+                                (and (string-match "\\`a/\\(.+\\) b/\\1\\'" header) (match-string 1 header)))))
+            (push (cons name start) files))
+          (goto-char next)))
+      (nreverse files))))
+
+(defun t3-shell-checkpoint-goto-file (path)
+  "Move to PATH's section of this checkpoint patch."
+  (interactive
+   (progn (unless t3-shell-checkpoint-files (user-error "No files in this checkpoint patch"))
+          (list (completing-read "File in checkpoint: " t3-shell-checkpoint-files nil t))))
+  (goto-char (or (cdr (assoc path t3-shell-checkpoint-files)) (user-error "No recorded patch for %s" path))))
+
+(defvar t3-shell-checkpoint-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "M-g f") #'t3-shell-checkpoint-goto-file)
+    map))
+
+(define-derived-mode t3-shell-checkpoint-mode diff-mode "T3 Checkpoint"
+  "A recorded T3 checkpoint patch; its paths are the server's, not local files."
+  (setq-local t3-shell-checkpoint-files (t3-shell-checkpoint-index))
+  (setq buffer-read-only t))
+
+(defun t3-shell-lifecycle--row-source (session row)
+  "ROW's thread: the shell's own, or the parent a fork shows rows from."
+  (or (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session)))
+
+(defun t3-shell-checkpoint-patch (&optional ignore-whitespace callback)
+  "Show the file changes T3 recorded for the run of the response at point.
+With prefix IGNORE-WHITESPACE, ask T3 to ignore whitespace.  CALLBACK, when
+given, receives (BUFFER FAILURE) instead of the buffer being shown."
+  (interactive "P")
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (row (t3-shell-row-at-point))
+         (run (alist-get 'runId (alist-get 'item row))))
+    (unless (t3-shell-string run) (user-error "Move to a response of a run with recorded changes"))
+    (t3-shell-request
+     (t3-shell-session-env session) "checkpoint-diff"
+     `((threadId . ,(t3-shell-lifecycle--row-source session row)) (runId . ,run)
+       (openThreadId . ,(t3-shell-session-thread-id session))
+       ,@(and ignore-whitespace '((ignoreWhitespace . t))))
+     (lambda (result failure)
+       (if failure
+           (if callback (funcall callback nil failure) (message "T3: %s" failure))
+         (let ((buffer (generate-new-buffer "*T3 Checkpoint*"))
+               (patch (or (alist-get 'diff result) "")))
+           (with-current-buffer buffer
+             (setq default-directory temporary-file-directory)
+             (insert patch)
+             (t3-shell-checkpoint-mode)
+             (setq header-line-format
+                   (format "T3 recorded changes · turn %s · %s  (M-g f: go to file)" (alist-get 'toTurnCount result)
+                           (pcase (length t3-shell-checkpoint-files)
+                             (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n)))))
+             (goto-char (point-min))
+             (set-buffer-modified-p nil))
+           (if callback (funcall callback buffer nil) (pop-to-buffer buffer))))))))
+
+;;;; Plan export
+
+(defconst t3-shell-plan-actions '("Copy to clipboard" "Download as markdown" "Save to workspace")
+  "Stock's proposed-plan card actions.")
+
+(defun t3-shell-export-plan (action &optional callback)
+  "Copy, download or save the proposed plan at point as Markdown, by ACTION.
+ACTION is one of `t3-shell-plan-actions'.  CALLBACK, when given, receives
+\(RESULT FAILURE): the text, the local file or the saved workspace path."
+  (interactive (progn (t3-shell-lifecycle--plan-row)
+                      (list (completing-read "Plan: " t3-shell-plan-actions nil t))))
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (row (t3-shell-lifecycle--plan-row))
+         (buffer (current-buffer))
+         (done (lambda (value failure)
+                 (cond (callback (funcall callback value failure))
+                       (failure (message "T3: %s" failure))))))
+    (t3-shell-request
+     (t3-shell-session-env session) "plan-export"
+     `((threadId . ,(t3-shell-lifecycle--row-source session row))
+       (itemId . ,(alist-get 'id (alist-get 'item row)))
+       (openThreadId . ,(t3-shell-session-thread-id session)))
+     (lambda (result failure)
+       (if failure (funcall done nil failure)
+         ;; Prompts must not run inside the helper's process filter.
+         (run-at-time
+          0 nil
+          (lambda ()
+            (condition-case err
+                (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
+                  (t3-shell-lifecycle--export-plan session action result done))
+              (quit (funcall done nil "Cancelled"))
+              (error (funcall done nil (error-message-string err)))))))))))
+
+(defun t3-shell-lifecycle--plan-row ()
+  (let ((row (t3-shell-row-at-point)))
+    (unless (equal "proposed_plan" (alist-get 'type (alist-get 'item row)))
+      (user-error "Move to a proposed plan"))
+    row))
+
+(defun t3-shell-lifecycle--export-plan (session action result done)
+  (let ((contents (alist-get 'contents result))
+        (filename (alist-get 'filename result)))
+    (pcase action
+      ("Copy to clipboard"
+       (kill-new contents)
+       (message "Copied the plan's Markdown")
+       (funcall done contents nil))
+      ("Download as markdown"
+       (let* ((directory (if (file-remote-p default-directory) "~/" default-directory))
+              (file (expand-file-name (read-file-name "Save plan to local file: " directory nil nil filename) directory))
+              (coding-system-for-write 'utf-8-unix))
+         (when (file-remote-p file) (user-error "Choose a local file"))
+         (write-region contents nil file nil 'silent nil 'excl)
+         (message "Saved the plan to %s" file)
+         (funcall done file nil)))
+      ("Save to workspace"
+       (let ((path (read-string "Save plan in the thread's workspace (relative path): " filename)))
+         (t3-shell-session-call session "save-plan-workspace" `((relativePath . ,path) (contents . ,contents))
+                                (lambda (value failure)
+                                  (unless failure (message "Saved the plan to the workspace: %s" (alist-get 'relativePath value)))
+                                  (funcall done (and value (alist-get 'relativePath value)) failure)))))
+      (_ (user-error "Unknown plan action %s" action)))))
+
+;;;; Lineage rows
+
+(defun t3-shell-open-row-thread ()
+  "Open the other thread a fork or new-thread row at point names."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (id (alist-get 'id (alist-get 'item (t3-shell-row-at-point))))
+         ;; The row property keeps only ids; the full item is in the projection (paged rows too).
+         (item (alist-get 'item (seq-find (lambda (row) (equal id (alist-get 'id (alist-get 'item row))))
+                                          (alist-get 'visibleTurnItems (t3-shell-session-projection session))))))
+    (unless (member (alist-get 'type item) '("fork" "thread_created"))
+      (user-error "Move to a fork or new-thread row"))
+    (t3-shell-open-thread (t3-shell-session-env session)
+                          (or (t3-shell-lifecycle-row-target item (t3-shell-session-thread-id session))
+                              (user-error "This row names no other thread"))
+                          t)))
+
+(defun t3-shell-lifecycle-row-target (item here)
+  "The thread a fork or thread_created ITEM leads to from thread HERE, or nil.
+In a fork its row leads back to the source; elsewhere to the new thread."
+  (let* ((source (alist-get 'threadId (alist-get 'source item)))
+         (target (alist-get 'targetThreadId item))
+         (id (if (and (equal target here) (t3-shell-string source)) source target)))
+    (and (t3-shell-string id) (not (equal id here)) id)))
+
+;;;; Branches in drafts
+
+(defun t3-shell-lifecycle-thread-strategy (thread)
+  "The workspace strategy that runs a new draft where THREAD runs.
+That is its branch, in its worktree."
+  (let ((branch (t3-shell-string (alist-get 'branch thread)))
+        (path (t3-shell-string (alist-get 'worktreePath thread))))
+    (cond (path `((type . "existing_worktree") (worktreePath . ,path) ,@(and branch `((branch . ,branch)))))
+          (branch `((type . "root") (branch . ,branch))))))
+
+(defun t3-shell-new-on-branch ()
+  "Open an unsent draft that runs on this thread's branch.
+It runs in the thread's checkout or worktree."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (thread (t3-shell-session-thread session))
+         (strategy (or (t3-shell-lifecycle-thread-strategy thread) (user-error "This thread is not on a Git branch"))))
+    (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
+                  (list :workspace-strategy strategy) t)))
+
+(defun t3-shell-lifecycle--draft-session ()
+  (let ((session (t3-shell-lifecycle--session)))
+    (when (t3-shell-session-thread-id session) (user-error "Branches are chosen before the first message"))
+    (when (plist-get (t3-shell-session-draft session) :side-parent) (user-error "A side chat runs in its parent's checkout"))
+    (unless (plist-get (t3-shell-session-draft session) :project-id) (user-error "This draft has no project"))
+    session))
+
+(defun t3-shell-lifecycle-ref-label (ref)
+  "A completion label for branch REF from draft-list-refs."
+  (concat (alist-get 'name ref)
+          (if (t3-shell-truthy (alist-get 'current ref)) " (current)" "")
+          (if (t3-shell-truthy (alist-get 'isRemote ref)) " (remote)" "")
+          (if-let* ((path (t3-shell-string (alist-get 'worktreePath ref)))) (concat " · " path) "")))
+
+(defun t3-shell-lifecycle-strategy-after (strategy ref path)
+  "The draft workspace STRATEGY after choosing REF.
+It is checked out at PATH when PATH is non-nil. A planned new worktree only
+takes REF as its base."
+  (if (equal (alist-get 'type strategy) "worktree")
+      (cons (cons 'baseRef ref) (assq-delete-all 'baseRef (copy-alist strategy)))
+    (append `((type . ,(if path "existing_worktree" "root")) (branch . ,ref)) (and path `((worktreePath . ,path))))))
+
+(defun t3-shell-lifecycle--set-strategy (session strategy)
+  ;; Copy first: a draft plist may share structure with a caller's quoted list.
+  (setf (t3-shell-session-draft session)
+        (plist-put (copy-sequence (t3-shell-session-draft session)) :workspace-strategy strategy))
+  (when-let* ((buffer (t3-shell-session-buffer session)))
+    (when (buffer-live-p buffer) (with-current-buffer buffer (force-mode-line-update)))))
+
+(defun t3-shell-choose-branch (&optional callback)
+  "Choose the draft's branch: check it out, use the worktree it is checked out in,
+or, for a new worktree, use it as the base.  Nothing is sent.  CALLBACK, when
+given, receives (REF FAILURE); interactively a failure is shown."
+  (interactive)
+  (let* ((session (t3-shell-lifecycle--draft-session))
+         (env (t3-shell-session-env session))
+         (project (plist-get (t3-shell-session-draft session) :project-id))
+         (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
+         (base (equal (alist-get 'type strategy) "worktree"))
+         (refs (append (t3-shell-request-sync env "draft-list-refs" `((projectId . ,project)) 20) nil))
+         (choices (mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) ref)) refs))
+         (done (lambda (ref failure)
+                 (cond (callback (funcall callback ref failure))
+                       (failure (message "T3: %s" failure))))))
+    (unless refs (user-error "T3 lists no branches for this project"))
+    (let ((ref (cdr (assoc (completing-read (if base "New worktree from: " "Branch: ") choices nil t) choices))))
+      (t3-shell-request
+       env "draft-switch-ref"
+       `((projectId . ,project) (refName . ,(alist-get 'name ref))
+         ,@(and (t3-shell-truthy (alist-get 'isRemote ref)) '((remote . t)))
+         ,@(and base '((base . t)))
+         ,@(when-let* ((path (alist-get 'worktreePath strategy))) `((worktreePath . ,path)))
+         ;; Mentions were searched in the current checkout; T3 refuses to move them elsewhere.
+         ,@(and (t3-shell-compose-mentions) '((keepCheckout . t))))
+       (lambda (result failure)
+         (if failure (funcall done nil failure)
+           (let ((name (alist-get 'refName result)))
+             (t3-shell-lifecycle--set-strategy
+              session (t3-shell-lifecycle-strategy-after strategy name (alist-get 'worktreePath result)))
+             (unless callback (message "Draft on %s" name))
+             (funcall done name nil))))))))
+
+(defun t3-shell-create-branch (name &optional callback)
+  "Create branch NAME in the draft's checkout and switch to it; nothing is sent.
+CALLBACK, when given, receives (REF FAILURE)."
+  (interactive (list (read-string "New branch: ")))
+  (let* ((session (t3-shell-lifecycle--draft-session))
+         (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
+         (path (alist-get 'worktreePath strategy)))
+    (when (equal (alist-get 'type strategy) "worktree") (user-error "A new worktree gets its branch when it starts"))
+    (when (string-blank-p name) (user-error "Enter a branch name"))
+    (t3-shell-request
+     (t3-shell-session-env session) "draft-create-ref"
+     `((projectId . ,(plist-get (t3-shell-session-draft session) :project-id)) (refName . ,name)
+       ,@(and path `((worktreePath . ,path))))
+     (lambda (result failure)
+       (let ((ref (alist-get 'refName result)))
+         (when ref (t3-shell-lifecycle--set-strategy session (t3-shell-lifecycle-strategy-after strategy ref path)))
+         (cond (callback (funcall callback ref failure))
+               (failure (message "T3: %s" failure))
+               (t (message "Created and switched to %s" ref))))))))
+
+(defun t3-shell-lifecycle-draft-workspace-label (session)
+  "Where SESSION's unsent draft will run, or nil when it has no chosen checkout.
+A branch in the project root shows as its name, a branch in a linked
+worktree and a planned new worktree with the worktree glyph."
+  (let* ((draft (t3-shell-session-draft session))
+         (strategy (plist-get draft :workspace-strategy))
+         (branch (t3-shell-string (alist-get 'branch strategy))))
+    (unless (or (t3-shell-session-thread-id session) (plist-get draft :side-parent))
+      (pcase (alist-get 'type strategy)
+        ("worktree" (format "⑂ new worktree from %s" (alist-get 'baseRef strategy)))
+        ("existing_worktree" (concat "⑂ " (or branch (file-name-nondirectory (directory-file-name (alist-get 'worktreePath strategy))))))
+        ("root" branch)))))
+
+;;;; Archived threads
+
+(defun t3-shell-lifecycle-archived-rows (env &optional project-id)
+  "ENV's archived thread rows, in PROJECT-ID when given, newest first.
+Shell rows leave the archive out, so this reads it from T3."
+  (let* ((result (t3-shell-request-sync env "threads" `(,@(and project-id `((projectId . ,project-id)))
+                                                         (olderPages . 0))
+                                         30))
+         (rows (append (if (assq 'threads result) (alist-get 'threads result) result) nil)))
+    (sort (seq-filter (lambda (row) (and (equal (alist-get 'location row) "archive")
+                                         (or (null project-id) (equal (alist-get 'projectId row) project-id))))
+                      rows)
+          (lambda (a b) (string> (or (alist-get 'archivedAt a) "") (or (alist-get 'archivedAt b) ""))))))
+
+(defun t3-shell-show-archived (env &optional project-id)
+  "Pick one of ENV's archived threads (in PROJECT-ID when given) and open it.
+\\[t3-shell-unarchive] in its shell restores it."
+  (interactive (list (t3-shell-read-environment "T3 environment: " t) nil))
+  (let* ((rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
+         (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)
+                                                      (propertize (alist-get 'id row) 'face 't3-shell-dim))
+                                              (alist-get 'id row)))
+                          rows)))
+    (t3-shell-open-thread env (cdr (assoc (completing-read "Archived thread: " choices nil t) choices)) t)))
+
+;;;; Keys
+
+(defvar t3-shell-thread-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map "f" #'t3-shell-fork)
+    (define-key map "F" #'t3-shell-fork-at-point)
+    (define-key map "s" #'t3-shell-side-chat)
+    (define-key map "S" #'t3-shell-side-chats)
+    (define-key map "p" #'t3-shell-parent)
+    (define-key map "m" #'t3-shell-merge-back)
+    (define-key map "r" #'t3-shell-rename)
+    (define-key map "R" #'t3-shell-regenerate-title)
+    (define-key map "a" #'t3-shell-archive)
+    (define-key map "u" #'t3-shell-unarchive)
+    (define-key map "d" #'t3-shell-delete)
+    (define-key map "w" #'t3-shell-rewind-at-point)
+    (define-key map "l" #'t3-shell-links-copy-thread-link)
+    (define-key map "c" #'t3-shell-checkpoint-patch)
+    (define-key map "e" #'t3-shell-export-plan)
+    (define-key map "o" #'t3-shell-open-row-thread)
+    (define-key map "b" #'t3-shell-choose-branch)
+    (define-key map "B" #'t3-shell-create-branch)
+    (define-key map "n" #'t3-shell-new-on-branch)
+    map)
+  "Thread commands, under \\`C-c C-x' in T3 Shell buffers.")
+
+(provide 't3-shell-lifecycle)
+;;; t3-shell-lifecycle.el ends here

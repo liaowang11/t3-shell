@@ -1,0 +1,673 @@
+;;; t3-shell-links-unit.el --- Unit tests for T3 Shell links, copy and quote -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-links-unit.el -f ert-run-tests-batch-and-exit
+;; Only the helper transport (`t3-shell-request'), minibuffer reads and `browse-url' are stubbed.
+(require 'ert)
+(require 't3-shell-links)
+
+(defvar t3-shell-links-unit--answers nil
+  "Alist METHOD -> function of PARAMS returning (RESULT . FAILURE), or (RESULT . FAILURE) itself.")
+
+(defmacro t3-shell-links-unit--with-envs (&rest body)
+  "Run BODY with connected servers `env' (id e1) and `env2' (id e2).
+Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered from
+`t3-shell-links-unit--answers'; methods with no answer get (nil . nil)."
+  (declare (indent 0))
+  `(let* ((t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--row-order (make-hash-table :test #'equal))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (t3-shell--sessions nil)
+          (t3-shell-rows-changed-hook nil)
+          (kill-ring nil) (kill-ring-yank-pointer nil)
+          (interprogram-cut-function nil) (interprogram-paste-function nil)
+          (requests nil)
+          (env (t3-shell-env--make :url "u1" :id "e1" :state 'connected))
+          (env2 (t3-shell-env--make :url "u2" :id "e2" :state 'connected)))
+     (puthash "u1" env t3-shell--environments)
+     (puthash "u2" env2 t3-shell--environments)
+     (puthash "u1" '(((id . "p1") (title . "alpha"))) t3-shell--projects)
+     (cl-letf (((symbol-function 't3-shell-request)
+                (lambda (e method params &optional callback _timeout)
+                  (push (cons e (cons method params)) requests)
+                  (let* ((answer (alist-get method t3-shell-links-unit--answers nil nil #'equal))
+                         (answer (if (functionp answer) (funcall answer e params) answer)))
+                    (when callback (funcall callback (car answer) (cdr answer))))
+                  (length requests))))
+       (unwind-protect (progn ,@body)
+         (mapc #'kill-buffer (t3-shell-buffers))))))
+
+(defun t3-shell-links-unit--request (requests method)
+  "The params of the latest METHOD request in REQUESTS."
+  (cddr (seq-find (lambda (r) (equal method (cadr r))) requests)))
+
+(defun t3-shell-links-unit--projection (&rest items)
+  "A projection showing ITEMS, each (ID TYPE . FIELDS); FIELDS win over the defaults."
+  `((thread . ((id . "t1") (title . "Links")))
+    (visibleTurnItems
+     . ,(mapcar (lambda (spec)
+                  `((sourceThreadId . "t1") (sourceItemId . ,(concat "src-" (car spec)))
+                    (item . (,@(cddr spec) (id . ,(car spec)) (type . ,(cadr spec)) (status . "completed")))))
+                items))))
+
+(defun t3-shell-links-unit--shell (env id &optional projection)
+  "An opened shell for thread ID of ENV rendering PROJECTION."
+  (let* ((session (t3-shell-make-session env id))
+         (buffer (t3-shell--session-buffer session)))
+    (setf (t3-shell-session-projection session) projection
+          (t3-shell-session-opened session) t
+          (t3-shell-session-status session) 'done)
+    (with-current-buffer buffer (t3-shell-rerender))
+    buffer))
+
+(defun t3-shell-links-unit--goto (buffer text)
+  (with-current-buffer buffer
+    (goto-char (point-min))
+    (unless (search-forward text nil t) (error "%S is not shown" text))
+    (goto-char (match-beginning 0))))
+
+(defun t3-shell-links-unit--input (buffer)
+  (with-current-buffer buffer (buffer-substring-no-properties t3-shell--input-start (point-max))))
+
+(defun t3-shell-links-unit--spin (predicate)
+  "Run timers until PREDICATE holds (deferred callbacks), at most 2 s."
+  (let ((deadline (+ (float-time) 2)))
+    (while (and (not (funcall predicate)) (< (float-time) deadline))
+      (accept-process-output nil 0.02)))
+  (funcall predicate))
+
+(defun t3-shell-links-unit--html (text)
+  "The text/html flavor `selection-converter-alist' gives for kill TEXT."
+  (let ((converter (cddr (assq 'text/html selection-converter-alist))))
+    (cdr (funcall converter 'CLIPBOARD 'text/html text))))
+
+;;;; Link kinds and JSON
+
+(ert-deftest t3-shell-links-classifies-links ()
+  (should (eq 'citation (t3-shell-links-link-kind "t3-citation://v1/abc")))
+  (should (eq 'prompt (t3-shell-links-link-kind "https://app.t3.codes/new?prompt=Hi")))
+  (should (eq 'prompt (t3-shell-links-link-kind "t3code://new?prompt=Hi")))
+  (should (eq 'thread (t3-shell-links-link-kind "https://app.t3.codes/threads/e1/t1")))
+  (should (eq 'thread (t3-shell-links-link-kind "t3code://threads/e1/t1?prompt=x")))
+  (should (eq 'thread (t3-shell-links-link-kind "t3-thread://v1/t1")))
+  (should (eq 'thread (t3-shell-links-link-kind "t3-thread://v2/e1/t1")))
+  (should-not (t3-shell-links-link-kind "https://example.com/threads/x"))
+  (should-not (t3-shell-links-link-kind "src/main.rs:3")))
+
+(ert-deftest t3-shell-links-json-keeps-arrays-arrays ()
+  ;; A record parsed with :array-type list must serialize back with its arrays intact.
+  (let ((record '((kind . "response") (contextId . "c1")
+                  (subagents ((threadId . "a") (title . "A")) ((threadId . "b") (title . "B")))
+                  (citation (environmentId . "e1") (threadId . "t1")) (title))))
+    (should (equal (json-parse-string (json-serialize (t3-shell-links--json record)) :object-type 'alist)
+                   '((kind . "response") (contextId . "c1")
+                     (subagents . [((threadId . "a") (title . "A")) ((threadId . "b") (title . "B"))])
+                     (citation (environmentId . "e1") (threadId . "t1")) (title . :null))))))
+
+;;;; Copy
+
+(ert-deftest t3-shell-links-copies-thread-link-with-reference ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers
+           '(("thread-link" . (((text . "https://app.t3.codes/threads/e1/t1") (html . "<a data-t3-context-fragment=\"x\">")))))))
+      (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
+        (call-interactively #'t3-shell-links-copy-thread-link))
+      (should (equal "t1" (alist-get 'threadId (t3-shell-links-unit--request requests "thread-link"))))
+      (should (equal "https://app.t3.codes/threads/e1/t1" (substring-no-properties (current-kill 0 t))))
+      (should (equal "<a data-t3-context-fragment=\"x\">" (decode-coding-string (t3-shell-links-unit--html (current-kill 0 t)) 'utf-8))))))
+
+(ert-deftest t3-shell-links-copies-transcript ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers '(("thread-transcript" . ("{\"title\":\"Links\"}\n{}\n"))))
+          (buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection '("u1" "user_message" (text . "hi"))))))
+      (with-current-buffer buffer
+        (let ((before (buffer-string)) (point (point)))
+          (t3-shell-links-copy-transcript)
+          (should (equal before (buffer-string)))
+          (should (= point (point)))))
+      (should (equal "{\"title\":\"Links\"}\n{}\n" (current-kill 0 t))))))
+
+(ert-deftest t3-shell-links-copies-the-message-at-point ()
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers
+            '(("copy-user-message" . (((text . "read @file") (html . "<html-fragment>"))))))
+           (buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("u1" "user_message" (text . "read the file"))
+                              '("a1" "assistant_message" (messageId . "m1") (text . "**Done** with `x`."))))))
+      ;; A user message goes through T3, which adds its context to the HTML flavor.
+      (t3-shell-links-unit--goto buffer "read the file")
+      (with-current-buffer buffer (t3-shell-links-copy-message))
+      (should (equal '((threadId . "t1") (openThreadId . "t1") (itemId . "u1"))
+                     (t3-shell-links-unit--request requests "copy-user-message")))
+      (should (equal "read @file" (substring-no-properties (current-kill 0 t))))
+      (should (equal "<html-fragment>" (t3-shell-links-unit--html (current-kill 0 t))))
+      ;; A response is copied as its Markdown source, not the rendered text.
+      (t3-shell-links-unit--goto buffer "Done")
+      (with-current-buffer buffer (t3-shell-links-copy-message))
+      (should (equal "**Done** with `x`." (current-kill 0 t))))))
+
+(ert-deftest t3-shell-links-copies-a-prompt-link ()
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers '(("build-prompt-link" . ("https://app.t3.codes/new?prompt=read"))))
+           (buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection '("u1" "user_message" (text . "read"))))))
+      (t3-shell-links-unit--goto buffer "read")
+      (with-current-buffer buffer (t3-shell-links-copy-prompt-link))
+      (should (equal '((text . "read")) (t3-shell-links-unit--request requests "build-prompt-link")))
+      (should (equal "https://app.t3.codes/new?prompt=read" (current-kill 0 t))))))
+
+;;;; References in the prompt reach the send
+
+(ert-deftest t3-shell-links-yank-carries-references-into-the-send ()
+  (t3-shell-links-unit--with-envs
+    (let* ((record '((kind . "thread") (contextId . "c1") (environmentId . "e1") (threadId . "src") (title . "Source")))
+           (t3-shell-links-unit--answers
+            `(("paste-thread-context" . (((text . "[Source](t3-context://v1/thread/c1)") (records ,record))))))
+           (buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))))
+      (t3-shell-links--kill "https://app.t3.codes/threads/e1/src" "<fragment>")
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (insert "See ")
+        (t3-shell-links-yank)
+        (should (equal "See [Source](t3-context://v1/thread/c1)" (t3-shell-links-unit--input buffer)))
+        ;; The pasted kill's HTML flavor went to T3.
+        (should (equal '((text . "https://app.t3.codes/threads/e1/src") (html . "<fragment>"))
+                       (t3-shell-links-unit--request requests "paste-thread-context")))
+        ;; Nothing was sent by pasting.
+        (should-not (t3-shell-links-unit--request requests "send"))
+        (t3-shell-send-input))
+      (let ((send (t3-shell-links-unit--request requests "send")))
+        (should (equal "See [Source](t3-context://v1/thread/c1)" (alist-get 'text send)))
+        (should (equal (vector (t3-shell-links--json record)) (alist-get 'threadReferences send)))))))
+
+(ert-deftest t3-shell-links-plain-sends-carry-no-references ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))))
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (insert "plain")
+        (t3-shell-send-input))
+      (should-not (assq 'threadReferences (t3-shell-links-unit--request requests "send"))))))
+
+(ert-deftest t3-shell-links-reference-reaches-a-draft-launch ()
+  (t3-shell-links-unit--with-envs
+    (let* ((record '((kind . "thread") (contextId . "c1") (environmentId . "e1") (threadId . "src")))
+           (t3-shell-links-unit--answers `(("paste-thread-context" . (((text . "[S](t3-context://v1/thread/c1)") (records ,record))))
+                                           ("launch" . (nil . "stop here"))))
+           (buffer (t3-shell-new env "p1" nil)))
+      (kill-new "link")
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (t3-shell-links-yank)
+        (t3-shell-send-input))
+      (should (equal (vector (t3-shell-links--json record))
+                     (alist-get 'threadReferences (t3-shell-links-unit--request requests "launch"))))
+      (should-not (t3-shell-links-unit--request requests "send")))))
+
+(ert-deftest t3-shell-links-reply-puts-the-response-reference-first ()
+  (t3-shell-links-unit--with-envs
+    (let* ((record '((kind . "response") (contextId . "r1") (label . "FIRST-ANSWER")
+                     (citation (environmentId . "e1") (threadId . "t1") (messageId . "m1"))))
+           (t3-shell-links-unit--answers
+            `(("build-response-record" . (((record . ,record) (reference . "[FIRST-ANSWER](t3-context://v1/response/r1)"))))))
+           (buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (messageId . "m1") (text . "FIRST-ANSWER opening"))))))
+      (with-current-buffer buffer (goto-char (point-max)) (insert "why?"))
+      (t3-shell-links-unit--goto buffer "FIRST-ANSWER opening")
+      (with-current-buffer buffer
+        (t3-shell-links-reply)
+        (should (equal '((threadId . "t1") (openThreadId . "t1") (itemId . "src-a1") (messageId . "m1")
+                         (text . "FIRST-ANSWER opening"))
+                       (t3-shell-links-unit--request requests "build-response-record")))
+        (should (equal "[FIRST-ANSWER](t3-context://v1/response/r1) why?" (t3-shell-links-unit--input buffer)))
+        (t3-shell-send-input))
+      (should (equal (vector (t3-shell-links--json record))
+                     (alist-get 'threadReferences (t3-shell-links-unit--request requests "send")))))))
+
+(ert-deftest t3-shell-links-quote-maps-the-rendered-selection-to-the-source ()
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers '(("build-assistant-citation" . ("[Assistant quote](t3-citation://v1/q)"))))
+           (buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (messageId . "m1") (text . "**Bold** é amber-01 tail"))))))
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (insert "Look:")
+        (let* ((start (progn (t3-shell-links-unit--goto buffer "amber-01") (point))))
+          (t3-shell-links-quote start (+ start 8))))
+      (let ((params (t3-shell-links-unit--request requests "build-assistant-citation")))
+        ;; Offsets count UTF-16 units in the Markdown source.
+        (should (equal '(11 . 19) (cons (alist-get 'start params) (alist-get 'end params))))
+        (should (equal "m1" (alist-get 'messageId params))))
+      (should (equal "Look:\n[Assistant quote](t3-citation://v1/q)" (t3-shell-links-unit--input buffer)))
+      ;; A selection across hidden markup cannot be placed in the source.
+      (setq requests nil)
+      (let (failure)
+        (with-current-buffer buffer
+          (let ((start (progn (t3-shell-links-unit--goto buffer "Bold") (point))))
+            (t3-shell-links-quote start (+ start 7) nil (lambda (_ f) (setq failure f)))))
+        (should (string-match-p "Markdown markup" failure))
+        (should-not requests)))))
+
+;;;; Opening links
+
+(ert-deftest t3-shell-links-thread-link-opens-on-its-own-server ()
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers
+            `(("resolve-thread-link" . ,(lambda (e _params)
+                                          (if (eq e env) '(((environmentId . "e2")))
+                                            '(((environmentId . "e2") (threadId . "t2") (prompt (text . "Cross draft")))))))))
+           (here (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+           result)
+      (with-current-buffer here
+        (t3-shell-links-open "https://app.t3.codes/threads/e2/t2?prompt=Cross+draft" (lambda (b f) (setq result (or b f)))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (bufferp result))
+      (let ((session (t3-shell-buffer-session result)))
+        (should (eq env2 (t3-shell-session-env session)))
+        (should (equal "t2" (t3-shell-session-thread-id session))))
+      (should (equal "Cross draft" (t3-shell-links-unit--input result)))
+      ;; The thread was opened on the second server only.
+      (should (equal '(env2) (mapcar (lambda (r) (if (eq (car r) env2) 'env2 'env))
+                                     (seq-filter (lambda (r) (equal "open" (cadr r))) requests))))
+      ;; Opening again with other unsent text asks first; declining keeps it.
+      (with-current-buffer result (goto-char (point-max)) (insert " edited"))
+      (setq result nil)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+        (with-current-buffer here
+          (t3-shell-links-open "https://app.t3.codes/threads/e2/t2?prompt=Cross+draft" (lambda (b f) (setq result (or b f)))))
+        (should (t3-shell-links-unit--spin (lambda () result))))
+      (should (equal "Cross draft edited" (t3-shell-links-unit--input result))))))
+
+(ert-deftest t3-shell-links-thread-link-on-a-disconnected-server-fails ()
+  (t3-shell-links-unit--with-envs
+    (setf (t3-shell-env-state env2) 'disconnected)
+    (let ((t3-shell-links-unit--answers '(("resolve-thread-link" . (((environmentId . "e2"))))))
+          failure)
+      (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
+        (t3-shell-links-open "https://app.t3.codes/threads/e2/t2" (lambda (_ f) (setq failure f))))
+      (should (t3-shell-links-unit--spin (lambda () failure)))
+      (should (string-match-p "not connected" failure))
+      (should (= 1 (length (t3-shell-buffers)))))))
+
+(ert-deftest t3-shell-links-prompt-link-opens-an-unsent-draft ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers
+           '(("prepare-prompt-link" . (((prompt (text . "Review this\nsecond line") (hiddenCharacters . 1))
+                                         (project) (options (defaults (modelSelection (instanceId . "claudeAgent")))))))))
+          result)
+      (t3-shell-links-open "t3code://new?prompt=Review+%E2%80%8Bthis%0D%0Asecond+line" (lambda (b f) (setq result (or b f))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (bufferp result))
+      (let ((session (t3-shell-buffer-session result)))
+        (should-not (t3-shell-session-thread-id session))
+        (should-not (t3-shell-session-project-id session))
+        (should (equal '((instanceId . "claudeAgent")) (plist-get (t3-shell-session-draft session) :model-selection))))
+      (should (equal "Review this\nsecond line" (t3-shell-links-unit--input result)))
+      (should-not (seq-find (lambda (r) (member (cadr r) '("launch" "send"))) requests)))))
+
+(ert-deftest t3-shell-links-goto-message-pages-older-history-in ()
+  (t3-shell-links-unit--with-envs
+    (let* ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection
+                                                       '("a9" "assistant_message" (messageId . "m9") (text . "recent")))))
+           (session (t3-shell-buffer-session buffer))
+           (t3-shell-links-unit--answers
+            `(("history" . ,(lambda (_e _params)
+                              ;; The helper publishes the paged projection before it answers.
+                              (setf (t3-shell-session-projection session)
+                                    (t3-shell-links-unit--projection
+                                     '("a1" "assistant_message" (messageId . "m1") (text . "older amber-01 reply"))
+                                     '("a9" "assistant_message" (messageId . "m9") (text . "recent"))))
+                              (with-current-buffer buffer (t3-shell-rerender))
+                              '(((found . t)))))))
+           result)
+      (should-not (t3-shell-links--message-position session "m1"))
+      (t3-shell-links-goto-message buffer "m1" (lambda (pos f) (setq result (or pos f))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (equal '((threadId . "t1") (throughEntryId . "m1")) (t3-shell-links-unit--request requests "history")))
+      (should (integerp result))
+      (with-current-buffer buffer
+        (should (= result (point)))
+        (should (looking-at-p "older amber-01"))))))
+
+(ert-deftest t3-shell-links-citation-lands-on-the-quote ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers
+           '(("resolve-assistant-citation" . (((environmentId . "e2") (threadId . "t2") (messageId . "m1") (text . "amber-01"))))))
+          (target nil) result)
+      (setq target (t3-shell-links-unit--shell env2 "t2" (t3-shell-links-unit--projection
+                                                         '("a1" "assistant_message" (messageId . "m1") (text . "The amber-01 token")))))
+      (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
+        (t3-shell-links-open "t3-citation://v1/abc" (lambda (pos f) (setq result (or pos f)))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (integerp result))
+      (with-current-buffer target (should (looking-at-p "amber-01 token")))
+      ;; With its server gone, the quote reports that instead of opening anything.
+      (setf (t3-shell-env-state env2) 'disconnected)
+      (setq result nil)
+      (t3-shell-links-open "t3-citation://v1/abc" (lambda (pos f) (setq result (or pos f))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (string-match-p "no longer connected" result)))))
+
+(ert-deftest t3-shell-links-open-at-point-follows-a-sent-reference ()
+  (t3-shell-links-unit--with-envs
+    (let* ((buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("u1" "user_message" (text . "See [Source](t3-context://v1/thread/c1)")
+                                (context (records ((kind . "thread") (contextId . "c1") (label . "Source")
+                                                   (environmentId . "e2") (threadId . "t2"))))))))
+           result)
+      (t3-shell-links-unit--goto buffer "See")
+      (with-current-buffer buffer (t3-shell-links-open-at-point (lambda (b f) (setq result (or b f)))))
+      (should (bufferp result))
+      (should (eq env2 (t3-shell-session-env (t3-shell-buffer-session result))))
+      (should (equal "t2" (t3-shell-session-thread-id (t3-shell-buffer-session result)))))))
+
+(ert-deftest t3-shell-links-open-at-point-reads-a-written-link ()
+  (with-temp-buffer
+    (insert "quote: [Assistant quote](t3-citation://v1/abc) and https://example.com")
+    (goto-char 10)
+    (should (equal "t3-citation://v1/abc" (t3-shell-links--link-at-point)))))
+
+(ert-deftest t3-shell-links-markdown-links-open-t3-links-in-emacs ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers '(("resolve-thread-link" . (((environmentId . "e1") (threadId . "t9")))))))
+      (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
+        (should (eq t3-shell-markdown-link-function #'t3-shell-links--follow))
+        (let (browsed)
+          (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq browsed url))))
+            (funcall t3-shell-markdown-link-function "https://app.t3.codes/threads/e1/t9")
+            (should (t3-shell-links-unit--spin (lambda () (t3-shell-find-session env "t9"))))
+            (should-not browsed)
+            (funcall t3-shell-markdown-link-function "https://example.com/"))
+          (should (equal "https://example.com/" browsed)))))))
+
+(ert-deftest t3-shell-links-unload-restores-sends-and-links ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))))
+      (unwind-protect
+          (progn
+            (t3-shell-links-unload-function)
+            (should-not (memq #'t3-shell-links--references-params t3-shell-compose-params-functions))
+            (should-not (memq #'t3-shell-links--install-follow t3-shell-mode-hook))
+            (should-not (advice-member-p #'t3-shell-links--context-chips 't3-shell-ui--context-chips))
+            (with-current-buffer buffer
+              (should (eq t3-shell-markdown-link-function #'t3-shell--follow-link))))
+        (add-hook 't3-shell-compose-params-functions #'t3-shell-links--references-params)
+        (add-hook 't3-shell-mode-hook #'t3-shell-links--install-follow)
+        (advice-add 't3-shell-ui--context-chips :around #'t3-shell-links--context-chips)))))
+
+(ert-deftest t3-shell-links-refuses-unfinished-responses-and-ambiguous-quotes ()
+  (t3-shell-links-unit--with-envs
+    (let* ((buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (messageId . "m1") (text . "twice twice") (status . "streaming"))
+                              '("a2" "assistant_message" (messageId . "m2") (text . "again and again")))))
+           failure)
+      (t3-shell-links-unit--goto buffer "twice")
+      (with-current-buffer buffer
+        (should-error (t3-shell-links-reply) :type 'user-error)
+        (should-error (t3-shell-links-copy-message) :type 'user-error))
+      (t3-shell-links-unit--goto buffer "again")
+      (with-current-buffer buffer
+        (t3-shell-links-quote (point) (+ (point) 5) nil (lambda (_ f) (setq failure f))))
+      (should (string-match-p "more than once" failure))
+      (should-not (t3-shell-links-unit--request requests "build-assistant-citation")))))
+
+(ert-deftest t3-shell-links-prompt-link-without-its-repository ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers
+           `(("prepare-prompt-link" . ,(lambda (_e params)
+                                         (if (alist-get 'withoutProject params)
+                                             '(((prompt (text . "Review this repository")) (project) (options)))
+                                           '(((missingRepository . "example/fixture") (cloneDestination . "/x")))))))))
+      (let (offered result)
+        (cl-letf (((symbol-function 'completing-read) (lambda (_p choices &rest _) (setq offered choices) "Use without a project")))
+          (t3-shell-links-open "https://app.t3.codes/new?prompt=Review+this+repository&repo=example%2Ffixture"
+                               (lambda (b f) (setq result (or b f))))
+          (should (t3-shell-links-unit--spin (lambda () result))))
+        (should (member "Use without a project" offered))
+        (should (bufferp result))
+        (should (equal "Review this repository" (t3-shell-links-unit--input result)))
+        (should-not (t3-shell-session-project-id (t3-shell-buffer-session result))))
+      ;; Cancelling opens nothing.
+      (let (result)
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Cancel")))
+          (t3-shell-links-open "https://app.t3.codes/new?prompt=x&repo=example%2Ffixture" (lambda (b f) (setq result (or b f))))
+          (should (t3-shell-links-unit--spin (lambda () result))))
+        (should (stringp result))
+        (should (= 1 (length (t3-shell-buffers))))))))
+
+(ert-deftest t3-shell-links-pull-request-link-asks-then-drafts-a-worktree-on-the-same-server ()
+  (t3-shell-links-unit--with-envs
+    (let* ((worktree '((type . "existing_worktree") (branch . "pr-7") (worktreePath . "/w")))
+           (t3-shell-links-unit--answers
+            `(("prepare-prompt-link" . ,(lambda (_e params)
+                                          (if (alist-get 'projectId params)
+                                              `(((prompt (text . "Reply with OK.")) (project (id . "p1"))
+                                                 (options) (workspaceStrategy . ,worktree)))
+                                            '(((confirmPullRequest . "https://github.com/o/r/pull/7") (project (id . "p1")))))))))
+           (link "https://app.t3.codes/new?prompt=Reply+with+OK.&pr=o%2Fr%237"))
+      ;; Declining checks nothing out.
+      (let (result)
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil)))
+          (with-current-buffer (t3-shell-links-unit--shell env2 "t2" (t3-shell-links-unit--projection))
+            (t3-shell-links-open link (lambda (b f) (setq result (or b f)))))
+          (should (t3-shell-links-unit--spin (lambda () result))))
+        (should (string-match-p "cancelled" result))
+        (should (= 1 (length (seq-filter (lambda (r) (equal "prepare-prompt-link" (cadr r))) requests)))))
+      ;; Confirming asks again on the same server and drafts the worktree there.
+      (setq requests nil)
+      (let (result)
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+          (with-current-buffer (car (t3-shell-buffers))
+            (t3-shell-links-open link (lambda (b f) (setq result (or b f)))))
+          (should (t3-shell-links-unit--spin (lambda () (bufferp result)))))
+        (should (equal '(env2 env2) (mapcar (lambda (r) (if (eq (car r) env2) 'env2 'env))
+                                            (seq-filter (lambda (r) (equal "prepare-prompt-link" (cadr r))) requests))))
+        (let ((session (t3-shell-buffer-session result)))
+          (should (eq env2 (t3-shell-session-env session)))
+          (should (equal "p1" (t3-shell-session-project-id session)))
+          (should (equal worktree (plist-get (t3-shell-session-draft session) :workspace-strategy))))
+        (should (equal "Reply with OK." (t3-shell-links-unit--input result)))))))
+
+;;;; Chips and cards in sent prompts
+
+(defun t3-shell-links-unit--press (buffer key)
+  "Run KEY's binding at point in BUFFER, as the keymap at point gives it."
+  (with-current-buffer buffer
+    (let ((map (get-text-property (point) 'keymap)))
+      (should map)
+      (call-interactively (lookup-key map (kbd key))))))
+
+(ert-deftest t3-shell-links-thread-chip-opens-its-thread ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("u1" "user_message" (text . "See [Source](t3-context://v1/thread/c1) now")
+                               (context (records ((kind . "thread") (contextId . "c1") (label . "Source")
+                                                  (title . "Source thread") (environmentId . "e2") (threadId . "t2")))))))))
+      (should-not (t3-shell-test-text-in buffer "t3-context://"))
+      (t3-shell-links-unit--goto buffer "@Source thread")
+      (t3-shell-links-unit--press buffer "RET")
+      ;; A quote before the reference in the same prompt leaves the chip intact.
+      (let ((mixed (t3-shell-links-render-prompt
+                    "[Assistant quote](t3-citation://v1/e2/t2/m1?text=a&start=0&end=1&prefix=&suffix=) then [Source](t3-context://v1/thread/c1)"
+                    '(((kind . "thread") (contextId . "c1") (label . "Source") (environmentId . "e2") (threadId . "t2")))
+                    (lambda (text _records) text))))
+        (should (equal "❝ a\nthen @Source" (substring-no-properties mixed))))
+      (let ((shown (t3-shell-find-session env2 "t2")))
+        (should shown)))))
+
+(ert-deftest t3-shell-links-reply-card-leads-the-prompt-and-goes-to-the-response ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("a1" "assistant_message" (messageId . "m1") (text . "FIRST-ANSWER here"))
+                             '("u1" "user_message" (text . "[FIRST-ANSWER here](t3-context://v1/response/r1) REPLY-BODY why?")
+                               (context (records ((kind . "response") (contextId . "r1") (label . "FIRST-ANSWER here")
+                                                  (citation (environmentId . "e1") (threadId . "t1") (messageId . "m1")
+                                                            (text . "FIRST-ANSWER here\nand more")))))))))
+          result)
+      (should-not (t3-shell-test-text-in buffer "t3-context://"))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (should (re-search-forward "^T3> ↩ Replying to: FIRST-ANSWER here and more\nREPLY-BODY why\\?" nil t)))
+      (t3-shell-links-unit--goto buffer "↩ Replying to")
+      (with-current-buffer buffer (t3-shell-links-open-chip nil (lambda (pos f) (setq result (or pos f)))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (integerp result))
+      (with-current-buffer buffer
+        (should (equal "a1" (alist-get 'id (alist-get 'item (get-text-property (point) 't3-shell-row)))))))))
+
+(ert-deftest t3-shell-links-quote-card-shows-the-passage-and-opens-it ()
+  (t3-shell-links-unit--with-envs
+    (let* ((href "t3-citation://v1/e2/t2/m1?text=amber-01&start=4&end=12&prefix=The+&suffix=+token&comment=Why+this%3F")
+           (t3-shell-links-unit--answers
+            `(("resolve-assistant-citation" . (((environmentId . "e2") (threadId . "t2") (messageId . "m1") (text . "amber-01"))))))
+           (target (t3-shell-links-unit--shell env2 "t2" (t3-shell-links-unit--projection
+                                                         '("a1" "assistant_message" (messageId . "m1") (text . "The amber-01 token")))))
+           (buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              `("u1" "user_message" (text . ,(format "Look: [Assistant quote](%s)" href))))))
+           result)
+      (should (equal '((environmentId . "e2") (threadId . "t2") (messageId . "m1") (text . "amber-01")
+                       (prefix . "The ") (suffix . " token") (comment . "Why this?"))
+                     (t3-shell-links-parse-citation href)))
+      ;; Ids are percent-encoded path parts; decoding one must not lose the query.
+      (should (equal "message:native%3A0"
+                     (alist-get 'messageId (t3-shell-links-parse-citation
+                                            "t3-citation://v1/e/t/message%3Anative%253A0?text=x&start=0&end=1&prefix=&suffix="))))
+      (should-not (t3-shell-test-text-in buffer "t3-citation://"))
+      (with-current-buffer buffer
+        (goto-char (point-min))
+        (should (search-forward "Look:\n❝ …The amber-01 token…\nWhy this?" nil t)))
+      (t3-shell-links-unit--goto buffer "amber-01")
+      (with-current-buffer buffer (t3-shell-links-open-at-point (lambda (pos f) (setq result (or pos f)))))
+      (should (t3-shell-links-unit--spin (lambda () result)))
+      (should (equal href (alist-get 'href (t3-shell-links-unit--request requests "resolve-assistant-citation"))))
+      (with-current-buffer target (should (looking-at-p "amber-01 token"))))))
+
+(ert-deftest t3-shell-links-prompt-markdown-links-are-live ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("u1" "user_message"
+                               (text . "Read [Open user file](notes%20x.md:2) and `https://example.org/lit` **as is**"))))))
+      (t3-shell-links-unit--goto buffer "Open user file")
+      (with-current-buffer buffer
+        (should (equal "notes%20x.md:2" (get-text-property (point) 't3-shell-link)))
+        (should-not (t3-shell-test-text-in buffer "](notes"))
+        (should (t3-shell-test-text-in buffer "**as is**"))
+        (goto-char (point-min))
+        (search-forward "https://example.org/lit")
+        (should-not (get-text-property (match-beginning 0) 't3-shell-link))))))
+
+(defun t3-shell-test-text-in (buffer text)
+  (with-current-buffer buffer (save-excursion (goto-char (point-min)) (search-forward text nil t))))
+
+;;;; Org links and bookmarks
+
+(ert-deftest t3-shell-links-org-link-stores-and-follows ()
+  (require 'ol)
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers '(("history" . (((found . t))))))
+           (buffer (t3-shell-links-unit--shell
+                    env2 "t2" (t3-shell-links-unit--projection
+                               '("a1" "assistant_message" (messageId . "m1") (text . "first reply"))
+                               '("a2" "assistant_message" (messageId . "m2") (text . "second reply")))))
+           (org-stored-links nil))
+      (setf (alist-get 'title (alist-get 'thread (t3-shell-session-projection (t3-shell-buffer-session buffer)))) "Links")
+      (should (assoc "t3-shell" org-link-parameters))
+      (t3-shell-links-unit--goto buffer "second reply")
+      (with-current-buffer buffer (call-interactively #'org-store-link))
+      (should (equal '("t3-shell:t2?env=e2&message=m2" "Links") (car org-stored-links)))
+      ;; Following it from elsewhere reuses the live shell and lands on the message.
+      (with-current-buffer buffer (goto-char (point-min)))
+      (with-temp-buffer
+        (org-link-open-from-string "[[t3-shell:t2?env=e2&message=m2]]"))
+      (should (t3-shell-links-unit--spin
+               (lambda () (with-current-buffer buffer (looking-at-p "second reply")))))
+      (should (= 1 (length (t3-shell-buffers))))
+      ;; A link to a server that is not connected says so.
+      (should (string-match-p "not connected"
+                              (cadr (should-error (org-link-open-from-string "[[t3-shell:t9?env=e7]]")
+                                                  :type 'user-error)))))))
+
+(ert-deftest t3-shell-links-bookmark-reopens-the-thread ()
+  (require 'bookmark)
+  (t3-shell-links-unit--with-envs
+    (let* ((buffer (t3-shell-links-unit--shell env2 "t2" (t3-shell-links-unit--projection
+                                                         '("a1" "assistant_message" (messageId . "m1") (text . "first reply")))))
+           (record (with-current-buffer buffer (funcall bookmark-make-record-function))))
+      (should (eq 't3-shell-links-bookmark-jump (bookmark-prop-get record 'handler)))
+      (should (equal "t2" (bookmark-prop-get record 'thread)))
+      (should (equal "e2" (bookmark-prop-get record 'environment)))
+      (should (equal "u2" (bookmark-prop-get record 'url)))
+      (kill-buffer buffer)
+      (let (shown)
+        (cl-letf (((symbol-function 'pop-to-buffer-same-window) (lambda (b &rest _) (setq shown b))))
+          (bookmark-jump (cons "T3" (cdr record))))
+        (should (bufferp shown))
+        (should (equal "t2" (t3-shell-session-thread-id (t3-shell-buffer-session shown))))
+        (should (eq env2 (t3-shell-session-env (t3-shell-buffer-session shown)))))
+      ;; A disconnected server is named rather than silently opened elsewhere.
+      (setf (t3-shell-env-state env2) 'disconnected)
+      (should (string-match-p "u2" (cadr (should-error (t3-shell-links-bookmark-jump record) :type 'user-error)))))))
+
+(ert-deftest t3-shell-links-thread-links-show-the-thread-title ()
+  ;; Stock shows a T3 thread link as the target thread's title, whatever its label.
+  (t3-shell-links-unit--with-envs
+    (puthash "t9" '((id . "t9") (title . "Titled link target")) (t3-shell-rows env2))
+    (with-current-buffer (t3-shell-links-unit--shell env "t1")
+      (let ((out (t3-shell-markdown-render
+                  "[Open custom T3 thread](t3-thread://v2/e2/t9), <t3-thread://v2/e2/t9>, [hosted](https://app.t3.codes/threads/e2/t9) and [gone](t3-thread://v2/e2/nope).")))
+        (should (equal "Titled link target, Titled link target, Titled link target and gone." (string-trim (substring-no-properties out))))
+        (should (equal "t3-thread://v2/e2/t9" (get-text-property 0 't3-shell-link out)))))))
+
+(ert-deftest t3-shell-links-input-recall-keeps-references ()
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers
+           '(("paste-thread-context" . (((text . "[Src](t3-context://v1/thread/c1)")
+                                         (records ((kind . "thread") (contextId . "c1") (threadId . "t2") (environmentId . "e1")))))))))
+      (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
+        (kill-new "https://app.t3.codes/threads/e1/t2")
+        (goto-char (point-max)) (insert "See ")
+        (t3-shell-links-yank)
+        (t3-shell-send-input)
+        (setq requests nil)
+        (t3-shell-previous-input 1)
+        (t3-shell-send-input)
+        (should (equal "t2" (alist-get 'threadId (aref (alist-get 'threadReferences (t3-shell-links-unit--request requests "send")) 0))))))))
+
+;; Stock's composer shows a pasted reference as a chip: its record's title, or a dashed
+;; "Unavailable context" chip when the paste carried no record it imports (a file mention).
+;; The text sent is the reference itself, unchanged.
+(ert-deftest t3-shell-links-yank-shows-references-as-chips ()
+  (t3-shell-links-unit--with-envs
+    (let* ((record '((kind . "thread") (contextId . "c1") (environmentId . "e1") (threadId . "src") (title . "Source")))
+           (pasted "Read [notes.txt](t3-context://v1/mention/m1) and [Src](t3-context://v1/thread/c1)")
+           (t3-shell-links-unit--answers `(("paste-thread-context" . (((text . ,pasted) (records ,record))))))
+           (buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))))
+      (kill-new pasted)
+      (with-current-buffer buffer
+        (goto-char (point-max))
+        (t3-shell-links-yank)
+        (should (equal pasted (t3-shell-links-unit--input buffer)))
+        (let ((mention (progn (goto-char t3-shell--input-start) (search-forward "[notes") (match-beginning 0)))
+              (thread (progn (search-forward "[Src") (match-beginning 0))))
+          (should (equal "◌ notes.txt" (substring-no-properties (get-text-property mention 'display))))
+          (should (equal "Unavailable context, notes.txt" (get-text-property mention 'help-echo)))
+          ;; The chip covers the whole reference and nothing after it.
+          (should (equal (+ mention (length "[notes.txt](t3-context://v1/mention/m1)"))
+                         (next-single-property-change mention 'display)))
+          (should (equal "@Source" (substring-no-properties (get-text-property thread 'display))))
+          ;; Typing right after a chip is plain text.
+          (goto-char (point-max))
+          (insert-and-inherit "!")
+          (should-not (get-text-property (1- (point-max)) 'display))
+          (delete-char -1))
+        (t3-shell-send-input))
+      (should (equal pasted (alist-get 'text (t3-shell-links-unit--request requests "send")))))))
+
+;;; t3-shell-links-unit.el ends here

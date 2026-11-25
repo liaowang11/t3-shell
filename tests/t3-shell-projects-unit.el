@@ -1,0 +1,314 @@
+;;; t3-shell-projects-unit.el --- Unit tests for the T3 Shell project index -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-projects-unit.el -f ert-run-tests-batch-and-exit
+(require 'ert)
+(require 't3-shell-projects)
+
+(defmacro t3-shell-projects-unit--with (projects rows &rest body)
+  "BODY in an index buffer over two servers: PROJECTS as (URL . PROJECT), ROWS as (URL . ROW)."
+  (declare (indent 2))
+  `(let* ((t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--row-order (make-hash-table :test #'equal))
+          (t3-shell--sessions nil)
+          (t3-shell-rows-changed-hook nil)
+          (t3-shell-project-order nil)
+          (one (t3-shell-env--make :url "one" :name "one" :state 'connected))
+          (two (t3-shell-env--make :url "two" :name "two" :state 'connected)))
+     (puthash "one" one t3-shell--environments)
+     (puthash "two" two t3-shell--environments)
+     (dolist (env (list one two))
+       (t3-shell--apply-rows env (mapcar #'cdr (seq-filter (lambda (r) (equal (car r) (t3-shell-env-url env))) ,rows))))
+     (with-temp-buffer
+       (t3-shell-projects-mode)
+       (setq t3-shell-projects--data
+             (mapcar (lambda (p) (cons (t3-shell-env-by-url (car p)) (cdr p))) ,projects))
+       (cl-letf (((symbol-function 'customize-save-variable) (lambda (var value) (set var value))))
+         ,@body))))
+
+(defun t3-shell-projects-unit--project (id title root key &rest fields)
+  `(,@(cl-loop for (k v) on fields by #'cddr collect (cons k v))
+    (id . ,id) (title . ,title) (workspaceRoot . ,root) (groupKey . ,key) (physicalKey . ,(concat "phys:" id))))
+
+(defun t3-shell-projects-unit--row (id project &rest fields)
+  `(,@(cl-loop for (k v) on fields by #'cddr collect (cons k v))
+    (id . ,id) (title . ,id) (projectId . ,project) (latestRunId . "r") (status . "completed") (shelf . "active")))
+
+(defun t3-shell-projects-unit--cells (id)
+  (cadr (assoc id tabulated-list-entries)))
+
+(ert-deftest t3-shell-projects-group-checkouts-across-servers ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "spoon" "/w/a" "repo:spoon"))
+            (cons "two" (t3-shell-projects-unit--project "b" "spoon" "/w/b" "repo:spoon"))
+            (cons "one" (t3-shell-projects-unit--project "c" "other" "/w/c" "repo:other")))
+      (list (cons "one" (t3-shell-projects-unit--row "t1" "a" 'projectActivity 1))
+            (cons "two" (t3-shell-projects-unit--row "t2" "b" 'projectActivity 2))
+            (cons "one" (t3-shell-projects-unit--row "t3" "c")))
+    (t3-shell-projects--render)
+    (let ((spoon (t3-shell-projects-unit--cells '(group "repo:spoon")))
+          (other (t3-shell-projects-unit--cells '(group "repo:other"))))
+      ;; One row for the repository, two checkouts on two servers, its strongest activity.
+      (should (equal "2" (aref spoon 1)))
+      (should (equal "2 checkouts" (aref spoon 2)))
+      (should (equal "Unread" (substring-no-properties (aref spoon 3))))
+      (should (equal "one, two" (aref spoon 4)))
+      (should (equal "" (substring-no-properties (aref other 3)))))
+    ;; The checkouts view lists each checkout with its own activity.
+    (t3-shell-projects-toggle-checkouts)
+    (should (equal "Working" (substring-no-properties (aref (t3-shell-projects-unit--cells '(checkout "one" "a")) 3))))
+    (should (equal "Unread" (substring-no-properties (aref (t3-shell-projects-unit--cells '(checkout "two" "b")) 3))))
+    ;; RET scope: the group's checkouts on both servers.
+    (t3-shell-projects-toggle-checkouts)
+    (goto-char (point-min))
+    (while (not (equal '(group "repo:spoon") (tabulated-list-get-id))) (forward-line 1))
+    (should (equal '(("one" . "a") ("two" . "b")) (t3-shell-projects--scope (t3-shell-projects--members))))))
+
+(ert-deftest t3-shell-projects-manual-order-and-filter ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "Alpha" "/w/a" "k:a"))
+            (cons "one" (t3-shell-projects-unit--project "b" "Beta" "/w/b" "k:b"))
+            (cons "one" (t3-shell-projects-unit--project "s" "scratch" "/w/s" "k:s" 'scratch t)))
+      nil
+    (t3-shell-projects--render)
+    (should (equal '((group "k:a") (group "k:b") (group "scratch:one")) (mapcar #'car tabulated-list-entries)))
+    ;; Stock names the scratch project "No project".
+    (should (equal "No project" (aref (t3-shell-projects-unit--cells '(group "scratch:one")) 0)))
+    (goto-char (point-min))
+    (t3-shell-projects-move-down)
+    ;; Moved, saved, and point stays on the moved row.
+    (should (equal '("k:b" "k:a" "scratch:one") t3-shell-project-order))
+    (should (equal '((group "k:b") (group "k:a") (group "scratch:one")) (mapcar #'car tabulated-list-entries)))
+    (should (equal '(group "k:a") (tabulated-list-get-id)))
+    (t3-shell-projects-filter "^Alpha ")
+    (should (equal '((group "k:a")) (mapcar #'car tabulated-list-entries)))
+    (t3-shell-projects-filter "")
+    (should (= 3 (length tabulated-list-entries)))))
+
+(ert-deftest t3-shell-projects-archived-hidden-until-asked ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "Alpha" "/w/a" "k:a"))
+            (cons "one" (t3-shell-projects-unit--project "z" "Zed" "/w/z" "k:z" 'archived t)))
+      nil
+    (t3-shell-projects--render)
+    (should (equal '((group "k:a")) (mapcar #'car tabulated-list-entries)))
+    (t3-shell-projects-toggle-archived)
+    (should (string-search "(archived)" (aref (t3-shell-projects-unit--cells '(group "k:z")) 0)))))
+
+;; T3 marks a pinned project with pinnedAt; pinned groups sort before the others.
+(ert-deftest t3-shell-projects-pinned-from-pinned-at ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "Alpha" "/w/a" "k:a"))
+            (cons "one" (t3-shell-projects-unit--project "z" "Zed" "/w/z" "k:z" 'pinnedAt "2026-11-24T00:00:00Z")))
+      nil
+    (t3-shell-projects--render)
+    (should (equal '((group "k:z") (group "k:a")) (mapcar #'car tabulated-list-entries)))
+    (should (string-search "⚲" (aref (t3-shell-projects-unit--cells '(group "k:z")) 0)))))
+
+;; A stub for `t3-shell-request': records (URL METHOD PARAMS) in `calls' and answers from
+;; ANSWER, a function of (URL METHOD PARAMS) returning (RESULT . FAILURE).
+(defmacro t3-shell-projects-unit--requests (answer &rest body)
+  (declare (indent 1))
+  `(let ((calls nil))
+     (cl-letf (((symbol-function 't3-shell-request)
+                (lambda (env method params &optional callback _timeout)
+                  (let ((reply (funcall ,answer (t3-shell-env-url env) method params)))
+                    (setq calls (append calls (list (list (t3-shell-env-url env) method params))))
+                    (when callback (funcall callback (car reply) (cdr reply)))))))
+       ,@body)))
+
+(defun t3-shell-projects-unit--goto (id)
+  (goto-char (point-min))
+  (while (and (not (eobp)) (not (equal id (tabulated-list-get-id)))) (forward-line 1))
+  (should (equal id (tabulated-list-get-id))))
+
+(defun t3-shell-projects-unit--spoon ()
+  (list (cons "one" (t3-shell-projects-unit--project "a" "first" "/w/a" "repo:spoon"))
+        (cons "two" (t3-shell-projects-unit--project "b" "second" "/w/b" "repo:spoon"))
+        (cons "one" (t3-shell-projects-unit--project "c" "other" "/w/c" "repo:other"))))
+
+;; A group change asks every server first; one refusal changes no checkout anywhere.
+(ert-deftest t3-shell-projects-group-update-preflights-every-server-first ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (t3-shell-projects-unit--goto '(group "repo:spoon"))
+    (t3-shell-projects-unit--requests
+        (lambda (url method _params)
+          (if (and (equal url "two") (equal method "project-group-preflight"))
+              (cons nil "The T3 session does not permit project changes.")
+            (cons nil nil)))
+      (cl-letf (((symbol-function 't3-shell-projects--fetch) #'ignore))
+        (t3-shell-projects-toggle-pin))
+      (should (seq-find (lambda (c) (equal "project-group-preflight" (cadr c))) calls))
+      (should-not (seq-find (lambda (c) (equal "project-update" (cadr c))) calls))
+      (should (string-match-p "does not permit project changes.*no checkout"
+                              (with-current-buffer "*Messages*" (buffer-substring (line-beginning-position 0) (point-max))))))
+    ;; With every server willing, both checkouts change, after both preflights.
+    (t3-shell-projects-unit--requests (lambda (&rest _) (cons nil nil))
+      (cl-letf (((symbol-function 't3-shell-projects--fetch) #'ignore))
+        (t3-shell-projects-toggle-pin))
+      (should (equal '("project-group-preflight" "project-group-preflight" "project-update" "project-update")
+                     (mapcar #'cadr calls))))))
+
+;; The filter also matches a member checkout's name and keeps the group row.
+(ert-deftest t3-shell-projects-filter-by-member-checkout ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (t3-shell-projects-filter "^second ")
+    (should (equal '((group "repo:spoon")) (mapcar #'car tabulated-list-entries)))
+    (t3-shell-projects-toggle-checkouts)
+    (should (equal '((checkout "two" "b")) (mapcar #'car tabulated-list-entries)))))
+
+;; The shared editor shows the overrides every checkout has in common, and saves only after
+;; every server's preflight passed.
+(ert-deftest t3-shell-projects-shared-settings-editor ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (t3-shell-projects-unit--goto '(group "repo:spoon"))
+    (let ((baselines '(("one" . "{\"a\":1,\"b\":2}") ("two" . "{\"a\":1,\"b\":3}")))
+          (index (current-buffer))
+          editor)
+      (t3-shell-projects-unit--requests
+          (lambda (url method _params)
+            (pcase method
+              ("project-settings" (cons `((baseline . ,(cdr (assoc url baselines))) (revision . ,(concat "rev-" url))) nil))
+              ("projects" (cons (vconcat (mapcar #'cdr (seq-filter (lambda (p) (equal url (car p))) (t3-shell-projects-unit--spoon)))) nil))
+              ("project-settings-preflight"
+               (cons nil (and (equal url "two") "Project settings changed on the server. Reopen the editor before saving.")))
+              (_ (cons nil nil))))
+        (t3-shell-projects-settings (lambda (buffer) (setq editor buffer)))
+        (unwind-protect
+            (with-current-buffer editor
+              (should (string-prefix-p "2 linked checkouts" header-line-format))
+              (should (equal '((a . 1)) (json-parse-string (buffer-string) :object-type 'alist)))
+              ;; Each server gets its own checkouts and the revision it gave.
+              (should (equal '(("one" ["a"]) ("two" ["b"]))
+                             (mapcar (lambda (c) (list (car c) (alist-get 'projectIds (nth 2 c))))
+                                     (seq-filter (lambda (c) (equal "project-settings" (cadr c))) calls))))
+              (erase-buffer)
+              (insert "{\"a\":1,\"c\":true}")
+              (setq calls nil)
+              (let (failure)
+                (t3-shell-projects-settings-save (lambda (_result problem) (setq failure problem)))
+                (should (string-match-p "settings changed" failure)))
+              (should (seq-find (lambda (c) (equal "project-settings-preflight" (cadr c))) calls))
+              (should-not (seq-find (lambda (c) (equal "project-settings-save" (cadr c))) calls))
+              (should (equal "rev-one" (alist-get 'revision (nth 2 (seq-find (lambda (c) (equal "project-settings-preflight" (cadr c))) calls))))))
+          (kill-buffer editor))
+        (should (buffer-live-p index))))))
+
+;; w copies the checkout's directory.
+(ert-deftest t3-shell-projects-copy-path ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (t3-shell-projects-unit--goto '(group "repo:other"))
+    (let ((kill-ring nil) (interprogram-cut-function nil))
+      (t3-shell-projects-copy-path)
+      (should (equal "/w/c" (current-kill 0 t))))))
+
+;; C-u RET lists the threads of several chosen groups together.
+(ert-deftest t3-shell-projects-open-several-groups ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (let (scope)
+      (cl-letf (((symbol-function 'completing-read-multiple)
+                 (lambda (_prompt choices &rest _) (mapcar #'car choices)))
+                ((symbol-function 't3-shell-sidebar-scoped) (lambda (_label s) (setq scope s) (current-buffer)))
+                ((symbol-function 'switch-to-buffer) #'ignore))
+        (t3-shell-projects-open '(4)))
+      (should (equal '(("one" . "a") ("two" . "b") ("one" . "c")) scope)))))
+
+;; The clone list shows each server's clones from T3's progress frames.
+(ert-deftest t3-shell-projects-clone-list-renders-progress ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((one (t3-shell-env-by-url "one")))
+      (unwind-protect
+          (let ((t3-shell-projects--clones (make-hash-table :test #'equal)))
+            (t3-shell-projects--clones-buffer)
+            (t3-shell-projects--clone-event one '((event . "project-clones")
+                                                  (clones . [((projectId . "p1") (destinationPath . "/w/clone") (phase . "running")
+                                                              (stage . "receiving") (percent . 40) (stalled . :false))])))
+            (with-current-buffer (get-buffer t3-shell-projects--clones-buffer-name)
+              (let ((cells (cadr (assoc '("one" "p1") tabulated-list-entries))))
+                (should (equal ["/w/clone" "running" "receiving" "40%" "one"] cells)))
+              ;; A finished clone is announced, as stock's "Cloned NAME" toast.
+              (cl-letf (((symbol-function 't3-shell-refresh-rows) #'ignore))
+                (t3-shell-projects--clone-event one '((event . "project-clones")
+                                                      (clones . [((projectId . "p1") (destinationPath . "/w/clone") (phase . "done")
+                                                                  (stage . "checkout") (percent . 100) (stalled . :false))]))))
+              (should (string-match-p "Cloned clone (/w/clone)"
+                                      (with-current-buffer "*Messages*" (buffer-substring (line-beginning-position 0) (point-max)))))))
+        (when (get-buffer t3-shell-projects--clones-buffer-name) (kill-buffer t3-shell-projects--clones-buffer-name))))))
+
+;; A group of several checkouts is named as stock names it: a title they all share (unless it
+;; is just the repository's name), else the repository's display name.
+(ert-deftest t3-shell-projects-group-label-like-stock ()
+  (let ((identity '((canonicalKey . "github.com/octocat/spoon-knife") (name . "Spoon-Knife")
+                    (origin . ((canonicalKey . "github.com/octocat/spoon-knife") (displayName . "octocat/Spoon-Knife"))))))
+    (t3-shell-projects-unit--with
+        (list (cons "one" (t3-shell-projects-unit--project "a" "group-first" "/w/a" "github.com/octocat/spoon-knife" 'repositoryIdentity identity))
+              (cons "two" (t3-shell-projects-unit--project "b" "group-second" "/w/b" "github.com/octocat/spoon-knife" 'repositoryIdentity identity))
+              (cons "one" (t3-shell-projects-unit--project "c" "Spoon group" "/w/c" "k:c" 'repositoryIdentity identity))
+              (cons "two" (t3-shell-projects-unit--project "d" "Spoon group" "/w/d" "k:c" 'repositoryIdentity identity))
+              (cons "one" (t3-shell-projects-unit--project "e" "Spoon-Knife" "/w/e" "k:e" 'repositoryIdentity identity))
+              (cons "two" (t3-shell-projects-unit--project "f" "Spoon-Knife" "/w/f" "k:e" 'repositoryIdentity identity)))
+        nil
+      (t3-shell-projects--render)
+      (should (equal "octocat/Spoon-Knife" (aref (t3-shell-projects-unit--cells '(group "github.com/octocat/spoon-knife")) 0)))
+      (should (equal "Spoon group" (aref (t3-shell-projects-unit--cells '(group "k:c")) 0)))
+      (should (equal "octocat/Spoon-Knife" (aref (t3-shell-projects-unit--cells '(group "k:e")) 0)))
+      ;; A checkout row keeps its own title.
+      (t3-shell-projects-toggle-checkouts)
+      (should (equal "group-second" (aref (t3-shell-projects-unit--cells '(checkout "two" "b")) 0))))))
+
+;; A hidden archived checkout of the group neither joins the editor nor blocks its save.
+(ert-deftest t3-shell-projects-settings-ignore-hidden-archived-checkout ()
+  (let ((projects (list (cons "one" (t3-shell-projects-unit--project "a" "first" "/w/a" "repo:spoon"))
+                        (cons "two" (t3-shell-projects-unit--project "b" "second" "/w/b" "repo:spoon" 'archived t)))))
+    (t3-shell-projects-unit--with projects nil
+      (t3-shell-projects--render)
+      (t3-shell-projects-unit--goto '(group "repo:spoon"))
+      (let (editor failure done)
+        (t3-shell-projects-unit--requests
+            (lambda (url method _params)
+              (pcase method
+                ("project-settings" (cons '((baseline . "{}") (revision . "r")) nil))
+                ("project-settings-save" (cons '((baseline . "{\"defaultAutoPull\":true}") (revision . "r2")) nil))
+                ("projects" (cons (vconcat (mapcar #'cdr (seq-filter (lambda (p) (equal url (car p))) projects))) nil))
+                (_ (cons nil nil))))
+          (t3-shell-projects-settings (lambda (buffer) (setq editor buffer)))
+          (unwind-protect
+              (with-current-buffer editor
+                (erase-buffer)
+                (insert "{\"defaultAutoPull\":true}")
+                (t3-shell-projects-settings-save (lambda (_r problem) (setq failure problem done t)))
+                (should done)
+                (should-not failure)
+                (should (equal '("one") (mapcar #'car (seq-filter (lambda (c) (equal "project-settings-save" (cadr c))) calls)))))
+            (kill-buffer editor)))))))
+
+(provide 't3-shell-projects-unit)
+;;; t3-shell-projects-unit.el ends here
+
+;; H offers the hosts stock's Add-project palette treats as ready: available and not
+;; unauthenticated (buildAddProjectRemoteSourceReadiness); the lookup's remote is cloned.
+(ert-deftest t3-shell-projects-clone-hosted-offers-ready-hosts ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((one (t3-shell-env-by-url "one")) offered calls cloned)
+      (cl-letf (((symbol-function 't3-shell-request-sync)
+                 (lambda (_env method params &rest _)
+                   (push (list method params) calls)
+                   (pcase method
+                     ("clone-hosts" [((kind . "github") (label . "GitHub") (status . "available") (auth . "authenticated"))
+                                     ((kind . "bitbucket") (label . "Bitbucket") (status . "available") (auth . "unauthenticated"))
+                                     ((kind . "gitlab") (label . "GitLab") (status . "missing") (auth . "unknown"))
+                                     ((kind . "forgejo") (label . "Forgejo") (status . "available") (auth . "unknown"))])
+                     ("clone-lookup" '((name . "o/r") (remote . "https://example.invalid/o/r.git"))))))
+                ((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _) (setq offered (mapcar #'car choices)) (car offered)))
+                ((symbol-function 'read-string)
+                 (lambda (prompt &rest _) (if (string-prefix-p "Repository" prompt) "o/r" (if (string-prefix-p "New" prompt) "/w/r" "R"))))
+                ((symbol-function 't3-shell-projects-clone) (lambda (&rest args) (setq cloned args))))
+        (t3-shell-projects-clone-hosted one))
+      (should (equal '("GitHub (github, authenticated)" "Forgejo (forgejo, unknown)") offered))
+      (should (equal '((provider . "github") (repository . "o/r")) (cadr (assoc "clone-lookup" calls))))
+      (should (equal (list one "https://example.invalid/o/r.git" "/w/r" "R") cloned)))))

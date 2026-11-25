@@ -1,0 +1,1128 @@
+;;; t3-shell-markdown.el --- Render agent Markdown for T3 Shell -*- lexical-binding: t; -*-
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; `t3-shell-markdown-render' turns Markdown text into a propertized string:
+;; markup characters are hidden, emphasis and headings get faces, fenced code is
+;; fontified with the language's major mode, tables are drawn with box-drawing
+;; characters, and links become buttons.  It renders streaming text too: an
+;; unclosed fence runs to the end, an unfinished table row waits for its line end.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'subr-x)
+(require 'seq)
+
+(defgroup t3-shell-markdown nil
+  "Markdown rendering in T3 Shell."
+  :group 't3-shell)
+
+(defface t3-shell-markdown-h1 '((t :inherit (bold font-lock-function-name-face) :height 1.25))
+  "Level-one headings.")
+(defface t3-shell-markdown-h2 '((t :inherit (bold font-lock-function-name-face) :height 1.12))
+  "Level-two headings.")
+(defface t3-shell-markdown-h3 '((t :inherit (bold font-lock-function-name-face)))
+  "Headings below level two.")
+(defface t3-shell-markdown-code '((t :inherit (fixed-pitch font-lock-constant-face)))
+  "Inline code.")
+(defface t3-shell-markdown-code-block '((((background light)) :extend t :background "#f4f4f2")
+                                        (((background dark)) :extend t :background "#26282c")
+                                        (t :extend t))
+  "Background of fenced code blocks.")
+(defface t3-shell-markdown-code-language '((t :inherit (shadow italic)))
+  "The language label above a fenced code block.")
+(defface t3-shell-markdown-quote '((t :inherit (italic font-lock-doc-face)))
+  "Block quotes.")
+(defface t3-shell-markdown-table-border '((t :inherit shadow))
+  "Table borders.")
+(defface t3-shell-markdown-table-header '((t :inherit bold))
+  "Table header cells.")
+(defface t3-shell-markdown-bullet '((t :inherit font-lock-keyword-face))
+  "List bullets and numbers.")
+(defface t3-shell-markdown-rule '((t :inherit shadow))
+  "Horizontal rules.")
+(defface t3-shell-markdown-link '((t :inherit link))
+  "Links.")
+
+(defcustom t3-shell-markdown-languages
+  '(("sh" . sh-mode) ("bash" . sh-mode) ("shell" . sh-mode) ("zsh" . sh-mode) ("console" . sh-mode)
+    ("elisp" . emacs-lisp-mode) ("emacs-lisp" . emacs-lisp-mode) ("lisp" . lisp-mode)
+    ("js" . js-mode) ("javascript" . js-mode) ("jsx" . js-mode) ("json" . js-json-mode)
+    ("ts" . typescript-ts-mode) ("typescript" . typescript-ts-mode) ("tsx" . tsx-ts-mode)
+    ("py" . python-mode) ("python" . python-mode) ("rb" . ruby-mode) ("ruby" . ruby-mode)
+    ("c" . c-mode) ("cpp" . c++-mode) ("c++" . c++-mode) ("java" . java-mode)
+    ("go" . go-ts-mode) ("rust" . rust-ts-mode) ("rs" . rust-ts-mode)
+    ("yaml" . yaml-ts-mode) ("yml" . yaml-ts-mode) ("toml" . conf-toml-mode)
+    ("html" . html-mode) ("xml" . nxml-mode) ("css" . css-mode) ("sql" . sql-mode)
+    ("diff" . diff-mode) ("patch" . diff-mode) ("nix" . nix-mode) ("md" . markdown-mode)
+    ("markdown" . markdown-mode))
+  "Fence language names mapped to major modes used to fontify code."
+  :type '(alist :key-type string :value-type function))
+
+(defcustom t3-shell-markdown-fontify-limit 20000
+  "Code blocks longer than this many characters are not fontified."
+  :type 'integer)
+
+(defvar t3-shell-markdown-link-function nil
+  "Function called with (DESTINATION) to follow a rendered link.
+Buffers set it locally; nil means `browse-url' for URLs and `find-file' for
+paths.")
+
+(defvar t3-shell-markdown-link-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'t3-shell-markdown-follow-link)
+    (define-key map [mouse-1] #'t3-shell-markdown-follow-link)
+    (define-key map [mouse-2] #'t3-shell-markdown-follow-link)
+    map)
+  "Keymap on rendered links.")
+
+;;;; Inline
+
+;; Which spans become links follows stock v0.1.11 (packages/shared/src/markdownLinks.ts,
+;; micromark-extension-gfm-autolink-literal, codexFileCitations.ts).
+
+(defvar t3-shell-markdown--definitions nil
+  "Reference link definitions of the document being rendered.
+An alist of folded label to destination.")
+(defvar t3-shell-markdown--footnotes nil
+  "Folded labels of the footnotes defined in the document being rendered.")
+(defvar t3-shell-markdown-link-label-function nil
+  "Function of (DESTINATION LABEL) giving the label a link shows.
+It returns nil to keep LABEL. `t3-shell-links' shows a T3 thread link with the
+thread's title, as stock does.")
+
+(defvar t3-shell-markdown--raw-html nil
+  "Non-nil while rendering text whose `<a href>' labels stock links.
+That is assistant text.")
+
+(defconst t3-shell-markdown--inline-regexp
+  (rx (or (group-n 1 (+ "`"))                                   ; code span opener
+          (group-n 2 (? "!") "[")                               ; link, image, reference or footnote
+          (group-n 3 "<" (any "A-Za-z") (repeat 1 31 (any "A-Za-z0-9+.-")) ":"
+                   (* (not (any "<>" space cntrl))) ">")        ; autolink
+          (group-n 4 "<" (+ (any "A-Za-z0-9.!#$%&'*+/=?^_`{|}~-")) "@"
+                   (any "A-Za-z0-9") (* (any "A-Za-z0-9.-")) ">") ; email autolink
+          (group-n 9 "<" (any "aA") (any " \t") (* (not (any "<>\n"))) ">") ; raw anchor
+          (group-n 5 "http" (? "s") "://" (+ (not (any space cntrl "<>`\""))))
+          (group-n 6 "www." (+ (not (any space cntrl "<>`\""))))
+          (group-n 7 "@")
+          (seq ":codex-file-citation"
+               (group-n 8 (? "[" (* (not (any "]\n"))) "]") "{" (* (not (any "}\n"))) "}"))
+          (group-n 10 (or "**" "__"))
+          (group-n 11 "~~")
+          (group-n 12 (any "*_"))
+          (group-n 13 "\\" (any punct)))))
+
+(defun t3-shell-markdown--link-props (destination)
+  (list 'face 't3-shell-markdown-link 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
+        'follow-link t 't3-shell-link destination 'help-echo destination))
+
+(defun t3-shell-markdown--trim-url (url)
+  "Drop trailing punctuation that ends a sentence rather than URL."
+  (while (and (> (length url) 0)
+              (or (memq (aref url (1- (length url))) '(?. ?, ?\; ?: ?! ?? ?' ?\"))
+                  (and (eq (aref url (1- (length url))) ?\))
+                       (> (cl-count ?\) url) (cl-count ?\( url)))))
+    (setq url (substring url 0 -1)))
+  url)
+
+(defun t3-shell-markdown--closing-bracket (text start)
+  "Index of the `]' matching the `[' just before START in TEXT, or nil."
+  (let ((depth 1) (i start) (n (length text)))
+    (while (and (< i n) (> depth 0))
+      (pcase (aref text i)
+        (?\\ (cl-incf i))
+        (?\[ (cl-incf depth))
+        (?\] (cl-decf depth))
+        (?\n (when (and (< (1+ i) n) (eq (aref text (1+ i)) ?\n)) (setq depth -1))))
+      (cl-incf i))
+    (and (= depth 0) (1- i))))
+
+(defun t3-shell-markdown--link-destination (text start)
+  "Parse `(DEST \"title\")' at START in TEXT; return (DEST . END) or nil.
+DEST may be in angle brackets, or bare with balanced or escaped parentheses."
+  (when (and (< start (length text)) (eq (aref text start) ?\())
+    (let ((i (1+ start)) (n (length text)) dest)
+      (while (and (< i n) (memq (aref text i) '(?\s ?\t))) (cl-incf i))
+      (if (and (< i n) (eq (aref text i) ?<))
+          (let ((close (string-search ">" text i)))
+            (when (and close (not (string-search "\n" (substring text i close))))
+              (setq dest (substring text (1+ i) close) i (1+ close))))
+        (let ((from i) (depth 0) (done nil))
+          (while (and (not done) (< i n))
+            (pcase (aref text i)
+              (?\\ (cl-incf i (if (and (< (1+ i) n) (memq (aref text (1+ i)) '(?\\ ?\( ?\)))) 2 1)))
+              (?\( (if (> (cl-incf depth) 32) (setq done 'bad) (cl-incf i)))
+              (?\) (if (zerop depth) (setq done t) (cl-decf depth) (cl-incf i)))
+              ((or ?\s ?\t ?\n) (setq done (if (zerop depth) t 'bad)))
+              (_ (cl-incf i))))
+          (when (and (eq done t) (> i from)) (setq dest (substring text from i)))))
+      (when dest
+        (when (string-match (rx bos (? (+ blank)
+                                       (or (seq "\"" (* (or (seq "\\" nonl) (not (any "\"\\\n")))) "\"")
+                                           (seq "'" (* (or (seq "\\" nonl) (not (any "'\\\n")))) "'")
+                                           (seq "(" (* (or (seq "\\" nonl) (not (any "()\\\n")))) ")")))
+                                (* blank) ")")
+                            (substring text i))
+          (cons (replace-regexp-in-string (rx "\\" (group (any "()\\"))) "\\1" dest)
+                (+ i (match-end 0))))))))
+
+(defun t3-shell-markdown--label-key (label)
+  "Fold reference LABEL the way CommonMark matches it."
+  (downcase (replace-regexp-in-string "[ \t\n]+" " " (string-trim label))))
+
+(defun t3-shell-markdown--unicode-punctuation-p (char)
+  "Non-nil when CHAR is Unicode punctuation or a symbol (micromark)."
+  (and char (memq (get-char-code-property char 'general-category) '(Pc Pd Ps Pe Pi Pf Po Sm Sc Sk So))))
+
+(defun t3-shell-markdown--script-punctuation-p (char)
+  "Non-nil when CHAR is CJK, fullwidth or Arabic punctuation.
+This is stock's SCRIPT_PUNCTUATION."
+  (and (or (<= #x3000 char #x303F) (<= #xFF00 char #xFFEF) (memq char '(?، ?؛ ?؟ ?۔)))
+       (t3-shell-markdown--unicode-punctuation-p char)))
+
+(defun t3-shell-markdown--url-trail-p (text i limit)
+  "Non-nil when GFM reads TEXT from I to LIMIT as punctuation after a URL."
+  (catch 'trail
+    (while t
+      (let ((char (and (< i limit) (aref text i))))
+        (cond ((null char) (throw 'trail t))
+              ((memq char '(?! ?\" ?' ?\) ?* ?, ?. ?: ?\; ?? ?_ ?~)) (cl-incf i))
+              ((eq char ?&)
+               (cl-incf i)
+               (let ((from i))
+                 (while (and (< i limit) (string-match-p "[A-Za-z]" (string (aref text i)))) (cl-incf i))
+                 (unless (and (> i from) (< i limit) (eq (aref text i) ?\;)) (throw 'trail nil)))
+               (cl-incf i))
+              ((eq char ?\])
+               (cl-incf i)
+               (when (or (>= i limit) (memq (aref text i) '(?\( ?\[ ?\s ?\t ?\n ?\r))) (throw 'trail t)))
+              (t (throw 'trail nil)))))))
+
+(defun t3-shell-markdown--bare-url-end (text start end)
+  "Where the bare URL in TEXT from START, running to END, stops being a link.
+Ports micromark's GFM autolink path and trail rules, then stock's cut at CJK
+and Arabic punctuation and its kept `_' and `~' suffixes."
+  (let ((limit end) (open 0) (close 0) (i start) url-end)
+    ;; A URL that is ASCII up to such a mark ends there.
+    (when (string-match "[^!-~]" text start)
+      (let ((at (match-beginning 0)))
+        (when (and (< at end) (> at start) (t3-shell-markdown--script-punctuation-p (aref text at)))
+          (setq limit at))))
+    (while (and (not url-end) (< i limit))
+      (let ((char (aref text i)))
+        (cond ((eq char ?\() (cl-incf open) (cl-incf i))
+              ((and (eq char ?\)) (< close open)) (cl-incf close) (cl-incf i))
+              ((and (memq char '(?! ?\" ?& ?' ?\) ?* ?, ?. ?: ?\; ?? ?\] ?_ ?~))
+                    (t3-shell-markdown--url-trail-p text i limit))
+               (setq url-end i))
+              (t (when (eq char ?\)) (cl-incf close)) (cl-incf i)))))
+    (setq url-end (or url-end limit))
+    ;; GFM drops trailing `_' and `~'; stock gives them back unless they close emphasis
+    ;; opened right before the URL.
+    (let* ((j url-end))
+      (while (and (< j limit) (memq (aref text j) '(?_ ?~))) (cl-incf j))
+      (let* ((suffix (substring text url-end j))
+             (k start))
+        (while (and (> k 0) (memq (aref text (1- k)) '(?* ?_ ?~))) (cl-decf k))
+        (let ((closer (reverse (string-replace "*" "" (substring text k start)))))
+          (when (and (not (string-empty-p closer)) (string-suffix-p closer suffix))
+            (setq suffix (substring suffix 0 (- (length suffix) (length closer))))))
+        (+ url-end (length suffix))))))
+
+(defun t3-shell-markdown--autolink-domain-p (text start end)
+  "Non-nil when GFM accepts the autolink domain in TEXT at START, before END.
+Its last two dot-separated segments may not contain `_'."
+  (let ((i start))
+    (while (and (< i end) (string-match-p "[-._[:alnum:]]" (string (aref text i)))) (cl-incf i))
+    (let* ((domain (string-trim-right (substring text start i) "[._]+"))
+           (parts (split-string domain "\\.")))
+      (and (not (string-empty-p domain))
+           (not (string-search "_" (car (last parts))))
+           (not (and (cdr parts) (string-search "_" (car (last parts 2)))))))))
+
+(defun t3-shell-markdown--email-end (text start end)
+  "End of the GFM email autolink in TEXT whose local part starts at START, or nil."
+  (let ((i start) (case-fold-search nil))
+    (while (and (< i end) (string-match-p "[A-Za-z0-9+._-]" (string (aref text i)))) (cl-incf i))
+    (when (and (> i start) (< i end) (eq (aref text i) ?@))
+      (cl-incf i)
+      (let (dot data)
+        (while (and (< i end)
+                    (let ((char (aref text i)))
+                      (cond ((eq char ?.)
+                             (when (and (< (1+ i) end) (string-match-p "[A-Za-z0-9]" (string (aref text (1+ i)))))
+                               (setq dot t) (cl-incf i) t))
+                            ((string-match-p "[-_A-Za-z0-9]" (string char)) (setq data t) (cl-incf i) t)))))
+        (and data dot (string-match-p "[A-Za-z]" (string (aref text (1- i)))) i)))))
+
+(defun t3-shell-markdown--decode-entities (text)
+  "Decode the numeric and common named character references in TEXT."
+  (replace-regexp-in-string
+   "&\\(#[0-9]+\\|#[xX][0-9A-Fa-f]+\\|[A-Za-z][A-Za-z0-9]*\\);"
+   (lambda (entity)
+     (let* ((name (substring entity 1 -1))
+            (code (cond ((string-prefix-p "#x" name t) (string-to-number (substring name 2) 16))
+                        ((string-prefix-p "#" name) (string-to-number (substring name 1))))))
+       (cond ((not code)
+              (or (cdr (assoc name '(("amp" . "&") ("lt" . "<") ("gt" . ">") ("quot" . "\"")
+                                     ("apos" . "'") ("nbsp" . " "))))
+                  entity))
+             ((and (> code 0) (<= code #x10FFFF) (not (<= #xD800 code #xDFFF))) (string code))
+             (t "�"))))
+   text t t))
+
+;; File-path heuristics from stock packages/shared/src/markdownLinks.ts
+;; (inlineCodeFilePathCandidate, absoluteFilePathMatches, parseMarkdownFileLink).
+
+(defconst t3-shell-markdown--file-position-regexp
+  (rx ":" (+ digit) (? (or (seq ":" (+ digit)) (seq "-" (+ digit)))) eos))
+
+(defconst t3-shell-markdown--posix-file-roots
+  '("/Users/" "/home/" "/tmp/" "/var/" "/etc/" "/opt/" "/mnt/" "/Volumes/" "/private/" "/root/"
+    "/usr/" "/bin/" "/sbin/" "/lib/" "/lib64/" "/srv/" "/dev/" "/proc/" "/sys/" "/run/" "/boot/"
+    "/media/" "/workspace/" "/workspaces/"))
+
+(defconst t3-shell-markdown--extensionless-file-names
+  '("Makefile" "makefile" "GNUmakefile" "Dockerfile" "Containerfile" "Justfile" "justfile"
+    "Rakefile" "Gemfile" "Procfile" "Brewfile" "Caddyfile" "Vagrantfile" "Jenkinsfile" "Podfile"
+    "Fastfile" "BUILD" "WORKSPACE" "LICENSE" "LICENCE" "COPYING" "NOTICE" "AUTHORS"
+    "CONTRIBUTORS" "CHANGELOG" "README" "CODEOWNERS"))
+
+(defconst t3-shell-markdown--generic-hostname-tlds
+  '("com" "net" "org" "io" "dev" "app" "ai" "co" "edu" "gov" "mil" "info" "biz" "xyz" "me" "tv"
+    "gg" "chat" "cloud" "site" "online" "tech" "store" "link"))
+
+;; `cc' is here so a hostname needs no position: `allocator.cc:217' names a C++ file.
+(defconst t3-shell-markdown--country-hostname-tlds
+  '("uk" "de" "fr" "nl" "se" "no" "fi" "dk" "pl" "ch" "at" "be" "es" "it" "pt" "eu" "us" "ca"
+    "au" "nz" "jp" "kr" "cn" "br" "ru" "mx" "ie" "cz" "tr" "sg" "hk" "cc"))
+
+(defconst t3-shell-markdown--file-name-word-regexp (rx (+ (or alnum (any "._$+@()[]-")))))
+
+(defun t3-shell-markdown--file-position-p (path)
+  (let ((case-fold-search nil)) (string-match-p t3-shell-markdown--file-position-regexp path)))
+
+(defun t3-shell-markdown--strip-file-position (path)
+  (replace-regexp-in-string t3-shell-markdown--file-position-regexp "" path t t))
+
+(defun t3-shell-markdown--file-shaped-basename-p (basename)
+  (let ((case-fold-search nil))
+    (or (string-match-p (rx "." (+ (any "A-Za-z0-9_-")) eos) basename)
+        (member basename t3-shell-markdown--extensionless-file-names))))
+
+(defun t3-shell-markdown--elided-path-p (path)
+  "Non-nil when PATH has a `...' or `…' segment, as in shortened paths."
+  (string-match-p (rx (or bos (any "/\\")) (or (>= 3 ".") "…") (or (any "/\\") eos)) path))
+
+(defun t3-shell-markdown--windows-absolute-path-p (path)
+  (string-match-p (rx bos (or (seq (any "A-Za-z") ":" (any "/\\")) "\\\\")) path))
+
+(defun t3-shell-markdown--hostname-like-p (segment position)
+  (let ((labels (split-string (downcase segment) "\\.")))
+    (and (not (string-prefix-p "." segment))
+         (or (equal (downcase segment) "localhost")
+             (string-match-p (rx bos (+ digit) (+ "." (+ digit)) eos) segment)
+             (and (cdr labels)
+                  (or (member (car (last labels)) t3-shell-markdown--generic-hostname-tlds)
+                      (and (not position)
+                           (member (car (last labels)) t3-shell-markdown--country-hostname-tlds))))))))
+
+(defun t3-shell-markdown--spaced-absolute-file-path-p (text)
+  "Non-nil when TEXT is an absolute path whose spaces sit in plain names.
+Commands such as `/usr/bin/python3 -m venv .venv' are not paths."
+  (when-let* ((root (and (string-match (rx bos (or "/" "~/" (seq (any "A-Za-z") ":" (any "/\\")))) text)
+                         (match-string 0 text))))
+    (let* ((body (t3-shell-markdown--strip-file-position (substring text (length root))))
+           (segments (split-string body "[/\\]"))
+           (segments (if (and (cdr segments) (string-empty-p (car (last segments)))) (butlast segments) segments))
+           (word t3-shell-markdown--file-name-word-regexp)
+           (first-space (string-search " " body)))
+      (and (cl-every (lambda (segment)
+                       (and (string-match-p (concat "\\`" word "\\(?: " word "\\)*\\'") segment)
+                            (not (string-match-p (rx " " (+ "-") alpha) segment))))
+                     segments)
+           first-space
+           (not (seq-some (lambda (folder) (member folder '("bin" "sbin")))
+                          (butlast (split-string (substring body 0 first-space) "[/\\]"))))
+           (or (string-match-p "[/\\]" (substring body first-space))
+               (not (equal root "/"))
+               (string-match-p (rx bos (or "Users" "home") (any "/\\")) body))
+           (or (string-match-p "[/\\]\\'" body)
+               (t3-shell-markdown--file-shaped-basename-p (car (last (split-string body "[/\\]")))))))))
+
+(defun t3-shell-markdown-file-path-p (path)
+  "Non-nil when PATH parses as a file, like stock parseMarkdownFileLink."
+  (let ((bare (t3-shell-markdown--strip-file-position path))
+        (word t3-shell-markdown--file-name-word-regexp)
+        (name (rx (+ (or alnum (any "._$+()[]-"))))))
+    (and (not (string-empty-p path))
+         (not (string-prefix-p "#" path))
+         (not (string-prefix-p "//" path))
+         (not (and (not (t3-shell-markdown--windows-absolute-path-p path))
+                   (string-match (rx bos (any "A-Za-z") (* (any "A-Za-z0-9+.-")) ":" (group (* anychar))) path)
+                   (let ((rest (match-string 1 path)))
+                     (or (string-prefix-p "//" rest)
+                         (not (string-match-p (rx bos (+ digit) (? (any ":-") (+ digit)) eos) rest))))))
+         (not (t3-shell-markdown--elided-path-p bare))
+         (cond
+          ((or (t3-shell-markdown--windows-absolute-path-p bare) (string-match-p (rx bos (or "~/" "./" "../")) bare)) t)
+          ((string-prefix-p "/" bare)
+           (or (seq-some (lambda (root) (string-prefix-p root path)) t3-shell-markdown--posix-file-roots)
+               (t3-shell-markdown--file-position-p path)
+               (t3-shell-markdown--file-shaped-basename-p (file-name-nondirectory path))))
+          ((member bare t3-shell-markdown--extensionless-file-names) t)
+          (t (let ((spaced (lambda (re) (concat re "\\(?: +" re "\\)*")))
+                   (position "\\(?::[0-9]+\\(?::[0-9]+\\|-[0-9]+\\)?\\)?"))
+               (or (string-match-p (concat "\\`\\(?:" (funcall spaced word) "/\\)+\\(?:"
+                                           (funcall spaced word) position "\\)?\\'")
+                                   path)
+                   (string-match-p (concat "\\`" (funcall spaced name) "\\.[[:alnum:]_-]+\\'") bare))))))))
+
+(defun t3-shell-markdown-inline-code-file-path (code)
+  "The file path that inline CODE names, or nil when it reads as code."
+  (let* ((case-fold-search nil)
+         (trimmed (string-trim code))
+         (candidate (if (t3-shell-markdown--windows-absolute-path-p trimmed) trimmed
+                      (string-replace "\\" "/" trimmed)))
+         (position (t3-shell-markdown--file-position-p candidate))
+         (bare (t3-shell-markdown--strip-file-position candidate)))
+    (when (and (not (string-empty-p trimmed))
+               (not (string-search "`" trimmed))
+               (or (not (string-match-p "[[:space:]]" trimmed))
+                   (t3-shell-markdown--spaced-absolute-file-path-p trimmed))
+               (or position (string-match-p "[/\\]" candidate))
+               (not (t3-shell-markdown--elided-path-p bare))
+               (or (string-match-p (rx bos (or "~/" "./" "../" "/")) candidate)
+                   (t3-shell-markdown--windows-absolute-path-p candidate)
+                   (let ((basename (car (last (split-string (string-trim-right bare "[/\\]+") "[/\\]")))))
+                     (and (not (string-suffix-p "/" bare))
+                          (not (t3-shell-markdown--hostname-like-p (car (split-string bare "/")) position))
+                          (not (string-match-p (rx digit "." digit (* (not ".")) eos) basename))
+                          (or (string-match-p (rx "." (+ (any "A-Za-z0-9_-")) eos) basename)
+                              (member basename t3-shell-markdown--extensionless-file-names)
+                              (and position
+                                   (or (not (string-search "/" bare))
+                                       (string-match-p (rx "." (+ (not (any "./\\"))) eos) basename)))))))
+               (t3-shell-markdown-file-path-p candidate))
+      candidate)))
+
+(defun t3-shell-markdown-file-label (path)
+  "How stock labels a file link it found in text.
+The label is the file's name, then ` · L' and the line."
+  (pcase-let ((`(,file ,line) (or (t3-shell-markdown-file-position path) (list path))))
+    (let ((name (file-name-nondirectory (directory-file-name file))))
+      (concat (if (string-empty-p name) file name) (if line (format " · L%d" line) "")))))
+
+(defun t3-shell-markdown--prose-file-paths (text)
+  "(INDEX . PATH) for each complete absolute file path in prose TEXT.
+A path needs a filesystem root or a position: `/api/users.json' stays a route."
+  (let ((start 0) paths)
+    (while (string-match (rx (group (or bos (any " \t\n\r\f\v([\"'")))
+                             (group "/" (+ (not (any " \t\n\r\f\v<>\"'`")))))
+                         text start)
+      (let* ((index (match-beginning 2))
+             (source (match-string 2 text))
+             (parens (- (cl-count ?\( source) (cl-count ?\) source)))
+             (brackets (- (cl-count ?\[ source) (cl-count ?\] source)))
+             (end (length source)))
+        (setq start (match-end 0))
+        (catch 'done
+          (while (> end 0)
+            (let ((char (aref source (1- end))))
+              (cond ((and (eq char ?\)) (< parens 0)) (cl-incf parens))
+                    ((and (eq char ?\]) (< brackets 0)) (cl-incf brackets))
+                    ((not (memq char '(?. ?, ?\; ?! ?? ?:))) (throw 'done nil))))
+            (cl-decf end)))
+        (let ((path (substring source 0 end)))
+          (unless (or (and (string-suffix-p "/" path) (string-prefix-p "..." (substring source end)))
+                      (not (or (seq-some (lambda (root) (string-prefix-p root path)) t3-shell-markdown--posix-file-roots)
+                               (t3-shell-markdown--file-position-p path)))
+                      (not (or (t3-shell-markdown--file-position-p path)
+                               (t3-shell-markdown--file-shaped-basename-p (file-name-nondirectory path))))
+                      (not (t3-shell-markdown-file-path-p path)))
+            (push (cons index path) paths)))))
+    (nreverse paths)))
+
+(defun t3-shell-markdown--directive-attributes (text)
+  "Parse micromark directive attributes TEXT, without braces.
+Return an alist, or `invalid'."
+  (let ((position 0) attributes)
+    (catch 'done
+      (while t
+        (when (string-match "[ \t]*" text position) (setq position (match-end 0)))
+        (cond
+         ((= position (length text)) (throw 'done (nreverse attributes)))
+         ((eq (string-match "[#.][^] \t\n\"'<=>`{}#.]+" text position) position)
+          (setq position (match-end 0)))
+         ((eq (string-match (concat "\\([A-Za-z_:][A-Za-z0-9_.:-]*\\)"
+                                    "\\(?:[ \t]*=[ \t]*\\(?:\"\\([^\"]*\\)\"\\|'\\([^']*\\)'"
+                                    "\\|\\([^ \t\n\"'<=>`{}]+\\)\\)\\)?")
+                            text position)
+              position)
+          (push (cons (intern (match-string 1 text))
+                      (t3-shell-markdown--decode-entities
+                       (or (match-string 2 text) (match-string 3 text) (match-string 4 text) "")))
+                attributes)
+          (setq position (match-end 0)))
+         (t (throw 'done 'invalid)))))))
+
+(defun t3-shell-markdown--codex-citation (attributes)
+  "(LABEL . HREF) stock makes for Codex citation ATTRIBUTES, or nil (resolveCodexFileCitationLink)."
+  (when-let* (((listp attributes))
+              (path (string-trim (or (alist-get 'path attributes) "")))
+              ((not (string-empty-p path))))
+    (let* ((line (let ((value (string-trim (or (alist-get 'line_range_start attributes) ""))))
+                   (and (string-match-p "\\`[0-9]+\\'" value) (> (string-to-number value) 0)
+                        (string-to-number value))))
+           (destination (string-replace "?" "%3F" (string-replace "#" "%23" (string-replace "%" "%25" path))))
+           (destination (if (or (t3-shell-markdown-file-path-p destination)
+                                (let ((case-fold-search t)) (string-match-p "\\`\\(?:[a-z][a-z0-9+.-]*:\\|[\\/]\\)" path)))
+                            destination
+                          (concat "./" destination)))
+           (normalized (replace-regexp-in-string "/+\\'" "" (string-replace "\\" "/" path)))
+           (label (let ((base (car (last (split-string normalized "/")))))
+                    (if (string-empty-p base) (if (string-empty-p normalized) "File" normalized) base))))
+      (cons label (if line (format "%s#L%d" destination line) destination)))))
+
+(defun t3-shell-markdown--editor-file-path (url)
+  "The file path in an editor URL such as vscode://file/a.ts:3, or nil.
+Stock keeps only the schemes of `goto' editors, never zed
+\(isLocalEditorFileUrl)."
+  (let ((case-fold-search t))
+    (when (string-match "\\`\\(?:cursor\\|vscode\\|vscode-insiders\\|vscodium\\)://file\\(/[^?#]*\\)" url)
+      (let ((path (match-string 1 url)))
+        (and (> (length path) 1) path)))))
+
+(defun t3-shell-markdown-link-target-p (destination)
+  "Non-nil when stock makes a link to DESTINATION actionable.
+T3 thread, quote and prompt links, web links with a host, mail, fragments,
+editor file URLs and workspace files are; other schemes such as
+javascript: or zed: are not."
+  (let ((case-fold-search t))
+    (cond
+     ((string-match-p "\\`\\(?:t3-thread://v[12]/\\|t3-citation://v1/\\|t3code://\\|https://app\\.t3\\.codes/\\)" destination) t)
+     ((string-match-p "\\`https?:" destination)
+      (and (string-match-p "\\`https?://[^/?#\\\\[:space:][:cntrl:]]" destination)
+           (not (string-match-p "[[:space:][:cntrl:]\\\\]" destination))))
+     ((string-match-p "\\`mailto:" destination) t)
+     ((string-prefix-p "#" destination) t)
+     ((t3-shell-markdown--editor-file-path destination) t)
+     ((string-prefix-p "//" destination) nil)
+     ((string-empty-p destination) nil)
+     (t (or (string-match-p "\\`\\(?:file:\\|[A-Za-z]:[/\\\\]\\)" destination)
+            (not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*:[^0-9]" destination)))))))
+
+(defconst t3-shell-markdown--autolink-schemes
+  "\\`\\(?:http\\|https\\|mailto\\|file\\|t3-thread\\|cursor\\|vscode\\|vscode-insiders\\|vscodium\\):"
+  "Schemes stock keeps in `<scheme:...>' autolinks.")
+
+(defun t3-shell-markdown-inline (text &optional base-face links-only)
+  "Render inline Markdown in TEXT; add BASE-FACE under the result.
+With LINKS-ONLY, only links become live and lose their markup; emphasis
+and code markers stay as typed (sent prompts)."
+  (let ((out '()) (pos 0) (n (length text)) bold italic strike
+        (prose (t3-shell-markdown--prose-file-paths text)))
+    (cl-labels ((emit (string &rest props)
+                  (let ((s (copy-sequence string))
+                        (faces (delq nil (list (and bold 'bold) (and italic 'italic)
+                                               (and strike '(:strike-through t))))))
+                    (when props (add-text-properties 0 (length s) props s))
+                    (when faces (add-face-text-property 0 (length s) faces t s))
+                    (push s out)))
+                (emit-link (label destination &rest props)
+                  (let ((label (or (and t3-shell-markdown-link-label-function
+                                        (funcall t3-shell-markdown-link-label-function destination label))
+                                   label)))
+                    (apply #'emit label (append props (t3-shell-markdown--link-props destination)))))
+                (emit-text (from to)
+                  ;; Plain text, with the complete absolute file paths stock links in prose.
+                  (while (< from to)
+                    (let ((path (seq-find (lambda (p) (and (>= (car p) from) (< (car p) to)
+                                                           (<= (+ (car p) (length (cdr p))) to)))
+                                          prose)))
+                      (if (not path)
+                          (progn (emit (substring text from to)) (setq from to))
+                        (when (> (car path) from) (emit (substring text from (car path))))
+                        (emit-link (t3-shell-markdown-file-label (cdr path)) (cdr path))
+                        (setq from (+ (car path) (length (cdr path)))))))))
+      (while (< pos n)
+        (let* ((found (string-match t3-shell-markdown--inline-regexp text pos))
+               (stop (or found n))
+               (spanning (seq-find (lambda (p) (and (>= (car p) pos) (< (car p) stop)
+                                                    (> (+ (car p) (length (cdr p))) stop)))
+                                   prose)))
+          (when spanning
+            ;; A prose path running past the next markup (`_' in a file name) wins.
+            (emit-text pos (car spanning))
+            (emit-link (t3-shell-markdown-file-label (cdr spanning)) (cdr spanning))
+            (setq pos (+ (car spanning) (length (cdr spanning))))
+            (setq found (and (< pos n) (string-match t3-shell-markdown--inline-regexp text pos)))))
+        (if (or (>= pos n) (not (string-match t3-shell-markdown--inline-regexp text pos)))
+            (progn (emit-text pos n) (setq pos n))
+          (let* ((mstart (match-beginning 0)) (mend (match-end 0))
+                 (group (seq-find #'match-beginning '(1 2 3 4 9 5 6 7 8 10 11 12 13)))
+                 (matched (match-string 0 text))
+                 (sub (match-string group text))
+                 (before (and (> mstart 0) (aref text (1- mstart))))
+                 (next mend))
+            (emit-text pos mstart)
+            (pcase group
+              (1                        ; code span
+               (let* ((ticks sub) (close (string-search ticks text mend)))
+                 ;; The span closes at a run of exactly as many backticks.
+                 (while (and close (or (and (< (+ close (length ticks)) n) (eq (aref text (+ close (length ticks))) ?`))
+                                       (and (> close 0) (eq (aref text (1- close)) ?`))))
+                   (let ((run-end close))
+                     (while (and (< run-end n) (eq (aref text run-end) ?`)) (cl-incf run-end))
+                     (setq close (string-search ticks text run-end))))
+                 (if (not close)
+                     (emit ticks)
+                   (let* ((raw (substring text mend close))
+                          (code (if (and (> (length raw) 1) (string-prefix-p " " raw) (string-suffix-p " " raw)
+                                         (string-match-p "[^ ]" raw))
+                                    (substring raw 1 -1) raw))
+                          (path (t3-shell-markdown-inline-code-file-path code)))
+                     (when links-only (emit ticks))
+                     (cond ((and path links-only)
+                            (emit code 't3-shell-link path 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
+                                  'follow-link t 'help-echo (concat "Open " path)))
+                           (path (emit (t3-shell-markdown-file-label path) 'face '(t3-shell-markdown-code underline) 't3-shell-code code
+                                       't3-shell-link path 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
+                                       'follow-link t 'help-echo (concat "Open " path)))
+                           (links-only (emit code))
+                           (t (emit code 'face 't3-shell-markdown-code 't3-shell-code code)))
+                     (when links-only (emit ticks))
+                     (setq next (+ close (length ticks)))))))
+              (2                        ; [ ... ]
+               (let* ((image (string-prefix-p "!" sub))
+                      (close (t3-shell-markdown--closing-bracket text mend))
+                      (label-text (and close (substring text mend close)))
+                      (dest (and close (t3-shell-markdown--link-destination text (1+ close)))))
+                 (cond
+                  ;; [^label]: a footnote call, when the document defines it.
+                  ((and close (not image) (string-prefix-p "^" label-text)
+                        (member (downcase (substring label-text 1)) t3-shell-markdown--footnotes)
+                        (not (string-match-p "[ \t\n]" label-text)))
+                   (let ((name (downcase (substring label-text 1))))
+                     (emit-link (format "[%s]" (substring label-text 1)) (concat "#fn-" name)
+                                't3-shell-markdown-anchor (concat "fnref-" name))
+                     (setq next (1+ close))))
+                  (dest
+                   (let ((label (t3-shell-markdown-inline label-text nil links-only)))
+                     (cond (image (emit (concat "🖼 " (if (string-empty-p label) (car dest) label))))
+                           ((t3-shell-markdown-link-target-p (car dest))
+                            (emit-link (if (string-empty-p label) (car dest) label) (car dest)))
+                           (t (emit label)))
+                     (setq next (cdr dest))))
+                  ;; Full, collapsed and shortcut references.
+                  ((and close (not image)
+                        (let* ((after (1+ close))
+                               (ref (and (< after n) (eq (aref text after) ?\[)
+                                         (let ((end (string-search "]" text after)))
+                                           (and end (not (string-search "\n" (substring text after end)))
+                                                (cons (substring text (1+ after) end) (1+ end))))))
+                               (key (t3-shell-markdown--label-key
+                                     (if (or (null ref) (string-empty-p (car ref))) label-text (car ref))))
+                               (target (cdr (assoc key t3-shell-markdown--definitions))))
+                          (when target
+                            (let ((label (t3-shell-markdown-inline label-text nil links-only)))
+                              (if (t3-shell-markdown-link-target-p target) (emit-link label target) (emit label)))
+                            (setq next (if ref (cdr ref) (1+ close)))
+                            t))))
+                  (t (emit sub)))))
+              ((or 3 4)                 ; <autolink>
+               (let ((href (substring sub 1 -1)))
+                 (cond ((and (= group 3) (not (string-match-p t3-shell-markdown--autolink-schemes href)))
+                        (emit sub))
+                       ((= group 4) (emit-link href (concat "mailto:" href)))
+                       (t (emit-link href href)))))
+              (9                        ; <a href="...">label</a>
+               (let ((close (and t3-shell-markdown--raw-html (not links-only)
+                                 (string-match "</[aA][ \t\n]*>" text mend) (match-beginning 0)))
+                     (close-end (match-end 0)))
+                 (if (and close
+                          (string-match (rx (any " \t") "href" (* (any " \t")) "=" (* (any " \t"))
+                                            (or (seq "\"" (group-n 1 (* (not (any "\"")))) "\"")
+                                                (seq "'" (group-n 1 (* (not (any "'")))) "'")))
+                                        sub)
+                          (> close mend)
+                          (not (string-match-p "\n[ \t]*\n" (substring text mend close))))
+                     (let ((href (t3-shell-markdown--decode-entities (match-string 1 sub))))
+                       (if (t3-shell-markdown-link-target-p href)
+                           (emit-link (substring text mend close) href)
+                         (emit (substring text mend close)))
+                       (setq next close-end))
+                   (emit sub))))
+              (5                        ; bare http(s) URL
+               (let* ((host (+ mstart (if (memq (aref text (+ mstart 4)) '(?s ?S)) 8 7)))
+                      (end (and (not (and before (string-match-p "[A-Za-z]" (string before))))
+                                (< host n)
+                                (not (t3-shell-markdown--unicode-punctuation-p (aref text host)))
+                                (t3-shell-markdown--autolink-domain-p text host mend)
+                                (t3-shell-markdown--bare-url-end text mstart mend))))
+                 (if (and end (> end host))
+                     (progn (emit-link (substring text mstart end) (substring text mstart end)) (setq next end))
+                   (emit (substring text mstart (1+ mstart))) (setq next (1+ mstart)))))
+              (6                        ; www.
+               (let ((end (and (or (null before) (memq before '(?\s ?\t ?\n ?\r ?\f))
+                                   (t3-shell-markdown--unicode-punctuation-p before))
+                               (t3-shell-markdown--autolink-domain-p text mstart mend)
+                               (t3-shell-markdown--bare-url-end text mstart mend))))
+                 (if (and end (> end (+ mstart 4)))
+                     (progn (emit-link (substring text mstart end) (concat "http://" (substring text mstart end)))
+                            (setq next end))
+                   (emit (substring text mstart (1+ mstart))) (setq next (1+ mstart)))))
+              (7                        ; @ of a bare email: its local part is still in OUT
+               (let* ((begin (let ((i mstart)) (while (and (> i pos) (string-match-p "[A-Za-z0-9+._-]" (string (aref text (1- i)))))
+                                                 (cl-decf i))
+                                  i))
+                      (pre (and (> begin 0) (aref text (1- begin))))
+                      (end (and (< begin mstart)
+                                (not (and pre (or (eq pre ?/) (string-match-p "[A-Za-z0-9+._-]" (string pre)))))
+                                (t3-shell-markdown--email-end text begin n))))
+                 (if (not end)
+                     (emit "@")
+                   ;; Take the local part back from the plain text just emitted.
+                   (let ((local (- mstart begin)) (last (pop out)))
+                     (when (> (length last) local) (push (substring last 0 (- (length last) local)) out)))
+                   (emit-link (substring text begin end) (concat "mailto:" (substring text begin end)))
+                   (setq next end))))
+              (8                        ; :codex-file-citation[...]{...}
+               (let ((link (and (not (memq before '(?: ?\\)))
+                                (string-match "\\`\\(?:\\[[^]\n]*\\]\\)?{\\(.*\\)}\\'" sub)
+                                (t3-shell-markdown--codex-citation
+                                 (t3-shell-markdown--directive-attributes (match-string 1 sub))))))
+                 (if link (emit-link (t3-shell-markdown-file-label (cdr link)) (cdr link))
+                   (emit (substring text mstart (1+ mstart))) (setq next (1+ mstart)))))
+              (_
+               (cond
+                (links-only (emit matched))
+                ((= group 10) (setq bold (not bold)))
+                ((= group 11) (setq strike (not strike)))
+                ((= group 12)
+                 ;; Treat `_' inside words (snake_case) and lone `*' with spaces around as text.
+                 (if (or (and (equal sub "_") before (< mend n)
+                              (string-match-p "[[:alnum:]]" (string before))
+                              (string-match-p "[[:alnum:]]" (string (aref text mend))))
+                         (and (not italic) (or (>= mend n) (memq (aref text mend) '(?\s ?\t ?\n)))))
+                     (emit sub)
+                   (setq italic (not italic))))
+                ;; An escaped `<' is only a `<': a web URL after it is still a bare link (stock).
+                ((= group 13) (emit (substring sub 1))))))
+            (setq pos (max next (1+ pos)))))))
+    (let ((result (apply #'concat (nreverse out))))
+      (when base-face (add-face-text-property 0 (length result) base-face t result))
+      result)))
+
+;;;; Code blocks
+
+(defvar t3-shell-markdown--fontify-cache (make-hash-table :test #'equal :size 64))
+
+(defun t3-shell-markdown--usable-mode (mode)
+  "MODE when it can fontify here without prompting.
+A tree-sitter mode needs its grammar."
+  (and mode (fboundp mode)
+       (or (not (string-match "\\`\\(.*\\)-ts-mode\\'" (symbol-name mode)))
+           (and (fboundp 'treesit-language-available-p)
+                (treesit-language-available-p
+                 (intern (pcase (match-string 1 (symbol-name mode))
+                           ("c++" "cpp") ("js" "javascript") (name name))))))
+       mode))
+
+(defun t3-shell-markdown--mode (language)
+  (let* ((lang (downcase (or language "")))
+         (mode (or (cdr (assoc lang t3-shell-markdown-languages))
+                   (intern-soft (concat lang "-mode")))))
+    (or (t3-shell-markdown--usable-mode mode)
+        ;; Fall back from a tree-sitter mode without a grammar to a classic sibling.
+        (and mode (string-match "\\`\\(.*\\)-ts-mode\\'" (symbol-name mode))
+             (seq-some #'t3-shell-markdown--usable-mode
+                       (list (intern (concat (match-string 1 (symbol-name mode)) "-mode"))
+                             (and (member (match-string 1 (symbol-name mode)) '("typescript" "tsx")) 'js-mode)))))))
+
+(defun t3-shell-markdown-fontify (code language)
+  "CODE fontified as LANGUAGE (face properties); cached."
+  (let ((mode (t3-shell-markdown--mode language)))
+    (if (or (null mode) (> (length code) t3-shell-markdown-fontify-limit))
+        (copy-sequence code)
+      (let ((key (cons mode code)))
+        (or (gethash key t3-shell-markdown--fontify-cache)
+            (let ((result
+                   (condition-case nil
+                       (with-temp-buffer
+                         (insert code)
+                         (delay-mode-hooks (funcall mode))
+                         (font-lock-ensure)
+                         (let ((pos (point-min)))
+                           ;; Move font-lock faces to `face' so they survive our buffer's font-lock.
+                           (while (< pos (point-max))
+                             (let ((next (next-single-property-change pos 'face nil (point-max)))
+                                   (face (get-text-property pos 'face)))
+                               (when face (put-text-property pos next 'font-lock-face face))
+                               (setq pos next))))
+                         (let ((s (buffer-substring (point-min) (point-max))))
+                           (remove-text-properties 0 (length s) '(fontified nil) s)
+                           (let ((p 0))
+                             (while (< p (length s))
+                               (let ((next (next-single-property-change p 'font-lock-face s (length s))))
+                                 (when-let* ((face (get-text-property p 'font-lock-face s)))
+                                   (put-text-property p next 'face face s))
+                                 (setq p next))))
+                           s))
+                     (error (copy-sequence code)))))
+              (when (> (hash-table-count t3-shell-markdown--fontify-cache) 400)
+                (clrhash t3-shell-markdown--fontify-cache))
+              (puthash key result t3-shell-markdown--fontify-cache)))))))
+
+(defun t3-shell-markdown--code-block (language lines)
+  (let* ((code (string-join lines "\n"))
+         (body (t3-shell-markdown-fontify code language))
+         (label (if (t3-shell-string-p language)
+                    (propertize (concat language "\n") 'face 't3-shell-markdown-code-language)
+                  "")))
+    (setq body (concat body "\n"))
+    (add-face-text-property 0 (length body) 't3-shell-markdown-code-block t body)
+    (put-text-property 0 (length body) 't3-shell-code code body)
+    (put-text-property 0 (length body) 't3-shell-code-language language body)
+    (concat label body)))
+
+(defun t3-shell-string-p (value)
+  (and (stringp value) (not (string-empty-p value))))
+
+;;;; Tables
+
+(defun t3-shell-markdown--split-row (line)
+  (let* ((s (string-trim line))
+         (s (if (string-prefix-p "|" s) (substring s 1) s))
+         (s (if (and (string-suffix-p "|" s) (not (string-suffix-p "\\|" s))) (substring s 0 -1) s))
+         (cells '()) (cell "") (i 0) (code nil))
+    (while (< i (length s))
+      (let ((c (aref s i)))
+        (cond ((and (eq c ?\\) (< (1+ i) (length s)) (eq (aref s (1+ i)) ?|))
+               (setq cell (concat cell "|")) (cl-incf i))
+              ((eq c ?`) (setq code (not code) cell (concat cell "`")))
+              ((and (eq c ?|) (not code)) (push cell cells) (setq cell ""))
+              (t (setq cell (concat cell (string c))))))
+      (cl-incf i))
+    (push cell cells)
+    (mapcar #'string-trim (nreverse cells))))
+
+(defun t3-shell-markdown--separator-p (line)
+  (string-match-p "\\`[ \t]*|?[ \t]*:?-+:?[ \t]*\\(|[ \t]*:?-+:?[ \t]*\\)*|?[ \t]*\\'" line))
+
+(defun t3-shell-markdown--table (lines)
+  "Render table LINES (header, separator, body rows) with box-drawing borders."
+  (let* ((header (mapcar #'t3-shell-markdown-inline (t3-shell-markdown--split-row (car lines))))
+         (aligns (mapcar (lambda (cell)
+                           (cond ((and (string-prefix-p ":" cell) (string-suffix-p ":" cell)) 'center)
+                                 ((string-suffix-p ":" cell) 'right)
+                                 (t 'left)))
+                         (t3-shell-markdown--split-row (cadr lines))))
+         (rows (mapcar (lambda (line) (mapcar #'t3-shell-markdown-inline (t3-shell-markdown--split-row line)))
+                       (cddr lines)))
+         (columns (length header))
+         (rows (mapcar (lambda (row) (append (seq-take row columns)
+                                             (make-list (max 0 (- columns (length row))) "")))
+                       rows))
+         (widths (cl-loop for i below columns
+                          collect (apply #'max 1 (mapcar (lambda (row) (string-width (nth i row)))
+                                                         (cons header rows)))))
+         (border (lambda (left mid right)
+                   (propertize (concat left (mapconcat (lambda (w) (make-string (+ w 2) ?─)) widths mid) right "\n")
+                               'face 't3-shell-markdown-table-border)))
+         (bar (propertize "│" 'face 't3-shell-markdown-table-border))
+         (line (lambda (row &optional face)
+                 (concat bar
+                         (mapconcat
+                          (lambda (i)
+                            (let* ((cell (copy-sequence (nth i row)))
+                                   (pad (- (nth i widths) (string-width cell)))
+                                   (align (or (nth i aligns) 'left))
+                                   (left (pcase align ('right pad) ('center (/ pad 2)) (_ 0))))
+                              (when face (add-face-text-property 0 (length cell) face t cell))
+                              (concat " " (make-string left ?\s) cell (make-string (- pad left) ?\s) " ")))
+                          (number-sequence 0 (1- columns)) bar)
+                         bar "\n"))))
+    (let ((table (concat (funcall border "┌" "┬" "┐")
+                         (funcall line header 't3-shell-markdown-table-header)
+                         (funcall border "├" "┼" "┤")
+                         (mapconcat (lambda (row) (funcall line row)) rows "")
+                         (funcall border "└" "┴" "┘"))))
+      ;; The plain cells, for `t3-shell-copy-block' (stock's Copy table).
+      (put-text-property 0 (length table) 't3-shell-table
+                         (mapcar (lambda (row) (mapcar #'substring-no-properties row)) (cons header rows))
+                         table)
+      table)))
+
+;;;; Copying
+
+(defun t3-shell-markdown--csv-field (cell)
+  (if (string-match-p "[,\"\n]" cell) (concat "\"" (string-replace "\"" "\"\"" cell) "\"") cell))
+
+;;;###autoload
+(defun t3-shell-copy-block (&optional csv)
+  "Copy the code block or table at point, as stock's Copy code and Copy table.
+A table copies as Markdown, or with prefix CSV as comma-separated values."
+  (interactive "P")
+  (let ((code (get-text-property (point) 't3-shell-code))
+        (table (get-text-property (point) 't3-shell-table)))
+    (cond
+     (table
+      (kill-new (if csv
+                    (mapconcat (lambda (row) (mapconcat #'t3-shell-markdown--csv-field row ",")) table "\n")
+                  (let ((line (lambda (row) (concat "| " (mapconcat (lambda (c) (string-replace "|" "\\|" c)) row " | ") " |"))))
+                    (concat (funcall line (car table)) "\n"
+                            (funcall line (make-list (length (car table)) "---"))
+                            (mapconcat (lambda (row) (concat "\n" (funcall line row))) (cdr table) "")))))
+      (message "Copied the table%s" (if csv " as CSV" "")))
+     (code (kill-new code) (message "Copied the code"))
+     (t (user-error "No code block or table here")))))
+
+;;;; Blocks
+
+(defconst t3-shell-markdown--fence-regexp
+  "\\`\\( \\{0,3\\}\\)\\(```+\\|~~~+\\)[ \t]*\\(.*\\)\\'"
+  "An opening code fence: indent, fence, info string.")
+
+(defun t3-shell-markdown--fence (line)
+  "(INDENT FENCE LANGUAGE) when LINE opens a fenced code block, else nil.
+A backtick fence's info string may not contain a backtick."
+  (when (and (string-match t3-shell-markdown--fence-regexp line)
+             (not (and (eq (aref (match-string 2 line) 0) ?`) (string-search "`" (match-string 3 line)))))
+    (list (length (match-string 1 line)) (match-string 2 line)
+          (car (split-string (match-string 3 line) "[ \t]+" t)))))
+
+(defun t3-shell-markdown--fence-close-p (fence line)
+  "Non-nil when LINE closes a block opened by FENCE."
+  (string-match-p (format "\\` \\{0,3\\}%s\\{%d,\\}[ \t]*\\'" (regexp-quote (substring fence 0 1)) (length fence)) line))
+
+(defconst t3-shell-markdown--definition-regexp
+  (rx bos (repeat 0 3 " ") "["
+      (group (not (any "^" "]" "\n")) (* (or (seq "\\" nonl) (not (any "]\\\n")))))
+      "]:" (* (any " \t"))
+      (or (seq "<" (group-n 2 (* (not (any "<>\n")))) ">") (group-n 3 (not (any " \t<")) (* (not (any " \t")))))
+      (or (seq (* (any " \t")) eos) (seq (+ (any " \t")) (any "\"'(") (* nonl))))
+  "A reference link definition line.")
+
+(defconst t3-shell-markdown--footnote-regexp
+  (rx bos (repeat 0 3 " ") "[^" (group (+ (not (any "]" space)))) "]:" (* (any " \t")) (group (* nonl)))
+  "A footnote definition line.")
+
+(defun t3-shell-markdown--definitions-of (lines)
+  "(LINKS FOOTNOTES SKIP) for LINES outside fenced code.
+LINKS maps folded labels to destinations (first wins), FOOTNOTES lists folded
+footnote labels, SKIP the indexes of definition lines, which render as nothing.
+A link definition cannot interrupt a paragraph."
+  (let ((i 0) (fence nil) (previous-blank t) links footnotes skip)
+    (dolist (line lines)
+      (cond
+       (fence (when (t3-shell-markdown--fence-close-p fence line) (setq fence nil)))
+       ((t3-shell-markdown--fence line) (setq fence (nth 1 (t3-shell-markdown--fence line))))
+       ((string-match t3-shell-markdown--footnote-regexp line)
+        (cl-pushnew (downcase (match-string 1 line)) footnotes :test #'equal))
+       ((and previous-blank (string-match t3-shell-markdown--definition-regexp line))
+        (let ((key (t3-shell-markdown--label-key (match-string 1 line))))
+          (unless (or (string-empty-p key) (assoc key links))
+            (push (cons key (or (match-string 2 line) (match-string 3 line))) links))
+          (push i skip))))
+      (setq previous-blank (or (string-blank-p line) (memq i skip)
+                               (string-match-p "\\` \\{0,3\\}#\\{1,6\\}\\(?:[ \t]\\|\\'\\)" line)))
+      (cl-incf i))
+    (list (nreverse links) footnotes skip)))
+
+(defun t3-shell-markdown--heading-slug (text)
+  "Stock githubHeadingSlug for heading TEXT."
+  (string-replace
+   " " "-"
+   (apply #'string
+          (seq-filter (lambda (char)
+                        (or (memq char '(?\s ?-))
+                            (memq (get-char-code-property char 'general-category)
+                                  '(Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc))))
+                      (downcase (string-trim text))))))
+
+(defun t3-shell-markdown-render (text)
+  "Render Markdown TEXT into a propertized string ending in a newline.
+Headings and footnotes carry `t3-shell-markdown-anchor' for fragment links;
+the whole result carries one `t3-shell-markdown-doc' value."
+  (let* ((lines (split-string (or text "") "\n"))
+         (definitions (t3-shell-markdown--definitions-of lines))
+         (t3-shell-markdown--definitions (nth 0 definitions))
+         (t3-shell-markdown--footnotes (nth 1 definitions))
+         (skip (nth 2 definitions))
+         (t3-shell-markdown--raw-html t)
+         (slugs (if t3-shell-markdown--footnotes (list "footnote-label") nil))
+         (slug-counts (make-hash-table :test #'equal))
+         (index -1)
+         (out '())
+         (para '()))
+    (cl-flet ((flush ()
+                (when para
+                  (push (concat (t3-shell-markdown-inline (string-join (nreverse para) "\n")) "\n") out)
+                  (setq para nil)))
+              (anchor (slug)
+                (let ((count (gethash slug slug-counts 0)) (id slug))
+                  (while (member id slugs) (setq id (format "%s-%d" slug (cl-incf count))))
+                  (puthash slug count slug-counts)
+                  (push id slugs)
+                  id)))
+      (while lines
+        (let ((line (pop lines)))
+          (cl-incf index)
+          (cond
+           ((memq index skip) (flush))
+           ;; Fenced code: runs to the closing fence, or to the end while streaming.
+           ((t3-shell-markdown--fence line)
+            (flush)
+            (pcase-let ((`(,indent ,fence ,language) (t3-shell-markdown--fence line)) (code '()))
+              (while (and lines (not (t3-shell-markdown--fence-close-p fence (car lines))))
+                (let ((l (pop lines)))
+                  (cl-incf index)
+                  (push (if (and (> indent 0) (string-prefix-p (make-string indent ?\s) l)) (substring l indent) l) code)))
+              (when lines (pop lines) (cl-incf index))
+              (push (t3-shell-markdown--code-block language (nreverse code)) out)))
+           ;; Table: a header row followed by a separator row.
+           ((and (string-match-p "|" line) lines (t3-shell-markdown--separator-p (car lines)))
+            (flush)
+            (let ((rows (list (pop lines) line)))
+              (cl-incf index)
+              (while (and lines (string-match-p "|" (car lines)) (not (string-blank-p (car lines))))
+                (push (pop lines) rows)
+                (cl-incf index))
+              (push (t3-shell-markdown--table (nreverse rows)) out)))
+           ((string-match "\\`\\(#\\{1,6\\}\\)[ \t]+\\(.*?\\)[ \t#]*\\'" line)
+            (flush)
+            (let* ((level (length (match-string 1 line)))
+                   (face (pcase level (1 't3-shell-markdown-h1) (2 't3-shell-markdown-h2) (_ 't3-shell-markdown-h3)))
+                   (heading (t3-shell-markdown-inline (match-string 2 line) face))
+                   (slug (t3-shell-markdown--heading-slug (substring-no-properties heading))))
+              (unless (string-empty-p slug)
+                (put-text-property 0 (length heading) 't3-shell-markdown-anchor (anchor slug) heading))
+              (push (concat heading "\n") out)))
+           ((string-match t3-shell-markdown--footnote-regexp line)
+            (flush)
+            (let* ((label (match-string 1 line))
+                   (note (t3-shell-markdown-inline (match-string 2 line)))
+                   (mark (apply #'propertize (format "[%s]" label)
+                                't3-shell-markdown-anchor (concat "fn-" (downcase label))
+                                (t3-shell-markdown--link-props (concat "#fnref-" (downcase label))))))
+              (push (concat mark ": " note "\n") out)))
+           ((string-match-p "\\`[ \t]*\\([-*_]\\)[ \t]*\\(\\1[ \t]*\\)\\{2,\\}\\'" line)
+            (flush)
+            (push (propertize (concat (make-string 40 ?─) "\n") 'face 't3-shell-markdown-rule) out))
+           ((string-match "\\`\\([ \t]*\\)\\([-*+]\\)[ \t]+\\(\\[[ xX]\\][ \t]+\\)?\\(.*\\)\\'" line)
+            (flush)
+            (let* ((depth (/ (length (match-string 1 line)) 2))
+                   (task (match-string 3 line))
+                   (bullet (cond ((null task) (nth (mod depth 3) '("•" "◦" "▪")))
+                                 ((string-match-p "[xX]" task) "☑")
+                                 (t "☐"))))
+              (push (concat (make-string (* 2 depth) ?\s)
+                            (propertize bullet 'face 't3-shell-markdown-bullet) " "
+                            (t3-shell-markdown-inline (match-string 4 line)) "\n")
+                    out)))
+           ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
+            (flush)
+            (push (concat (match-string 1 line) (propertize (match-string 2 line) 'face 't3-shell-markdown-bullet) " "
+                          (t3-shell-markdown-inline (match-string 3 line)) "\n")
+                  out))
+           ((string-match "\\`[ \t]*>[ \t]?\\(.*\\)\\'" line)
+            (flush)
+            (push (concat (propertize "▎ " 'face 't3-shell-markdown-quote)
+                          (t3-shell-markdown-inline (match-string 1 line) 't3-shell-markdown-quote) "\n")
+                  out))
+           ((string-blank-p line)
+            (flush)
+            (unless (or (null out) (equal (car out) "\n")) (push "\n" out)))
+           (t (push line para)))))
+      (flush))
+    (let ((result (apply #'concat (nreverse out))))
+      (when (string-suffix-p "\n\n" result) (setq result (substring result 0 -1)))
+      (put-text-property 0 (length result) 't3-shell-markdown-doc (list 'doc) result)
+      result)))
+
+;;;; Following links
+
+(defun t3-shell-markdown-follow-link (&optional event)
+  "Follow the rendered link at point or at mouse EVENT.
+A fragment (#id) moves to that heading or footnote; other links go to
+`t3-shell-markdown-link-function'."
+  (interactive (list last-nonmenu-event))
+  (when (mouse-event-p event)
+    (select-window (posn-window (event-start event)))
+    (goto-char (posn-point (event-start event))))
+  (let ((dest (get-text-property (point) 't3-shell-link)))
+    (unless dest (user-error "No link here"))
+    (cond ((string-prefix-p "#" dest) (t3-shell-markdown-goto-fragment dest (point)))
+          (t3-shell-markdown-link-function (funcall t3-shell-markdown-link-function dest))
+          (t (t3-shell-markdown-open-destination dest default-directory)))))
+
+(defun t3-shell-markdown-goto-fragment (href pos)
+  "Move to the target of fragment HREF.
+Look first in the message rendered at POS. Stock strips `user-content-' and
+scrolls to the id (handleMarkdownFragmentClick)."
+  (let* ((id (substring href 1))
+         (id (or (ignore-errors (decode-coding-string (url-unhex-string id) 'utf-8)) id))
+         (id (progn (while (string-prefix-p "user-content-" id) (setq id (substring id 13))) id))
+         (doc (get-text-property pos 't3-shell-markdown-doc))
+         (find (lambda (same-doc)
+                 (let ((p (point-min)) found)
+                   (while (and (not found) p (< p (point-max)))
+                     (if (and (equal id (get-text-property p 't3-shell-markdown-anchor))
+                              (or (not same-doc) (eq doc (get-text-property p 't3-shell-markdown-doc))))
+                         (setq found p)
+                       (setq p (next-single-property-change p 't3-shell-markdown-anchor))))
+                   found)))
+         (target (or (and doc (funcall find t)) (funcall find nil))))
+    (if (not target)
+        (message "No %s in this transcript" href)
+      (push-mark nil t)
+      (goto-char target)
+      (when-let* ((window (get-buffer-window)))
+        (set-window-point window target)))))
+
+(defun t3-shell-markdown-file-position (dest)
+  "(PATH LINE COLUMN END-LINE) for file link DEST, or nil when DEST is no file link.
+Positions come from `:LINE[:COLUMN]', `:LINE-END' or `#LLINE[CCOL][-LEND]';
+editor URLs (vscode://file/...) give their path; percent escapes are decoded."
+  (let ((dest (or (when-let* ((path (t3-shell-markdown--editor-file-path dest))) path)
+                  (and (string-match "\\`file://\\(.*\\)\\'" dest) (match-string 1 dest))
+                  dest)))
+    (when (string-match (rx bos (group (*? anychar))
+                            (? (or (seq ":" (group-n 2 (+ digit)) (? (or (seq ":" (group-n 3 (+ digit)))
+                                                                         (seq "-" (group-n 4 (+ digit))))))
+                                   (seq "#L" (group-n 2 (+ digit)) (? "C" (group-n 3 (+ digit)))
+                                        (? "-L" (group-n 4 (+ digit)) (? "C" (+ digit))))))
+                            eos)
+                        dest)
+      (let* ((numbers (mapcar (lambda (n) (and (match-string n dest) (string-to-number (match-string n dest)))) '(2 3 4)))
+             (path (match-string 1 dest)))
+        (cons (decode-coding-string (url-unhex-string path) 'utf-8) numbers)))))
+
+(defun t3-shell-markdown-open-destination (dest directory)
+  "Open link DEST; relative file paths resolve against DIRECTORY."
+  (cond
+   ((string-match-p "\\`\\(https?\\|mailto\\):" dest) (browse-url dest))
+   ((or (t3-shell-markdown--editor-file-path dest)
+        (not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*:[^0-9]" dest))
+        (string-prefix-p "file:" dest))
+    (pcase-let* ((`(,path ,line ,column ,end) (t3-shell-markdown-file-position dest))
+                 (file (expand-file-name path directory)))
+      (unless (file-exists-p file) (user-error "No such file: %s" file))
+      (find-file-other-window file)
+      (when line
+        (goto-char (point-min))
+        (forward-line (1- line))
+        (when column (move-to-column (1- column)))
+        (when (and end (> end line)) (message "Lines %d–%d" line end)))))
+   (t (browse-url dest))))
+
+(declare-function url-unhex-string "url-util")
+(autoload 'url-unhex-string "url-util")
+
+(provide 't3-shell-markdown)
+;;; t3-shell-markdown.el ends here

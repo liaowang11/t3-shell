@@ -1,0 +1,257 @@
+;;; t3-shell-requests.el --- T3 Shell: secret and link request cards -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026
+
+;;; Commentary:
+
+;; An agent can ask the user for a secret (`request_secret') or to link another machine
+;; (`t3_environment_link').  Stock shows each as a card in the timeline (SecretRequestCard,
+;; LinkRequestCard); once answered, the card becomes a one-line outcome.  This file renders
+;; both cards and answers them through the helper.  A secret is read with `read-passwd',
+;; sent once and cleared; a pairing code is read the same way.  Neither is logged.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'url-parse)
+(require 't3-shell-client)
+(require 't3-shell-session)
+(require 't3-shell-ui)
+
+(defvar t3-shell--session)
+(defvar t3-shell--runtime-mode-labels)
+
+(defconst t3-shell-requests-access-levels
+  '(("read-only" . "Read only") ("approval-required" . "Supervised") ("auto-accept-edits" . "Auto-accept edits")
+    ("auto" . "Auto") ("full-access" . "Full access"))
+  "Stock's peer access levels and their names (ConnectAgentSurface accessConfig).")
+
+;;;; Shared
+
+(defun t3-shell-requests--origin (address)
+  "Where ADDRESS leads: its scheme, host and port, or ADDRESS itself.
+This is stock's linkDestination."
+  (let* ((address (string-trim address))
+         (url (url-generic-parse-url address)))
+    (if (and (member (url-type url) '("http" "https")) (url-host url))
+        (concat (url-type url) "://" (url-host url)
+                (if (and (url-portspec url) (not (eql (url-portspec url) (url-scheme-get-property (url-type url) 'default-port))))
+                    (format ":%s" (url-portspec url)) ""))
+      address)))
+
+(defun t3-shell-requests--card (title lines buttons note)
+  "A pending request card: bold TITLE, dim LINES, a row of BUTTONS and a dim NOTE."
+  (concat (propertize (concat "  " title) 'face 'bold) "\n"
+          (mapconcat (lambda (line) (concat "  " (propertize line 'face 't3-shell-dim) "\n")) (delq nil lines) "")
+          "  " (string-join buttons "  ") "\n"
+          (if note (concat "  " (propertize note 'face 't3-shell-dim) "\n") "")
+          "\n"))
+
+(defun t3-shell-requests--outcome (glyph text)
+  (propertize (concat (propertize (concat "  " glyph " " text) 'face 't3-shell-dim) "\n") 't3-shell-notice t))
+
+(defun t3-shell-requests--session ()
+  (or t3-shell--session (user-error "Not in a T3 Shell buffer")))
+
+(defun t3-shell-requests--answer (session method params done)
+  "Send METHOD with PARAMS for SESSION's thread.
+Report the outcome with DONE's text."
+  (t3-shell-session-call session method params
+                         (lambda (_result failure)
+                           (message "T3: %s" (or failure done)))))
+
+;;;; Secret requests
+
+(defun t3-shell-requests--secret-link (item)
+  "The sign-in page for secret request ITEM.
+That is its `url', else the first link in its reason."
+  (let ((raw (or (t3-shell-string (alist-get 'url item))
+                 (let ((reason (or (alist-get 'reason item) "")))
+                   (and (string-match "https?://[^] \t\n<>\"'`[]+" reason)
+                        (replace-regexp-in-string "[.,;:!?)]+\\'" "" (match-string 0 reason)))))))
+    (when raw
+      (let ((url (url-generic-parse-url raw)))
+        (when (and (member (url-type url) '("http" "https")) (url-host url))
+          (cons raw (url-host url)))))))
+
+(defun t3-shell-requests-secret-card (item visibility)
+  "Stock's SecretRequestCard for ITEM; VISIBILITY is the projected row's."
+  (let ((label (or (t3-shell-string (alist-get 'label item)) "Secret"))
+        (id (alist-get 'id item)))
+    (pcase (alist-get 'secretStatus item)
+      ("pending"
+       (if (not (member visibility '(nil "local")))
+           (t3-shell-requests--outcome "⋯" (concat label " · Waiting for an answer in the original thread"))
+         (let ((link (t3-shell-requests--secret-link item)))
+           (t3-shell-requests--card
+            label
+            (list (t3-shell-string (alist-get 'reason item))
+                  (and link (t3-shell-string (alist-get 'url item)) (car link)))
+            (delq nil (list (t3-shell-ui-button "Save securely" (lambda () (t3-shell-answer-secret-request id))
+                                                "Type the secret; it is stored by T3 and never shown to the agent")
+                            (and link (t3-shell-ui-button (concat "Open " (cdr link)) (lambda () (browse-url (car link)))))
+                            (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-secret-request id)))))
+            (if (equal (alist-get 'delivery item) "file")
+                "Kept out of chat, in a private file this agent's commands can read for 24 hours"
+              "Stored securely, never shown to the agent")))))
+      ("saved" (t3-shell-requests--outcome "✓" (concat label " · Saved securely and kept private")))
+      ("declined" (t3-shell-requests--outcome "–" (concat label " · Declined")))
+      (_ (t3-shell-requests--outcome "–" (concat label " · Request ended"))))))
+
+(defun t3-shell-answer-secret-request (item-id)
+  "Answer the pending secret request ITEM-ID.
+Paste the secret, or a provider reference."
+  (let ((session (t3-shell-requests--session)))
+    (t3-shell-session-call
+     session "secret-request-options" `((itemId . ,item-id))
+     (lambda (options failure)
+       (if failure (message "T3: %s" failure)
+         (run-at-time 0 nil #'t3-shell-requests--read-secret session item-id
+                      (append (alist-get 'sources options) nil)))))))
+
+(defun t3-shell-requests--read-secret (session item-id sources)
+  (let* ((item (alist-get 'item (seq-find (lambda (row) (equal (alist-get 'id (alist-get 'item row)) item-id))
+                                          (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
+         (label (or (t3-shell-string (alist-get 'label item)) "Secret"))
+         (paste (or (t3-shell-string (alist-get 'placeholder item)) "Paste the secret"))
+         (choices (cons (cons paste nil)
+                        (mapcar (lambda (source) (cons (alist-get 'label source) source)) sources)))
+         (source (and sources (cdr (assoc (completing-read (format "%s from: " label) choices nil t nil nil paste)
+                                          choices)))))
+    (if source
+        (let ((reference (string-trim (read-string (format "%s reference (%s): " label
+                                                           (alist-get 'referencePlaceholder source))))))
+          (unless (string-empty-p reference)
+            (t3-shell-requests--answer session "answer-secret-request"
+                                       `((itemId . ,item-id) (action . "reference")
+                                         (source . ,(alist-get 'id source)) (reference . ,reference))
+                                       "Saved the reference securely")))
+      (let ((secret (read-passwd (format "%s (%s): " label paste))))
+        (unwind-protect
+            (unless (string-empty-p (string-trim secret))
+              (t3-shell-requests--answer session "answer-secret-request"
+                                         `((itemId . ,item-id) (action . "save") (secret . ,secret))
+                                         "Saved the secret securely"))
+          (clear-string secret))))))
+
+(defun t3-shell-decline-secret-request (item-id)
+  "Decline the pending secret request ITEM-ID."
+  (t3-shell-requests--answer (t3-shell-requests--session) "answer-secret-request"
+                             `((itemId . ,item-id) (action . "decline")) "Declined the secret request"))
+
+;;;; Link requests
+
+(defun t3-shell-requests-link-card (item visibility)
+  "Stock's LinkRequestCard for ITEM; VISIBILITY is the projected row's."
+  (let* ((url (t3-shell-string (alist-get 'url item)))
+         (target (and url (t3-shell-requests--origin url)))
+         (id (alist-get 'id item)))
+    (pcase (alist-get 'linkStatus item)
+      ("pending"
+       (if (not (member visibility '(nil "local")))
+           (t3-shell-requests--outcome "⋯" "Waiting for an answer in the original thread")
+         (t3-shell-requests--card
+          (if target (format "Link %s to this environment" target) "Link a machine to this environment")
+          (list (t3-shell-string (alist-get 'reason item)))
+          (list (t3-shell-ui-button (if (or url (alist-get 'environmentId item)) "Review link…" "Choose machine…")
+                                    (lambda () (t3-shell-answer-link-request id)))
+                (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-link-request id))))
+          nil)))
+      ("linked"
+       (let ((target (or (t3-shell-string (alist-get 'linkedLabel item)) target))
+             (access (cdr (assoc (alist-get 'linkedAccess item) t3-shell-requests-access-levels))))
+         (t3-shell-requests--outcome "✓" (concat (if target (concat "Linked " target) "Linked a machine")
+                                                 (if access (concat " · " access) "")))))
+      ("declined" (t3-shell-requests--outcome "–" "Declined"))
+      ("failed" (t3-shell-requests--outcome "✗" (format "Could not link: %s" (or (t3-shell-string (alist-get 'failure item))
+                                                                                  "the other environment refused"))))
+      (_ (t3-shell-requests--outcome "–" "Request ended")))))
+
+(defun t3-shell-decline-link-request (item-id)
+  "Decline the pending link request ITEM-ID."
+  (t3-shell-requests--answer (t3-shell-requests--session) "answer-link-request"
+                             `((itemId . ,item-id) (action . "decline")) "Declined the link request"))
+
+(defun t3-shell-requests--read-access (default)
+  (let ((choice (completing-read "Access for this link: " (mapcar #'cdr t3-shell-requests-access-levels) nil t nil nil
+                                 (cdr (assoc (or default "approval-required") t3-shell-requests-access-levels)))))
+    (car (rassoc choice t3-shell-requests-access-levels))))
+
+(defun t3-shell-requests--link (session item-id url access code &optional environment-id)
+  (unwind-protect
+      (t3-shell-requests--answer session "answer-link-request"
+                                 `((itemId . ,item-id) (action . "link") (url . ,url) (access . ,access) (pairingCode . ,code)
+                                   ,@(and environment-id `((environmentId . ,environment-id))))
+                                 (format "Linking %s" (t3-shell-requests--origin url)))
+    (clear-string code)))
+
+(defun t3-shell-answer-link-request (item-id)
+  "Answer the pending link request ITEM-ID.
+Choose a linked machine, a connected server, or an address."
+  (let* ((session (t3-shell-requests--session))
+         (item (alist-get 'item (seq-find (lambda (row) (equal (alist-get 'id (alist-get 'item row)) item-id))
+                                          (alist-get 'visibleTurnItems (t3-shell-session-projection session))))))
+    (if-let* ((url (t3-shell-string (alist-get 'url item))))
+        ;; The agent named an address: review it, pick access, paste that machine's code.
+        (let ((access (t3-shell-requests--read-access (alist-get 'requestedAccess item))))
+          (when (yes-or-no-p (format "Link %s with %s access? " (t3-shell-requests--origin url)
+                                     (cdr (assoc access t3-shell-requests-access-levels))))
+            (t3-shell-requests--link session item-id url access
+                                     (read-passwd (format "Pairing code from %s: " (t3-shell-requests--origin url)))
+                                     (alist-get 'environmentId item))))
+      (t3-shell-session-call
+       session "link-request-peers" nil
+       (lambda (links failure)
+         (if failure (message "T3: %s" failure)
+           (run-at-time 0 nil #'t3-shell-requests--choose-machine session item (append links nil))))))))
+
+(defun t3-shell-requests--choose-machine (session item links)
+  (let* ((item-id (alist-get 'id item))
+         (wanted (alist-get 'environmentId item))
+         (hint (t3-shell-string (alist-get 'hint item)))
+         (here (t3-shell-env-id (t3-shell-session-env session)))
+         (choices
+          (append
+           (mapcar (lambda (link)
+                     (cons (format "%s · %s (linked)" (alist-get 'label link)
+                                   (or (cdr (assoc (alist-get 'access link) t3-shell-requests-access-levels)) (alist-get 'access link)))
+                           (list :existing (alist-get 'environmentId link))))
+                   (seq-filter (lambda (link) (or (null wanted) (equal wanted (alist-get 'environmentId link)))) links))
+           (mapcar (lambda (env) (cons (format "%s · %s (connected in Emacs)" (t3-shell-env-label env) (t3-shell-env-peer-address env))
+                                       (list :connected env)))
+                   (seq-filter (lambda (env) (and (t3-shell-env-peer-address env) (not (equal (t3-shell-env-id env) here))
+                                                  (or (null wanted) (equal wanted (t3-shell-env-id env)))))
+                               (t3-shell-connected-environments)))
+           (list (cons "Another address…" (list :address)))))
+         ;; Stock preselects the machine the agent's hint names.
+         (default (or (and hint (seq-find (lambda (c) (string-match-p (regexp-quote hint) (car c))) choices))
+                      (car choices)))
+         (choice (cdr (assoc (completing-read "Link which machine: " (mapcar #'car choices) nil t nil nil (car default))
+                             choices))))
+    (pcase choice
+      (`(:existing ,id)
+       (t3-shell-requests--answer session "answer-link-request"
+                                  `((itemId . ,item-id) (action . "use-existing") (environmentId . ,id))
+                                  "Using the existing link"))
+      (`(:connected ,env)
+       (let ((access (t3-shell-requests--read-access (alist-get 'requestedAccess item))))
+         (when (yes-or-no-p (format "Link %s with %s access? " (t3-shell-env-label env)
+                                    (cdr (assoc access t3-shell-requests-access-levels))))
+           ;; That server mints a one-time peer code; it never reaches the minibuffer.
+           (t3-shell-request env "mint-link-request-code" `((environmentId . ,(t3-shell-env-id env)) (access . ,access))
+                             (lambda (result failure)
+                               (if failure (message "T3: %s" failure)
+                                 (t3-shell-requests--link session item-id (alist-get 'url result) access
+                                                          (alist-get 'code result) (t3-shell-env-id env))))))))
+      (`(:address)
+       (let* ((url (string-trim (read-string "Address of the other T3 environment (verify it yourself): ")))
+              (access (and (not (string-empty-p url)) (t3-shell-requests--read-access (alist-get 'requestedAccess item)))))
+         (when (and access (yes-or-no-p (format "Link %s with %s access? " (t3-shell-requests--origin url)
+                                                (cdr (assoc access t3-shell-requests-access-levels)))))
+           (t3-shell-requests--link session item-id url access
+                                    (read-passwd (format "Pairing code from %s: " (t3-shell-requests--origin url))))))))))
+
+(provide 't3-shell-requests)
+;;; t3-shell-requests.el ends here

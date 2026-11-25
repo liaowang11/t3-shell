@@ -1,0 +1,3332 @@
+import { modelShortName } from "@t3tools/provider-core/modelShortName";
+import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
+import { randomUUID } from "node:crypto";
+import { createWriteStream, openAsBlob } from "node:fs";
+import { mkdir, stat } from "node:fs/promises";
+import { basename, isAbsolute, join, posix, win32 } from "node:path";
+import { pipeline } from "node:stream/promises";
+import { createInterface } from "node:readline";
+import { stdin, stdout } from "node:process";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { copyMarkdownAt } from "./transcript-markdown";
+import { deriveLogicalProjectKeyFromSettings, derivePhysicalProjectKeyFromPath } from "@t3tools/client-runtime/state/project-grouping";
+
+import { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, getDefaultCloneUrl } from "@t3tools/client-runtime/operations/projects";
+import { findPromptLinkProjects, findPromptLinkPullRequestThread, resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
+import { applyCommandOutputFrame, EMPTY_COMMAND_OUTPUT } from "@t3tools/client-runtime/state/command-output";
+import { resolveV2ItemSupport } from "@t3tools/client-runtime/state/item-support";
+import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
+import { withImplicitFastModeDefault } from "@t3tools/shared/model";
+import { canForkProjectedAssistantItem, deriveThreadQueueWorkflowState, getUserQueuedThreadRuns, resolveActiveThreadRun, resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
+import { planPinnedReorder, sortActiveThreadsByOrderKey, sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
+import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
+import {
+  AssistantCitation,
+  AttachmentCreateUploadUrlInput,
+  AuthPairingCredentialResult,
+  AuthMcpClientAccess,
+  AuthSessionState,
+  AuthOrchestrationOperateScope,
+  requiredScopesForServerSettingsPatch,
+  AuthSourceControlWriteScope,
+  AuthWebSocketTicketResult,
+  ChatAttachment,
+  ClientServerSettingsPatch,
+  DEFAULT_CLIENT_SETTINGS,
+  ComposerContextId,
+  SourceControlRepositoryLookupInput,
+  SidebarProjectGroupingMode,
+  MentionContextRecord,
+  COMPOSER_CONTEXT_MAX_RECORDS,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
+  CommandId,
+  ExecutionEnvironmentDescriptor,
+  MessageId,
+  ProjectId,
+  OrchestrationProjectShell,
+  OrchestrationV2ThreadShellJson,
+  OrchestrationV2TurnItemJson,
+  TurnItemId,
+  OrchestrationV2ThreadLaunchInput,
+  WS_METHODS,
+  T3_PROJECT_FILE_NAME,
+  resolveProjectProviderInstanceEnabled,
+  sessionGrantsScope,
+  repositoryGroupingKeyOf,
+  isListedThreadLineage,
+  isProviderNativeSubagentThread,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_PROTOCOL_HEADER,
+  ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_V2_WS_METHODS as rpc,
+  OrchestrationV2ThreadProjectionJson,
+  ProviderApprovalDecision,
+  ModelSelection,
+  ProviderInstanceId,
+  type ServerProvider,
+  RuntimeRequestId,
+  RunId,
+  ThreadId,
+  WsRpcGroup,
+  EnvironmentId,
+  type PeerLinkRequestAnswerInput,
+  type OrchestrationV2Command,
+  type OrchestrationV2OlderSettledCursor,
+  type OrchestrationV2OlderSettledThreads,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadStreamItem,
+  ResponseContextRecord,
+  ThreadContextRecord,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import { sanitizeNewRefName } from "@t3tools/shared/git";
+import { resolveNewThreadEnvMode, resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import { createAssistantTextSelector, parseAssistantCitationHref, serializeAssistantCitation, splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threadLinks";
+import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+import { normalizeProjectPathForComparison, workspaceRelativeFilePath } from "@t3tools/shared/path";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { foldSearchQuery, PALETTE_THREAD_LIMIT, rankMessageMatches, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import { proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
+import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
+import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
+import { secretRequestLink, secretRequestSources, secretRequestReference } from "@t3tools/client-runtime/secret-request";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { presentThreadShell, type PendingSubagentRequest } from "@t3tools/client-runtime/state/models";
+import { createInboxReturnTracker, sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/threadInbox";
+import { canSnooze, effectiveSnoozed, resolveSnoozePresets, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import { executeThreadUndo, planThreadUndo, type ThreadUndoPlan, type ThreadUndoStep } from "@t3tools/client-runtime/state/thread-undo";
+import { workEntryHiddenByToolCallVisibility } from "@t3tools/client-runtime/work-log/presentation";
+import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
+import { decodeComposerContextClipboardHtml, encodeComposerContextClipboardHtml, encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
+import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
+import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, collectComposerContextReferences, formatComposerContextReference, isAttachmentOnlyBootstrapPrompt, replaceComposerContextReferences, sanitizeComposerContextLabel, threadContextRecord, threadLinkContextReferences, toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
+import { buildNewThreadLink, parseNewThreadLink, parsePromptLinkRepository, parseThreadLinkPrompt, promptLinkAppPath, promptLinkPullRequestUrl, PROMPT_LINK_MAX_PROMPT_LENGTH } from "@t3tools/shared/promptLinks";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as Socket from "effect/socket/Socket";
+import {
+  EMPTY_THREAD_HISTORY_META,
+  advanceHistoryRequest,
+  applyHistoryPage,
+  applyThreadSnapshot,
+  beginHistoryLoad,
+  historyLoadFailure,
+  loadHistoryPage,
+  type ThreadHistoryMeta,
+} from "./thread-history.ts";
+
+class HelperError extends Error {}
+
+const makeClient = RpcClient.make(WsRpcGroup);
+type Client = Effect.Success<typeof makeClient>;
+const Request = Schema.Struct({
+  id: Schema.Int,
+  method: Schema.optionalKey(Schema.Unknown),
+  params: Schema.optionalKey(Schema.Unknown),
+});
+const Params = Schema.Record(Schema.String, Schema.Unknown);
+type Params = typeof Params.Type;
+const decodeRequest = Schema.decodeUnknownSync(Schema.fromJsonString(Request));
+const decodeParams = Schema.decodeUnknownSync(Params);
+const encodeThreadRow = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadShellJson));
+const encodeTurnItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItemJson));
+const decodeAssistantCitation = Schema.decodeUnknownOption(AssistantCitation);
+const decodeLaunch = Schema.decodeUnknownSync(OrchestrationV2ThreadLaunchInput);
+const decodeModelSelection = Schema.decodeUnknownSync(Schema.toCodecJson(ModelSelection));
+type Location = "active" | "archive";
+type SyncMode = "replay" | "snapshot";
+interface ThreadCursor {
+  readonly origin: string;
+  readonly environmentId: EnvironmentId;
+  readonly projection: OrchestrationV2ThreadProjection;
+  readonly sequence: number;
+  readonly history: ThreadHistoryMeta;
+  readonly keep: boolean;
+  readonly focus: boolean;
+}
+interface Detail {
+  readonly id: ThreadId;
+  readonly lifetime: AbortController;
+  readonly initial: PromiseWithResolvers<void>;
+  sync: SyncMode;
+  projection: OrchestrationV2ThreadProjection | undefined;
+  sequence: number;
+  history: ThreadHistoryMeta;
+  historyEpoch: number;
+  rewinding?: boolean;
+  // Kept details stay open beside others (T3 Shell); an unkept open replaces every other detail.
+  keep: boolean;
+}
+interface SettledPageState {
+  readonly project: ProjectId;
+  readonly sequence: number;
+  readonly rows: Map<ThreadId, OrchestrationV2ThreadShell>;
+  before: OrchestrationV2OlderSettledCursor;
+  pages: number;
+  more: boolean;
+}
+// Stock showThreadUndoNotice: an undoable organize action stays undoable for 5 s, and Undo
+// restores the latest run of same-kind actions together.
+const THREAD_UNDO_WINDOW_MS = 5_000;
+type UndoAction = "archive" | "settle" | "snooze" | "unpin";
+interface UndoEntry { action: UndoAction; threadId: ThreadId; plan?: ThreadUndoPlan; at: number }
+
+interface Session {
+  readonly origin: string;
+  readonly token: string;
+  readonly lifetime: AbortController;
+  readonly shellReady: PromiseWithResolvers<void>;
+  environmentId?: EnvironmentId;
+  threadStop?: boolean;
+  projectOrganization?: boolean;
+  freshContext?: boolean;
+  threadAutoSettleOptOut?: boolean;
+  shellOlderSettled?: boolean;
+  olderSettled?: OrchestrationV2OlderSettledThreads | undefined;
+  settledPage?: SettledPageState;
+  watchingClones?: boolean;
+  cloneFrame?: object;
+  client?: Client;
+  connected: boolean;
+  shellSequence: number;
+  projects: Map<ProjectId, OrchestrationProjectShell>;
+  rows: Map<ThreadId, { location: Location; row: OrchestrationV2ThreadShell }>;
+  openings: Map<ThreadId, Detail>;
+  details: Map<ThreadId, Detail>;
+  // The last opened thread: the target of thread methods that name no threadId.
+  focus?: ThreadId | undefined;
+  watchRows?: boolean;
+  rowsTimer?: ReturnType<typeof setTimeout> | undefined;
+  inbox?: ReturnType<typeof createInboxReturnTracker>;
+  undos?: UndoEntry[];
+}
+
+const SOCKET_TIMEOUT = "15 seconds";
+const INITIAL_TIMEOUT_MS = 30_000;
+const encodeProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
+const decodeDescriptor = Schema.decodeUnknownSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
+const decodeAuthSession = Schema.decodeUnknownSync(Schema.toCodecJson(AuthSessionState));
+const decodeTicket = Schema.decodeUnknownSync(Schema.toCodecJson(AuthWebSocketTicketResult));
+const decodeProjectGrouping = Schema.decodeUnknownSync(Schema.Struct({
+  sidebarProjectGroupingMode: SidebarProjectGroupingMode,
+  sidebarProjectGroupingOverrides: Schema.Record(Schema.String, SidebarProjectGroupingMode),
+}));
+const decodeDecision = Schema.decodeUnknownSync(ProviderApprovalDecision);
+let active: Session | undefined;
+let savedThreads: ThreadCursor[] = [];
+let closing = false;
+const commandOutputSubscriptions = new Map<string, AbortController>();
+
+function emit(value: object): void {
+  if (!closing) stdout.write(`${JSON.stringify(value)}\n`);
+}
+
+function connection(state: "connecting" | "connected" | "disconnected", message?: string): void {
+  emit({ event: "connection", state, ...(message !== undefined ? { message } : {}) });
+}
+
+function message(error: unknown, fallback: string): string {
+  // Never emit raw fetch/RPC/codec errors: they can contain a ticket URL or payload.
+  return error instanceof HelperError ? error.message : fallback;
+}
+
+function tag(error: unknown): unknown {
+  return error !== null && typeof error === "object" && "_tag" in error ? error._tag : undefined;
+}
+
+function subscriptionError(error: unknown, fallback: string): HelperError {
+  switch (tag(error)) {
+    case "EnvironmentAuthorizationError":
+      return new HelperError("The T3 session lacks the orchestration:read grant.");
+    case "RpcClientError":
+      return new HelperError("The T3 WebSocket became unavailable.");
+    default:
+      return new HelperError(fallback);
+  }
+}
+
+function closeSession(session: Session, reason: string): void {
+  // Only synchronized details are eligible. The reducer replaces rather than mutates
+  // projections, so replay can work on a new detail without changing these saved pairs.
+  const saved: ThreadCursor[] = [];
+  for (const detail of session.details.values()) {
+    const projection = detail.projection;
+    if (projection === undefined || session.environmentId === undefined) continue;
+    saved.push({
+      origin: session.origin,
+      environmentId: session.environmentId,
+      projection,
+      sequence: detail.sequence,
+      history: detail.history.loading ? { ...detail.history, loading: false } : detail.history,
+      keep: detail.keep,
+      focus: session.focus === detail.id,
+    });
+  }
+  if (saved.length) savedThreads = saved;
+  const error = new HelperError(reason);
+  session.shellReady.reject(error);
+  for (const detail of [...session.openings.values(), ...session.details.values()]) {
+    detail.initial.reject(error);
+    detail.lifetime.abort();
+  }
+  if (session.rowsTimer !== undefined) clearTimeout(session.rowsTimer);
+  session.lifetime.abort();
+}
+
+function disconnect(session: Session, reason: string): void {
+  if (active !== session) return;
+  active = undefined;
+  closeSession(session, reason);
+  connection("disconnected", reason);
+}
+
+function endpoint(text: string): string {
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    throw new HelperError("Enter a T3 server origin such as http://127.0.0.1:3773.");
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
+    url.pathname !== "/" || url.search || url.hash) {
+    throw new HelperError("The T3 server URL must be an HTTP(S) origin without credentials or a path.");
+  }
+  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new HelperError("Use HTTPS for a non-loopback T3 server; the session credential must not travel over HTTP.");
+  }
+  return url.origin;
+}
+
+async function fetchJson(session: Session, path: string, token?: string): Promise<unknown> {
+  const isTicket = token !== undefined;
+  const action = isTicket ? "obtain a T3 WebSocket ticket" : "read the T3 environment descriptor";
+  const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
+  let response: Response;
+  try {
+    response = await fetch(new URL(path, session.origin), {
+      method: isTicket ? "POST" : "GET",
+      ...(isTicket ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+      redirect: "error",
+      signal,
+    });
+  } catch {
+    throw new HelperError(`Could not ${action}. Check the server URL and connectivity.`);
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    if (isTicket && (response.status === 401 || response.status === 403)) {
+      throw new HelperError("T3 rejected the session credential. Check that it is valid and unexpired.");
+    }
+    throw new HelperError(`Could not ${action} (HTTP ${response.status}).`);
+  }
+  try {
+    return await response.json();
+  } catch {
+    throw new HelperError(`T3 returned invalid JSON when attempting to ${action}.`);
+  }
+}
+
+async function prepareSocket(session: Session, token: string): Promise<string> {
+  const rawDescriptor = await fetchJson(session, "/.well-known/t3/environment");
+  let descriptor: ExecutionEnvironmentDescriptor;
+  try {
+    descriptor = decodeDescriptor(rawDescriptor);
+  } catch {
+    throw new HelperError("The server did not return a valid T3 environment descriptor.");
+  }
+  if (descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
+    throw new HelperError(`This helper requires T3 orchestration protocol ${ORCHESTRATION_PROTOCOL_VERSION}.`);
+  }
+  if (savedThreads.some((cursor) => cursor.origin === session.origin && cursor.environmentId !== descriptor.environmentId)) {
+    throw new HelperError("The T3 environment at this origin has changed. Restart the helper to attach to it.");
+  }
+  session.environmentId = descriptor.environmentId;
+  session.threadStop = descriptor.capabilities.threadStop === true;
+  session.projectOrganization = descriptor.capabilities.projectOrganization === true;
+  session.freshContext = descriptor.capabilities.freshContext === true;
+  session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
+  session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
+
+  const rawTicket = await fetchJson(session, "/api/auth/websocket-ticket/rpc", token);
+  let result: AuthWebSocketTicketResult;
+  try {
+    result = decodeTicket(rawTicket);
+  } catch {
+    throw new HelperError("The server did not return a valid T3 WebSocket ticket.");
+  }
+  const url = new URL("/ws", session.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
+  url.searchParams.set("wsTicket", Redacted.value(result.ticket));
+  return url.toString();
+}
+
+function putRow(session: Session, location: Location, row: OrchestrationV2ThreadShell): void {
+  session.rows.set(row.id, { location, row });
+  rowsChanged(session);
+}
+
+const ROWS_DEBOUNCE_MS = 80;
+function rowsChanged(session: Session): void {
+  if (!session.watchRows || session.rowsTimer !== undefined) return;
+  session.rowsTimer = setTimeout(() => {
+    session.rowsTimer = undefined;
+    if (active === session && session.connected && session.watchRows) emit({ event: "rows-changed" });
+  }, ROWS_DEBOUNCE_MS);
+}
+
+function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): void {
+  if (item.kind === "snapshot") {
+    // Enrichment snapshots after bootstrap don't replace the thread list.
+    if (session.shellSequence >= 0 && item.resolvedRepositoryIdentityRoots !== undefined) {
+      let changed = false;
+      for (const project of item.snapshot.projects) {
+        const previous = session.projects.get(project.id);
+        if (previous !== undefined && project.repositoryIdentity !== undefined &&
+            !isDeepStrictEqual(previous.repositoryIdentity, project.repositoryIdentity)) {
+          session.projects.set(project.id, { ...previous, repositoryIdentity: project.repositoryIdentity });
+          changed = true;
+        }
+      }
+      if (session.connected && changed) emit({ event: "project-navigation-changed" });
+      return;
+    }
+    session.rows.clear();
+    session.olderSettled = item.snapshot.olderSettled;
+    session.projects.clear();
+    for (const project of item.snapshot.projects) session.projects.set(project.id, project);
+    for (const row of item.snapshot.threads) putRow(session, "active", row);
+    for (const row of item.snapshot.archivedThreads) putRow(session, "archive", row);
+    session.shellSequence = item.snapshot.snapshotSequence;
+    session.shellReady.resolve();
+  } else if ("sequence" in item && item.sequence > session.shellSequence) {
+    session.shellSequence = item.sequence;
+    if (item.kind === "project.updated" || item.kind === "project.removed") {
+      if (item.kind === "project.updated") session.projects.set(item.project.id, item.project);
+      else session.projects.delete(item.projectId);
+      if (session.connected) emit({ event: "project-navigation-changed" });
+    }
+    if (item.kind === "thread.updated") {
+      const previous = session.rows.get(item.thread.id);
+      putRow(session, item.location, item.thread);
+      if (session.connected && (previous?.row.projectId !== item.thread.projectId ||
+          previous.location !== item.location || previous.row.title !== item.thread.title ||
+          previous.row.pinOrderKey !== item.thread.pinOrderKey ||
+          previous.row.branch !== item.thread.branch || previous.row.worktreePath !== item.thread.worktreePath ||
+          previous.row.status !== item.thread.status ||
+          previous.row.activeOrderKey !== item.thread.activeOrderKey || previous.row.pinnedAt !== item.thread.pinnedAt ||
+          (previous.row.autoSettleDisabledAt != null) !== (item.thread.autoSettleDisabledAt != null) ||
+          hasUnseenCompletion(previous.row) !== hasUnseenCompletion(item.thread) ||
+          requestAttention(previous.row) !== requestAttention(item.thread) ||
+          projectActivity(previous.row) !== projectActivity(item.thread) ||
+          childAttentionChanged(previous.row, item.thread) ||
+          threadSnoozeChanged(previous.row, item.thread, session.environmentId!))) {
+        emit({ event: "project-navigation-changed" });
+      }
+    }
+    if (item.kind === "thread.removed") {
+      const previous = session.rows.get(item.threadId);
+      if (previous?.location === item.location) session.rows.delete(item.threadId);
+      rowsChanged(session);
+      if (session.connected && (previous?.location === item.location || session.settledPage?.rows.has(item.threadId))) {
+        emit({ event: "project-navigation-changed" });
+      }
+    }
+  }
+}
+
+function providerBanner(provider: ServerProvider) {
+  if (provider.status === "disabled") return null;
+  const unauthenticated = provider.status === "error" && provider.auth.status === "unauthenticated";
+  const advisory = provider.compatibilityAdvisory;
+  const incompatible = !unauthenticated && (advisory?.status === "broken" ||
+    (provider.status === "ready" && advisory?.status === "unsupported")) ? advisory : undefined;
+  if (!incompatible && (provider.status === "ready" ||
+    (provider.driver === "antigravity" && provider.installed && provider.status === "warning" &&
+      provider.auth.status === "unknown"))) return null;
+  const name = provider.displayName?.trim() || provider.driver;
+  const setup = provider.driver === "antigravity" || provider.setup?.canAuthenticate === true ||
+    provider.setup?.canInstall === true;
+  const title = unauthenticated ? `${name} is unauthenticated`
+    : incompatible ? `${name} ${provider.version ?? ""} is ${incompatible.status === "broken" ? "known to be broken" : "unsupported"}`
+    : `${name} provider status`;
+  const message = incompatible?.message || provider.message ||
+    (!provider.installed && setup ? `Open provider setup to install ${name} on this environment.`
+      : provider.auth.status === "unauthenticated" ? (setup ? "Open provider setup to sign in." : "Sign in via the CLI to authenticate again.")
+      : provider.status === "error" ? `${name} provider is unavailable.` : `${name} provider has limited availability.`);
+  const key = incompatible
+    ? [incompatible.status, provider.version ?? "", incompatible.message ?? ""]
+    : [provider.status, provider.auth.status, provider.message ?? ""];
+  return { instanceId: provider.instanceId, key, title, message, setup };
+}
+
+function runSocket(session: Session, url: string) {
+  return Effect.scoped(Effect.gen(function* () {
+    const disconnected = yield* Deferred.make<never, HelperError>();
+    const hooks = RpcClient.ConnectionHooks.of({
+      onConnect: Effect.void,
+      onDisconnect: Deferred.fail(disconnected, new HelperError("The T3 WebSocket disconnected.")).pipe(Effect.asVoid),
+    });
+    const socket = Socket.layerWebSocket(url, { openTimeout: SOCKET_TIMEOUT }).pipe(
+      Layer.provide(Socket.layerWebSocketConstructorGlobal),
+    );
+    const protocol = Layer.effect(
+      RpcClient.Protocol,
+      RpcClient.makeProtocolSocket({
+        pingTimeout: SOCKET_TIMEOUT,
+        retryTransientErrors: false,
+        retryPolicy: Schedule.recurs(0),
+      }).pipe(Effect.map((client) => ({
+        ...client,
+        // A closed socket cannot carry stream interrupts. Don't delay teardown on them.
+        send: (id, request, transferables) =>
+          request._tag !== "Request" && Deferred.isDoneUnsafe(disconnected)
+            ? Effect.void
+            : client.send(id, request, transferables),
+      }))),
+    ).pipe(Layer.provide(Layer.mergeAll(
+      socket,
+      RpcSerialization.layerJson,
+      Layer.succeed(RpcClient.ConnectionHooks, hooks),
+    )));
+    const context = yield* Layer.build(protocol);
+    const client = yield* makeClient.pipe(Effect.provide(context));
+    session.client = client;
+    let banners: ReadonlyArray<NonNullable<ReturnType<typeof providerBanner>>> = [];
+    yield* client[WS_METHODS.subscribeServerConfig]({ workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true }).pipe(
+      Stream.runForEach((event) => Effect.sync(() => {
+        const providers = event.type === "snapshot" ? event.config.providers
+          : event.type === "providerStatuses" ? event.payload.providers : undefined;
+        if (providers === undefined) return;
+        const next = providers.map(providerBanner).filter((banner) => banner !== null);
+        if (isDeepStrictEqual(banners, next)) return;
+        banners = next;
+        if (active === session) emit({ event: "provider-banners", banners });
+      })),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    yield* client[rpc.subscribeShell](session.shellOlderSettled ? { omitOlderSettled: true } : {}).pipe(
+      Stream.runForEach((item) => Effect.sync(() => applyShell(session, item))),
+      Effect.mapError((error) => subscriptionError(error, "Could not subscribe to the T3 thread list.")),
+      Effect.andThen(Effect.fail(new HelperError("The T3 thread list stream ended."))),
+      Effect.raceFirst(Deferred.await(disconnected)),
+    );
+  }));
+}
+
+const toolDisplayCache = new WeakMap<OrchestrationV2TurnItem, "result" | "failure" | "normal">();
+
+function projectedToolDisplay(projection: OrchestrationV2ThreadProjection) {
+  const results: string[] = [];
+  const failures: string[] = [];
+  const sentMessages: Record<string, string> = {};
+  const htmlRenders: Record<string, { title: string }> = {};
+  for (const { sourceItemId, item } of projection.visibleTurnItems) {
+    if (item.status !== "completed") continue;
+    if (item.type === "dynamic_tool") {
+      // Stock renders send_to_user text as the agent's own Markdown message.
+      const sent = sentMessageFromToolItem(item);
+      if (sent !== undefined) sentMessages[sourceItemId] = sent;
+      // Stock shows an html_render result as its page (session-logic.ts html-render entries).
+      const page = htmlRenderFromToolItem(item);
+      if (page !== undefined) htmlRenders[sourceItemId] = { title: page.title };
+    }
+    if (item.type !== "command_execution" && item.type !== "dynamic_tool" && item.type !== "file_change" &&
+        item.type !== "file_search" && item.type !== "web_search") continue;
+    let display = toolDisplayCache.get(item);
+    if (display === undefined) {
+      const detail = item.type === "file_search" ? item.pattern
+        : item.type === "web_search" ? item.patterns?.join(", ") : undefined;
+      display = item.type === "dynamic_tool" &&
+          (htmlRenderFromToolItem(item) !== undefined || sentMessageFromToolItem(item) !== undefined)
+        ? "result"
+        : workEntryHiddenByToolCallVisibility({ label: item.title ?? "", itemType: item.type, tone: "tool",
+            toolLifecycleStatus: "completed", structuredPayload: item, ...(detail ? { detail } : {}) },
+          "hideSuccessful") ? "normal" : "failure";
+      toolDisplayCache.set(item, display);
+    }
+    if (display === "result") results.push(sourceItemId);
+    if (display === "failure") failures.push(sourceItemId);
+  }
+  return { ...(failures.length ? { displayToolFailures: failures } : {}),
+    ...(results.length ? { displayToolResults: results } : {}),
+    ...(Object.keys(sentMessages).length ? { sentMessages } : {}),
+    ...(Object.keys(htmlRenders).length ? { htmlRenders } : {}) };
+}
+
+function publishDetail(session: Session, detail: Detail): Effect.Effect<void> {
+  return Effect.promise(() => {
+    const projection = detail.projection;
+    if (active !== session || !session.connected || session.details.get(detail.id) !== detail || projection === undefined || closing) {
+      return Promise.resolve();
+    }
+    // Read the current projection at publication time so reconnect cannot publish behind the live tail.
+    const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
+      projection: { ...encodeProjection(projection), ...projectedToolDisplay(projection) }, history: detail.history });
+    // Respect pipe backpressure before accepting more RPC stream items.
+    const { promise, resolve } = Promise.withResolvers<void>();
+    stdout.write(`${line}\n`, () => resolve());
+    return promise;
+  });
+}
+
+function deleteDetail(session: Session, detail: Detail): Effect.Effect<void> {
+  const reason = "The selected T3 thread was deleted.";
+  detail.projection = undefined;
+  savedThreads = savedThreads.filter((cursor) => !(cursor.origin === session.origin &&
+    cursor.environmentId === session.environmentId && cursor.projection.thread.id === detail.id));
+  if (session.details.get(detail.id) === detail) {
+    session.details.delete(detail.id);
+    if (session.focus === detail.id) session.focus = undefined;
+    if (session.connected) emit({ event: "thread-deleted", threadId: detail.id });
+  } else {
+    if (session.openings.get(detail.id) === detail) session.openings.delete(detail.id);
+    detail.initial.reject(new HelperError(reason));
+  }
+  detail.lifetime.abort();
+  return Effect.void;
+}
+
+function applyDetail(session: Session, detail: Detail, item: OrchestrationV2ThreadStreamItem): Effect.Effect<void> {
+  return Effect.suspend(() => {
+    if (active !== session || (session.openings.get(detail.id) !== detail && session.details.get(detail.id) !== detail)) {
+      return Effect.void;
+    }
+    switch (item.kind) {
+      case "synchronized": {
+        if (session.openings.get(detail.id) !== detail) return Effect.void;
+        const projection = detail.projection;
+        if (projection === undefined) {
+          detail.initial.reject(new HelperError("T3 did not send a thread projection."));
+          return Effect.void;
+        }
+        // An unkept open (the original single-thread client) replaces every open thread;
+        // a kept open only replaces an earlier subscription to the same thread.
+        for (const previous of [...session.details.values()]) {
+          if (previous.id !== detail.id && (detail.keep || previous.keep)) continue;
+          previous.initial.reject(new HelperError("The thread open was superseded."));
+          previous.lifetime.abort();
+          session.details.delete(previous.id);
+        }
+        session.details.set(detail.id, detail);
+        session.openings.delete(detail.id);
+        savedThreads = savedThreads.filter((cursor) => cursor.projection.thread.id !== detail.id);
+        const published = session.connected
+          ? publishDetail(session, detail)
+          : Effect.void;
+        return published.pipe(Effect.andThen(Effect.sync(() => detail.initial.resolve())));
+      }
+      case "unknown-event":
+        if (detail.projection !== undefined) detail.sequence = Math.max(detail.sequence, item.sequence);
+        return Effect.void;
+      case "snapshot":
+        if (item.projection.thread.deletedAt !== null) return deleteDetail(session, detail);
+        // The server may replace a resume cursor with a snapshot, even with a lower sequence.
+        detail.sync = "snapshot";
+        detail.sequence = item.snapshotSequence;
+        const snapshot = applyThreadSnapshot(item);
+        detail.projection = snapshot.projection;
+        detail.history = snapshot.history ?? EMPTY_THREAD_HISTORY_META;
+        detail.historyEpoch++;
+        break;
+      case "event": {
+        if (item.sequence <= detail.sequence) return Effect.void;
+        if (item.event.type === "thread.deleted") return deleteDetail(session, detail);
+        if (detail.projection === undefined) return Effect.void;
+        const partial = detail.history.hasMoreHistory || detail.history.historyCursor !== null;
+        const next = applyOrchestrationV2ProjectionEvent(detail.projection, item.event, partial
+          ? { partialTimeline: true, latestLocalTurnOrdinal: detail.history.latestLocalTurnOrdinal }
+          : undefined);
+        detail.sequence = item.sequence;
+        if (next === null || next === detail.projection) return Effect.void;
+        detail.projection = next;
+        if (partial && item.event.type === "turn-item.updated" &&
+          item.event.payload.ordinal > (detail.history.latestLocalTurnOrdinal ?? -1)) {
+          detail.history = { ...detail.history, latestLocalTurnOrdinal: item.event.payload.ordinal };
+        }
+        break;
+      }
+    }
+    return session.connected && session.details.get(detail.id) === detail
+      ? publishDetail(session, detail)
+      : Effect.void;
+  });
+}
+
+async function subscribeThread(session: Session, id: ThreadId, cursor?: ThreadCursor, keep = false): Promise<void> {
+  const client = session.client;
+  if (active !== session || client === undefined) throw new HelperError("Not connected to T3.");
+  // An unkept open supersedes every pending open, as the single-thread client expects.
+  for (const pending of [...session.openings.values()]) {
+    if (pending.id !== id && keep) continue;
+    pending.initial.reject(new HelperError("The thread open was superseded."));
+    pending.lifetime.abort();
+    session.openings.delete(pending.id);
+  }
+  const open = session.details.get(id);
+  if (open !== undefined) {
+    if (keep) open.keep = true;
+    session.focus = id;
+    if (!keep) {
+      for (const other of [...session.details.values()]) {
+        if (other.id === id) continue;
+        other.lifetime.abort();
+        session.details.delete(other.id);
+      }
+    }
+    await Effect.runPromise(publishDetail(session, open));
+    return;
+  }
+
+  const detail: Detail = {
+    id,
+    lifetime: new AbortController(),
+    initial: Promise.withResolvers(),
+    sync: cursor === undefined ? "snapshot" : "replay",
+    projection: cursor?.projection,
+    sequence: cursor?.sequence ?? -1,
+    history: cursor?.history ?? EMPTY_THREAD_HISTORY_META,
+    historyEpoch: 0,
+    keep,
+  };
+  session.openings.set(id, detail);
+  const stream = client[rpc.subscribeThread]({
+    threadId: id,
+    requestCompletionMarker: true,
+    acceptBoundedSnapshot: true,
+    acceptDeferredWork: true,
+    acceptCompactTurnItems: true,
+    acceptCompactIds: true,
+    ...(cursor === undefined ? {} : { afterSequence: cursor.sequence }),
+  }).pipe(
+    Stream.runForEach((item) => applyDetail(session, detail, item)),
+    Effect.mapError((error) => subscriptionError(error, "Could not open the T3 thread. It may have been removed.")),
+    Effect.andThen(Effect.fail(new HelperError("The T3 thread stream ended."))),
+  );
+  void Effect.runPromise(stream, { signal: detail.lifetime.signal }).catch((error: unknown) => {
+    if (detail.lifetime.signal.aborted || active !== session) return;
+    const reason = message(error, "Could not synchronize the T3 thread projection.");
+    if (session.details.get(detail.id) !== detail) detail.initial.reject(new HelperError(reason));
+    else if (!detail.keep) disconnect(session, reason);
+    else {
+      // A kept thread fails alone; the connection and other open threads stay live.
+      session.details.delete(detail.id);
+      if (session.focus === detail.id) session.focus = undefined;
+      emit({ event: "thread-failed", threadId: detail.id, message: reason });
+    }
+  });
+  const timeout = setTimeout(() => detail.initial.reject(new HelperError("Timed out loading the T3 thread.")), INITIAL_TIMEOUT_MS);
+  try {
+    await detail.initial.promise;
+    session.focus = id;
+  } finally {
+    clearTimeout(timeout);
+    if (session.openings.get(id) === detail) {
+      session.openings.delete(id);
+      detail.lifetime.abort();
+    }
+  }
+}
+
+async function connect(origin: string, token: string) {
+  if (active !== undefined) closeSession(active, "The connection attempt was superseded.");
+  const session: Session = {
+    origin,
+    token,
+    connected: false,
+    lifetime: new AbortController(),
+    shellReady: Promise.withResolvers(),
+    shellSequence: -1,
+    rows: new Map(),
+    projects: new Map(),
+    openings: new Map(),
+    details: new Map(),
+  };
+  active = session;
+  connection("connecting");
+  const timeout = setTimeout(() => disconnect(session, "Timed out connecting to T3."), INITIAL_TIMEOUT_MS);
+  void prepareSocket(session, token).then((url) =>
+    Effect.runPromise(runSocket(session, url), { signal: session.lifetime.signal }),
+  ).catch((error: unknown) => disconnect(session, message(error, "Could not connect to the T3 WebSocket.")));
+
+  try {
+    await session.shellReady.promise;
+    const environmentId = session.environmentId!;
+    const peerPairingAddress = isLocalLoopbackHost(new URL(origin).hostname) ? null : origin;
+    if (active !== session) throw new HelperError("The connection attempt was cancelled.");
+    let resumeError: string | undefined;
+    const cursors = savedThreads.filter((cursor) => cursor.origin === origin && cursor.environmentId === environmentId);
+    savedThreads = cursors;
+    // Replay the focused thread last so it stays the default target.
+    for (const cursor of [...cursors.filter((c) => !c.focus), ...cursors.filter((c) => c.focus)]) {
+      try {
+        await subscribeThread(session, cursor.projection.thread.id, cursor, cursor.keep);
+      } catch (error) {
+        resumeError ??= message(error, "Could not reopen the selected T3 thread.");
+        if (cursor.keep) emit({ event: "thread-failed", threadId: cursor.projection.thread.id,
+          message: message(error, "Could not reopen this T3 thread.") });
+      }
+      if (active !== session) throw new HelperError("The connection attempt was cancelled.");
+    }
+    savedThreads = [];
+    if (active !== session) throw new HelperError("The connection attempt was cancelled.");
+    const detail = session.focus === undefined ? undefined : session.details.get(session.focus);
+    session.connected = true;
+    connection("connected", resumeError);
+    for (const other of session.details.values()) {
+      if (other !== detail) await Effect.runPromise(publishDetail(session, other));
+    }
+    if (detail !== undefined) {
+      await Effect.runPromise(publishDetail(session, detail));
+      if (active !== session) throw new HelperError("The connection attempt was cancelled.");
+      return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext } };
+    }
+    return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext } };
+  } catch (error) {
+    const reason = message(error, "Could not synchronize with T3.");
+    disconnect(session, reason);
+    throw new HelperError(reason);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function attached(): Session & { client: Client } {
+  const session = active;
+  if (session === undefined || !session.connected || session.client === undefined) {
+    throw new HelperError("Not connected to T3.");
+  }
+  return session as Session & { client: Client };
+}
+
+function queuedPromptChoice(runId: RunId, message: OrchestrationV2ThreadProjection["messages"][number] | undefined) {
+  const text = message?.context?.guest?.text ?? message?.text ?? "";
+  const preview = isAttachmentOnlyBootstrapPrompt(text) ? "" :
+    replaceComposerContextReferences(text, (reference) => reference.label).replace(/\s+/g, " ").trim();
+  return { runId, preview: preview.slice(0, 120) || message?.attachments[0]?.name || "Queued prompt" };
+}
+
+function selectedThread(session: Session, threadId?: unknown): Detail & { projection: OrchestrationV2ThreadProjection } {
+  const named = typeof threadId === "string" && threadId.trim() !== "";
+  const id = named ? ThreadId.make(threadId.trim()) : session.focus;
+  if (named ? session.openings.has(id!) : session.openings.size > 0 && ![...session.openings.values()].every((d) => d.keep)) {
+    throw new HelperError("Wait for the T3 thread to finish opening.");
+  }
+  const detail = id === undefined ? undefined : session.details.get(id);
+  if (detail?.projection === undefined) throw new HelperError(named ? "This T3 thread is not open." : "No T3 thread is open.");
+  return detail as Detail & { projection: OrchestrationV2ThreadProjection };
+}
+
+async function dispatch(session: Session & { client: Client }, command: OrchestrationV2Command) {
+  const ambiguous = "No acknowledgement from T3. Check the thread before trying again; the command may have committed.";
+  try {
+    return await Effect.runPromise(session.client[rpc.dispatchCommand](command).pipe(
+      Effect.mapError((error) => {
+        switch (tag(error)) {
+          case "EnvironmentAuthorizationError":
+            return new HelperError("The T3 session lacks permission to operate this thread.");
+          case "OrchestrationV2DispatchCommandError":
+            return new HelperError(command.type === "runtime-request.respond"
+              ? "T3 rejected the approval response. The request may no longer be pending."
+              : command.type === "message.dispatch"
+                ? "T3 rejected this message. Check the thread state."
+                : command.type === "thread.stop" || command.type === "run.interrupt"
+                  ? "T3 rejected Stop. Check the thread state."
+                  : "T3 rejected the thread change. Refresh and check the thread state.");
+          default:
+            return new HelperError(ambiguous);
+        }
+      }),
+    ), { signal: AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(INITIAL_TIMEOUT_MS)]) });
+  } catch (error) {
+    throw new HelperError(message(error, ambiguous));
+  }
+}
+
+function stringParam(params: Params, key: string): string {
+  const value = params[key];
+  if (typeof value !== "string" || value.trim() === "") throw new HelperError(`Missing or empty ${key}.`);
+  return value;
+}
+
+function optionalProjectId(params: Params): ProjectId | undefined {
+  return params.projectId == null ? undefined : ProjectId.make(stringParam(params, "projectId"));
+}
+
+function requireProject(session: Session, id: ProjectId): OrchestrationProjectShell {
+  const project = session.projects.get(id);
+  if (!project) throw new HelperError("This T3 project is no longer available.");
+  return project;
+}
+
+function rpcSignal(session: Session, timeout = INITIAL_TIMEOUT_MS): AbortSignal {
+  return AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(timeout)]);
+}
+
+async function readServerConfig(session: Session & { client: Client }) {
+  return Effect.runPromise(session.client[WS_METHODS.serverGetConfig]({}), { signal: rpcSignal(session) })
+    .catch(() => { throw new HelperError("Could not read the T3 environment configuration."); });
+}
+
+function scratchProject(project: OrchestrationProjectShell, root: string | undefined): boolean {
+  return root !== undefined && normalizeProjectPathForComparison(project.workspaceRoot) ===
+    normalizeProjectPathForComparison(root);
+}
+
+function groupingPreferences(params: Params) {
+  return params.grouping === undefined ? DEFAULT_CLIENT_SETTINGS : decodeProjectGrouping(params.grouping);
+}
+
+function projectGroupKey(project: OrchestrationProjectShell, environmentId: EnvironmentId, isScratch: boolean,
+  grouping: ReturnType<typeof groupingPreferences>) {
+  const { id, workspaceRoot, repositoryIdentity } = project;
+  return deriveLogicalProjectKeyFromSettings({ id, workspaceRoot, repositoryIdentity, environmentId, isScratch }, grouping,
+    { groupScratchProjects: true });
+}
+
+async function readCheckoutRefs(session: Session & { client: Client }, cwd: string | undefined) {
+  if (cwd === undefined) return { refs: [], isRepo: false };
+  const signal = rpcSignal(session, 8_000);
+  const refs = [];
+  let cursor: number | undefined;
+  do {
+    const page = await Effect.runPromise(session.client[WS_METHODS.vcsListRefs]({ cwd, ...(cursor === undefined ? {} : { cursor }) }), { signal });
+    if (!page.isRepo) return { refs: [], isRepo: false };
+    refs.push(...page.refs);
+    if (page.nextCursor === null) break;
+    if (cursor !== undefined && page.nextCursor <= cursor) throw new HelperError("T3 returned an invalid branch page.");
+    cursor = page.nextCursor;
+  } while (true);
+  return { refs, isRepo: true };
+}
+
+// From stock's providerClients registry (client-runtime/src/providerClients.ts), which the
+// helper cannot bundle whole: it pulls in every provider's browser client.
+const STOCK_MODEL_FAMILIES: Record<string, string[]> = { codex: ["GPT-", "GPT "], claudeAgent: ["Claude "], antigravity: ["Gemini "] };
+const STOCK_PROVIDER_LABELS: Record<string, string> = { codex: "Codex", claudeAgent: "Claude", antigravity: "Antigravity" };
+
+async function launchOptions(
+  session: Session & { client: Client }, id: ProjectId | undefined,
+  modelHint?: Parameters<typeof resolvePromptLinkModelSelection>[1],
+) {
+  const config = await readServerConfig(session);
+  const project = id === undefined ? null : requireProject(session, id);
+  if (project?.archivedAt != null) throw new HelperError("Unarchive this project before starting a thread.");
+  const cwd = project && !scratchProject(project, config.scratchWorkspaceRoot) ? project.workspaceRoot : undefined;
+  const inherited = resolveProjectSettings(config.settings, id ?? null, project).settings;
+  const readProjectFile = cwd === undefined || inherited.defaultThreadEnvMode != null
+    ? Promise.resolve(null)
+    : Effect.runPromise(session.client[WS_METHODS.projectsReadFile]({ cwd, relativePath: T3_PROJECT_FILE_NAME, allowMissing: true }),
+        { signal: rpcSignal(session, 6_000) }).then((file) => file.exists === false || file.truncated ? null : parseT3ProjectFile(file.contents), () => null);
+  const [projectFile, refs] = await Promise.all([readProjectFile, readCheckoutRefs(session, cwd)]);
+  const projectSettings = resolveProjectSettings(config.settings, id ?? null, project, projectFile);
+  const { settings } = projectSettings;
+  const catalog = config.providers.filter((provider) => provider.enabled &&
+    resolveProjectProviderInstanceEnabled(config.settings, id ?? null, provider.instanceId));
+  const models = catalog.flatMap((provider) => provider.models.map((model) => ({
+    instanceId: provider.instanceId,
+    model: model.slug,
+    label: `${provider.displayName ?? provider.instanceId} / ${model.name}`,
+    // Stock's composer trigger names: the provider, and the model's short name within its family.
+    providerName: provider.displayName ?? STOCK_PROVIDER_LABELS[provider.driver] ?? provider.instanceId,
+    name: model.name,
+    shortName: model.shortName ?? modelShortName(model.name, STOCK_MODEL_FAMILIES[provider.driver] ?? []),
+    capabilities: model.capabilities,
+    // Stock's composer fallback (resolveAppModelSelectionForInstance) needs these.
+    isDefault: model.isDefault === true,
+    aliases: model.aliases ?? [],
+    driver: provider.driver,
+    supportedRuntimeModes: provider.supportedRuntimeModes,
+    showInteractionModeToggle: provider.showInteractionModeToggle,
+  })));
+  const current = session.focus === undefined ? undefined : session.details.get(session.focus)?.projection?.thread;
+  const carried = current?.modelSelection;
+  const usableCarry = carried && catalog.some((provider) => provider.instanceId === carried.instanceId) ? carried : null;
+  const fallbackProvider = catalog.find((provider) => provider.status === "ready" && provider.models.length > 0) ??
+    catalog.find((provider) => provider.models.length > 0);
+  const fallbackModel = fallbackProvider?.models.find((model) => model.isDefault) ?? fallbackProvider?.models[0];
+  const linkedModel = modelHint === undefined ? null : resolvePromptLinkModelSelection(catalog, modelHint);
+  const selection = linkedModel?.selection ?? resolveNewThreadModelSelection({
+    defaultSelection: settings.defaultModelSelection ?? usableCarry ??
+      (fallbackModel && fallbackProvider ? { instanceId: fallbackProvider.instanceId, model: fallbackModel.slug } : null),
+    fallbackSelection: config.settings.fallbackModelSelection,
+    providers: config.providers, settings: config.settings, projectId: id ?? null, now: Date.now(),
+  }).selection;
+  return {
+    ...refs, models,
+    ...(modelHint === undefined || linkedModel?.exact ? {} : { promptLinkNotice: linkedModel === null
+      ? "The linked provider is unavailable; using the configured model."
+      : "The linked model is unavailable; using the provider’s default model." }),
+    defaults: {
+      modelSelection: selection,
+      runtimeMode: settings.defaultRuntimeMode,
+      // The stock composer always starts new threads in the default interaction mode.
+      interactionMode: "default",
+      workspaceMode: refs.isRepo ? resolveNewThreadEnvMode({
+        projectSettings,
+        workspaceRoot: cwd ?? null,
+        newProjectsRoot: config.newProjectsRoot,
+        projectHasThreads: Array.from(session.rows.values()).some(({ row }) => row.projectId === id) ||
+          (session.olderSettled?.counts.some(({ projectId, count }) => projectId === id && count > 0) ?? false),
+      }) : "local",
+      startFromOrigin: settings.newWorktreesStartFromOrigin,
+    },
+  };
+}
+
+const decodeUpload = Schema.decodeUnknownSync(AttachmentCreateUploadUrlInput);
+const decodeAttachment = Schema.decodeUnknownSync(ChatAttachment);
+
+async function uploadDraftFiles(session: Session & { client: Client }, files: readonly unknown[]) {
+  if (files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
+  const signal = rpcSignal(session);
+  const ids: string[] = [];
+  const attachments = [];
+  try {
+    for (const file of files) {
+      if (!file || typeof file !== "object" || !("path" in file) || typeof file.path !== "string" ||
+          !isAbsolute(file.path) || !("mimeType" in file) || typeof file.mimeType !== "string") {
+        throw new HelperError("T3 needs a local file and its MIME type to upload an attachment.");
+      }
+      const mimeType = file.mimeType;
+      const body = await openAsBlob(file.path, { type: mimeType });
+      const type = PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.some((mime) => mime === mimeType) ? "image" : "file";
+      const metadata = decodeUpload({ type, name: basename(file.path), mimeType, sizeBytes: body.size });
+      const { attachmentId, relativeUrl } = await Effect.runPromise(
+        session.client[WS_METHODS.attachmentsCreateUploadUrl](metadata), { signal });
+      ids.push(attachmentId);
+      const response = await fetch(new URL(relativeUrl, session.origin), {
+        method: "POST", redirect: "error", headers: { "Content-Type": mimeType }, body, signal,
+      });
+      await response.body?.cancel();
+      if (!response.ok) throw new HelperError(`T3 attachment upload failed (HTTP ${response.status}).`);
+      attachments.push(decodeAttachment({ ...metadata, id: attachmentId }));
+    }
+    return attachments;
+  } catch (error) {
+    // No launch or send was dispatched, so each pending upload is safe to release.
+    await Promise.allSettled(ids.map((attachmentId) => Effect.runPromise(
+      session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal })));
+    throw error instanceof HelperError ? error : new HelperError("T3 could not upload the selected attachment. Check its type, size and server permissions.");
+  }
+}
+
+async function readableThreadEnvironments(session: Session & { client: Client }, ids: Iterable<EnvironmentId>) {
+  const allowed = new Set<EnvironmentId>([session.environmentId!]);
+  if (![...ids].some((id) => !allowed.has(id))) return allowed;
+  const config = await readServerConfig(session);
+  if (config.environment.capabilities.peerLinks === true && config.settings.linkedEnvironmentsEnabled) {
+    const listed = await Effect.runPromise(session.client[WS_METHODS.peerLinksList]({}), { signal: rpcSignal(session) })
+      .catch(() => null);
+    for (const peer of listed?.links ?? []) if (peer.status !== "expired") allowed.add(peer.environmentId);
+  }
+  return allowed;
+}
+
+const decodeThreadContext = Schema.decodeUnknownSync(ThreadContextRecord);
+const decodeResponseContext = Schema.decodeUnknownSync(ResponseContextRecord);
+// Draft records Emacs keeps beside the text: thread chips, and the response a reply answers.
+const decodeDraftContext = (value: unknown) =>
+  typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "response"
+    ? decodeResponseContext(value) : decodeThreadContext(value);
+
+async function pastedThreadContext(session: Session & { client: Client }, params: Params) {
+  const text = stringParam(params, "text");
+  const fragment = decodeComposerContextClipboardHtml(typeof params.html === "string" ? params.html : null);
+  const copied = new Map((fragment?.records ?? []).filter((record) => record.kind === "thread" && "threadId" in record)
+    .map((record) => [record.contextId, decodeThreadContext(record)]));
+  const localTitle = ({ environmentId, threadId }: { environmentId: EnvironmentId; threadId: ThreadId }) =>
+    environmentId === session.environmentId ? session.rows.get(threadId)?.row.title : undefined;
+  const links = threadLinkContextReferences(text, [...copied.values()], localTitle);
+  const allowed = await readableThreadEnvironments(session, [
+    ...links.records.map((record) => record.environmentId), ...[...copied.values()].map((record) => record.environmentId),
+  ]);
+  const records = new Map<string, typeof ThreadContextRecord.Type>();
+  const normalize = (record: typeof ThreadContextRecord.Type) => {
+    const local = threadContextRecord(record, localTitle(record) ?? record.title);
+    const canonical = record.environmentId === session.environmentId ? local : {
+      ...local, contextId: toKindScopedComposerContextId("thread", JSON.stringify([record.environmentId, record.threadId])),
+    };
+    records.set(canonical.contextId, canonical);
+    return canonical;
+  };
+  const pasted = replaceComposerContextReferences(text, (occurrence) => {
+    const record = copied.get(occurrence.contextId);
+    return occurrence.kind === "thread" && record
+      ? allowed.has(record.environmentId) ? formatComposerContextReference(normalize(record))
+        : threadChipCopyTarget(record, record.title).value
+      : occurrence.source;
+  });
+  const rewritten = threadLinkContextReferences(pasted, [...copied.values()], localTitle,
+    (record) => allowed.has(record.environmentId) ? normalize(record).contextId : undefined);
+  return { text: rewritten.text, records: [...records.values()] };
+}
+
+async function submittedThreadContext(session: Session & { client: Client }, text: string, raw: unknown) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  const used = new Set(collectComposerContextReferences(text).filter(({ kind }) => kind === "thread" || kind === "response")
+    .map(({ kind, contextId }) => `${kind}:${contextId}`));
+  const records = new Map<string, typeof ThreadContextRecord.Type | typeof ResponseContextRecord.Type>();
+  for (const value of raw) {
+    const record = decodeDraftContext(value);
+    if (used.has(`${record.kind}:${record.contextId}`)) records.set(record.contextId, record);
+  }
+  const environments = [...records.values()]
+    .map((record) => record.kind === "thread" ? record.environmentId : record.citation.environmentId);
+  const allowed = await readableThreadEnvironments(session, environments);
+  if (environments.some((environmentId) => !allowed.has(environmentId))) {
+    throw new HelperError("Remove references to T3 environments this draft can no longer read.");
+  }
+  return [...records.values()];
+}
+
+// Ported from stock apps/web lib/assistantTextSelection.ts captureAssistantMessageOpening.
+const RESPONSE_OPENING_LENGTH = 300;
+// Ported from stock apps/web lib/composerContextRecords.ts responseContextLabel.
+const RESPONSE_LABEL_MAX_CHARS = 64;
+
+// Ported from stock apps/web state/entities.ts readResponseSubagents: the subagents whose results
+// reached the inputs just before this response (notices naming a child or task, delegated completions).
+function responseSubagents(session: Session, projection: OrchestrationV2ThreadProjection, itemId: string) {
+  const items = projection.visibleTurnItems as ReadonlyArray<{ sourceItemId: string; item: any }>;
+  const isInput = (index: number) =>
+    items[index]?.item.type === "user_message" || items[index]?.item.type === "notification";
+  let index = items.findIndex((projected) => projected.sourceItemId === itemId) - 1;
+  while (index >= 0 && !isInput(index)) index -= 1;
+  type Child = { threadId: string; title: string | null; environmentId?: string };
+  const byTask = new Map<string, Child>();
+  const local = new Map<string, Child>();
+  const remember = (taskId: string, childThreadId: string | null | undefined, remote: any, title: string | null) => {
+    if (childThreadId) {
+      const child = { threadId: childThreadId, title };
+      byTask.set(taskId, child);
+      local.set(childThreadId, child);
+    } else if (remote) {
+      byTask.set(taskId, { threadId: remote.threadId, environmentId: remote.environmentId, title: title ?? remote.title });
+    }
+  };
+  for (const { item } of items) if (item.type === "subagent") remember(item.subagentId, item.childThreadId, item.remoteChild, null);
+  for (const subagent of ((projection as any).subagents ?? [])) {
+    remember(subagent.id, subagent.childThreadId, subagent.remoteChild, subagent.title);
+  }
+  const found = new Map<string, Child>();
+  const add = (child: Child | undefined) => { if (child) found.set(`${child.environmentId ?? ""}:${child.threadId}`, child); };
+  for (; index >= 0 && isInput(index); index -= 1) {
+    const item = items[index]!.item;
+    if (item.type === "notification") {
+      if (item.source && "childThreadId" in item.source && item.source.childThreadId !== undefined) {
+        add(local.get(item.source.childThreadId) ?? { threadId: item.source.childThreadId, title: null });
+      }
+      for (const taskId of item.source && "taskIds" in item.source ? item.source.taskIds : []) add(byTask.get(taskId));
+    } else {
+      const message = projection.messages.find(({ id }) => id === item.messageId) as any;
+      for (const taskId of message?.delegatedCompletion?.taskIds ?? []) add(byTask.get(taskId));
+      if (item.senderThreadId !== undefined) add(local.get(item.senderThreadId));
+    }
+  }
+  return [...found.values()].slice(0, 20).map(({ title, ...child }) => ({
+    ...child,
+    title: sanitizeComposerContextLabel(
+      title?.trim() || session.rows.get(child.threadId as ThreadId)?.row.title.trim() || "Agent", "response"),
+  }));
+}
+
+// Like stock AssistantReplyButton + responseContextRecord: the response's identity and opening.
+// The citation names the open thread, as stock's threadRef does.
+function buildResponseRecord(session: Session, params: Params) {
+  const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+  if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+  const itemId = stringParam(params, "itemId");
+  const messageId = stringParam(params, "messageId");
+  const projected = projection.visibleTurnItems.find((row) => row.sourceItemId === itemId);
+  if (projected?.item.type !== "assistant_message" || projected.item.messageId !== messageId) {
+    throw new HelperError("Point is not on a T3 assistant response.");
+  }
+  const text = stringParam(params, "text");
+  const rawStart = text.length - text.trimStart().length;
+  let rawEnd = Math.min(text.trimEnd().length, rawStart + RESPONSE_OPENING_LENGTH);
+  if (splitsSurrogatePair(text, rawEnd)) rawEnd -= 1;
+  const selector = rawEnd > rawStart ? createAssistantTextSelector(text, rawStart, rawEnd) : null;
+  const citation = selector === null ? undefined : Option.getOrUndefined(decodeAssistantCitation({
+    version: 1, environmentId: session.environmentId, threadId: id, messageId, ...selector,
+  }));
+  if (citation === undefined) throw new HelperError("This T3 response has no text to reply to.");
+  const last = citation.text.charCodeAt(RESPONSE_LABEL_MAX_CHARS - 1);
+  const labelEnd = last >= 0xd800 && last <= 0xdbff ? RESPONSE_LABEL_MAX_CHARS - 1 : RESPONSE_LABEL_MAX_CHARS;
+  const subagents = responseSubagents(session, projection, itemId);
+  const record = decodeResponseContext({
+    version: 1, kind: "response",
+    contextId: toKindScopedComposerContextId("response", messageId),
+    label: sanitizeComposerContextLabel(citation.text.slice(0, labelEnd), "response"),
+    citation, itemId,
+    ...(subagents.length ? { subagents } : {}),
+  });
+  return { record, reference: formatComposerContextReference(record) };
+}
+
+// Like the stock composer, every attachment is also a context record the provider can cite.
+function attachmentContextRecords(attachments: readonly ChatAttachment[]) {
+  return attachments.map((attachment) => ({
+    version: 1 as const, kind: attachment.type,
+    contextId: toKindScopedComposerContextId(attachment.type, attachment.id),
+    label: sanitizeComposerContextLabel(attachment.name, attachment.type),
+    attachmentId: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
+  }));
+}
+
+function fileMentionRecords(paths: readonly unknown[]): MentionContextRecord[] {
+  if (paths.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 file mentions.");
+  return paths.map((path): MentionContextRecord => {
+    if (typeof path !== "string" || !path.trim() || path.length > 2048 || /^[~\\/]|^[a-z]:/i.test(path) || path.split(/[\\/]+/).includes("..")) {
+      throw new HelperError("A file mention must be relative to the T3 workspace.");
+    }
+    return { kind: "mention", version: 1, contextId: ComposerContextId.make(randomUUID()),
+      label: sanitizeComposerContextLabel(posix.basename(path.replaceAll("\\", "/")), "mention"), path };
+  });
+}
+
+// A typed `@path` token becomes its reference in place, like a stock composer chip;
+// mentions without a token are appended after the text, as before.
+function withMentionText(text: string, mentions: readonly MentionContextRecord[]): string {
+  const appended: string[] = [];
+  for (const mention of mentions) {
+    const token = `@${mention.path}`;
+    let at = -1;
+    for (let from = 0; (from = text.indexOf(token, from)) !== -1; from += token.length) {
+      const before = from === 0 ? "" : text[from - 1]!;
+      const after = text[from + token.length] ?? "";
+      if (/^\s?$/.test(before) && /^[\s.,;:!?)]?$/.test(after)) { at = from; break; }
+    }
+    const reference = formatComposerContextReference(mention);
+    if (at === -1) appended.push(reference);
+    else text = text.slice(0, at) + reference + text.slice(at + token.length);
+  }
+  return appended.length ? [text.trimEnd(), appended.join(" ")].filter(Boolean).join("\n\n") : text;
+}
+
+// A composer's workspace: its thread's checkout, or for a draft the chosen worktree or project root.
+function draftWorkspace(session: Session, params: Params): string {
+  if (params.threadId !== undefined) return selectedThreadWorkspace(session, params.threadId);
+  const strategy = params.workspaceStrategy;
+  const project = requireProject(session, ProjectId.make(stringParam(params, "projectId")));
+  return strategy && typeof strategy === "object" && "type" in strategy && strategy.type === "existing_worktree" &&
+    "worktreePath" in strategy && typeof strategy.worktreePath === "string" ? strategy.worktreePath : project.workspaceRoot;
+}
+
+function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): string {
+  const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
+  if (expectedThreadId !== id) throw new HelperError("Select the draft's T3 thread before using its workspace.");
+  return thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
+}
+
+// The title seed only needs each attachment's kind and name; uploads are validated later.
+function attachmentSeed(file: unknown) {
+  const path = file && typeof file === "object" && "path" in file && typeof file.path === "string" ? file.path : "";
+  const mimeType = file && typeof file === "object" && "mimeType" in file ? file.mimeType : undefined;
+  return { name: basename(path),
+    type: PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.some((mime) => mime === mimeType) ? "image" as const : "file" as const };
+}
+
+// Stock sends `fastMode: false` when a model has a Fast toggle and the user made no choice.
+function withFastModeDefault(models: readonly { instanceId: string; model: string; capabilities: unknown }[], selection: unknown) {
+  if (!selection || typeof selection !== "object" || !("instanceId" in selection) || !("model" in selection)) return selection;
+  const model = models.find((entry) => entry.instanceId === selection.instanceId && entry.model === selection.model);
+  if (!model?.capabilities) return selection;
+  const current = "options" in selection && Array.isArray(selection.options) ? selection.options : undefined;
+  const options = withImplicitFastModeDefault(model.capabilities as Parameters<typeof withImplicitFastModeDefault>[0], current);
+  return options === undefined || options === current ? selection : { ...selection, options };
+}
+
+async function launchThread(session: Session & { client: Client }, params: Params) {
+  const requestedProject = optionalProjectId(params);
+  const { defaults, isRepo, refs, models } = await launchOptions(session, requestedProject);
+  const explicitTitle = typeof params.title === "string" ? params.title.trim() : "";
+  const text = typeof params.text === "string" ? params.text : "";
+  const files = Array.isArray(params.files) ? params.files : [];
+  const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
+  if (!requestedProject && paths.length) throw new HelperError("File mentions require a project.");
+  const mentions = fileMentionRecords(paths);
+  const references = await submittedThreadContext(session, text, params.threadReferences);
+  const records = [...mentions, ...references];
+  if (records.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+  const typedText = mentions.length ? withMentionText(text, mentions) : text;
+  const hasMessage = typedText.trim() !== "" || files.length > 0;
+  // Like the stock composer, an attachment-only launch tells the provider why there is no text.
+  const initialText = typedText.trim() === "" && files.length ? ATTACHMENT_ONLY_BOOTSTRAP_PROMPT : typedText;
+  const baseRef = refs.find((ref) => ref.current)?.name ?? refs.find((ref) => ref.isDefault)?.name;
+  const workspaceStrategy = params.workspaceStrategy ??
+    (isRepo && defaults.workspaceMode === "worktree" && baseRef
+      ? { type: "worktree", baseRef, startFromOrigin: defaults.startFromOrigin }
+      : { type: "root" });
+  if (!isRepo && (typeof workspaceStrategy !== "object" || workspaceStrategy === null ||
+    !("type" in workspaceStrategy) || workspaceStrategy.type !== "root")) {
+    throw new HelperError("Only a Git project can use worktrees.");
+  }
+  const checkout = typeof params.pullRequestUrl === "string"
+    ? parseNewThreadLink(new URLSearchParams({ pr: params.pullRequestUrl }).toString()) : null;
+  const pullRequest = checkout?.ok && checkout.value.kind === "pull-request" ? checkout.value.pullRequest : null;
+  let input;
+  try {
+    input = decodeLaunch({
+      commandId: CommandId.make(randomUUID()),
+      threadId: ThreadId.make(randomUUID()),
+      projectId: requestedProject ?? ProjectId.make("scratch"),
+      creationSource: "web",
+      title: explicitTitle || deriveThreadTitleSeed({ text: typedText,
+        attachments: files.map((file) => attachmentSeed(file)) }),
+      generateTitle: explicitTitle === "" && hasMessage,
+      modelSelection: withFastModeDefault(models, params.modelSelection ?? defaults.modelSelection),
+      runtimeMode: params.runtimeMode ?? defaults.runtimeMode,
+      interactionMode: params.interactionMode ?? defaults.interactionMode,
+      workspaceStrategy,
+      ...(hasMessage ? { initialMessage: { messageId: MessageId.make(randomUUID()), text: initialText, attachments: [],
+        ...(records.length ? { context: { version: 1, records } } : {}),
+      } } : {}),
+    });
+  } catch {
+    throw new HelperError("T3 needs a valid model, mode and workspace to create a thread.");
+  }
+  if (requestedProject === undefined) {
+    const { projectId } = await Effect.runPromise(session.client[WS_METHODS.projectsEnsureScratch]({}), { signal: rpcSignal(session) })
+      .catch(() => { throw new HelperError("T3 could not prepare a projectless workspace."); });
+    input = { ...input, projectId };
+  }
+  if (files.length && input.initialMessage) {
+    const attachments = await uploadDraftFiles(session, files);
+    const context = [...(input.initialMessage.context?.records ?? []), ...attachmentContextRecords(attachments)];
+    input = { ...input, initialMessage: { ...input.initialMessage, attachments, context: { version: 1, records: context } } };
+  }
+  const result = await Effect.runPromise(session.client[rpc.launchThread](input).pipe(
+    Effect.mapError((error) => new HelperError(tag(error) === "EnvironmentAuthorizationError"
+      ? "The T3 session does not permit thread creation."
+      : "T3 could not confirm thread creation. Refresh the thread list before retrying."))),
+    { signal: rpcSignal(session) }).catch((error) => {
+      throw new HelperError(message(error, "T3 did not acknowledge thread creation. Refresh the thread list before retrying."));
+    });
+  if (pullRequest !== null && input.workspaceStrategy.type === "existing_worktree") {
+    try {
+      await dispatch(session, {
+        type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId,
+        host: "github.com", repository: `${pullRequest.owner}/${pullRequest.name}`, number: pullRequest.number,
+        url: promptLinkPullRequestUrl(pullRequest), source: "manual",
+      });
+    } catch {
+      return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the pull-request link." };
+    }
+  }
+  return { threadId: result.threadId };
+}
+
+async function loadEarlier(session: Session & { client: Client }, params: Params) {
+  const detail = selectedThread(session, params.threadId);
+  const throughEntryId = params.throughEntryId === undefined ? undefined : stringParam(params, "throughEntryId");
+  const workAnchorId = params.workAnchorId === undefined ? undefined : stringParam(params, "workAnchorId");
+  const found = () => throughEntryId === undefined || detail.projection.visibleTurnItems.some((row) =>
+    row.sourceItemId === throughEntryId || row.item.id === throughEntryId ||
+    ("messageId" in row.item && row.item.messageId === throughEntryId));
+  if (throughEntryId !== undefined && found()) return { threadId: detail.id, history: detail.history, found: true };
+  const initial = beginHistoryLoad({ projection: detail.projection, history: detail.history,
+    epoch: detail.historyEpoch, throughEntryId, workAnchorId });
+  if (initial._tag === "busy") throw new HelperError("T3 history is already loading.");
+  if (initial._tag === "noop") return { threadId: detail.id, history: detail.history, found: found() };
+  detail.history = initial.history;
+  let request = initial.request;
+  try {
+    await Effect.runPromise(publishDetail(session, detail));
+    for (;;) {
+      let nextCursor: string | null = null;
+      for (const view of request.views) {
+        const result = await loadHistoryPage({ origin: session.origin, token: session.token,
+          threadId: detail.id, cursor: request.cursor, throughEntryId: workAnchorId ?? throughEntryId,
+          view, signal: detail.lifetime.signal });
+        if (active !== session || session.details.get(detail.id) !== detail || detail.lifetime.signal.aborted || !detail.projection) {
+          throw new HelperError("The selected thread changed; no older history was added.");
+        }
+        if (result._tag !== "page") throw new HelperError(result._tag === "failed" ? result.message : "T3 no longer has this thread’s history.");
+        const applied = applyHistoryPage({ projection: detail.projection, history: detail.history,
+          epoch: detail.historyEpoch, request, view, page: result.page });
+        detail.history = applied.history;
+        if (applied._tag !== "applied") {
+          throw new HelperError(applied._tag === "error" ? applied.message : "The T3 history window changed; try again.");
+        }
+        detail.projection = applied.projection;
+        nextCursor = applied.continueCursor;
+        await Effect.runPromise(publishDetail(session, detail));
+      }
+      if (nextCursor === null && throughEntryId !== undefined && !found() && detail.history.hasMoreHistory) {
+        nextCursor = detail.history.historyCursor;
+        if (nextCursor !== null && nextCursor !== request.cursor) detail.history = { ...detail.history, loading: true };
+      }
+      if (nextCursor === null || nextCursor === request.cursor) break;
+      request = advanceHistoryRequest(request, nextCursor);
+    }
+    return { threadId: detail.id, history: detail.history, found: found() };
+  } catch (error) {
+    const reason = message(error, "Could not load T3 history.");
+    if (detail.projection !== undefined) {
+      detail.history = historyLoadFailure({ projection: detail.projection, history: detail.history,
+        epoch: detail.historyEpoch, request, message: reason });
+      await Effect.runPromise(publishDetail(session, detail));
+    }
+    throw new HelperError(reason);
+  }
+}
+
+type ThreadShelf = "pinned" | "active" | "working" | "snoozed" | "settled" | "archive";
+
+function hasUnseenCompletion(row: OrchestrationV2ThreadShell): boolean {
+  if (row.latestRunId === null || row.lastVisitedAt == null || row.status === "interrupted" || row.status === "cancelled") {
+    return false;
+  }
+  // Match the desktop’s completion-time fallback when an older server omits the field.
+  const completion = row.latestRunCompletedAt === undefined &&
+    (row.status === "idle" || row.status === "completed" || row.status === "failed" || row.status === "rolled_back")
+    ? row.updatedAt : row.latestRunCompletedAt;
+  return completion != null && DateTime.toEpochMillis(completion) > DateTime.toEpochMillis(row.lastVisitedAt);
+}
+
+function requestAttention(row: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
+  const kind = row.pendingRuntimeRequest?.kind;
+  if (kind === undefined || kind === "auth_refresh") return null;
+  return kind === "user_input" ? "user_input" : "approval";
+}
+
+// Shared with the Emacs index: greater values take precedence across checkouts.
+const enum ProjectActivity { None, Working, Unread, Failed, Attention }
+
+function projectActivity(row: OrchestrationV2ThreadShell, child?: PendingSubagentRequest): ProjectActivity {
+  if (child !== undefined || requestAttention(row) !== null || (row.pendingGuestMessageCount ?? 0) > 0) {
+    return ProjectActivity.Attention;
+  }
+  if (row.status !== "failed" && row.pendingBackgroundTasks !== undefined &&
+      backgroundWorkHoldsCompletion(row.pendingBackgroundTasks)) return ProjectActivity.None;
+  const status = row.latestRunId === null ? null : row.activityRunStatus ?? row.status;
+  switch (status) {
+    case "running": return row.blockedOnThreadWait === true ? ProjectActivity.None : ProjectActivity.Working;
+    case "queued": case "preparing": case "starting": case "waiting": return ProjectActivity.Working;
+    case "idle": return ProjectActivity.None;
+    case "failed": {
+      if (row.lastErrorClass === "usage_limit") return ProjectActivity.Attention;
+      const failedAt = (row.latestRunCompletedAt === undefined ? row.updatedAt : row.latestRunCompletedAt) ??
+        row.latestRunStartedAt ?? row.latestRunRequestedAt;
+      return row.status !== "failed" || failedAt == null || row.lastVisitedAt == null ||
+        DateTime.toEpochMillis(failedAt) > DateTime.toEpochMillis(row.lastVisitedAt)
+        ? ProjectActivity.Failed : ProjectActivity.None;
+    }
+    default: return hasUnseenCompletion(row) ? ProjectActivity.Unread : ProjectActivity.None;
+  }
+}
+
+function childAttention(row: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
+  const request = requestAttention(row);
+  if (request === null || row.lineage.parentThreadId === null) return null;
+  if (row.lineage.sideChat === true) return request;
+  if (row.lineage.relationshipToParent !== "subagent" || isProviderNativeSubagentThread(row)) return null;
+  const live = row.activityRunStatus === undefined
+    ? row.status === "preparing" || row.status === "starting" || row.status === "running" || row.status === "waiting"
+    : row.activityRunStatus !== null;
+  if (!live) return null;
+  // A coordinator answers ordinary questions; only approvals and user-only cards reach its parent.
+  return request === "approval" || row.pendingRuntimeRequest?.userOnly === true ? request : null;
+}
+
+function childAttentionChanged(before: OrchestrationV2ThreadShell, after: OrchestrationV2ThreadShell): boolean {
+  return childAttention(before) !== childAttention(after) ||
+    before.lineage.parentThreadId !== after.lineage.parentThreadId ||
+    before.lineage.relationshipToParent !== after.lineage.relationshipToParent ||
+    before.lineage.sideChat !== after.lineage.sideChat;
+}
+
+function addChildAttention(session: Session, row: OrchestrationV2ThreadShell, parents: Map<ThreadId, PendingSubagentRequest>) {
+  const request = childAttention(row);
+  if (request === null) return;
+  let parentId = row.lineage.parentThreadId;
+  let seen: Set<ThreadId> | undefined;
+  while (parentId !== null && parentId !== row.id && !seen?.has(parentId)) {
+    const parent = session.rows.get(parentId);
+    if (parent?.location !== "active") break;
+    if (parents.get(parentId) !== "approval") parents.set(parentId, request);
+    if (row.lineage.sideChat === true) break;
+    const lineage = parent.row.lineage;
+    if (lineage.relationshipToParent !== "subagent" && lineage.sideChat !== true) break;
+    (seen ??= new Set()).add(parentId);
+    parentId = lineage.parentThreadId;
+  }
+}
+
+type NavigatorClock = {
+  now: string; childAttention?: ReadonlyMap<ThreadId, PendingSubagentRequest>;
+  /** Stock's Working shelf (on by default): placement and return times from its tracker. */
+  working?: { isWorking: (row: OrchestrationV2ThreadShell) => boolean; returnedAt: (row: OrchestrationV2ThreadShell) => number | undefined };
+};
+
+// Stock Sidebar keeps one return tracker for the page; the helper keeps one per connection and
+// refreshes the navigator when a finished thread's grace period ends.
+function navigatorClock(session: Session, childAttention: Map<ThreadId, PendingSubagentRequest>, workingShelf: boolean): NavigatorClock {
+  const environmentId = session.environmentId!;
+  const clock: NavigatorClock = { now: new Date().toISOString(), childAttention };
+  if (!session.inbox) {
+    const inbox = createInboxReturnTracker();
+    inbox.subscribe(() => { if (session.connected && active === session) emit({ event: "project-navigation-changed" }); });
+    session.inbox = inbox;
+  }
+  const present = (row: OrchestrationV2ThreadShell) => presentThreadShell(environmentId, row, childAttention.get(row.id));
+  if (!workingShelf) {
+    session.inbox.observe(null);
+    return clock;
+  }
+  const observation = session.inbox.observe(Array.from(session.rows.values())
+    .filter(({ location, row }) => location === "active" && isListedThreadLineage(row.lineage)).map(({ row }) => present(row)));
+  return { ...clock, working: { isWorking: (row) => observation.isWorking(present(row)),
+    returnedAt: (row) => observation.returnedAt(present(row)) } };
+}
+
+function threadWakeAt(row: OrchestrationV2ThreadShell, environmentId: EnvironmentId, clock: NavigatorClock) {
+  return row.snoozedUntil == null ? null : threadWokeAt(
+    presentThreadShell(environmentId, row, clock.childAttention?.get(row.id)), clock);
+}
+
+function threadSnoozeChanged(before: OrchestrationV2ThreadShell, after: OrchestrationV2ThreadShell, environmentId: EnvironmentId) {
+  if (!isDeepStrictEqual(before.snoozedUntil, after.snoozedUntil)) return true;
+  if (after.snoozedUntil == null) return false;
+  if (before.settledOverride !== after.settledOverride || !isDeepStrictEqual(before.lastVisitedAt, after.lastVisitedAt)) return true;
+  const clock = { now: new Date().toISOString() };
+  return threadWakeAt(before, environmentId, clock) !== threadWakeAt(after, environmentId, clock);
+}
+
+function threadShelf(row: OrchestrationV2ThreadShell, environmentId: EnvironmentId, clock: NavigatorClock): ThreadShelf {
+  if (row.archivedAt != null) return "archive";
+  if (row.pinnedAt != null) return "pinned";
+  if (row.snoozedUntil != null && effectiveSnoozed(
+    presentThreadShell(environmentId, row, clock.childAttention?.get(row.id)), clock)) return "snoozed";
+  if (row.settledAt != null) return "settled";
+  return clock.working?.isWorking(row) ? "working" : "active";
+}
+
+function orderedProjectThreads(threads: readonly OrchestrationV2ThreadShell[], environmentId: EnvironmentId, clock: NavigatorClock) {
+  const shelves: Record<ThreadShelf, OrchestrationV2ThreadShell[]> = { pinned: [], active: [], working: [], snoozed: [], settled: [], archive: [] };
+  const present = (row: OrchestrationV2ThreadShell) => ({ ...presentThreadShell(environmentId, row, clock.childAttention?.get(row.id)), row });
+  for (const row of threads) shelves[threadShelf(row, environmentId, clock)].push(row);
+  const sortTail = (rows: OrchestrationV2ThreadShell[], timestamp: (row: OrchestrationV2ThreadShell) => DateTime.Utc | null | undefined) =>
+    rows.sort((left, right) => DateTime.toEpochMillis(timestamp(right) ?? right.updatedAt) -
+      DateTime.toEpochMillis(timestamp(left) ?? left.updatedAt) || left.id.localeCompare(right.id));
+  return [...sortPinnedThreadsByOrderKey(shelves.pinned.map((row) => ({ row, id: row.id,
+    pinOrderKey: row.pinOrderKey, createdAt: DateTime.formatIso(row.createdAt) }))).map(({ row }) => row),
+    // With the Working shelf on, stock orders the active list by when each thread came back.
+    ...(clock.working ? sortInboxThreadsByReturn(shelves.active.map(present), (shell) => clock.working!.returnedAt(shell.row))
+      .map(({ row }) => row)
+      : sortActiveThreadsByOrderKey(shelves.active.map((row) => ({ row, id: row.id,
+        activeOrderKey: row.activeOrderKey, createdAt: DateTime.formatIso(row.createdAt),
+        unsettledAt: row.unsettledAt ? DateTime.formatIso(row.unsettledAt) : null }))).map(({ row }) => row)),
+    ...sortWorkingThreadsBySend(shelves.working.map(present)).map(({ row }) => row),
+    ...shelves.snoozed.sort((left, right) =>
+      DateTime.toEpochMillis(left.snoozedUntil!) - DateTime.toEpochMillis(right.snoozedUntil!)),
+    ...sortTail(shelves.settled, (row) => row.settledAt),
+    ...sortTail(shelves.archive, (row) => row.archivedAt)];
+}
+
+function threadWorktree(session: Session, threadId: ThreadId) {
+  const thread = session.details.get(threadId)?.projection?.thread ??
+    (session.rows.get(threadId)?.row ?? session.settledPage?.rows.get(threadId));
+  const path = thread?.worktreePath;
+  const project = thread && session.projects.get(thread.projectId);
+  if (!path || !project || normalizeProjectPathForComparison(path) === normalizeProjectPathForComparison(project.workspaceRoot)) {
+    return undefined;
+  }
+  return { path, project };
+}
+
+async function worktreeHasOtherThreads(session: Session & { client: Client }, path: string, deleting?: ThreadId) {
+  const signal = rpcSignal(session);
+  const [{ threadIds }, archive] = await Promise.all([
+    Effect.runPromise(session.client[rpc.getWorktreeThreadIds]({ worktreePath: path }), { signal }),
+    Effect.runPromise(session.client[rpc.getArchivedShellSnapshot]({}), { signal }),
+  ]);
+  const key = normalizeProjectPathForComparison(path);
+  if (archive.threads.some((row) => row.id !== deleting && row.worktreePath != null &&
+      normalizeProjectPathForComparison(row.worktreePath) === key)) return true;
+  if (!threadIds.some((id) => id !== deleting)) return false;
+  if (deleting === undefined) return true;
+  const family = await Effect.runPromise(session.client[rpc.getThreadFamily]({ threadId: deleting }), { signal });
+  const sideChats = new Set(family.threads.filter(({ lineage }) =>
+    lineage.sideChat === true && lineage.parentThreadId === deleting).map(({ id }) => id));
+  return threadIds.some((id) => id !== deleting && !sideChats.has(id));
+}
+
+async function readAuthSession(session: Session) {
+  const response = await fetch(new URL("/api/auth/session", session.origin), {
+    headers: { Authorization: `Bearer ${session.token}` }, redirect: "error", signal: rpcSignal(session),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    return null;
+  }
+  return decodeAuthSession(await response.json());
+}
+
+async function offerDeleteWorktree(session: Session & { client: Client }, threadId: ThreadId) {
+  const worktree = threadWorktree(session, threadId);
+  if (worktree === undefined) return null;
+  const config = await readServerConfig(session);
+  if (scratchProject(worktree.project, config.scratchWorkspaceRoot) ||
+      resolveWorktreeCleanup(config.settings, worktree.project.id).worktreeOnDelete) return null;
+  const auth = await readAuthSession(session);
+  if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope)) return null;
+  return await worktreeHasOtherThreads(session, worktree.path, threadId) ? null : worktree.path;
+}
+
+async function deleteThread(session: Session & { client: Client }, threadId: ThreadId, commandId: CommandId,
+  confirmedPath: unknown) {
+  const worktree = typeof confirmedPath === "string" ? threadWorktree(session, threadId) : undefined;
+  const selected = session.details.get(threadId);
+  const projectId = selected?.projection?.thread.projectId;
+  const result = await dispatch(session, { type: "thread.delete", threadId, commandId });
+  if (selected !== undefined && session.details.get(threadId) === selected) await Effect.runPromise(deleteDetail(session, selected));
+  const now = Date.now();
+  let nextThreadId: ThreadId | undefined;
+  let latest = Number.NEGATIVE_INFINITY;
+  if (projectId !== undefined) {
+    for (const { row, location } of session.rows.values()) {
+      if (location !== "active" || row.id === threadId || row.projectId !== projectId ||
+          row.settledOverride === "settled" || !isListedThreadLineage(row.lineage) ||
+          (row.snoozedUntil != null && DateTime.toEpochMillis(row.snoozedUntil) > now)) continue;
+      const timestamp = DateTime.toEpochMillis(row.latestUserAuthoredMessageAt === undefined
+        ? row.latestUserMessageAt ?? row.updatedAt : row.latestUserAuthoredMessageAt ?? row.createdAt);
+      if (nextThreadId === undefined || timestamp > latest || (timestamp === latest && row.id > nextThreadId)) {
+        nextThreadId = row.id;
+        latest = timestamp;
+      }
+    }
+  }
+  let warning: string | undefined;
+  if (typeof confirmedPath === "string") {
+    if (worktree?.path !== confirmedPath) {
+      warning = "Thread deleted. The worktree changed and was kept.";
+    } else {
+      try {
+        if (await worktreeHasOtherThreads(session, confirmedPath)) {
+          warning = "Thread deleted. The worktree is still used by another thread and was kept.";
+        } else {
+          await Effect.runPromise(session.client[WS_METHODS.vcsRemoveWorktree]({
+            cwd: worktree.project.workspaceRoot, path: confirmedPath, force: true,
+          }), { signal: rpcSignal(session) });
+        }
+      } catch {
+        warning = "Thread deleted. T3 could not confirm worktree removal; check the checkout before retrying.";
+      }
+    }
+  }
+  return { ...result, nextThreadId, warning };
+}
+
+// Plans come from the row as it was before the action, as stock's useThreadActions does.
+async function undoable<Result>(session: Session & { client: Client }, action: UndoAction, threadId: ThreadId,
+  run: () => Promise<Result>): Promise<Result> {
+  const row = session.rows.get(threadId)?.row;
+  const plan = action === "archive" ? undefined : planThreadUndo(action, row);
+  const result = await run();
+  const now = Date.now();
+  session.undos = [...(session.undos ?? []).filter(({ at }) => now - at < THREAD_UNDO_WINDOW_MS),
+    { action, threadId, ...(plan ? { plan } : {}), at: now }];
+  return result;
+}
+
+function undoCommand(threadId: ThreadId, step: ThreadUndoStep): OrchestrationV2Command {
+  const target = { threadId, commandId: CommandId.make(randomUUID()) };
+  switch (step.action) {
+    case "unsettle": return { ...target, type: "thread.unsettle", reason: "user",
+      ...(step.restoreUnsettledAt !== undefined ? { restoreUnsettledAt: step.restoreUnsettledAt } : {}) };
+    case "unsnooze": return { ...target, type: "thread.unsnooze", reason: "user" };
+    case "pin": return { ...target, type: "thread.pin", ...(step.orderKey !== undefined ? { orderKey: step.orderKey } : {}) };
+    case "reorderActive": return { ...target, type: "thread.active.reorder", orderKey: step.orderKey };
+    case "snooze": return { ...target, type: "thread.snooze", snoozedUntil: step.snoozedUntil };
+  }
+}
+
+async function undoThreads(session: Session & { client: Client }) {
+  const now = Date.now();
+  const live = (session.undos ?? []).filter(({ at }) => now - at < THREAD_UNDO_WINDOW_MS);
+  const latest = live.at(-1);
+  if (!latest) {
+    session.undos = [];
+    throw new HelperError("Nothing to undo.");
+  }
+  let start = live.length - 1;
+  while (start > 0 && live[start - 1]!.action === latest.action) start--;
+  const group = live.slice(start);
+  // Claim before awaiting so a repeated Undo cannot restore the group twice.
+  session.undos = live.slice(0, start);
+  const failures: string[] = [];
+  let undone = 0;
+  await Promise.all(group.map(async ({ threadId, plan }) => {
+    try {
+      if (!plan) await dispatch(session, { type: "thread.unarchive", threadId, commandId: CommandId.make(randomUUID()) });
+      else await executeThreadUndo(plan, async (step) => { await dispatch(session, undoCommand(threadId, step)); return true; }, (ok) => ok);
+      undone++;
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+  }));
+  if (undone === 0 && failures.length) throw new HelperError(failures[0]!);
+  return { action: latest.action, count: group.length, undone, failures };
+}
+
+async function moveThread(session: Session & { client: Client }, threadId: ThreadId, step: number, workingShelf: boolean) {
+  const selected = session.rows.get(threadId)?.row;
+  if (!selected) throw new HelperError("That T3 thread is no longer available.");
+  const environmentId = session.environmentId!;
+  const childAttention = new Map<ThreadId, PendingSubagentRequest>();
+  for (const { row, location } of session.rows.values()) {
+    if (location === "active") addChildAttention(session, row, childAttention);
+  }
+  const clock = navigatorClock(session, childAttention, workingShelf);
+  const shelf = threadShelf(selected, environmentId, clock);
+  if (shelf !== "active" && shelf !== "pinned") throw new HelperError("Only active and pinned threads can be reordered.");
+  if (shelf === "active" && clock.working) {
+    throw new HelperError("Active threads follow return order while the Working section is on.");
+  }
+  const projectRows: OrchestrationV2ThreadShell[] = [];
+  const keysById = new Map<string, string | null | undefined>();
+  for (const { row, location } of session.rows.values()) {
+    keysById.set(row.id, shelf === "pinned" ? row.pinOrderKey : row.activeOrderKey);
+    if (location === "active" && row.lineage.sideChat !== true && row.projectId === selected.projectId && threadShelf(row, environmentId, clock) === shelf) projectRows.push(row);
+  }
+  const order = orderedProjectThreads(projectRows, environmentId, clock).map(({ id }) => id);
+  const index = order.indexOf(threadId);
+  if (index === -1 || index + step < 0 || index + step >= order.length) throw new HelperError("The thread is already at the edge of its shelf.");
+  order.splice(index, 1);
+  order.splice(index + step, 0, threadId);
+  for (const { id, orderKey } of planPinnedReorder({ orderedIds: order, keysById, movedId: threadId })) {
+    await dispatch(session, { type: shelf === "pinned" ? "thread.pin.reorder" : "thread.active.reorder",
+      commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(id), orderKey });
+  }
+  return { threadId };
+}
+
+async function startProjectClone(session: Session & { client: Client }, remote: string, destination: string, title: string) {
+  return Effect.runPromise(session.client[WS_METHODS.projectCloneStart]({
+    projectId: ProjectId.make(randomUUID()), title,
+    destinationPath: destination, remoteUrl: remote, createdAt: new Date().toISOString(),
+  }), { signal: rpcSignal(session) }).catch(() => {
+    throw new HelperError("T3 did not confirm the clone. Check the repository, destination, and source-control:write grant before trying again.");
+  });
+}
+
+async function waitForProjectClone(session: Session & { client: Client }, id: ProjectId) {
+  const result = await Effect.runPromise(session.client[WS_METHODS.subscribeProjectClones]({}).pipe(
+    Stream.map((clones) => clones.find((row) => row.projectId === id && row.phase !== "running")),
+    Stream.filter((row) => row !== undefined),
+    Stream.runHead,
+  ), { signal: session.lifetime.signal }).catch(() => {
+    throw new HelperError("Could not read T3 clone progress. Check the clone list before trying again.");
+  });
+  const row = Option.getOrUndefined(result);
+  if (row?.phase !== "done") throw new HelperError(row?.error ?? "The T3 clone did not complete.");
+  // The clone and shell subscriptions are independent; allow the registered row to arrive.
+  const signal = rpcSignal(session);
+  while (!session.projects.has(id)) {
+    if (signal.aborted) throw new HelperError("The cloned project did not appear in the T3 project list.");
+    await delay(50);
+  }
+  return requireProject(session, id);
+}
+
+const decodeProjection = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
+function rewindSettled(run: OrchestrationV2ThreadProjection["runs"][number]) {
+  return !run.delegatedTaskId && (run.status === "completed" || run.status === "failed" ||
+    run.status === "interrupted" || (run.status === "cancelled" && run.startedAt !== null));
+}
+
+async function rewindTarget(session: Session & { client: Client }, detail: Detail & { projection: OrchestrationV2ThreadProjection }, params: Params) {
+  const stale = "The T3 thread changed. Select the prompt to rewind again.";
+  const sequence = detail.sequence;
+  const itemId = TurnItemId.make(stringParam(params, "sourceItemId"));
+  if (params.threadId !== detail.id) throw new HelperError(stale);
+  const row = detail.projection.visibleTurnItems.find((row) => row.sourceThreadId === detail.id &&
+    row.visibility === "local" && row.sourceItemId === itemId);
+  const item = row?.item;
+  if (item?.type !== "user_message" || item.runId === null ||
+      (item.inputIntent !== "turn_start" && item.inputIntent !== "queued_turn")) {
+    throw new HelperError("Select a prompt that started a turn in this T3 thread.");
+  }
+  let projection = detail.projection;
+  let run = projection.runs.find(({ id }) => id === item.runId);
+  const runOrdinal = run?.ordinal;
+  const prior = runOrdinal === undefined ? undefined : projection.runs.find(({ ordinal }) => ordinal === runOrdinal - 1);
+  const rewindable = (checkpoint: OrchestrationV2ThreadProjection["checkpoints"][number]) =>
+    checkpoint.status === "ready" || checkpoint.status === "missing";
+  const checkpointFor = (ordinal: number) => projection.checkpoints.findLast((checkpoint) =>
+    rewindable(checkpoint) && (ordinal === 0
+      ? checkpoint.ordinalWithinScope === 0 && checkpoint.appRunOrdinal === null
+      : checkpoint.appRunOrdinal === ordinal));
+  // Timeline pages carry rows, not the runs and checkpoints to which they refer.
+  if (!run || (run.ordinal > 1 && (!prior || !rewindSettled(prior))) || !checkpointFor(run.ordinal - 1)) {
+    try {
+      const url = new URL(`/api/orchestration/threads/${encodeURIComponent(detail.id)}`, session.origin);
+      const response = await fetch(url, { redirect: "error", signal: rpcSignal(session), headers: {
+        Authorization: `Bearer ${session.token}`, [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+      } });
+      if (!response.ok) { await response.body?.cancel(); throw new Error(); }
+      projection = decodeProjection((await response.json()).projection);
+    } catch { throw new HelperError("T3 could not read the run and checkpoint for this prompt."); }
+    if (projection.thread.id !== detail.id || session.details.get(detail.id) !== detail || detail.sequence !== sequence) {
+      throw new HelperError(stale);
+    }
+    run = projection.runs.find(({ id }) => id === item.runId);
+  }
+  if (!run || run.userMessageId !== item.messageId || !rewindSettled(run)) throw new HelperError(stale);
+  if (projection.runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status))) {
+    throw new HelperError("Stop the active turn before rewinding.");
+  }
+  const provider = projection.providerThreads.find(({ id }) => id === projection.thread.activeProviderThreadId);
+  if (!provider?.providerSessionId) throw new HelperError("No provider conversation is available to rewind.");
+  const capabilities = projection.providerSessions.find(({ id }) => id === provider.providerSessionId)?.capabilities;
+  if (capabilities && (!capabilities.threads.canRollbackThread || !capabilities.checkpointing.providerRollbackReturnsSnapshot ||
+      (!capabilities.checkpointing.providerCanRollbackConversation && !capabilities.context.canConsumeHandoffSummaries))) {
+    throw new HelperError("This provider does not support rewinding the conversation.");
+  }
+  let before = 0;
+  let witness = run;
+  for (const candidate of projection.runs) {
+    if (!rewindSettled(candidate)) continue;
+    if (candidate.ordinal < run.ordinal) before = Math.max(before, candidate.ordinal);
+    if (candidate.ordinal > witness.ordinal) witness = candidate;
+  }
+  const checkpoint = checkpointFor(before);
+  if (!checkpoint) throw new HelperError("There is no T3 checkpoint before this prompt.");
+  const worktree = checkpoint.status === "ready" ? projection.thread.worktreePath : null;
+  return { itemId, checkpoint, before, witness, provider, worktree, sequence,
+    plan: { checkpointId: checkpoint.id, witnessId: witness.id, providerId: provider.id, ...(worktree ? { worktree } : {}) } };
+}
+
+async function recallRewindFiles(session: Session & { client: Client }, attachments: readonly ChatAttachment[], directory: string, signal: AbortSignal) {
+  const files = [];
+  for (const [index, attachment] of attachments.entries()) {
+    if (attachment.type !== "file" && attachment.type !== "image") {
+      throw new HelperError("This prompt has a T3 attachment that cannot be recalled.");
+    }
+    const folder = join(directory, String(index));
+    const name = win32.basename(attachment.name);
+    if (!name || name === "." || name === "..") throw new HelperError("T3 returned an invalid attachment name.");
+    const path = join(folder, name);
+    try {
+      const { relativeUrl } = await Effect.runPromise(session.client[WS_METHODS.assetsCreateUrl]({
+        resource: { _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" },
+      }), { signal });
+      const url = new URL(relativeUrl, session.origin);
+      if (url.origin !== session.origin) throw new Error();
+      await mkdir(folder, { mode: 0o700 });
+      const response = await fetch(url, { redirect: "error", signal });
+      if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(); }
+      await pipeline(response.body, createWriteStream(path, { flags: "wx", mode: 0o600 }), { signal });
+      if ((await stat(path)).size !== attachment.sizeBytes) throw new Error();
+    } catch { throw new HelperError(`T3 could not recall attachment ${name}. Nothing was rewound.`); }
+    files.push({ path, mimeType: attachment.mimeType });
+  }
+  return files;
+}
+
+async function rewindPrompt(session: Session & { client: Client }, params: Params, confirm: boolean) {
+  const detail = selectedThread(session, params.threadId);
+  if (detail.rewinding) throw new HelperError("A rewind is already in progress for this thread.");
+  if (!confirm) return (await rewindTarget(session, detail, params)).plan;
+  detail.rewinding = true;
+  try {
+    const target = await rewindTarget(session, detail, params);
+    const restoreFiles = params.restoreFiles === true;
+    if (!isDeepStrictEqual(target.plan, params.plan) || (restoreFiles && !target.worktree)) {
+      throw new HelperError("The confirmed rewind target is no longer available. Select the prompt again.");
+    }
+    const signal = AbortSignal.any([detail.lifetime.signal, rpcSignal(session)]);
+    const { item } = await Effect.runPromise(session.client[rpc.getTurnItem]({ threadId: detail.id, itemId: target.itemId }),
+      { signal }).catch(() => { throw new HelperError("T3 could not retrieve the prompt to recall."); });
+    if (item?.type !== "user_message" || item.textOmitted) {
+      throw new HelperError("T3 did not return the original prompt to recall.");
+    }
+    if (!Number.isSafeInteger(params.attachmentCount) || (params.attachmentCount as number) < 0 ||
+        (params.attachmentCount as number) + item.attachments.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
+      throw new HelperError("Make room for this prompt's attachments before rewinding.");
+    }
+    const directory = stringParam(params, "directory");
+    if (!isAbsolute(directory)) throw new HelperError("T3 needs a local directory for recalled attachments.");
+    const files = await recallRewindFiles(session, item.attachments, directory, signal);
+    const resolved = item.context ? { text: item.text, records: item.context.records } : upgradeLegacyContextMessage(item.text);
+    const records = resolved.records.filter((record) => record.kind === "thread" && "threadId" in record);
+    const byId = new Set(records.map(({ contextId }) => contextId));
+    const text = isAttachmentOnlyBootstrapPrompt(resolved.text) ? "" : replaceComposerContextReferences(resolved.text,
+      (reference) => reference.kind === "thread" && byId.has(reference.contextId) ? reference.source : "").trim();
+    if (session.details.get(detail.id) !== detail || detail.sequence !== target.sequence) {
+      throw new HelperError("The T3 thread changed while preparing the draft. Nothing was rewound.");
+    }
+    const commandId = CommandId.make(randomUUID());
+    const providerIds = new Set(detail.projection.providerThreads.map(({ id }) => id));
+    await dispatch(session, { type: "checkpoint.rollback", commandId, threadId: detail.id,
+      checkpointId: target.checkpoint.id, scopeId: target.checkpoint.scopeId, restoreFiles });
+    const deadline = Date.now() + 120_000;
+    while (!detail.lifetime.signal.aborted && Date.now() < deadline) {
+      const current = detail.projection;
+      const failure = current?.thread.rollbackFailure;
+      if (failure?.requestId === commandId) throw new HelperError(failure.message);
+      if (current?.runs.some(({ id, status }) => id === target.witness.id && status === "rolled_back") &&
+          current.providerThreads.some((provider) => provider.lastRunOrdinal === (target.before || null) &&
+            (provider.id === target.provider.id || (target.before === 0 && provider.ownerNodeId === null &&
+              provider.appThreadId === detail.id && provider.providerInstanceId === target.provider.providerInstanceId &&
+              !providerIds.has(provider.id))))) {
+        return { text, files, records };
+      }
+      await delay(100);
+    }
+    throw new HelperError("T3 accepted the rewind but completion was not confirmed. Check the thread before trying again.");
+  } finally {
+    detail.rewinding = false;
+  }
+}
+
+async function handle(method: unknown, params: Params) {
+  switch (method) {
+    case "copy-markdown-at": {
+      const { characters, format } = params;
+      if (typeof characters !== "number" || !Number.isSafeInteger(characters) || characters < 0) {
+        throw new HelperError("Invalid Markdown position.");
+      }
+      if (format !== "code" && format !== "markdown" && format !== "csv") {
+        throw new HelperError("Unknown Markdown copy format.");
+      }
+      return copyMarkdownAt(stringParam(params, "markdown"), characters, format);
+    }
+    case "connect":
+      return connect(endpoint(stringParam(params, "url")), stringParam(params, "token").trim());
+    case "detach": {
+      const session = active;
+      active = undefined;
+      if (session !== undefined) closeSession(session, "Detached from T3.");
+      connection("disconnected");
+      return null;
+    }
+    case "projects": {
+      const session = attached();
+      const { scratchWorkspaceRoot } = await readServerConfig(session);
+      const grouping = groupingPreferences(params);
+      const environmentId = session.environmentId!;
+      return Array.from(session.projects.values(), (project) => {
+        const scratch = scratchProject(project, scratchWorkspaceRoot);
+        return { ...project, scratch, archived: project.archivedAt != null,
+          physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
+          groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
+      });
+    }
+    case "project-settings":
+    case "project-settings-preflight":
+    case "project-settings-save": {
+      const session = attached();
+      if (!Array.isArray(params.projectIds) || params.projectIds.length === 0 ||
+          !params.projectIds.every((id) => typeof id === "string")) {
+        throw new HelperError("Select at least one T3 checkout.");
+      }
+      const ids = Array.from(new Set<string>(params.projectIds)).sort().map(ProjectId.make);
+      for (const id of ids) requireProject(session, id);
+      const { settings } = await readServerConfig(session);
+      const snapshot = (all: typeof settings.projectSettingsOverrides) => {
+        const entries = ids.map((id) => [id, all[id] ?? {}] as const);
+        const common = Object.fromEntries(Object.entries(entries[0]![1]).filter(([name, value]) =>
+          entries.every(([, entry]) => isDeepStrictEqual(value, (entry as Record<string, unknown>)[name]))));
+        return { entries, baseline: JSON.stringify(common), revision: JSON.stringify(entries) };
+      };
+      const current = snapshot(settings.projectSettingsOverrides);
+      if (method === "project-settings") return { baseline: current.baseline, revision: current.revision };
+      if (params.revision !== current.revision) {
+        throw new HelperError("Project settings changed on the server. Reopen the editor before saving.");
+      }
+      const baseline = JSON.parse(stringParam(params, "baseline")) as Record<string, unknown>;
+      if (params.overrides === null || typeof params.overrides !== "object" || Array.isArray(params.overrides)) {
+        throw new HelperError("Project overrides must be a JSON object.");
+      }
+      const proposed = params.overrides as Record<string, unknown>;
+      const changes = Object.fromEntries(Object.entries(proposed).filter(([name, value]) =>
+        !Object.hasOwn(baseline, name) || !isDeepStrictEqual(value, baseline[name])));
+      const removed = Object.keys(baseline).filter((name) => !Object.hasOwn(proposed, name));
+      if (Object.keys(changes).length === 0 && removed.length === 0) {
+        return { baseline: current.baseline, revision: current.revision };
+      }
+      let patch;
+      try {
+        const updates = current.entries.map(([id, entry]) => {
+          const next: Record<string, unknown> = { ...entry, ...changes };
+          for (const name of removed) delete next[name];
+          return [id, Object.keys(next).length === 0 ? null : next];
+        });
+        patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)(
+          { projectSettingsOverrides: Object.fromEntries(updates) }, { onExcessProperty: "error" });
+      } catch {
+        throw new HelperError("The overrides do not match T3's project settings schema.");
+      }
+      if (method === "project-settings-preflight") {
+        const auth = await readAuthSession(session);
+        if (!auth || requiredScopesForServerSettingsPatch(patch).some((scope) => !sessionGrantsScope(auth, scope))) {
+          throw new HelperError("The T3 session does not permit saving these project settings.");
+        }
+        return null;
+      }
+      const updated = await Effect.runPromise(session.client[WS_METHODS.serverUpdateSettings]({ patch }), { signal: rpcSignal(session) })
+        .catch(() => { throw new HelperError("T3 did not save project settings. Check the session's settings permissions."); });
+      const saved = snapshot(updated.projectSettingsOverrides);
+      return { baseline: saved.baseline, revision: saved.revision };
+    }
+    case "clone-watch": {
+      const session = attached();
+      if (!session.watchingClones) {
+        session.watchingClones = true;
+        void Effect.runPromise(session.client[WS_METHODS.subscribeProjectClones]({}).pipe(
+          Stream.runForEach((clones) => Effect.sync(() => {
+            session.cloneFrame = { event: "project-clones", clones: clones.map(
+              ({ projectId, destinationPath, phase, stage, percent, stalled }) =>
+                ({ projectId, destinationPath, phase, stage, percent, stalled })) };
+            emit(session.cloneFrame);
+          })),
+        ), { signal: session.lifetime.signal }).catch(() => {
+          if (!session.lifetime.signal.aborted) emit({ event: "project-clones", error: "Could not read T3 clone progress." });
+        }).finally(() => { session.watchingClones = false; });
+      } else if (session.cloneFrame) emit(session.cloneFrame);
+      return null;
+    }
+    case "clone-hosts": {
+      const session = attached();
+      const discovery = await Effect.runPromise(session.client[WS_METHODS.serverDiscoverSourceControl]({}),
+        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not discover source-control hosts."); });
+      return discovery.sourceControlProviders.map(({ kind, label, status, auth }) => ({ kind, label, status, auth: auth.status }));
+    }
+    case "clone-lookup": {
+      const session = attached();
+      const input = Schema.decodeUnknownSync(SourceControlRepositoryLookupInput)({ provider: params.provider, repository: params.repository });
+      const result = await Effect.runPromise(session.client[WS_METHODS.sourceControlLookupRepository](input),
+        { signal: rpcSignal(session) }).catch(() => {
+          throw new HelperError("T3 could not look up this repository. Check the full owner/repository name and the host credentials configured on the server.");
+        });
+      return { name: result.nameWithOwner, remote: getDefaultCloneUrl(result) };
+    }
+    case "clone-start": {
+      const session = attached();
+      const result = await startProjectClone(session, stringParam(params, "remote"),
+        stringParam(params, "destination"), stringParam(params, "title"));
+      return { projectId: result.projectId };
+    }
+    case "clone-cancel":
+    case "clone-retry": {
+      const session = attached();
+      return Effect.runPromise(session.client[method === "clone-cancel" ? WS_METHODS.projectCloneCancel : WS_METHODS.projectCloneRetry]({
+        projectId: ProjectId.make(stringParam(params, "projectId")),
+      }), { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 did not accept the clone action."); });
+    }
+    case "session-scan": {
+      const session = attached();
+      return Effect.runPromise(session.client[WS_METHODS.agentSessionsScan]({}), { signal: rpcSignal(session) })
+        .catch(() => { throw new HelperError("T3 could not scan provider session history."); });
+    }
+    case "session-import": {
+      const session = attached();
+      const path = stringParam(params, "path");
+      const key = normalizeProjectPathForComparison(path);
+      const signal = rpcSignal(session);
+      const requestedId = optionalProjectId(params);
+      let project = requestedId !== undefined ? requireProject(session, requestedId)
+        : Array.from(session.projects.values()).find(({ workspaceRoot }) => normalizeProjectPathForComparison(workspaceRoot) === key);
+      if (!project) {
+        project = await Effect.runPromise(session.client[WS_METHODS.projectsMutate]({
+          type: "project.create", commandId: CommandId.make(randomUUID()), projectId: ProjectId.make(randomUUID()),
+          title: stringParam(params, "title"), workspaceRoot: path, createWorkspaceRootIfMissing: false,
+        }), { signal }).catch(() => {
+          throw new HelperError("T3 did not confirm registration of the discovered project. Refresh and scan again.");
+        });
+        if (!session.projects.has(project.id)) session.projects.set(project.id, project);
+      }
+      const projectId = project.id;
+      return Effect.runPromise(session.client[WS_METHODS.agentSessionsImport]({ projectId, expectedWorkspaceRoot: path })
+        .pipe(Effect.mapError((error) => new HelperError(tag(error) === "AgentSessionImportProjectChangedError"
+          ? "The project changed directories. Scan again before importing its history."
+          : "T3 could not import the project's sessions. Check the project and orchestration:operate grant."))),
+        { signal }).then((result) => ({ ...result, projectId }));
+    }
+    case "acp-instances": {
+      // ACP registry instances and what their agent advertised, as the stock provider settings show.
+      const session = attached();
+      return (await readServerConfig(session)).providers.filter((provider) => provider.driver === "acpRegistry")
+        .map(({ instanceId, displayName, enabled, status, nativeSessions }) =>
+          ({ instanceId, displayName: displayName ?? null, enabled, status, nativeSessions: nativeSessions ?? null }));
+    }
+    case "acp-sessions":
+    case "acp-session-import":
+    case "acp-session-delete": {
+      const session = attached();
+      const instanceId = ProviderInstanceId.make(stringParam(params, "instanceId"));
+      const projectId = requireProject(session, ProjectId.make(stringParam(params, "projectId"))).id;
+      const optionalText = (key: string) => typeof params[key] === "string" && params[key].trim() !== ""
+        ? params[key] as string : null;
+      const fallback = method === "acp-sessions" ? "T3 could not list the ACP agent's sessions."
+        : method === "acp-session-import" ? "T3 could not import the ACP session." : "T3 could not delete the ACP session.";
+      const call = method === "acp-sessions"
+        ? session.client[WS_METHODS.serverListAcpRegistrySessions]({ instanceId, projectId,
+          ...(optionalText("cursor") === null ? {} : { cursor: optionalText("cursor")! }) })
+        : method === "acp-session-import"
+          ? session.client[WS_METHODS.serverImportAcpRegistrySession]({ instanceId, projectId,
+            sessionId: stringParam(params, "sessionId"), title: optionalText("title"), updatedAt: optionalText("updatedAt") })
+          : session.client[WS_METHODS.serverDeleteAcpRegistrySession]({ instanceId, projectId,
+            sessionId: stringParam(params, "sessionId") });
+      // Every call spawns the agent; an import also reads the whole session back.
+      return Effect.runPromise((call as Effect.Effect<unknown, unknown>).pipe(Effect.mapError((error) =>
+        new HelperError(tag(error) === "AcpRegistryOperationError" && typeof (error as Error).message === "string"
+          ? (error as Error).message
+          : tag(error) === "EnvironmentAuthorizationError" ? `${fallback} Check the session's orchestration grants.` : fallback))),
+      { signal: rpcSignal(session, 150_000) });
+    }
+    case "project-browse": {
+      const session = attached();
+      const path = stringParam(params, "path");
+      return Effect.runPromise(session.client[WS_METHODS.filesystemBrowse]({ partialPath: path }),
+        { signal: rpcSignal(session) }).catch(() => {
+        throw new HelperError("T3 could not browse this folder. Check the server-side path and filesystem:read scope.");
+      });
+    }
+    case "project-create":
+    case "project-promote": {
+      const session = attached();
+      const operation = method === "project-create"
+        ? session.client[WS_METHODS.projectsCreateNew]({ name: stringParam(params, "title").trim() })
+        : session.client[WS_METHODS.projectsCreateFromThread]({ threadId: ThreadId.make(stringParam(params, "threadId")) });
+      const result = await Effect.runPromise(operation, { signal: rpcSignal(session) }).catch(() => {
+        throw new HelperError("T3 could not confirm project creation. Refresh the project list before retrying.");
+      });
+      return { id: result.projectId, ...("commitError" in result ? { commitError: result.commitError } : {}) };
+    }
+    case "project-group-preflight": {
+      const session = attached();
+      if (params.organize === true && session.projectOrganization !== true) {
+        throw new HelperError("This T3 server does not support project pinning or archiving.");
+      }
+      const auth = await readAuthSession(session).catch(() => null);
+      if (!auth || !sessionGrantsScope(auth, AuthOrchestrationOperateScope)) {
+        throw new HelperError("The T3 session does not permit project changes.");
+      }
+      return null;
+    }
+    case "project-remove": {
+      const session = attached();
+      const projectId = ProjectId.make(stringParam(params, "id"));
+      requireProject(session, projectId);
+      await Effect.runPromise(session.client[WS_METHODS.projectsMutate]({
+        type: "project.delete", commandId: CommandId.make(randomUUID()), projectId, force: true,
+      }), { signal: rpcSignal(session) }).catch(() => {
+        throw new HelperError("T3 could not confirm removal. Refresh the project list before retrying.");
+      });
+      session.projects.delete(projectId);
+      return { id: projectId };
+    }
+    case "project-add":
+    case "project-update": {
+      const session = attached();
+      const commandId = CommandId.make(randomUUID());
+      const result = await Effect.runPromise(session.client[WS_METHODS.projectsMutate](method === "project-add" ? {
+        type: "project.create", commandId, projectId: ProjectId.make(randomUUID()),
+        title: stringParam(params, "title").trim(), workspaceRoot: stringParam(params, "workspaceRoot").trim(),
+      } : {
+        type: "project.update", commandId, projectId: ProjectId.make(stringParam(params, "id")),
+        ...(typeof params.title === "string" ? { title: stringParam(params, "title").trim() } : {}),
+        ...(typeof params.pinned === "boolean" ? { pinned: params.pinned } : {}),
+        ...(typeof params.archived === "boolean" ? { archived: params.archived } : {}),
+      }), { signal: rpcSignal(session) }).catch(() => {
+        throw new HelperError("T3 could not confirm the project change. Refresh the project list before retrying.");
+      });
+      // The mutation can complete before the shell publishes it; don't overwrite a newer shell row.
+      const existing = session.projects.get(result.id);
+      if (existing === undefined || existing.updatedAt <= result.updatedAt) session.projects.set(result.id, result);
+      return { id: result.id };
+    }
+    case "threads": {
+      const session = attached();
+      const filter = optionalProjectId(params);
+      // T3 Shell refreshes live rows often; it reads the archive only when asked.
+      const archived = params.archived === false ? { threads: [] as OrchestrationV2ThreadShell[] }
+        : await Effect.runPromise(session.client[rpc.getArchivedShellSnapshot]({}),
+          { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not read archived threads."); });
+      const olderPages = typeof params.olderPages === "number" ? params.olderPages : undefined;
+      const cut = session.olderSettled;
+      let more = cut?.counts.some(({ projectId, count }) => (filter === undefined || projectId === filter) && count > 0) ?? false;
+      let older: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
+      const wanted = olderPages ?? Infinity;
+      if (cut !== undefined && more && wanted > 0) {
+        const pageSize = 25;
+        const signal = rpcSignal(session);
+        const sequence = session.shellSequence;
+        const cached = session.settledPage;
+        // Explicit completion still lists all threads; only the navigator is bounded.
+        const canCache = olderPages !== undefined && filter !== undefined;
+        const state: Omit<SettledPageState, "project"> = canCache && cached?.project === filter && cached.sequence === sequence && cached.pages <= wanted
+          ? cached : { sequence, rows: new Map<ThreadId, OrchestrationV2ThreadShell>(),
+            before: { settledAt: cut.before }, pages: 0, more };
+        while (state.pages < wanted && state.more) {
+          const index = state.pages;
+          const page = await Effect.runPromise(session.client[rpc.getOlderSettledThreads]({
+            before: state.before, ...(filter === undefined ? {} : { projectIds: [filter] }), limit: pageSize,
+          }), { signal }).catch(() => { throw new HelperError("T3 could not read older settled threads."); });
+          if (index !== state.pages) continue;
+          for (const row of page.threads) state.rows.set(row.id, row);
+          const last = page.threads.at(-1);
+          state.pages++;
+          state.more = page.threads.length === pageSize && last?.settledAt != null;
+          if (last?.settledAt != null) state.before = { settledAt: DateTime.formatIso(last.settledAt), threadId: last.id };
+        }
+        if (canCache && session.shellSequence === sequence) session.settledPage = { ...state, project: filter };
+        older = state.rows;
+        more = state.more;
+      }
+      const rows = [];
+      const seen = new Set<ThreadId>();
+      for (const row of archived.threads) {
+        if (filter === undefined || row.projectId === filter) {
+          rows.push(row);
+          seen.add(row.id);
+        }
+      }
+      const childAttention = new Map<ThreadId, PendingSubagentRequest>();
+      for (const { row, location } of session.rows.values()) {
+        if (location !== "active") continue;
+        addChildAttention(session, row, childAttention);
+        if (!seen.has(row.id) && (filter === undefined || row.projectId === filter)) rows.push(row);
+      }
+      if (older !== undefined) for (const row of older.values()) {
+        if (!seen.has(row.id) && !session.rows.has(row.id)) rows.push(row);
+      }
+      const environmentId = session.environmentId!;
+      const clock = navigatorClock(session, childAttention, params.workingShelf !== false);
+      const threads = orderedProjectThreads(rows, environmentId, clock).map((row) => {
+        const local = requestAttention(row);
+        const child = childAttention.get(row.id);
+        const shelf = threadShelf(row, environmentId, clock);
+        return { ...encodeThreadRow(row),
+          ...(session.threadAutoSettleOptOut ? { canSetAutoSettle: true } : {}),
+          location: seen.has(row.id) ? "archive" : "active", shelf,
+          // Stock hides bulk Snooze unless every selected thread passes canSnooze.
+          canSnooze: canSnooze({ ...row, ...(child ? { pendingSubagentRequest: child } : {}) } as Parameters<typeof canSnooze>[0],
+            { now: new Date().toISOString() }),
+          projectActivity: (shelf === "active" || shelf === "working") && isListedThreadLineage(row.lineage) ? projectActivity(row, child) : ProjectActivity.None,
+          wokeAt: threadWakeAt(row, environmentId, clock), unread: hasUnseenCompletion(row),
+          attention: local === "approval" || child === "approval" ? "approval" : local ?? child ?? null };
+      });
+      return olderPages === undefined ? threads : { threads, more: filter !== undefined && more };
+    }
+    case "search": {
+      const session = attached();
+      const query = Array.from(stringParam(params, "query").trim()).slice(0, 200).join("");
+      if (query.length < 2) return { matches: [] };
+      const projectId = optionalProjectId(params);
+      const signal = rpcSignal(session);
+      const [result, archived] = await Promise.all([
+        Effect.runPromise(session.client[rpc.searchThreads]({ query, limit: 50,
+          ...(session.olderSettled === undefined ? {} : { olderSettledBefore: session.olderSettled.before,
+            ...(projectId === undefined ? {} : { projectIds: [projectId] }) }),
+        }), { signal }),
+        Effect.runPromise(session.client[rpc.getArchivedShellSnapshot]({}), { signal }),
+      ]).catch(() => { throw new HelperError("T3 could not search threads."); });
+      const rows = new Map<ThreadId, OrchestrationV2ThreadShell>();
+      for (const row of result.threads ?? []) rows.set(row.id, row);
+      for (const { row, location } of session.rows.values()) if (location === "active") rows.set(row.id, row);
+      for (const row of archived.threads) rows.set(row.id, row);
+      const subjectOf = (row: OrchestrationV2ThreadShell) => ({
+        id: row.id, title: row.title, branch: row.branch,
+        projectTitle: session.projects.get(row.projectId)?.title ?? null, environmentLabel: null,
+        pullRequests: threadSearchPullRequests(row),
+        activityAt: DateTime.toEpochMillis(row.latestUserMessageAt ?? row.updatedAt), opens: row.opens ?? null,
+      });
+      const inScope = (id: ProjectId) => projectId === undefined || projectId === id;
+      const normalized = foldSearchQuery(query);
+      const now = Date.now();
+      const subjects = new Map(Array.from(rows.values()).filter((row) => inScope(row.projectId))
+        .map((row) => [row.id, subjectOf(row)] as const));
+      const titleMatches = rankSearchItems([...subjects.values()],
+        (subject, options) => scoreThreadSearch(normalized, subject, now, options))
+        .slice(0, PALETTE_THREAD_LIMIT);
+      const messageMatches = result.matches.filter((match) => inScope(match.projectId));
+      const rankedMessages = rankMessageMatches(messageMatches, (match) => subjects.get(match.threadId), normalized, now);
+      const threads = [...new Set([...titleMatches.map(({ item }) => item.id), ...messageMatches.map((match) => match.threadId)])]
+        .flatMap((id) => {
+          const row = rows.get(id);
+          return row ? [{ id, title: row.title, projectId: row.projectId,
+            projectTitle: session.projects.get(row.projectId)?.title ?? null }] : [];
+        });
+      return { titleIds: titleMatches.map(({ item }) => item.id), threads,
+        matches: rankedMessages.concat(messageMatches.filter((match) => !subjects.has(match.threadId))) };
+    }
+    case "composer-commands": {
+      // Slash commands and skills for a composer's workspace, fetched on demand like the stock composer.
+      const session = attached();
+      const cwd = draftWorkspace(session, params);
+      const instanceId = ProviderInstanceId.make(stringParam(params, "instanceId"));
+      const result = await Effect.runPromise(session.client[WS_METHODS.serverRefreshProviders]({ instanceId, cwd }),
+        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not list this provider's commands."); });
+      const provider = result.providers.find((entry) => entry.instanceId === instanceId);
+      const snapshot = provider?.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
+      const skills = dedupeProviderSkillsByName((snapshot?.skills ?? provider?.skills ?? []).filter(isProviderSkillUserInvocable));
+      const slashCommands = getProviderSlashCommandsForSlashMenu(snapshot?.slashCommands ?? provider?.slashCommands ?? [], skills);
+      return { cwd, pending: snapshot?.slashCommandsPending === true || provider?.slashCommandsPending === true,
+        slashCommands: slashCommands.map(({ name, description, input }) => ({ name, description: description ?? null,
+          hint: input?.hint ?? null })),
+        skills: skills.map(({ name, description, shortDescription, displayName }) => ({ name,
+          description: shortDescription ?? description ?? null, displayName: displayName ?? null })) };
+    }
+    case "draft-search-files": {
+      const session = attached();
+      const cwd = draftWorkspace(session, params);
+      const query = typeof params.query === "string" ? params.query.trim().slice(0, 256) : "";
+      const result = await Effect.runPromise(session.client[WS_METHODS.projectsSearchEntries]({ cwd, query, limit: 100, kind: "file" }),
+        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not search files in this workspace. Check filesystem:read access."); });
+      return { cwd, paths: result.entries.map(({ path }) => path), truncated: result.truncated };
+    }
+    case "draft-list-refs":
+    case "draft-switch-ref": {
+      const session = attached();
+      const project = requireProject(session, ProjectId.make(stringParam(params, "projectId")));
+      if (project.archivedAt != null) throw new HelperError("Unarchive this project before choosing a branch.");
+      const cwd = project.workspaceRoot;
+      const { refs } = await readCheckoutRefs(session, cwd);
+      if (method === "draft-list-refs") return refs;
+      const refName = stringParam(params, "refName");
+      const ref = refs.find(({ name, isRemote }) => name === refName && !!isRemote === (params.remote === true));
+      if (!ref) throw new HelperError("This branch is no longer listed by T3.");
+      if (params.base === true) return { refName: ref.name };
+      const current = params.worktreePath === undefined ? null : stringParam(params, "worktreePath");
+      let reused = null;
+      if (ref.worktreePath) {
+        const claimed = await Effect.runPromise(session.client[WS_METHODS.vcsListRefs]({
+          cwd: ref.worktreePath, query: ref.name, refKind: "local", limit: 1,
+        }), { signal: rpcSignal(session) }).catch(() => null);
+        if (claimed?.refs.some(({ name, current }) => name === ref.name && current)) reused = ref.worktreePath;
+      }
+      const next = reused ? (workspaceRelativeFilePath(cwd, reused) === null ? reused : null)
+        : ref.isDefault ? null : current;
+      if (params.keepCheckout === true && next !== current &&
+        (!next || !current || normalizeProjectPathForComparison(next) !== normalizeProjectPathForComparison(current))) {
+        throw new HelperError("Remove workspace file mentions before changing checkouts.");
+      }
+      if (reused) return { refName: ref.name, worktreePath: next };
+      const result = await Effect.runPromise(session.client[WS_METHODS.vcsSwitchRef]({ cwd: next ?? cwd, refName }),
+        { signal: rpcSignal(session) }).catch((error) => {
+          throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "Switching branches requires source-control:write."
+            : "T3 could not switch to that branch. Check the checkout for changes or another worktree using the branch.");
+        });
+      if (result.refName === null) throw new HelperError("T3 did not report a branch after switching refs.");
+      return { refName: result.refName, worktreePath: next };
+    }
+    case "draft-create-ref": {
+      const session = attached();
+      const project = requireProject(session, ProjectId.make(stringParam(params, "projectId")));
+      if (project.archivedAt != null) throw new HelperError("Unarchive this project before creating a branch.");
+      const worktreePath = params.worktreePath === undefined ? undefined : stringParam(params, "worktreePath");
+      const refName = sanitizeNewRefName(stringParam(params, "refName"));
+      if (!refName) throw new HelperError("Enter a name for the new branch.");
+      return Effect.runPromise(session.client[WS_METHODS.vcsCreateRef]({
+        cwd: worktreePath ?? project.workspaceRoot, refName, switchRef: true,
+      }), { signal: rpcSignal(session) }).catch((error) => {
+        throw new HelperError(tag(error) === "EnvironmentAuthorizationError"
+          ? "Creating a branch requires source-control:write."
+          : "T3 could not create and switch to that branch. Check the ref name and current checkout.");
+      });
+    }
+    case "launch-options":
+      return launchOptions(attached(), optionalProjectId(params));
+    case "launch":
+      return launchThread(attached(), params);
+    case "history":
+      return loadEarlier(attached(), params);
+    case "find": {
+      const session = attached();
+      const { id: threadId } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const query = Array.from(stringParam(params, "query").trim()).slice(0, 200).join("");
+      const start = params.start;
+      return Effect.runPromise(session.client[rpc.searchThread]({ threadId, query,
+        ...(typeof params.index === "number" && Number.isSafeInteger(params.index) && params.index >= 0 ? { index: params.index } : {}),
+        ...(typeof params.offset === "number" && Number.isSafeInteger(params.offset) ? { offset: params.offset } : {}),
+        ...(start !== null && typeof start === "object" && "entryId" in start && "occurrence" in start && typeof start.entryId === "string" && typeof start.occurrence === "number" &&
+          Number.isSafeInteger(start.occurrence) && start.occurrence >= 0 ? { start: { entryId: start.entryId, occurrence: start.occurrence } } : {}),
+      }), { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not search this transcript."); });
+    }
+    case "watch-command-output": {
+      const session = attached();
+      const subscriptionId = stringParam(params, "subscriptionId");
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const itemId = TurnItemId.make(stringParam(params, "itemId"));
+      commandOutputSubscriptions.get(subscriptionId)?.abort();
+      const lifetime = new AbortController();
+      const signal = AbortSignal.any([session.lifetime.signal, lifetime.signal]);
+      commandOutputSubscriptions.set(subscriptionId, lifetime);
+      let view = EMPTY_COMMAND_OUTPUT;
+      void Effect.runPromise(session.client[rpc.subscribeCommandOutput]({ threadId, itemId }).pipe(
+        Stream.runForEach((frame) => Effect.sync(() => {
+          view = applyCommandOutputFrame(view, frame);
+          emit({ event: "command-output", subscriptionId, running: view.running,
+            text: view.output.text, truncated: view.output.truncated });
+        })),
+      ), { signal }).catch(() => {
+        if (!lifetime.signal.aborted) emit({ event: "command-output", subscriptionId,
+          error: "T3 command output is no longer available." });
+      }).finally(() => {
+        if (commandOutputSubscriptions.get(subscriptionId) === lifetime) commandOutputSubscriptions.delete(subscriptionId);
+      });
+      return null;
+    }
+    case "unwatch-command-output": {
+      commandOutputSubscriptions.get(stringParam(params, "subscriptionId"))?.abort();
+      return null;
+    }
+    case "download-html-render": {
+      // Stock frames the page in a sandboxed iframe; Emacs saves it locally so it never runs on the server's origin.
+      const session = attached();
+      const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      const projected = projection.visibleTurnItems.find((row) => row.sourceItemId === params.sourceItemId);
+      const page = projected?.item.type === "dynamic_tool" && projected.item.status === "completed"
+        ? htmlRenderFromToolItem(projected.item) : undefined;
+      if (page === undefined) throw new HelperError("This T3 item has no rendered page.");
+      const directory = stringParam(params, "directory");
+      if (!isAbsolute(directory)) throw new HelperError("The download directory must be absolute.");
+      const path = join(directory, htmlRenderFileName(page.title));
+      try {
+        const { relativeUrl } = await Effect.runPromise(session.client[WS_METHODS.assetsCreateUrl]({
+          resource: { _tag: "attachment", attachmentId: page.attachmentId, fileName: htmlRenderFileName(page.title),
+            mimeType: "text/html", disposition: "attachment" },
+        }), { signal: rpcSignal(session) });
+        const url = new URL(relativeUrl, session.origin);
+        if (url.origin !== session.origin) throw new Error();
+        const response = await fetch(url, { redirect: "error", signal: rpcSignal(session) });
+        if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(); }
+        await pipeline(response.body, createWriteStream(path, { flags: "wx", mode: 0o600 }));
+      } catch { throw new HelperError("T3 could not download the rendered page."); }
+      return { path };
+    }
+    case "attachment-url": {
+      const session = attached();
+      const attachmentId = stringParam(params, "attachmentId");
+      const { relativeUrl } = await Effect.runPromise(session.client[WS_METHODS.assetsCreateUrl]({
+        resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
+      }), { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not open this attachment."); });
+      return { url: new URL(relativeUrl, session.origin).href };
+    }
+    case "build-prompt-link": {
+      const text = stringParam(params, "text").trim();
+      const prompt = isAttachmentOnlyBootstrapPrompt(text) ? ""
+        : replaceComposerContextReferences(text, (reference) => reference.label).trim();
+      if (prompt.length === 0) throw new HelperError("There is no prompt text to share.");
+      if (prompt.length > PROMPT_LINK_MAX_PROMPT_LENGTH) throw new HelperError("This prompt is too long for a T3 link.");
+      if (params.withContext !== true) return buildNewThreadLink({ prompt });
+      const session = attached();
+      const thread = params.threadId == null ? undefined : selectedThread(session, params.openThreadId ?? params.threadId).projection.thread;
+      if (thread !== undefined && thread.id !== params.threadId) {
+        throw new HelperError("The selected T3 thread changed before copying the prompt link.");
+      }
+      const projectId = thread?.projectId ?? optionalProjectId(params);
+      const identity = projectId === undefined ? undefined : requireProject(session, projectId).repositoryIdentity;
+      const key = identity == null ? "" : repositoryGroupingKeyOf(identity);
+      const repository = key.startsWith("github.com/") ? parsePromptLinkRepository(key.slice("github.com/".length)) : null;
+      if (repository === null) throw new HelperError("This T3 project does not have a GitHub repository to share.");
+      const instanceId = thread === undefined ? params.instanceId : thread.modelSelection?.instanceId;
+      const model = thread === undefined ? params.model : thread.modelSelection?.model;
+      const provider = typeof instanceId === "string" ? (await readServerConfig(session)).providers
+        .find((candidate) => candidate.instanceId === instanceId)?.driver : undefined;
+      return buildNewThreadLink({ prompt, repository, provider: provider ?? null,
+        model: provider !== undefined && typeof model === "string" ? model : null });
+    }
+    case "prepare-prompt-link": {
+      const session = attached();
+      const path = promptLinkAppPath(stringParam(params, "link").trim());
+      if (path == null || !path.startsWith("/new?")) throw new HelperError("That is not a T3 new-thread prompt link.");
+      const decoded = parseNewThreadLink(path.slice("/new?".length));
+      if (!decoded.ok) throw new HelperError(decoded.error);
+      const link = decoded.value;
+      const pr = link.kind === "pull-request" ? link.pullRequest : null;
+      const repository = link.kind === "new" ? link.repository : link.pullRequest;
+      const confirmation = optionalProjectId(params);
+      const modelHint = link.kind === "new" && link.provider !== null ? { provider: link.provider, model: link.model } : undefined;
+      if (link.kind === "new" && modelHint === undefined && link.model !== null) {
+        throw new HelperError("A model hint must name its T3 provider.");
+      }
+      let project: OrchestrationProjectShell | undefined;
+      if (repository !== null && params.withoutProject !== true) {
+        if (pr !== null) {
+          const visible = findPromptLinkPullRequestThread(
+            Array.from(session.rows.values()).filter(({ location }) => location === "active")
+              .map(({ row }) => encodeThreadRow(row)), pr);
+          if (visible) return { threadId: visible.id, prompt: link.prompt };
+        }
+        const candidates = findPromptLinkProjects([...session.projects.values()], repository)
+          .filter((row) => row.archivedAt == null);
+        if (confirmation !== undefined && !candidates.some((row) => row.id === confirmation)) {
+          throw new HelperError("The confirmed checkout is no longer available in this T3 environment.");
+        }
+        if (candidates.length === 0) {
+          const { owner, name } = repository;
+          const remote = `https://github.com/${owner}/${name}.git`;
+          if (typeof params.cloneDestination === "string") {
+            const clone = await startProjectClone(session, remote, params.cloneDestination, name);
+            project = await waitForProjectClone(session, clone.projectId);
+          } else {
+            const { settings, newProjectsRoot } = await readServerConfig(session);
+            const destination = newProjectsRoot === undefined ? null : getCloneDestinationPath(
+              settings.ghqCloneLayout ? getAddProjectInitialQuery(settings.addProjectBaseDirectory) : newProjectsRoot,
+              getCloneDirectoryPath(remote, settings.ghqCloneLayout === true),
+            );
+            return { missingRepository: `${owner}/${name}`, cloneDestination: destination };
+          }
+        }
+        if (candidates.length > 1) {
+          const latest = new Map<ProjectId, number>(candidates.map((row) => [row.id, -Infinity]));
+          for (const { row, location } of session.rows.values()) {
+            const time = latest.get(row.projectId);
+            if (location !== "active" || time === undefined) continue;
+            const updated = DateTime.toEpochMillis(row.updatedAt);
+            if (updated > time) latest.set(row.projectId, updated);
+          }
+          const activity = (row: OrchestrationProjectShell) => {
+            const time = latest.get(row.id);
+            return time === undefined || time === -Infinity ? Date.parse(row.updatedAt) : time;
+          };
+          candidates.sort((a, b) => activity(b) - activity(a) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+        }
+        if (pr !== null) {
+          for (const candidate of candidates) {
+            const found = await Effect.runPromise(session.client[WS_METHODS.pullRequestsLinkedThreads]({
+              projectId: candidate.id, repository: `${pr.owner}/${pr.name}`, number: pr.number,
+            }), { signal: rpcSignal(session) }).catch(() => null);
+            const thread = found?.threads.find((row) => row.archivedAt === null);
+            if (thread !== undefined) return { threadId: thread.id, prompt: link.prompt };
+          }
+        }
+        project ??= confirmation === undefined ? candidates[0] : requireProject(session, confirmation);
+      }
+      const reference = pr === null ? null : promptLinkPullRequestUrl(pr);
+      if (reference !== null && project !== undefined) {
+        if (confirmation === undefined) {
+          return { confirmPullRequest: reference, project };
+        }
+        // The explicit Send/Launch RPC runs project setup once for this worktree.
+        const checkout = await Effect.runPromise(session.client[WS_METHODS.gitPreparePullRequestThread]({
+          cwd: project.workspaceRoot, reference, mode: "worktree",
+        }), { signal: rpcSignal(session, 55_000) }).catch((error) => {
+          throw new HelperError(message(error, "T3 could not prepare the pull-request worktree."));
+        });
+        if (checkout.worktreePath === null) throw new HelperError("T3 did not return a pull-request worktree.");
+        return { prompt: link.prompt, project, options: await launchOptions(session, project.id),
+          workspaceStrategy: { type: "existing_worktree", branch: checkout.branch, worktreePath: checkout.worktreePath },
+          pullRequestUrl: reference, offHead: !checkout.isOnPullRequestHead };
+      }
+      const options = await launchOptions(session, project?.id, modelHint);
+      const prompt = reference === null ? link.prompt : {
+        text: [link.prompt?.text, reference].filter(Boolean).join("\n\n"),
+        hiddenCharacters: link.prompt?.hiddenCharacters ?? 0,
+      };
+      return { prompt, project: project ?? null, options };
+    }
+    case "thread-link": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const environmentId = session.environmentId!;
+      const current = session.details.get(threadId)?.projection?.thread;
+      const title = current?.id === threadId ? current.title : session.rows.get(threadId)?.row.title;
+      const target = threadChipCopyTarget({ environmentId, threadId }, title ?? (await Effect.runPromise(
+        session.client[rpc.getThreadProjection]({ threadId }), { signal: rpcSignal(session) },
+      ).catch(() => { throw new HelperError("T3 could not find this thread to copy."); })).thread.title);
+      const fragment = target.fragment && encodeComposerContextFragment(target.fragment);
+      return { text: target.value, ...(fragment ? { html: encodeComposerContextClipboardHtml(target.value, fragment) } : {}) };
+    }
+    case "build-assistant-citation": {
+      const session = attached();
+      const text = stringParam(params, "text");
+      const { start, end } = params;
+      if (typeof start !== "number" || typeof end !== "number" || !Number.isSafeInteger(start) ||
+        !Number.isSafeInteger(end) || start < 0 || end > text.length || start >= end ||
+        splitsSurrogatePair(text, start) || splitsSurrogatePair(text, end)) {
+        throw new HelperError("Select text in one complete assistant response.");
+      }
+      const selector = createAssistantTextSelector(text, start, end);
+      const comment = typeof params.comment === "string" ? params.comment.trim() : "";
+      const citation = selector === null ? undefined : Option.getOrUndefined(decodeAssistantCitation({
+        version: 1, environmentId: session.environmentId, threadId: stringParam(params, "threadId"),
+        messageId: stringParam(params, "messageId"), ...selector, ...(comment ? { comment } : {}),
+      }));
+      if (citation === undefined) throw new HelperError("The T3 assistant quote is empty or too long.");
+      return serializeAssistantCitation(citation);
+    }
+    case "build-response-record":
+      return buildResponseRecord(attached(), params);
+    case "resolve-assistant-citation": {
+      const citation = parseAssistantCitationHref(stringParam(params, "href").trim());
+      if (citation === null) throw new HelperError("That is not a recognized T3 assistant quote.");
+      return citation;
+    }
+    case "resolve-thread-link": {
+      const session = attached();
+      const environment = session.environmentId!;
+      const text = stringParam(params, "link").trim();
+      const path = promptLinkAppPath(text);
+      const query = path?.indexOf("?") ?? -1;
+      const route = path === null ? null : (query === -1 ? path : path.slice(0, query)).replace(/\/$/, "");
+      const link = parseThreadLinkHref(route === null ? text : `${DEFAULT_HOSTED_APP_URL}/threads${route}`);
+      if (link === null) throw new HelperError("That is not a recognized T3 thread link.");
+      const environmentId = link.environmentId ?? environment;
+      if (environmentId !== environment) return { environmentId };
+      const decoded = parseThreadLinkPrompt(query === -1 ? "" : path!.slice(query));
+      if (!decoded.ok) throw new HelperError(decoded.error);
+      const candidates = threadLinkCandidates(link, environment);
+      const { threadId } = candidates.find(({ threadId }) => session.rows.has(threadId)) ?? candidates[0]!;
+      return { environmentId, threadId, prompt: decoded.value };
+    }
+    case "thread-transcript": {
+      const session = attached();
+      const threadId = stringParam(params, "threadId");
+      const url = new URL(`/api/orchestration/threads/${encodeURIComponent(threadId)}/transcript`, session.origin);
+      const response = await fetch(url, { redirect: "error", signal: rpcSignal(session, 55_000), headers: {
+        Authorization: `Bearer ${session.token}`, [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+        Accept: "application/json",
+      } }).catch(() => { throw new HelperError("Could not reach T3 to read the transcript."); });
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new HelperError(`T3 could not read this transcript (HTTP ${response.status}).`);
+      }
+      const { title, updatedAt, items, threadId: actual } = await response.json();
+      if (actual !== threadId || !Array.isArray(items) || typeof title !== "string" || typeof updatedAt !== "string") {
+        throw new HelperError("T3 returned an invalid transcript.");
+      }
+      return [JSON.stringify({ title, threadId, environmentId: session.environmentId, updatedAt }),
+        ...items.map((row) => JSON.stringify(row))].join("\n") + "\n";
+    }
+    case "checkpoint-diff": {
+      const session = attached();
+      const detail = selectedThread(session, params.openThreadId);
+      const source = ThreadId.make(stringParam(params, "threadId"));
+      const run = stringParam(params, "runId");
+      const signal = rpcSignal(session);
+      const frame = detail.id === source ? detail.projection : undefined;
+      const readyForRun = (checkpoint: OrchestrationV2ThreadProjection["checkpoints"][number]) =>
+        checkpoint.runId === run && checkpoint.status === "ready" && checkpoint.appRunOrdinal !== null;
+      let count = frame?.checkpoints.findLast(readyForRun)?.appRunOrdinal;
+      if (count == null) {
+        const projection = await Effect.runPromise(session.client[rpc.getThreadProjection]({ threadId: source }), { signal })
+          .catch(() => { throw new HelperError("T3 could not look up the source run's checkpoint."); });
+        count = projection.checkpoints.findLast(readyForRun)?.appRunOrdinal;
+      }
+      if (count == null || count <= 0) throw new HelperError("This run has no ready T3 file checkpoint.");
+      return Effect.runPromise(session.client[rpc.getTurnDiff]({
+        threadId: source, fromTurnCount: count - 1, toTurnCount: count,
+        ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
+      }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); });
+    }
+    case "refresh-provider-status": {
+      const session = attached();
+      const instanceId = ProviderInstanceId.make(stringParam(params, "instanceId"));
+      await Effect.runPromise(session.client[WS_METHODS.serverRefreshProviders]({ instanceId, refreshModels: true }),
+        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not refresh the selected provider."); });
+      return null;
+    }
+    case "secret-request-options":
+    case "answer-secret-request": {
+      const session = attached();
+      const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      const turnItemId = TurnItemId.make(stringParam(params, "itemId"));
+      if (method === "secret-request-options") {
+        const { item } = await Effect.runPromise(session.client[rpc.getTurnItem]({ threadId: id, itemId: turnItemId }),
+          { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not read this secret request."); });
+        if (item?.type !== "secret_request" || item.secretStatus !== "pending") {
+          throw new HelperError("This T3 secret request is no longer pending.");
+        }
+        const config = await readServerConfig(session);
+        return { link: secretRequestLink(item), sources: secretRequestSources(config, config.settings.secretProviders ?? {})
+          .map(({ id, label, referencePlaceholder }) => ({ id, label, referencePlaceholder })) };
+      }
+      const action = params.action;
+      let answer;
+      if (action === "decline") answer = { type: "decline" } as const;
+      else if (action === "save") answer = { type: "save", secret: stringParam(params, "secret").trim() } as const;
+      else if (action === "reference") {
+        const config = await readServerConfig(session);
+        const source = secretRequestSources(config, config.settings.secretProviders ?? {}).find(({ id }) => id === params.source);
+        const reference = source && secretRequestReference(source, stringParam(params, "reference"));
+        if (!reference) throw new HelperError("That reference is not valid for the chosen T3 secret provider.");
+        answer = { type: "reference", reference } as const;
+      } else throw new HelperError("Unknown T3 secret request action.");
+      // Do not forward RPC or decoder errors: they can contain the submitted value.
+      await Effect.runPromise(session.client[WS_METHODS.secretsAnswerRequest]({ threadId: id, turnItemId, answer }),
+        { signal: rpcSignal(session) }).catch((error) => {
+          throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This T3 session cannot answer secret requests."
+            : "T3 could not confirm the secret request response. Check the card before trying again.");
+        });
+      return null;
+    }
+    case "mint-link-request-code": {
+      const session = attached();
+      if (params.environmentId !== session.environmentId) throw new HelperError("The target T3 environment changed.");
+      if (isLocalLoopbackHost(new URL(session.origin).hostname)) {
+        throw new HelperError("The source T3 server cannot reach a connected peer through loopback.");
+      }
+      const access = params.access;
+      if (!Schema.is(AuthMcpClientAccess)(access)) throw new HelperError("Choose a T3 peer access level.");
+      try {
+        const response = await fetch(new URL("/api/auth/pairing-token", session.origin), {
+          method: "POST", redirect: "error", signal: rpcSignal(session, 8_000),
+          headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ label: "T3 Code link", purpose: "peer-link", access }),
+        });
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw new Error("Pairing code refused");
+        }
+        const issued = Schema.decodeUnknownSync(Schema.toCodecJson(AuthPairingCredentialResult))(await response.json());
+        if (issued.purpose !== "peer-link" || issued.access !== access || active !== session) throw new Error("Pairing code mismatch");
+        return { url: session.origin, code: issued.credential };
+      } catch {
+        throw new HelperError("The target could not mint a pairing code. Check its access permissions or use a code from that environment.");
+      }
+    }
+    case "t3-tool-labels":
+      // Stock's work-log names for T3's own MCP tools: [action, running, completed, detail].
+      return Object.fromEntries([...T3_MCP_TOOL_NAMES].map((name) => [name, resolveT3McpToolDefinition(name)?.labels ?? null]));
+    case "link-request-peers": {
+      const session = attached();
+      return Effect.runPromise(session.client[WS_METHODS.peerLinksList]({}), { signal: rpcSignal(session) })
+        .then(({ links }) => links.filter((link) => link.status !== "expired")
+          .map(({ environmentId, label, access }) => ({ environmentId, label, access })))
+        .catch(() => { throw new HelperError("T3 could not list linked environments."); });
+    }
+    case "answer-link-request": {
+      const session = attached();
+      const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      const turnItemId = TurnItemId.make(stringParam(params, "itemId"));
+      let answer: PeerLinkRequestAnswerInput["answer"];
+      switch (params.action) {
+        case "decline": answer = { type: "decline" }; break;
+        case "use-existing": answer = { type: "use-existing", environmentId: EnvironmentId.make(stringParam(params, "environmentId")) }; break;
+        case "link": {
+          const url = URL.parse(stringParam(params, "url").trim());
+          if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+            throw new HelperError("Enter a trusted HTTP(S) environment base URL without credentials, query or fragment.");
+          }
+          const access = params.access;
+          if (!Schema.is(AuthMcpClientAccess)(access)) throw new HelperError("Choose a T3 peer access level.");
+          const expected = params.environmentId;
+          answer = { type: "link", urls: [url.href], access, pairingCode: stringParam(params, "pairingCode").trim(),
+            ...(typeof expected === "string" ? { environmentId: EnvironmentId.make(expected) } : {}) };
+          break;
+        }
+        default: throw new HelperError("Unknown T3 link request action.");
+      }
+      return Effect.runPromise(session.client[WS_METHODS.peerLinksAnswerRequest]({ threadId: id, turnItemId, answer }),
+        { signal: rpcSignal(session) }).catch((error) => {
+          throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This T3 session cannot manage access."
+            : "T3 could not confirm the link request answer. Check the card before trying again.");
+        });
+    }
+    case "set-interaction-mode": {
+      const session = attached();
+      const { id, rewinding } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const interactionMode = params.interactionMode;
+      if (interactionMode !== "default" && interactionMode !== "plan") throw new HelperError("Unknown T3 interaction mode.");
+      return dispatch(session, { type: "thread.interaction-mode.set", commandId: CommandId.make(randomUUID()),
+        threadId: id, interactionMode });
+    }
+    case "set-runtime-mode":
+    case "set-model-selection": {
+      const session = attached();
+      const { id, rewinding } = selectedThread(session, params.threadId);
+      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (method === "set-runtime-mode") {
+        const runtimeMode = params.runtimeMode;
+        if (runtimeMode !== "approval-required" && runtimeMode !== "auto-accept-edits" && runtimeMode !== "auto" &&
+            runtimeMode !== "full-access") throw new HelperError("Unknown T3 runtime mode.");
+        return dispatch(session, { type: "thread.runtime-mode.set", commandId: CommandId.make(randomUUID()), threadId: id, runtimeMode });
+      }
+      let modelSelection;
+      try {
+        modelSelection = decodeModelSelection(params.modelSelection);
+      } catch {
+        throw new HelperError("T3 needs a valid model selection.");
+      }
+      return dispatch(session, { type: "thread.model-selection.set", commandId: CommandId.make(randomUUID()), threadId: id, modelSelection });
+    }
+    case "save-plan-workspace": {
+      const session = attached();
+      const cwd = selectedThreadWorkspace(session, params.threadId);
+      return Effect.runPromise(session.client[WS_METHODS.projectsWriteFile]({
+        cwd, relativePath: stringParam(params, "relativePath").trim(), contents: stringParam(params, "contents"),
+      }), { signal: rpcSignal(session) }).catch((error) => {
+        throw new HelperError(tag(error) === "EnvironmentAuthorizationError"
+          ? "This T3 session lacks permission to write workspace files."
+          : "T3 could not confirm saving the plan. Check the workspace path and file before trying again.");
+      });
+    }
+    case "plan-export":
+    case "copy-user-message":
+    case "turn-item": {
+      const session = attached();
+      const detail = selectedThread(session, params.openThreadId);
+      const threadId = params.threadId == null ? detail.id : ThreadId.make(stringParam(params, "threadId"));
+      const itemId = TurnItemId.make(stringParam(params, "itemId"));
+      const { item } = await Effect.runPromise(session.client[rpc.getTurnItem]({ threadId, itemId }),
+        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not load this transcript item."); });
+      if (method === "turn-item") return { item: item === null ? null : encodeTurnItem(item) };
+      if (method === "plan-export") {
+        if (item?.type !== "proposed_plan" || item.streaming) throw new HelperError("T3 did not return a finished plan.");
+        const stem = (proposedPlanTitle(item.markdown) ?? "plan").toLowerCase()
+          .replace(/[`'".,!?()[\]{}]+/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+        return { filename: `${stem || "plan"}.md`, contents: `${item.markdown.trimEnd()}\n` };
+      }
+      if (item?.type !== "user_message" || item.textOmitted) {
+        throw new HelperError("T3 did not return the original user message.");
+      }
+      const presentation = resolveUserMessagePresentation({ ...item, role: "user", id: item.messageId });
+      const resolved = item.context
+        ? { text: presentation.text, records: item.context.records }
+        : upgradeLegacyContextMessage(presentation.text);
+      let { text, records } = resolved;
+      if (!text.trim()) {
+        // For a media-only message, stock T3 copies only context for media actually attached.
+        if (presentation.attribution === "agent" || presentation.attribution === "guest" ||
+            !item.attachments.every((file) => file.type === "image" ||
+              (file.type === "file" && file.mimeType.startsWith("video/")))) {
+          throw new HelperError("This T3 message has no copyable text.");
+        }
+        const media = new Set<string>(item.attachments.filter((file) =>
+          file.type !== "image" || !file.name.startsWith("preview-annotation-")).map((file) => file.id));
+        records = records.filter((record) => (record.kind === "image" || record.kind === "file") &&
+          "attachmentId" in record && media.has(record.attachmentId));
+        text = records.map(formatComposerContextReference).join("\n");
+        if (!text) throw new HelperError("This T3 message has no copyable text.");
+      }
+      const fragment = records.length && session.environmentId
+        ? encodeComposerContextFragment({ version: 1,
+          source: { environmentId: session.environmentId, threadId: detail.id, messageId: item.messageId }, records })
+        : null;
+      return fragment ? { text, html: encodeComposerContextClipboardHtml(text, fragment) }
+        : { text: replaceComposerContextReferences(text, (reference) => reference.label) };
+    }
+    case "workspace-file": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const current = session.details.get(threadId)?.projection?.thread;
+      const thread = current?.id === threadId ? current : session.rows.get(threadId)?.row;
+      if (!thread) throw new HelperError("T3 does not have the source thread's workspace. Open that thread first.");
+      const cwd = thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
+      const hostPath = cwd.startsWith("\\\\") || /^[a-z]:[\\/]/i.test(cwd) ? win32 : posix;
+      const raw = stringParam(params, "path");
+      const position = params.markdown === true ? parseMarkdownFileLink(raw) : { path: raw };
+      if (!position) throw new HelperError("The Markdown destination is not a T3 workspace file.");
+      const { path } = position;
+      const relativePath = hostPath.isAbsolute(path) ? hostPath.relative(cwd, path) : path;
+      if (!relativePath || /^[~\\]/.test(relativePath) || /^[a-z]:/i.test(relativePath) ||
+          hostPath.isAbsolute(relativePath) || relativePath.split(/[\\/]+/).includes("..") ||
+          path.split(/[\\/]+/).includes("..")) {
+        throw new HelperError("The reference is not a file in the source thread's workspace.");
+      }
+      return Effect.runPromise(session.client[WS_METHODS.projectsReadFile]({ cwd, relativePath }),
+        { signal: rpcSignal(session) }).then((result) => ({ ...result, ...position })).catch(() => {
+        throw new HelperError("T3 could not read this text file from the source workspace. Check that it exists and filesystem:read is granted.");
+      });
+    }
+    case "side-chat-list": {
+      const session = attached();
+      const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { threads } = await Effect.runPromise(session.client[rpc.getThreadFamily]({ threadId: id }),
+        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("Could not load T3 side chats."); });
+      return threads.filter((thread) => thread.lineage.sideChat === true && thread.lineage.parentThreadId === id)
+        .map(({ id, title }) => ({ threadId: id, title }));
+    }
+    case "side-chat-create": {
+      const session = attached();
+      const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (id !== params.threadId) throw new HelperError("The parent thread is no longer open.");
+      const files = Array.isArray(params.files) ? params.files : [];
+      let text = files.length && typeof params.text === "string" && !params.text.trim()
+        ? ATTACHMENT_ONLY_BOOTSTRAP_PROMPT : stringParam(params, "text");
+      const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
+      const mentions = paths.length ? fileMentionRecords(paths) : [];
+      if (mentions.length) {
+        // A side chat runs in its parent's workspace.
+        if (params.mentionWorkspace !== selectedThreadWorkspace(session, id)) {
+          throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
+        }
+        if (mentions.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+        text = withMentionText(text, mentions);
+      }
+      // Pasted thread and response references ride along, as they do on an ordinary send.
+      const references = await submittedThreadContext(session, text, params.threadReferences);
+      if (mentions.length + references.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+      const attachments = files.length ? await uploadDraftFiles(session, files) : [];
+      const records = [...mentions, ...references, ...attachmentContextRecords(attachments)];
+      const threadId = ThreadId.make(randomUUID());
+      await dispatch(session, { type: "thread.fork", commandId: CommandId.make(randomUUID()),
+        createdBy: "user", creationSource: "web", sourceThreadId: id, targetThreadId: threadId,
+        sourcePoint: { type: "latest_stable" }, sideChat: true, title: "Side chat" });
+      try {
+        await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
+          threadId, messageId: MessageId.make(randomUUID()), text, attachments,
+          ...(records.length ? { context: { version: 1, records } } : {}),
+          createdBy: "user",
+          creationSource: "web", dispatchMode: { type: "start_immediately" } });
+      } catch {
+        throw new HelperError(`T3 created side chat ${threadId} but did not confirm the first message. Open it from the parent before retrying.`);
+      }
+      return { threadId };
+    }
+    case "fork-response": {
+      const session = attached();
+      const { projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (projection.thread.id !== params.threadId) throw new HelperError("The source thread is no longer open.");
+      const sourceThreadId = ThreadId.make(stringParam(params, "sourceThreadId"));
+      const sourceItemId = TurnItemId.make(stringParam(params, "sourceItemId"));
+      const row = projection.visibleTurnItems.find((row) => row.sourceThreadId === sourceThreadId && row.sourceItemId === sourceItemId);
+      const capabilities = sourceThreadId === projection.thread.id
+        ? resolveV2ItemSupport(projection, sourceItemId).providerSession?.capabilities : undefined;
+      if (!row || row.item.runId === null || !canForkProjectedAssistantItem({ projectedItem: row, capabilities })) {
+        throw new HelperError("This response cannot be forked. Select a completed assistant response from a supported provider.");
+      }
+      const run = sourceThreadId === projection.thread.id ? projection.runs.find(({ id }) => id === row.item.runId) : undefined;
+      if (run && !["completed", "waiting", "failed", "interrupted", "cancelled"].includes(run.status)) {
+        throw new HelperError(run.status === "rolled_back" ? "A rolled-back run cannot be forked." : "Wait for the response's run to settle before forking.");
+      }
+      const threadId = ThreadId.make(randomUUID());
+      await dispatch(session, { type: "thread.fork", commandId: CommandId.make(randomUUID()),
+        createdBy: "user", creationSource: "web", sourceThreadId, targetThreadId: threadId,
+        sourcePoint: { type: "run", runId: row.item.runId }, title: `${projection.thread.title} fork` });
+      return { threadId };
+    }
+    case "merge-back": {
+      const session = attached();
+      const { projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { thread } = projection;
+      if (thread.id !== params.threadId) throw new HelperError("The fork is no longer open.");
+      // Stock resolveMergeBackTargetThreadId: a run fork merges into its run's thread, else its parent.
+      const targetThreadId = thread.lineage.relationshipToParent !== "fork" ? null
+        : thread.forkedFrom?.type === "run" ? thread.forkedFrom.threadId : thread.lineage.parentThreadId;
+      if (!targetThreadId) throw new HelperError("Only a fork can be merged back into its source conversation.");
+      const run = resolveLatestMergeBackRun(projection);
+      if (!run) throw new HelperError("Complete a run in this fork before merging it back.");
+      await dispatch(session, { type: "thread.merge_back", commandId: CommandId.make(randomUUID()),
+        createdBy: "user", creationSource: "web", sourceThreadId: thread.id, targetThreadId,
+        sourcePoint: { type: "run", runId: run.id } });
+      return { threadId: targetThreadId };
+    }
+    case "thread-delete-worktree": {
+      const session = attached();
+      return offerDeleteWorktree(session, ThreadId.make(stringParam(params, "threadId"))).catch(() => null);
+    }
+    case "thread-snooze-presets": {
+      const { settings } = await readServerConfig(attached());
+      return resolveSnoozePresets(new Date(), { presets: settings.snoozePresets }).map((preset) => ({
+        ...preset,
+        minutes: preset.id.startsWith("after:") ? Number(preset.id.slice(6)) : undefined,
+      }));
+    }
+    case "thread-organize": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const commandId = CommandId.make(randomUUID());
+      const action = stringParam(params, "action");
+      const target = { threadId, commandId };
+      switch (action) {
+        case "delete": return deleteThread(session, threadId, commandId, params.worktreePath);
+        case "archive": return undoable(session, "archive", threadId, () => dispatch(session, { ...target, type: "thread.archive" }));
+        case "restore": return dispatch(session, { ...target, type: "thread.unarchive" });
+        case "pin": return dispatch(session, { ...target, type: "thread.pin" });
+        case "unpin": return undoable(session, "unpin", threadId, () => dispatch(session, { ...target, type: "thread.unpin" }));
+        case "move-up": return moveThread(session, threadId, -1, params.workingShelf !== false);
+        case "move-down": return moveThread(session, threadId, 1, params.workingShelf !== false);
+        case "settle": return undoable(session, "settle", threadId, () => dispatch(session, { ...target, type: "thread.settle" }));
+        case "unsettle": return dispatch(session, { ...target, type: "thread.unsettle", reason: "user" });
+        case "auto-settle": {
+          if (!session.threadAutoSettleOptOut) throw new HelperError("This T3 server does not support per-thread auto-settle settings.");
+          if (typeof params.enabled !== "boolean") throw new HelperError("Choose a per-thread auto-settle setting.");
+          return dispatch(session, { ...target, type: "thread.auto-settle.set", enabled: params.enabled });
+        }
+        case "snooze": {
+          const until = new Date(stringParam(params, "snoozedUntil"));
+          if (!(until.valueOf() > Date.now())) throw new HelperError("Choose a future wake time.");
+          return undoable(session, "snooze", threadId,
+            () => dispatch(session, { ...target, type: "thread.snooze", snoozedUntil: until.toISOString() }));
+        }
+        case "wake": return dispatch(session, { ...target, type: "thread.unsnooze", reason: "user" });
+        case "unread": return dispatch(session, { ...target, type: "thread.mark-unread" });
+        case "dismiss-wake": return dispatch(session, { ...target, type: "thread.visit", visitedAt: stringParam(params, "wokeAt") });
+        case "visit": return dispatch(session, { ...target, type: "thread.visit", visitedAt: new Date().toISOString(), opened: true,
+          ...(typeof params.searchQuery === "string" && params.searchQuery ? { searchQuery: params.searchQuery.slice(0, 200) } : {}) });
+        case "rename": return dispatch(session, { ...target, type: "thread.metadata.update", title: stringParam(params, "title").trim() });
+        case "regenerate-title": return dispatch(session, { ...target, type: "thread.metadata.update", regenerateTitle: true });
+        default: throw new HelperError("Unknown T3 thread action.");
+      }
+    }
+    case "thread-undo":
+      return undoThreads(attached());
+    case "rewind-plan":
+    case "rewind-prompt":
+      return rewindPrompt(attached(), params, method === "rewind-prompt");
+    case "open": {
+      const session = attached();
+      const id = ThreadId.make(stringParam(params, "threadId").trim());
+      if (session.details.get(id)?.rewinding || (params.keep !== true && session.focus !== undefined &&
+          session.details.get(session.focus)?.rewinding)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      await subscribeThread(session, id, undefined, params.keep === true);
+      return { threadId: id };
+    }
+    case "close": {
+      const session = attached();
+      const id = ThreadId.make(stringParam(params, "threadId").trim());
+      for (const detail of [session.openings.get(id), session.details.get(id)]) {
+        if (detail === undefined) continue;
+        detail.initial.reject(new HelperError("The thread was closed."));
+        detail.lifetime.abort();
+      }
+      session.openings.delete(id);
+      session.details.delete(id);
+      if (session.focus === id) session.focus = undefined;
+      return { threadId: id };
+    }
+    case "watch-rows": {
+      // T3 Shell reads thread rows (status, requests, last message) for every thread, so it
+      // asks for a debounced rows-changed event on any row change, not just navigation changes.
+      const session = attached();
+      session.watchRows = params.enabled !== false;
+      return { watching: session.watchRows };
+    }
+    case "paste-thread-context":
+      return pastedThreadContext(attached(), params);
+    case "send": {
+      const session = attached();
+      const { id, rewinding } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const fresh = params.freshContext === true;
+      if (fresh && session.freshContext !== true) throw new HelperError("This T3 server cannot start a fresh session.");
+      // Stock ChatView.logic: a fresh session neither steers nor restarts; it queues.
+      const mode = fresh && params.mode === "steer" ? "queue" : params.mode;
+      if (mode !== undefined && mode !== "queue" && mode !== "steer") {
+        throw new HelperError("Unknown T3 message delivery mode.");
+      }
+      const children = Array.isArray(params.sideChats) ? [...new Set(params.sideChats)] : [];
+      let text = typeof params.text === "string" ? params.text : "";
+      // Stock withReplyReference: the reply leads the message unless the text already cites it.
+      const replyTo = params.replyTo == null ? undefined : decodeResponseContext(params.replyTo);
+      if (replyTo && !collectComposerContextReferences(text).some(({ contextId }) => contextId === replyTo.contextId)) {
+        text = `${formatComposerContextReference(replyTo)} ${text}`;
+      }
+      const references = [...(Array.isArray(params.threadReferences) ? params.threadReferences : []), ...(replyTo ? [replyTo] : [])];
+      const records = new Map<string, typeof ThreadContextRecord.Type | typeof ResponseContextRecord.Type | MentionContextRecord>(
+        (await submittedThreadContext(session, text, references)).map((record) => [record.contextId, record]),
+      );
+      if (children.length) {
+        if (children.length > COMPOSER_CONTEXT_MAX_RECORDS || !session.environmentId) throw new HelperError("Too many side-chat references.");
+        const { threads } = await Effect.runPromise(session.client[rpc.getThreadFamily]({ threadId: id }), { signal: rpcSignal(session) });
+        const byId = new Map(threads.filter(({ lineage }) => lineage.sideChat === true && lineage.parentThreadId === id)
+          .map((thread) => [thread.id, thread]));
+        const sideChats = children.map((child) => {
+          const row = typeof child === "string" ? byId.get(ThreadId.make(child)) : undefined;
+          if (!row) throw new HelperError("A referenced side chat does not belong to this T3 thread.");
+          return threadContextRecord({ environmentId: session.environmentId!, threadId: row.id }, row.title);
+        });
+        for (const record of sideChats) records.set(record.contextId, record);
+        text = [text.trimEnd(), sideChats.map(formatComposerContextReference).join(" ")].filter(Boolean).join("\n\n");
+      }
+      const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
+      if (paths.length) {
+        if (params.mentionWorkspace !== selectedThreadWorkspace(session, id)) {
+          throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
+        }
+        const mentions = fileMentionRecords(paths);
+        for (const record of mentions) records.set(record.contextId, record);
+        text = withMentionText(text, mentions);
+      }
+      if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+      const files = Array.isArray(params.files) ? params.files : [];
+      if (!text.trim()) {
+        if (!files.length) throw new HelperError("The T3 Code prompt is empty.");
+        text = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
+      }
+      const attachments = files.length ? await uploadDraftFiles(session, files) : [];
+      const context = [...records.values(), ...attachmentContextRecords(attachments)];
+      return dispatch(session, {
+        type: "message.dispatch",
+        commandId: CommandId.make(randomUUID()),
+        messageId: MessageId.make(randomUUID()),
+        threadId: id,
+        text,
+        ...(context.length ? { context: { version: 1, records: context } } : {}),
+        attachments,
+        createdBy: "user",
+        creationSource: "web", // The upstream interactive-client provenance; no Emacs variant exists.
+        ...(fresh ? { freshContext: true } : {}),
+        ...(mode === "queue" ? {} : { deliveryIntent: mode ?? "auto" }),
+        dispatchMode: { type: mode === "queue" ? "queue_after_active" : "start_immediately" },
+      });
+    }
+    case "queued-prompt-edit":
+    case "save-queued-prompt": {
+      const session = attached();
+      const { id, projection, rewinding } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const runId = RunId.make(stringParam(params, "runId"));
+      const run = getUserQueuedThreadRuns(projection).find((entry) => entry.id === runId);
+      const message = run && projection.messages.find(({ id }) => id === run.userMessageId);
+      if (!message || message.context?.guest !== undefined) throw new HelperError("That T3 prompt is no longer editable.");
+      const updatedAt = DateTime.formatIso(message.updatedAt);
+      if (method === "queued-prompt-edit") {
+        return { runId, updatedAt, attachments: message.attachments,
+          text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text };
+      }
+      if (params.updatedAt !== updatedAt) throw new HelperError("The queued prompt changed on T3. Your edit was not sent.");
+      const keptIds = new Set(Array.isArray(params.keptAttachments) ? params.keptAttachments : []);
+      const kept = message.attachments.filter(({ id }) => keptIds.has(id));
+      const files = Array.isArray(params.files) ? params.files : [];
+      if (kept.length + files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
+      let text = typeof params.text === "string" ? params.text.trim() : "";
+      const used = new Set(collectComposerContextReferences(text).map(({ contextId }) => contextId));
+      const records = new Map((message.context?.records ?? [])
+        .filter((record) => (!("attachmentId" in record) || keptIds.has(record.attachmentId)) &&
+          (record.kind !== "thread" && record.kind !== "environment" && record.kind !== "mention" || used.has(record.contextId)))
+        .map((record) => [record.contextId, record]));
+      for (const record of await submittedThreadContext(session, text, params.threadReferences)) records.set(record.contextId, record);
+      const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
+      if (paths.length) {
+        if (params.mentionWorkspace !== selectedThreadWorkspace(session, id)) {
+          throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
+        }
+        const mentions = fileMentionRecords(paths);
+        for (const record of mentions) records.set(record.contextId, record);
+        text = withMentionText(text, mentions);
+      }
+      if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+      if (!text && !kept.length && !files.length) throw new HelperError("The queued draft is empty.");
+      const uploads = files.length ? await uploadDraftFiles(session, files) : [];
+      return dispatch(session, { type: "queued-run.edit", commandId: CommandId.make(randomUUID()), threadId: id, runId,
+        text: text || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
+        ...(uploads.length || kept.length !== message.attachments.length ? { attachments: [...kept, ...uploads] } : {}),
+        ...(records.size || message.context ? { context: { version: 1, records: [...records.values()] } } : {}),
+      });
+    }
+    case "queued-prompts":
+    case "start-queued-prompt":
+    case "resume-queue":
+    case "promote-queued-prompt":
+    case "cancel-queued-prompt": {
+      const session = attached();
+      const detail = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { id, projection } = detail;
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      if (method === "start-queued-prompt" || method === "resume-queue") {
+        if (detail.rewinding || resolveActiveThreadRun(projection) !== null || projection.thread.archivedAt !== null) {
+          throw new HelperError("Queued prompts can only be started here while the thread is idle and not archived.");
+        }
+        if (method === "resume-queue") {
+          if (!projection.runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true)) {
+            throw new HelperError("This T3 thread has no held queue to resume.");
+          }
+          return dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id });
+        }
+      }
+      if (method === "promote-queued-prompt" || (method === "queued-prompts" && params.forPromotion === true)) {
+        const { activeRun, canPromoteToSteer, promoteSkipsCompaction, queuedRuns } = deriveThreadQueueWorkflowState(projection);
+        if (detail.rewinding || projection.thread.archivedAt !== null || projection.thread.deletedAt !== null ||
+            activeRun === null || !canPromoteToSteer) {
+          throw new HelperError("This T3 run cannot accept a queued prompt now.");
+        }
+        const eligible = ({ run }: typeof queuedRuns[number]) =>
+          run.steerWhenReadyRunId === undefined && (run.freshContext !== true || promoteSkipsCompaction);
+        if (method === "promote-queued-prompt") {
+          if (params.targetRunId !== activeRun.id) throw new HelperError("The active T3 run changed.");
+          const queuedRunId = RunId.make(stringParam(params, "runId"));
+          if (!queuedRuns.some((entry) => entry.run.id === queuedRunId && eligible(entry))) {
+            throw new HelperError("That T3 prompt is no longer eligible for steering.");
+          }
+          return dispatch(session, { type: "queued-message.promote-to-steer", commandId: CommandId.make(randomUUID()),
+            threadId: id, targetRunId: activeRun.id, queuedRunId });
+        }
+        return queuedRuns.filter(eligible).map(({ run, message }) => ({
+          ...queuedPromptChoice(run.id, message), targetRunId: activeRun.id,
+        }));
+      }
+      const queued = getUserQueuedThreadRuns(projection);
+      if (method !== "queued-prompts") {
+        const runId = RunId.make(stringParam(params, "runId"));
+        if (!queued.some((run) => run.id === runId)) throw new HelperError("That T3 prompt is no longer queued.");
+        const target = { commandId: CommandId.make(randomUUID()), threadId: id, runId };
+        return dispatch(session, method === "start-queued-prompt" ? { ...target, type: "queued-run.start" }
+          : { ...target, type: "queued-run.cancel" });
+      }
+      const messages = new Map(projection.messages.map((message) => [message.id, message]));
+      return queued.toSorted((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal) || a.ordinal - b.ordinal)
+        .flatMap((run) => {
+          const message = messages.get(run.userMessageId);
+          return params.forEdit === true && (!message || message.context?.guest !== undefined)
+            ? [] : [queuedPromptChoice(run.id, message)];
+        });
+    }
+    case "stop": {
+      const session = attached();
+      const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (session.threadStop === true) {
+        return dispatch(session, { type: "thread.stop", commandId: CommandId.make(randomUUID()), threadId: id });
+      }
+      const run = projection.runs.findLast(({ status }) =>
+        status === "preparing" || status === "starting" || status === "running" || status === "waiting");
+      if (run === undefined) throw new HelperError("No foreground T3 run to stop.");
+      return dispatch(session, {
+        type: "run.interrupt",
+        commandId: CommandId.make(randomUUID()),
+        threadId: id,
+        runId: run.id,
+        holdQueue: true,
+      });
+    }
+    case "dismiss-question":
+    case "answer-questions": {
+      const session = attached();
+      const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      const requestId = RuntimeRequestId.make(stringParam(params, "requestId"));
+      const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
+      if (method === "dismiss-question") {
+        if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type !== "message") {
+          throw new HelperError("This T3 question cannot be dismissed. Answer it or stop the turn if it is still live.");
+        }
+        return dispatch(session, { type: "thread.user-input.dismiss", commandId: CommandId.make(randomUUID()), threadId: id, requestId });
+      }
+      if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type === "not_resumable") {
+        throw new HelperError("This T3 question is no longer answerable.");
+      }
+      const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
+      if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
+      const answers = new Map<string, string | string[]>();
+      const filesByQuestionId = new Map<string, readonly unknown[]>();
+      const input = params.answers;
+      const files = params.files;
+      for (const question of item.questions) {
+        const answer = input && typeof input === "object" && Object.hasOwn(input, question.id)
+          ? (input as Params)[question.id] : undefined;
+        if (typeof answer !== "string" && !(Array.isArray(answer) && answer.every((value) => typeof value === "string"))) {
+          throw new HelperError("Each T3 question requires an answer.");
+        }
+        answers.set(question.id, answer);
+        const entries = files && typeof files === "object" && Object.hasOwn(files, question.id)
+          ? (files as Params)[question.id] : undefined;
+        if (Array.isArray(entries) && entries.length) filesByQuestionId.set(question.id, entries);
+      }
+      const attachments = new Map<string, Awaited<ReturnType<typeof uploadDraftFiles>>>();
+      try {
+        for (const [questionId, files] of filesByQuestionId) {
+          attachments.set(questionId, await uploadDraftFiles(session, files));
+        }
+      } catch (error) {
+        const signal = rpcSignal(session);
+        await Promise.allSettled([...attachments.values()].flatMap((entries) => entries.map(({ id: attachmentId }) =>
+          Effect.runPromise(session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal }))));
+        throw error;
+      }
+      return dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
+        requestId, answers: Object.fromEntries(answers),
+        ...(attachments.size ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
+      });
+    }
+    case "respond": {
+      const session = attached();
+      const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const requestId = RuntimeRequestId.make(stringParam(params, "requestId").trim());
+      let decision: ProviderApprovalDecision;
+      try {
+        decision = decodeDecision(params.decision);
+      } catch {
+        throw new HelperError("Unknown T3 approval decision.");
+      }
+      const request = projection.runtimeRequests.find((candidate) => candidate.id === requestId);
+      if (request?.status !== "pending") throw new HelperError("The T3 request is no longer pending.");
+      if (request.responseCapability.type !== "live" || request.kind === "user_input" ||
+        request.kind === "auth_refresh" || request.kind === "dynamic_tool_call") {
+        throw new HelperError("This T3 request does not accept a live approval response.");
+      }
+      const item = projection.turnItems.findLast((candidate) =>
+        candidate.type === "approval_request" && candidate.requestId === requestId);
+      if (item?.type === "approval_request" && item.options !== undefined &&
+        !item.options.some((option) => option.decision === decision)) {
+        throw new HelperError("That decision is not offered for this T3 approval request.");
+      }
+      // Stock sendApprovalFeedback: a decline may carry the composer's text when the request takes it.
+      const feedback = typeof params.feedback === "string" ? params.feedback.trim() : "";
+      if (feedback && (decision !== "decline" || request.responseCapability.supportsFeedback !== true)) {
+        throw new HelperError("This T3 request does not take feedback.");
+      }
+      return dispatch(session, {
+        type: "runtime-request.respond",
+        commandId: CommandId.make(randomUUID()),
+        threadId: id,
+        requestId,
+        decision,
+        ...(feedback ? { feedback } : {}),
+      });
+    }
+    default:
+      throw new HelperError("Unknown helper method.");
+  }
+}
+
+const input = createInterface({ input: stdin, crlfDelay: Infinity });
+input.on("line", (line) => {
+  let request: typeof Request.Type;
+  try {
+    request = decodeRequest(line);
+  } catch {
+    return; // No trustworthy request id to associate with the parse failure.
+  }
+  const { id, method } = request;
+  let params: Params;
+  try {
+    params = decodeParams(request.params);
+  } catch {
+    emit({ id, error: "Expected a params object." });
+    return;
+  }
+  void handle(method, params).then(
+    (result) => emit({ id, result }),
+    (error: unknown) => emit({ id, error: message(error, "The T3 helper could not complete the request.") }),
+  );
+});
+
+function shutdown(): void {
+  if (closing) return;
+  closing = true;
+  const session = active;
+  active = undefined;
+  if (session !== undefined) closeSession(session, "The T3 helper closed.");
+  input.close();
+  stdin.pause();
+}
+
+input.on("close", shutdown);
+input.on("error", shutdown);
+stdout.on("error", shutdown);

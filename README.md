@@ -1,0 +1,189 @@
+<h1 align="center">T3 Shell</h1>
+
+<p align="center"><b>T3 Code's coding-agent threads, in Emacs buffers.</b></p>
+
+<p align="center">
+  An unofficial Emacs frontend for the stock <a href="https://github.com/pingdotgg/t3code">T3 Code</a> server.<br>
+  No Electron, no browser: every thread is a buffer, and every server is just a URL and a token.
+</p>
+
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#use">Use</a> ·
+  <a href="#keys">Keys</a> ·
+  <a href="docs/T3-SHELL-PARITY.md">Parity ledger</a> ·
+  <a href="docs/DESIGN.md">Design</a>
+</p>
+
+<p align="center">
+  <img alt="Emacs 30.1+" src="https://img.shields.io/badge/Emacs-30.1%2B-7F5AB6?logo=gnuemacs&logoColor=white">
+  <img alt="Node 24.10+" src="https://img.shields.io/badge/Node-24.10%2B-339933?logo=nodedotjs&logoColor=white">
+  <img alt="T3 Code v0.1.11" src="https://img.shields.io/badge/T3%20Code-v0.1.11-111111">
+  <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/parity/shell-sidebar/01-sidebar.png" width="100%" alt="T3 Shell in Emacs: the thread sidebar on the left groups threads under Needs input and Completed; the shell on the right shows a Claude thread waiting on a tool-permission card with View, Allow, Always Allow and Reject buttons">
+</p>
+
+T3 Code runs the coding agents on your machine (Claude Code, Codex, ACP agents and more) and serves their threads to any client. T3 Shell is one of those clients. Each thread gets a shell-like buffer in the style of [agent-shell](https://github.com/xenodium/agent-shell): the transcript scrolls above a persistent `T3>` prompt, tool calls fold into fragments, and approvals, questions and queued prompts appear inline. A sidebar sorts every thread by what it needs from you.
+
+The desktop app, the web app and T3 Shell read the same server, so a thread started in one is live in the others.
+
+## What you get
+
+- **A shell per thread.** Send, steer a busy run, queue behind it, stop it. Pick the model, effort, access and interaction mode from the header. Complete `@files`, `/commands` and skills. Attach files and pasted images.
+- **Requests inline.** Approve, decline or always allow a tool call with one key, or type feedback to decline. Answer agent questions with digits. A subagent's approval surfaces in its parent's shell.
+- **A sidebar that sorts by attention.** Pinned, Needs input, Completed, Working, Snoozed, Settled. Subagents and delegated tasks nest under their parent. Mark rows for bulk pin, settle, snooze, archive or delete, and undo within 5 seconds.
+- **Thread lifecycle.** Fork at any message, open side chats and merge back, rewind (with or without file restore), switch branches and worktrees, export a checkpoint patch or plan.
+- **Projects and history.** Every project and checkout on every connected server. Add, clone (by URL or from GitHub), import Claude, Codex and ACP sessions. Search message history across threads and servers; read a thread without opening it.
+- **Emacs-native.** Org links and bookmarks to threads and messages, a page-per-interaction viewport, a jump history, Consult and Embark integration, and OSC program status for terminal hosts.
+- **Several servers at once.** A laptop, a dev box and a cloud machine in one sidebar. Each operation goes to the server that owns the thread.
+
+## How it works
+
+```text
+Emacs (t3-shell*.el) ⇄ JSON lines on stdin/stdout ⇄ helper (Node, dist/helper.mjs)
+                                                       ⇄ Effect RPC over WebSocket + HTTP ⇄ stock T3 server
+```
+
+T3 stays authoritative for identity, permissions, Git, provider execution and file access. The helper speaks T3's own protocol, using its pinned RPC contracts and thread projection reducer, so T3 Shell shows what the server shows. Tokens go to the helper on private stdin, never on a command line or in a URL. More in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Status
+
+T3 Shell tracks **T3 Code v0.1.11** (`59651c1`); other releases are untested. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
+
+There is no package release yet; install from source.
+
+## Install
+
+Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code v0.1.11 server you can reach. Building the helper also needs pnpm 12.14.0.
+
+### 1 · Build the helper
+
+The helper imports code from a pinned T3 Code checkout, so build it against v0.1.11:
+
+```sh
+git clone --depth 1 --branch v0.1.11 https://github.com/pingdotgg/t3code.git /path/to/t3code
+(cd /path/to/t3code && pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts)
+
+cd /path/to/emacs-t3code
+npm ci
+npm run build -- /path/to/t3code      # writes dist/helper.mjs
+```
+
+The build refuses any other T3 Code revision. The helper runs under plain Node; it does not load Electron, React or a DOM.
+
+### 2 · Start a server and issue a token
+
+Start the stock T3 server on its own (not from the desktop app). With a provider already signed in on that machine:
+
+```sh
+npx --yes t3@0.1.11 --no-browser --host 127.0.0.1 --port 3773 \
+  --auto-bootstrap-project-from-cwd /path/to/project
+```
+
+In another terminal on the same host, issue a short-lived client token (pass `--base-dir` too if the server uses one):
+
+```sh
+(umask 077 && mkdir -p ~/.config/t3 &&
+ npx --yes t3@0.1.11 auth session issue --scope orchestration:read \
+   --scope orchestration:operate --ttl 1h --token-only > ~/.config/t3/local.token)
+```
+
+> [!WARNING]
+> Treat the token like a password. It can operate every thread on that server, not only one project. Use HTTPS for any non-loopback server.
+
+### 3 · Load T3 Shell
+
+```elisp
+(add-to-list 'load-path "/path/to/emacs-t3code")
+(require 't3-shell)
+(require 't3-shell-sidebar)
+(require 't3-shell-projects)
+(require 't3-shell-switch)
+(require 't3-shell-recall)
+
+(setq t3-shell-servers
+      '((:url "http://127.0.0.1:3773" :name "local"
+         :token-file "~/.config/t3/local.token")))
+```
+
+`:token` may be a function that returns a token instead of `:token-file`. After the token expires, issue a new one; T3 Shell reconnects with backoff when a connection drops.
+
+## Use
+
+| Command | Action |
+| --- | --- |
+| `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. |
+| `M-x t3-shell-sidebar` | Every thread in sections: Pinned, Needs input, Completed, Working, Snoozed, Settled. `=` switches to a by-project view. |
+| `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. |
+| `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
+| `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
+| `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. |
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/parity/shell-two-threads/04-fragment.png" alt="A finished turn: folded command fragment, Worked for 3.3s, and a changed-files summary"></td>
+<td width="50%"><img src="docs/screenshots/parity/shell-conversation/01-question.png" alt="An agent question inline in the shell: numbered options with Answer and Dismiss buttons"></td>
+</tr>
+<tr>
+<td align="center"><sub>A finished turn: folded tool call, changed files</sub></td>
+<td align="center"><sub>An agent question, answered with a digit</sub></td>
+</tr>
+</table>
+
+## Keys
+
+In a shell buffer (`C-c ?` lists every key):
+
+| Key | Action |
+| --- | --- |
+| `RET` | Send the prompt. While a run is busy, steer it. On a fold, approval or button, act on it. |
+| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue (steer, edit, start, remove). |
+| `C-c C-c` | Stop the run. |
+| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. |
+| `C-c C-f`, `C-c C-y`, `C-c C-d` | Attach a file, paste an image, remove an attachment. `@` completes workspace files; `/` completes commands and skills. |
+| `M-p`, `M-n`, `M-r` | Previous or next sent prompt; search them. |
+| `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. |
+| `C-c C-e` | Load earlier history. |
+| `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item; jump to a pending request. |
+| `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
+| `C-c C-u` | Follow a command's live output in its own buffer. |
+| `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |
+| `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. |
+| `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), checkpoint patch (`c`), export plan (`e`). |
+
+Approvals, questions and queued prompts show their keys inline (approvals: `y`, `a`, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss).
+
+In the sidebar, `RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
+
+With Consult installed, `(require 't3-shell-consult)` and `t3-shell-consult-setup` remap `consult-line` and `consult-imenu` in shell buffers.
+
+## Development
+
+Unit tests run in a clean Emacs:
+
+```sh
+emacs -Q --batch -L . -l tests/t3-shell-unit.el -f ert-run-tests-batch-and-exit   # and tests/t3-shell-*-unit.el
+```
+
+Scenarios under `tests/stock/` drive a real, disposable stock server. Each one builds its own Git fixture, starts T3 v0.1.11 on a loopback port with its own data directory, issues a scoped one-hour token to a private file, runs `NAME.el` in `emacs -Q --batch`, and stops the server. The fixture is deleted on success and kept on failure (or with `T3_KEEP_FIXTURE=1`). Build `dist/helper.mjs` first; set `T3_BIN` to a local `t3` 0.1.11 to skip `npx`.
+
+```sh
+tests/stock/run.sh shell-two-threads   # one scenario
+tests/stock/run-all.sh [LOG_DIR]       # every scenario, one PASS/FAIL line each
+```
+
+No provider account is needed. Scenarios that need agent turns run stock's Claude driver with the real `claude` CLI pointed at `tests/stock/fake-anthropic.mjs`, a scripted Messages API on loopback; GitHub, Codex and ACP have local fakes too (`fake-gh`, `fake-codex.mjs`, `stub-acp.mjs`). `run.sh` unsets inherited `CLAUDE*` and `ANTHROPIC*` variables and hides real Git-host CLIs. `T3_TEST_BACKTRACE=1` prints a backtrace before a FAIL line.
+
+Set `T3_SCREENS_DIR` to an absolute directory to record screenshots: each snapshot saves `NAME.png` (Emacs in a terminal frame) and `NAME.t3.png` (the stock web client on the same server, at the same moment). `T3_WEB_SCREENS=0` skips the web shots. The recorded pairs live in [docs/screenshots/parity/](docs/screenshots/parity/).
+
+## Unofficial
+
+T3 Shell is an independent project. It is not affiliated with or endorsed by T3 Tools, Inc. "T3 Code" is their trademark; T3 Shell uses their open-source server and client libraries under the MIT License (`dist/T3-LICENSE` ships with the built helper).
+
+## License
+
+[MIT](LICENSE).

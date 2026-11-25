@@ -1,0 +1,200 @@
+;;; t3-shell-viewport-unit.el --- Unit tests for the T3 Shell viewport -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-viewport-unit.el -f ert-run-tests-batch-and-exit
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-viewport)
+
+(defvar t3-viewport-unit--requests nil "Helper requests made during a test: (METHOD . PARAMS), oldest first.")
+
+(defun t3-viewport-unit--items (&rest turns)
+  "Items for TURNS: each (N PROMPT REPLY &optional TOOLS) gives a prompt, tool items and a reply."
+  (cl-loop for (n prompt reply tools) in turns
+           append (append (list `((id . ,(format "u%d" n)) (type . "user_message") (text . ,prompt) (status . "completed")))
+                          tools
+                          (list `((id . ,(format "a%d" n)) (type . "assistant_message") (text . ,reply) (status . "completed"))))))
+
+(defun t3-viewport-unit--project (session items &optional history)
+  "Give SESSION a projection of ITEMS and HISTORY, and announce it as the session layer does."
+  (setf (t3-shell-session-projection session)
+        `((thread . ((id . "t1") (title . "Viewport unit")))
+          (visibleTurnItems . ,(cl-loop for item in items for n from 0
+                                        collect `((sourceItemId . ,(format "s%d" n)) (item . ,item)))))
+        (t3-shell-session-history session) history)
+  (t3-shell--emit "projection" session))
+
+(defmacro t3-viewport-unit--with-shell (spec &rest body)
+  "Run BODY with (SESSION SHELL) bound to a connected session of ITEMS (SPEC = (SESSION SHELL ITEMS HISTORY))."
+  (declare (indent 1))
+  (pcase-let ((`(,session ,shell ,items ,history) spec))
+    `(let* ((env (t3-shell-env--make :url "viewport-unit" :state 'connected))
+            (,session (t3-shell-make-session env "t1"))
+            (t3-viewport-unit--requests nil)
+            (,shell nil))
+       (cl-letf (((symbol-function 't3-shell-request)
+                  (lambda (_env method params &optional callback _timeout)
+                    (setq t3-viewport-unit--requests (append t3-viewport-unit--requests (list (cons method params))))
+                    (when callback (funcall callback nil nil)))))
+         (t3-viewport-unit--project ,session ,items ,history)
+         (setq ,shell (t3-shell--session-buffer ,session))
+         (unwind-protect (progn ,@body)
+           (when-let* ((viewport (t3-shell-viewport-buffer ,shell t))) (kill-buffer viewport))
+           (kill-buffer ,shell))))))
+
+(defun t3-viewport-unit--shows (buffer text)
+  (with-current-buffer buffer (save-excursion (goto-char (point-min)) (search-forward text nil t))))
+
+(ert-deftest t3-shell-viewport-one-page-per-interaction ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply") '(2 "second prompt" "second reply")))
+    (let ((viewport (with-current-buffer shell (goto-char (point-max)) (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (should (derived-mode-p 't3-shell-viewport-view-mode))
+        ;; The newest interaction first, alone.
+        (should (t3-viewport-unit--shows viewport "second prompt"))
+        (should (t3-viewport-unit--shows viewport "second reply"))
+        (should-not (t3-viewport-unit--shows viewport "first"))
+        (should (equal '(2 . 2) (t3-shell-viewport-position)))
+        (should (string-match-p "2/2" (t3-shell-viewport--header-line)))
+        (t3-shell-viewport-previous-page)
+        (should (t3-viewport-unit--shows viewport "first prompt"))
+        (should (t3-viewport-unit--shows viewport "first reply"))
+        (should-not (t3-viewport-unit--shows viewport "second"))
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
+        (should-error (t3-shell-viewport-previous-page) :type 'user-error)
+        (t3-shell-viewport-next-page)
+        (should (equal '(2 . 2) (t3-shell-viewport-position)))
+        (should-error (t3-shell-viewport-next-page) :type 'user-error)
+        ;; Reading never touched the shell's own transcript.
+        (should (t3-viewport-unit--shows shell "first prompt"))
+        (should-not t3-viewport-unit--requests)))))
+
+(ert-deftest t3-shell-viewport-follows-the-session ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "streaming")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (t3-viewport-unit--project session (t3-viewport-unit--items '(1 "first prompt" "streaming done")))
+      (should (t3-viewport-unit--shows viewport "streaming done"))
+      ;; A new interaction while reading the last page: the viewport moves on to it.
+      (t3-viewport-unit--project session (t3-viewport-unit--items '(1 "first prompt" "streaming done") '(2 "next prompt" "next reply")))
+      (should (t3-viewport-unit--shows viewport "next reply"))
+      ;; Reading an older page stays there while the session changes.
+      (with-current-buffer viewport (t3-shell-viewport-previous-page))
+      (t3-viewport-unit--project session (t3-viewport-unit--items '(1 "first prompt" "streaming done") '(2 "next prompt" "next reply, longer")))
+      (should (t3-viewport-unit--shows viewport "streaming done"))
+      (should-not (t3-viewport-unit--shows viewport "next reply")))))
+
+(ert-deftest t3-shell-viewport-pages-earlier-history-only-past-the-first-page ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(5 "loaded five" "r5") '(6 "loaded six" "r6"))
+                                         '((hasMoreHistory . t) (historyCursor . "c1")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (should (string-match-p "2/2\\+" (t3-shell-viewport--header-line)))
+        (t3-shell-viewport-previous-page)
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
+        ;; No history request while moving within the loaded pages.
+        (should-not (assoc "history" t3-viewport-unit--requests))
+        (t3-shell-viewport-previous-page)
+        (should (equal 1 (length (seq-filter (lambda (r) (equal (car r) "history")) t3-viewport-unit--requests)))))
+      ;; The page arrives: the viewport lands on the interaction just before the one it showed.
+      (t3-viewport-unit--project session (t3-viewport-unit--items '(4 "paged four" "r4") '(5 "loaded five" "r5") '(6 "loaded six" "r6"))
+                                 '((hasMoreHistory . :false) (historyCursor . nil)))
+      (t3-shell--emit "history-paged" session)
+      (should (t3-viewport-unit--shows viewport "paged four"))
+      (should-not (t3-viewport-unit--shows viewport "loaded five"))
+      (with-current-buffer viewport
+        (should (equal '(1 . 3) (t3-shell-viewport-position)))
+        (should (string-match-p "1/3\\'" (string-trim-right (t3-shell-viewport--header-line))))
+        (should-error (t3-shell-viewport-previous-page) :type 'user-error))
+      (should (equal 1 (length (seq-filter (lambda (r) (equal (car r) "history")) t3-viewport-unit--requests)))))))
+
+(ert-deftest t3-shell-viewport-folds-buttons-and-requests-act-on-the-session ()
+  (let ((items (append (t3-viewport-unit--items
+                        `(1 "run it" "ran" (((id . "c1") (type . "command_execution") (input . "ls") (output . "fold-body-xyz") (status . "completed")))))
+                       (list '((id . "ap") (type . "approval_request") (requestId . "req1") (requestKind . "command")
+                               (prompt . "rm -rf build") (status . "pending"))))))
+    (t3-viewport-unit--with-shell (session shell items)
+      (setf (alist-get 'runtimeRequests (t3-shell-session-projection session))
+            '(((id . "req1") (status . "pending"))))
+      (with-current-buffer shell (t3-shell-rerender))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (with-current-buffer viewport
+          (should-not (t3-viewport-unit--shows viewport "fold-body-xyz"))
+          (goto-char (point-min))
+          (search-forward "Command")
+          ;; RET on a fragment header, as the keymap at point resolves it (remaps included).
+          (call-interactively (key-binding (kbd "RET") t))
+          (should (t3-viewport-unit--shows viewport "fold-body-xyz"))
+          ;; The shell's own fold stays closed.
+          (should-not (t3-viewport-unit--shows shell "fold-body-xyz"))
+          ;; A permission key in the page answers through the shell's session.
+          (goto-char (point-min))
+          (search-forward "rm -rf build")
+          (call-interactively (key-binding (kbd "y") t))
+          (should (equal '((threadId . "t1") (requestId . "req1") (decision . "accept"))
+                         (cdr (assoc "respond" t3-viewport-unit--requests)))))))))
+
+(ert-deftest t3-shell-viewport-compose-sends-through-the-shell ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply")))
+    (let ((t3-shell-compose-params-functions
+           (list (lambda (composition) (and (string-match-p "marker" (plist-get composition :text)) '((viewportMarker . t)))))))
+      ;; From the shell's prompt, C-c C-o carries the unsent draft into the compose page.
+      (with-current-buffer shell
+        (goto-char (point-max))
+        (insert "draft with marker")
+        (t3-shell-viewport-toggle))
+      (let ((viewport (t3-shell-viewport-buffer shell t)))
+        (should (eq (window-buffer) viewport))
+        (with-current-buffer viewport
+          (should (derived-mode-p 't3-shell-viewport-compose-mode))
+          (should (equal "draft with marker" (buffer-string)))
+          (should (string-empty-p (with-current-buffer shell (t3-shell--input))))
+          (goto-char (point-max))
+          (insert " please")
+          (t3-shell-viewport-compose-send)
+          (let ((send (cdr (assoc "send" t3-viewport-unit--requests))))
+            (should (equal "draft with marker please" (alist-get 'text send)))
+            (should (eq t (alist-get 'viewportMarker send)))
+            (should (equal "t1" (alist-get 'threadId send))))
+          ;; Back to reading; the shell's prompt is empty again.
+          (should (derived-mode-p 't3-shell-viewport-view-mode))
+          (should (string-empty-p (with-current-buffer shell (t3-shell--input)))))))))
+
+(ert-deftest t3-shell-viewport-compose-refuses-over-a-shell-draft ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
+      (with-current-buffer shell (goto-char (point-max)) (insert "shell draft"))
+      (with-current-buffer viewport
+        (insert "compose text")
+        (should-error (t3-shell-viewport-compose-send) :type 'user-error)
+        (should (equal "compose text" (buffer-string))))
+      (should (equal "shell draft" (with-current-buffer shell (t3-shell--input))))
+      (should-not (assoc "send" t3-viewport-unit--requests)))))
+
+(ert-deftest t3-shell-viewport-toggle-keeps-the-place ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply") '(2 "second prompt" "second reply")))
+    (with-current-buffer shell
+      (goto-char (point-min))
+      (search-forward "first reply")
+      (t3-shell-viewport-toggle))
+    (let ((viewport (t3-shell-viewport-buffer shell t)))
+      (should (eq (window-buffer) viewport))
+      (with-current-buffer viewport
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
+        (should (looking-back "first reply" (line-beginning-position))))
+      ;; Back to the shell at the same place.
+      (with-current-buffer viewport
+        (goto-char (point-min))
+        (search-forward "first prompt")
+        (t3-shell-viewport-toggle))
+      (should (eq (window-buffer) shell))
+      (with-current-buffer shell
+        (should (looking-back "first prompt" (line-beginning-position)))))))
+
+(ert-deftest t3-shell-viewport-dies-with-its-shell ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "p" "r")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (should (equal (concat (buffer-name shell) " [viewport]") (buffer-name viewport)))
+      (kill-buffer shell)
+      (should-not (buffer-live-p viewport))
+      (setq shell (get-buffer-create " t3-viewport-unit-dummy")))))
+
+(provide 't3-shell-viewport-unit)
+;;; t3-shell-viewport-unit.el ends here

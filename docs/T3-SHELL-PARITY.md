@@ -1,0 +1,139 @@
+# T3 Shell parity ledger
+
+One row per feature: every row of the old PARITY.md matrix (deleted at M8), every old-UI scenario,
+every DESIGN feature.
+Reference: stock T3 Code v0.1.11 (`59651c1`). The **desktop reference** is the stock web client
+served by the same disposable server a scenario drives. The desktop app renders this same client:
+it serves `apps/server/dist/client` (stock `apps/desktop/src/app/DesktopEnvironment.ts:211`,
+`DesktopApp.ts:189`) through its app protocol and loads it in the main window
+(`apps/desktop/src/window/DesktopWindow.ts:450`, `:882`), the bundle the server serves on `/`;
+`tests/stock/web-screens.mjs` shoots it at the same moments as the Emacs snapshots, so a pair
+shows one server state in both clients. Run a scenario with `T3_SCREENS_DIR=DIR` to get
+`NAME.png` (Emacs, terminal frame) and `NAME.t3.png` (stock web client).
+
+Status: **done** = implemented, asserted by a T3 Shell scenario or ERT, paired shot checked;
+**done-unpaired** = asserted, no meaningful web shot (Emacs-only surface);
+**partial** / **gap** = see the note; **external** = needs an account, network or fixture we
+cannot build (named); **out** = outside T3 Shell's scope (reason given).
+
+Shots live in `docs/screenshots/parity/SCENARIO/`. "Checked" notes say what the pair agrees on
+and what differs by design.
+
+## Shell buffer (M2)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| New shell is an unsent draft; first send launches | shell-two-threads, shell-launch | 01 | done | header shows stock names (`Opus 5.5 Medium`, `Default`, `Full access`); a draft has no stock page to pair |
+| Permission box: allow, decline, always allow, view; typed decline/redirect | shell-two-threads, shell-approvals | 02; approvals 01–03 | done | typed text declines with feedback when supported, else declines all and redirects, as stock |
+| Markdown: headings, tables, code, lists | shell-two-threads | 03 | done | pair checked: same heading, table, code, list and file label `math.ts · L1`; stock adds a file chip after a titled file link (`the README` + `README.md`), Emacs shows only the title |
+| Tool fragments fold; activity groups | shell-two-threads | 04 | done | pair checked: "Worked for Ns", changed-files card; Emacs lists tool rows individually where stock folds them under "Worked for" (accepted) |
+| Question form (digits, submit, decline) | shell-conversation | 01–02 | done | pair checked: header, question, numbered options; settled rows read `QUESTION ANSWER` as stock ("Input requested" without an answer); the form is inline, not in the composer |
+| Queue (M-RET), steer (RET while busy), stop | shell-conversation | 02 | done | pair checked: queued row with Steer/Edit/Remove as stock's Send now/edit/remove; "Steer · waiting to be read" until the agent reads it, then "Steer" (02-steer-waiting) |
+| Paged history, Earlier messages | shell-conversation | 03 | done | pair checked: same thread; the Emacs shot shows the paged-in head, the web shot the tail |
+| Live command output (`C-c C-u`, stock's item-inspector output panel) | shell-output | 01–02 | done-unpaired | a buffer follows the server stream while the command runs ("Command running" → "Command finished"); killing it unsubscribes; stock shows it inside the inspector pane |
+| Copy code, Copy table (Markdown or CSV; `C-c M-c`) | shell-two-threads, ERT | — | done-unpaired | stock's buttons on code blocks and tables; the web shot shows the same blocks (03-markdown) |
+| Open a sent attachment | shell-compose | — | done-unpaired | RET or a click on the sent file opens T3's minted download link (served file checked); stock also previews inline |
+| Copy path on a thread row (sidebar `w`) | ERT | — | done-unpaired | worktree path, else the project root, as stock's thread menu |
+| Tool visibility modes (Show all, Hide successful, Hide all, Zen; `C-c M-v`) | shell-visibility, ERT | 01–03 | done | approvals, questions and errors always show, as stock; a quote or recall jump reveals its hidden target in Zen (stock's revealedMessageId) |
+| `html_render`, `send_to_user`, subagent rows | shell-rows, ERT | 01–03 | done | page: stock frames it inline; T3 Shell shows a page row whose button opens a downloaded local copy in a browser (Emacs cannot run the page). Subagent: stock title and one-line detail; `Open agent thread` opens the child thread. No "Worked for" on page/send-only turns, as stock |
+| Secret and link request cards; T3 tool rows | shell-requests, ERT | 01–04 | done | save (read-passwd, value never reaches the agent or the log), decline, Open host; link: decline, link a second server by address and pairing code, use an existing link, or a server connected in Emacs (mint path untested: loopback). Outcome rows and stock notification summaries; T3 tool rows use stock sentences ("Asking for a secret"). A session without access:write gets the helper's refusal, not stock's "Only a session that manages access" line |
+| Option pickers hide Ultrathink and the Plan agent (`C-c C-t`, `C-c C-s`) | ERT | — | done-unpaired | stock selectableProviderOptionChoices and withoutPlanAgentOption; Ultrathink is typed in the prompt |
+| A draft never launches on a replaced environment | ERT | — | done-unpaired | the draft records its environment id; a different server at the same URL is refused and the prompt kept |
+| Elapsed-time line, model/mode display names | shell-conversation, shell-approvals, ERT | — | done | "Worked for" (tool turns only), "You stopped after", live "Working for Ns" also while blocked; `Opus 5.5 Medium`, Supervised/Auto-accept edits/Auto/Full access |
+
+## Composition (M2)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| `@` mentions, `/` commands, `$` skills, attachments | shell-compose | 01–03 | done | pair checked: mention and attachment on the sent prompt; chip shows `@path` (accepted); a worktree thread's mentions search its worktree (shell-lifecycle-branches) |
+| `/clear` fresh context | shell-compose | 02 | done-unpaired | |
+| Queued-prompt edit | shell-compose | 03 | done | pair checked: queued row and edit state; stock edits in place in the queue row, Emacs in the prompt with an "Editing a queued prompt" line |
+| Attachment-only launch | shell-launch, ERT | 01 | done | stock bootstrap prompt to the provider, title "File: notes.txt", one file record; the bootstrap text is hidden in the transcript and recall, as stock |
+| Launch defaults and payload (fast mode, title seed) | shell-launch | — | done-unpaired | beside a Plan thread a draft launches in Default; stock title seed; fastMode false. A draft has no web route |
+| Files on steer (and follow-ups) | shell-launch | 01 | done | the steer joins the running turn with its attachment and file record |
+
+## Lifecycle (M3)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| Fork (latest, at point), merge back, fork row | shell-lifecycle | 01 | done | fork row shows the item title ("Forked from conversation"), as stock; stock's source thread has no row for the fork; Lineage panel ≈ `C-c C-x p` |
+| Side chat (`/side`, draft, mentions, references, attachment, refusals) | shell-lifecycle | 02, 04 | done | 04 Emacs-only (stock shows a toast) |
+| Worktree and scratch drafts, branch picker (existing, remote, linked worktree, create, remote base) | shell-lifecycle, shell-lifecycle-branches | 03, 07; branches 01–04 | done | draft shots Emacs-only (stock drafts have no route to shoot) |
+| Rename, archive/restore, delete (+ shared and last worktree, declined) | shell-lifecycle, shell-lifecycle-branches | 06 | done | header shows "archived"; 06 pair is weak (the Emacs archived list is a minibuffer prompt, asserted not shot; web side is Settings › Archive) |
+| Regenerate title | shell-lifecycle | 05 | done | |
+| Rewind (cancel, keep, restore files, attachments, references, paged) | shell-lifecycle-rewind | 01, 02 | done | recalled prompt lives in the Emacs input, by design |
+| Checkpoint patch, plan export (incl. paged plan) | shell-lifecycle-exports | 01, 02, 03 | done | 03 Emacs-only; plan export from a fork untested |
+| Several servers | shell-environments | 01 | done | each checkout's M-x t3-shell picks its own server; header names the server ("@ second") when several are connected; replies and renames stay on their server. Pair shows the first server only: the harness web client is paired with one server, and web-screens cannot submit stock's Add environment dialog (its text click hits the trigger behind the modal) |
+| Reconnect | shell-reconnect, ERT | 00–02 | done | helper killed and server restarted: the env retries by itself (`t3-shell-reconnect-delays`; `t3-shell-reconnect-now` ≈ Retry now), the open shell's thread reopens and resyncs (a turn and a rename made elsewhere while cut off appear), row data and the sidebar refresh; a prompt typed while disconnected is refused and kept, as stock ("Not connected: message not sent"). The shell says `⚡ ENV is reconnecting: REASON (M-x t3-shell-reconnect-now retries now)` and its header `⟳ reconnecting`, as stock's "ENV is reconnecting" banner with Retry now. Helper-kill phase Emacs-only |
+| Stashed prompts (stock composer stash, Mod+S) | shell-stash, ERT | 01, 02 | done | `C-c M-s` stashes the prompt with its mentions, references and attachment copies (20 entries, kept on disk); on an empty prompt it restores into any shell and takes the entry out, as stock. A T3 Shell draft itself is its buffer |
+| Picker: Show archived | shell-lifecycle, shell-switch-resume | 06 | done | `t3-shell-show-archived`; the `t3-shell` picker lists archived threads through "Show archived threads…" |
+
+## Viewport (M4)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| View/compose pages, one per interaction | shell-viewport, ERT | 01–05 | done | Emacs-only surface (agent-shell viewport); not ported: minibuffer quick replies, traffic/log views |
+
+## Switcher, links, Consult (M5)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| Switcher, narrowing, jump history, Embark, previews | shell-switch, shell-switch-resume, ERT | shell-switch-resume 02 | done | paired with the stock sidebar; Consult previews show live shells only (ERT, not tried live) |
+| Copy link/message/transcript, quote, reply, paste references | shell-links, ERT | 01–03 | done | reply/quote cards and thread chips open their target (RET, mouse); M-p keeps references; Emacs labels the reply card "↩ Replying to:"; chip has no project badge |
+| Cross-server links | shell-links | — | done-unpaired | |
+| Prompt links | shell-links, shell-prompt-links | prompt-links 01–02 | done | pair checked: copy-with-context names repo, provider and model; `repo=` drafts in the project whose remote matches; Claude and Codex model hints (Codex via `tests/stock/fake-codex.mjs`, stock's app-server probe), unknown-model notice |
+| GitHub PR prompt links | shell-github | 01–03 | done | pair checked: fake GitHub over gh's unix socket (`fake-gh`, `fake-github.mjs`), PR from a `file://` fork; asks once, worktree on the PR head, thread linked to `example/fixture#7`, reopen without asking; header segment `#7: Fixture pull request · Open` (stock's right panel), sidebar row ` · #7` (stock's badge); prompt wording differs (Emacs names the URL) |
+| HTML clipboard paste into the stock web composer | shell-prompt-links | 03–05 | done | pair checked: T3 Shell's text/html is stock's `<pre data-t3-context-fragment>`; text only stays an unresolved chip, text+HTML resolves it; a pasted mention without a record shows stock's "Unavailable context" chip (◌) in both; synthetic paste event, not the OS pasteboard |
+| File links, Markdown link forms | shell-links-markdown, ERT | 01–02 | done | stock link rules, `name · Lline` file labels, thread links read as the thread title; footnotes render in place, not at the end |
+| Consult previews and line search (`t3-shell-consult`) | shell-viewport, ERT | 05 | done | a live Consult session in the tty run (`T3_TEST_CONSULT_PATH`) narrows by typed input, previews and lands on folded text on another page; without Consult the scenario stubs `completing-read` |
+| Org links and bookmarks | ERT, shell-links | — | done-unpaired | `t3-shell:THREAD?env=ENV&message=MSG`; bookmark by env id, then server URL |
+
+## Sidebar (M6)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| Sections, attention, open/peek, marks, pin, settle, snooze, unread, rename, archive, delete, undo | shell-sidebar | 01–04 | done | Checked: Approval/Done labels, compact settled/snoozed rows, `1h` to wake, "No threads yet". By design: Needs input/Completed split (stock: one active list), status glyph and detail line, empty sections hidden (stock: "Settled 0") |
+| Working shelf, presets, bulk wake/snooze/unpin/retitle, Woke | shell-sidebar-shelf | 01–04 | done | Checked: Working shelf and label, Snoozed order and `1h`, Woke, retitled titles. Shelf off: `t3-shell-working-shelf` (stock setting) passes `workingShelf`; the off case has no stock run |
+| Early wake, child attention, child wake, Dismiss Woke | shell-sidebar-attention | 01–03 | done | Checked: Failed while unseen then none, Input on the parent only, Snoozed Unrelated. By design: side chats listed under parents |
+| Nested subagent attention (T3 `delegate_task` children) | shell-subagent-attention, ERT | 01–02 | done | pair checked: a grandchild's approval flags child and parent ("Subagent needs approval"), answered from the parent's "Approval needed from Child B" card; a question flags no one, as stock; card at the end of the transcript, stock's in the composer |
+| Delegated attention across linked servers (`delegatedFrom`) | shell-delegated-attention, ERT | 01–02 | done | pair checked (the web client adds the peer through stock's Add environment): delegator flagged, answer the peer task from its card, project index shows Attention; the task's header says "Delegated from" with `C-c C-x p` to the delegator; stock's sidebar lists only the delegator, Emacs nests the task |
+| Auto-settle | shell-sidebar-rows | — | done-unpaired | thread menu state; no visible web change |
+| Project filter from a row, find from a row | shell-sidebar-rows | 01, 02 | done | group names (octocat/Spoon-Knife) agree; filter shot Emacs-only (stock uses a context menu); project settings from a row open |
+| Fork rows from the list | shell-sidebar-rows | 05 | done | fork row listed in both; RET opens, `^` opens the source |
+| Peek reply/allow/answer, jump-by-key, dispatch, filter DSL, mode-line count, worktree removal | shell-sidebar-rows, ERT | 03–05 | done-unpaired | Emacs-only surfaces; pairs show the same labels; peek leaves the thread unread on the server |
+
+## Projects (M6)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| Index, groups across servers, checkouts, activity, scoped list, paging, search, new, order, default project, member-name filter | shell-projects | 01–05 | done | checked: group names match stock (`octocat/Spoon-Knife`, `Spoon group`); the web client sees only the main server, and its project filter is a menu, so 02 pairs the scoped list with the unfiltered sidebar |
+| Import native sessions (Claude, Codex) | shell-import, shell-import-codex | 01; codex 01 | done | pair checked: same history; header says `settled` as stock's "Settled just now"; Codex rollout files import with no Codex account; the header shows stock's composer model fallback (Fake Codex Main for an uncatalogued stored model) |
+| ACP registry sessions: list, import, reopen, delete (`i`, `C-u i` in the project index) | shell-acp, t3-shell-acp-unit | 00–03 | done | pair checked against stock's provider settings "Native sessions": same sessions, Import/Imported state, deletion; `tests/stock/stub-acp.mjs` is a local ACP agent; Emacs also shows the session directory |
+| Shared settings editor, settings header, whole-group preflight, removal | shell-projects-settings (+ read-only variant) | 01–03, ro 01–02 | done | JSON editor by design (web: settings form); read-only server refuses before any write |
+| Scope of several groups, clone, create/browse, copy path | shell-projects-manage | 01–03 | done | |
+| Hosted clone (`H`) | shell-github | 04 | done | pair checked: only signed-in hosts offered, lookup on the fake GitHub, `file://` clone, project listed; stock shows GitHub authenticated and its clone toast |
+
+## Recall, queue, status (M7)
+
+| Feature | Scenario / test | Shots | Status | Note |
+| --- | --- | --- | --- | --- |
+| Recall across servers, prompt recall, reader view | shell-recall, shell-recall-servers | shell-recall-servers 01, 02 | done | reader: whole server transcript, clean view, n/p N/P ] [, Markdown export on demand; stock steps between matches in a thread, T3 Shell lands on the first |
+| Queue picker | shell-recall, shell-queue-held | shell-queue-held 01, 02 | done | held queue, [Resume queue], [Remove all] on stock |
+| Queue reorder | — | — | out | stock's client never sends `queued-run.reorder` |
+| Program status (OSC 7501) | shell-recall, shell-recall-status | shell-recall-status 01, 02 | done | blocked (permission) and error on stock; question-blocked untested (fake provider); Rex terminal itself not run |
+| Resume annotations in the `t3-shell` picker | shell-switch-resume, ERT | shell-switch-resume 01 | done | Live/Resumable · provider · model · first message · age; archived threads inline |
+
+## External or not implementable here
+
+| Feature | Status | Missing |
+| --- | --- | --- |
+| T3 Connect discovery | external | a relay account: stock's web client fixes its relay URL at build time (`VITE_T3CODE_RELAY_URL`) and the relay needs Clerk JWT, DPoP and trusted TLS, so neither client can be pointed at a local fake |
+
+## Outside T3 Shell's scope
+
+The mission is the three workflow families (project-aware navigation, thread creation, paginated
+history) plus the agent-shell-style shell. These desktop surfaces have no T3 Shell equivalent by
+design: integrated terminal (`terminal.md`; Emacs has its own), voice input, settings pages
+(appearance, keybindings, providers, secrets stores, devices, usage, diagnostics), in-app
+browser, snap-shot, guest links, mobile notifications, issues/pull-requests/triage pages,
+scheduled tasks, background service, updates.

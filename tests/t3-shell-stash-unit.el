@@ -1,0 +1,50 @@
+;;; t3-shell-stash-unit.el --- Unit tests for the prompt stash -*- lexical-binding: t; -*-
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-stash)
+
+(defmacro t3-shell-stash-unit--with-shell (&rest body)
+  `(let* ((t3-shell-stash-directory (make-temp-file "t3-stash-" t))
+          (buffer (generate-new-buffer "*stash-unit*")))
+     (unwind-protect
+         (with-current-buffer buffer
+           (cl-letf (((symbol-function 't3-shell-rerender) #'ignore))
+             (let ((inhibit-read-only t))
+               (setq-local t3-shell--input-start (point-min-marker)))
+             ,@body))
+       (kill-buffer buffer)
+       (delete-directory t3-shell-stash-directory t))))
+
+(ert-deftest t3-shell-stash-round-trip-keeps-mentions-and-file-bytes ()
+  (t3-shell-stash-unit--with-shell
+   (let ((file (make-temp-file "t3-stash-src-" nil ".txt" "exact bytes\n")))
+     (cl-letf (((symbol-function 't3-shell--input) (lambda () (buffer-substring t3-shell--input-start (point-max))))
+               ((symbol-function 't3-shell--set-input) (lambda (s) (let ((inhibit-read-only t)) (delete-region t3-shell--input-start (point-max)) (insert s)))))
+       (insert "Look at " (let ((m (propertize "@src/a.el" 't3-shell-mention "src/a.el" 't3-shell-mention-cwd "/w" 'keymap (make-sparse-keymap))))
+                        ;; A face on part of the run splits it into two intervals, as completion does.
+                        (put-text-property 0 4 'face 'bold m) m))
+       (setq t3-shell-compose--files (list (list :path file :mime "text/plain")))
+       (t3-shell-stash-prompt)
+       (should (equal "" (t3-shell--input)))
+       (should-not t3-shell-compose--files)
+       (delete-file file)
+       (should (= 1 (length (t3-shell-stash-entries))))
+       (t3-shell-stash-restore (car (t3-shell-stash-entries)))
+       (should (equal "Look at @src/a.el" (substring-no-properties (t3-shell--input))))
+       (should (equal "src/a.el" (get-text-property (+ t3-shell--input-start 8) 't3-shell-mention)))
+       (should (equal '("/w" "src/a.el") (t3-shell-compose-mentions)))
+       (should-not (get-text-property (+ t3-shell--input-start 8) 'keymap))
+       (let ((path (plist-get (car t3-shell-compose--files) :path)))
+         (should (equal "exact bytes\n" (with-temp-buffer (insert-file-contents path) (buffer-string)))))
+       (should-not (t3-shell-stash-entries))))))
+
+(ert-deftest t3-shell-stash-keeps-twenty ()
+  (t3-shell-stash-unit--with-shell
+   (cl-letf (((symbol-function 't3-shell--set-input) (lambda (_s) (let ((inhibit-read-only t)) (delete-region t3-shell--input-start (point-max))))))
+     (dotimes (i 22)
+       (insert (format "prompt %d" i))
+       (t3-shell-stash-prompt)
+       (sleep-for 0.002))
+     (should (= 20 (length (t3-shell-stash-entries))))
+     (should (equal "prompt 21" (plist-get (car (t3-shell-stash-entries)) :string)))
+     (should (= 20 (length (directory-files t3-shell-stash-directory nil "\\`[0-9]")))))))

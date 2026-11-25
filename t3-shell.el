@@ -1,0 +1,1255 @@
+;;; t3-shell.el --- An agent-shell style frontend for T3 Code -*- lexical-binding: t; -*-
+
+;; Package-Requires: ((emacs "30.1"))
+;; Keywords: tools, ai
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; T3 Shell gives every T3 Code thread a shell-like buffer: the transcript
+;; scrolls above a persistent prompt, tool calls fold into fragments, and
+;; approvals, questions and queued prompts appear inline.  It talks to T3 in
+;; T3's own protocol through the bundled helper.
+;;
+;; Start with `M-x t3-shell'.  Configure servers in `t3-shell-servers'.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'ring)
+(require 't3-shell-client)
+(require 't3-shell-session)
+(require 't3-shell-markdown)
+(require 't3-shell-ui)
+(require 't3-shell-compose)
+(require 't3-shell-lifecycle)
+(require 't3-shell-requests)
+
+(autoload 't3-shell-queue "t3-shell-queue" nil t)
+(autoload 't3-shell-recall-input "t3-shell-recall" nil t)
+(autoload 't3-shell-recall-read "t3-shell-recall" nil t)
+(autoload 't3-shell-stash "t3-shell-stash" nil t)
+(autoload 't3-shell-command-output "t3-shell-output" nil t)
+(autoload 't3-shell-stash-restore "t3-shell-stash" nil t)
+(autoload 't3-shell-stash-delete "t3-shell-stash" nil t)
+(autoload 't3-shell-resume-read "t3-shell-resume")
+(autoload 't3-shell-links-menu "t3-shell-links" nil t)
+(autoload 't3-shell-links-copy-message "t3-shell-links" nil t)
+(autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
+(autoload 't3-shell-links-yank "t3-shell-links" nil t)
+(autoload 't3-shell-links-bookmark-jump "t3-shell-links")
+(autoload 't3-shell-links-org-follow "t3-shell-links")
+(autoload 't3-shell-links-org-store "t3-shell-links")
+(declare-function org-link-set-parameters "ol")
+(with-eval-after-load 'ol
+  (org-link-set-parameters "t3-shell" :follow #'t3-shell-links-org-follow :store #'t3-shell-links-org-store))
+(autoload 't3-shell-viewport-toggle "t3-shell-viewport" nil t)
+
+(defcustom t3-shell-session-strategy 'prompt
+  "What `t3-shell' does without a prefix argument.
+`new' starts a new thread, `latest' reuses the project's most recent shell,
+`prompt' asks with a picker of shells and recent threads."
+  :type '(choice (const new) (const latest) (const prompt))
+  :group 't3-shell)
+
+(defcustom t3-shell-prompt "T3> "
+  "The input prompt."
+  :type 'string
+  :group 't3-shell)
+
+(defcustom t3-shell-confirm-interrupt t
+  "Whether \\[t3-shell-interrupt] asks before stopping a running turn."
+  :type 'boolean
+  :group 't3-shell)
+
+(defcustom t3-shell-display-action '(display-buffer-same-window)
+  "Display action used to show T3 Shell buffers."
+  :type 'sexp
+  :group 't3-shell)
+
+(defvar-local t3-shell--session nil "This buffer's session.")
+(defvar-local t3-shell--input-start nil "Marker at the start of the input text.")
+(defvar-local t3-shell--input-ring nil "Previously sent prompts.")
+(defvar-local t3-shell--input-ring-index nil)
+(defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
+(defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
+
+;;;; Mode
+
+(defvar t3-shell-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'t3-shell-return)
+    (define-key map (kbd "M-RET") #'t3-shell-queue-input)
+    (define-key map (kbd "C-c C-c") #'t3-shell-interrupt)
+    (define-key map (kbd "C-c C-m") #'t3-shell-set-interaction-mode)
+    (define-key map (kbd "C-<tab>") #'t3-shell-cycle-interaction-mode)
+    (define-key map (kbd "C-c C-v") #'t3-shell-set-model)
+    (define-key map (kbd "C-c C-t") #'t3-shell-set-effort)
+    (define-key map (kbd "C-c C-s") #'t3-shell-set-option)
+    (define-key map (kbd "C-c C-r") #'t3-shell-set-runtime-mode)
+    (define-key map (kbd "C-c C-e") #'t3-shell-load-earlier)
+    (define-key map (kbd "C-c C-p") #'t3-shell-ui-previous-item)
+    (define-key map (kbd "C-c C-n") #'t3-shell-ui-next-item)
+    (define-key map (kbd "C-c C-a") #'t3-shell-jump-to-request)
+    (define-key map (kbd "C-c C-q") #'t3-shell-queue)
+    (define-key map (kbd "M-r") #'t3-shell-recall-input)
+    (define-key map (kbd "C-c C-w") #'t3-shell-links-menu)
+    (define-key map (kbd "C-c M-w") #'t3-shell-links-copy-message)
+    (define-key map (kbd "C-c M-y") #'t3-shell-links-yank)
+    (define-key map (kbd "C-c C-l") #'t3-shell-rerender)
+    (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
+    (define-key map (kbd "C-c M-v") #'t3-shell-set-tool-visibility)
+    (define-key map (kbd "C-c M-s") #'t3-shell-stash)
+    (define-key map (kbd "C-c C-u") #'t3-shell-command-output)
+    (define-key map (kbd "C-c M-c") #'t3-shell-copy-block)
+    (define-key map (kbd "M-p") #'t3-shell-previous-input)
+    (define-key map (kbd "M-n") #'t3-shell-next-input)
+    (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
+    (define-key map (kbd "C-c C-y") #'t3-shell-paste-image)
+    (define-key map (kbd "C-c C-d") #'t3-shell-detach)
+    (define-key map (kbd "C-c C-k") #'t3-shell-cancel-edit)
+    (define-key map (kbd "C-c C-x") t3-shell-thread-map)
+    (define-key map (kbd "C-c ?") #'t3-shell-help)
+    map)
+  "Keymap for `t3-shell-mode'.")
+
+(define-derived-mode t3-shell-mode text-mode "T3"
+  "Major mode for a T3 Code thread shell.
+
+\\{t3-shell-mode-map}"
+  (setq-local t3-shell-ui--end (point-min-marker))
+  (setq-local t3-shell-ui--folds (make-hash-table :test #'equal))
+  (setq-local t3-shell--input-ring (make-ring 100))
+  (setq-local truncate-lines nil)
+  (setq-local word-wrap t)
+  (setq-local line-move-visual t)
+  (setq-local header-line-format '((:eval (t3-shell--header-line))))
+  (setq-local mode-line-process '((:eval (t3-shell--mode-line-status))))
+  (setq-local t3-shell-markdown-link-function #'t3-shell--follow-link)
+  (setq-local font-lock-defaults '(nil t))
+  (add-hook 'kill-buffer-hook #'t3-shell--kill-buffer nil t)
+  (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t)
+  (add-hook 'completion-at-point-functions #'t3-shell-compose-completion-at-point nil t)
+  (setq-local dnd-protocol-alist (cons '("^file:" . t3-shell-compose-drop) dnd-protocol-alist))
+  (when (fboundp 'yank-media-handler)
+    (yank-media-handler "image/.*" #'t3-shell-compose--yank-image))
+  (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
+  (add-hook 'window-buffer-change-functions #'t3-shell--maybe-visit nil t)
+  (t3-shell--insert-prompt))
+
+(defun t3-shell--insert-prompt ()
+  (let ((inhibit-read-only t))
+    (goto-char (point-max))
+    (set-marker t3-shell-ui--end (point))
+    (set-marker-insertion-type t3-shell-ui--end nil)
+    (insert (propertize t3-shell-prompt 'face 't3-shell-prompt 'font-lock-face 't3-shell-prompt
+                        'read-only t 'front-sticky '(read-only)
+                        'rear-nonsticky '(read-only face font-lock-face) 'field 'prompt 't3-shell-prompt t))
+    (setq t3-shell--input-start (point-marker))
+    (set-buffer-modified-p nil)
+    (setq buffer-undo-list nil)))
+
+(defun t3-shell--input ()
+  (buffer-substring-no-properties t3-shell--input-start (point-max)))
+
+(defun t3-shell--set-input (text)
+  (let ((inhibit-read-only t))
+    (delete-region t3-shell--input-start (point-max))
+    (goto-char (point-max))
+    (insert text)))
+
+(defun t3-shell--in-input-p (&optional pos)
+  (>= (or pos (point)) t3-shell--input-start))
+
+;;;; Buffers
+
+(defun t3-shell--buffer-name (session)
+  (let* ((env (t3-shell-session-env session))
+         (project (t3-shell-project-name env (t3-shell-session-project-id session)))
+         (title (t3-shell-session-title session)))
+    (format "T3 @ %s: %s" project (truncate-string-to-width title 40 nil nil "…"))))
+
+(defun t3-shell-buffers ()
+  "Live T3 Shell buffers, most recently used first."
+  (seq-filter (lambda (buffer) (eq (buffer-local-value 'major-mode buffer) 't3-shell-mode)) (buffer-list)))
+
+(defun t3-shell-buffer-session (buffer)
+  "BUFFER's T3 Shell session, or nil."
+  (and (buffer-live-p buffer) (buffer-local-value 't3-shell--session buffer)))
+
+(defun t3-shell--session-buffer (session)
+  "Return SESSION's buffer, creating it when needed."
+  (if (t3-shell-session-live-p session)
+      (t3-shell-session-buffer session)
+    (let ((buffer (generate-new-buffer (t3-shell--buffer-name session))))
+      (with-current-buffer buffer
+        (t3-shell-mode)
+        (setq t3-shell--session session)
+        (setq default-directory (t3-shell--directory session))
+        (setf (t3-shell-session-buffer session) buffer)
+        (setq t3-shell--buffer-subscriptions
+              (list (t3-shell-subscribe-to :session session :on-event #'t3-shell--on-session-event)))
+        (t3-shell-rerender))
+      buffer)))
+
+(defun t3-shell--directory (session)
+  (let* ((thread (t3-shell-session-thread session))
+         (project (t3-shell-project (t3-shell-session-env session) (t3-shell-session-project-id session)))
+         (dir (or (alist-get 'worktreePath thread) (alist-get 'workspaceRoot project))))
+    (file-name-as-directory (if (and dir (file-directory-p dir)) dir default-directory))))
+
+(defun t3-shell--kill-buffer ()
+  (t3-shell--working-timer nil)
+  (when t3-shell--session
+    (mapc #'t3-shell-unsubscribe t3-shell--buffer-subscriptions)
+    (t3-shell-close-session t3-shell--session)))
+
+(defun t3-shell--on-session-event (event)
+  (let ((session (plist-get event :session)))
+    (when (t3-shell-session-live-p session)
+      (with-current-buffer (t3-shell-session-buffer session)
+        (pcase (plist-get event :event)
+          ((or "projection" "connection" "thread-deleted" "error")
+           (t3-shell-rerender)
+           (t3-shell--maybe-visit))
+          ((or "state-changed" "title-changed")
+           (t3-shell--rename)
+           (t3-shell-rerender)
+           (force-mode-line-update))
+          ((or "permission-request" "question-request")
+           (t3-shell-rerender)
+           (t3-shell--offer-request)))))))
+
+(defun t3-shell--rename ()
+  (when t3-shell--session
+    (let ((name (t3-shell--buffer-name t3-shell--session)))
+      (unless (string-prefix-p name (buffer-name)) (rename-buffer name t)))))
+
+(defun t3-shell-rerender ()
+  "Redraw this buffer's transcript from its session."
+  (interactive)
+  (when-let* ((session t3-shell--session))
+    (let ((projection (t3-shell-session-projection session)))
+      (t3-shell-ui-update
+       (append
+        (if projection
+            (t3-shell-ui-blocks projection (t3-shell-session-history session)
+                                (eq (t3-shell-session-status session) 'working))
+          (list (cons "intro" (t3-shell--intro session))))
+        (t3-shell--status-blocks session))))))
+
+(defun t3-shell--intro (session)
+  (cond
+   ((t3-shell-session-failure session)
+    (concat (propertize (concat "  " (t3-shell-session-failure session)) 'face 't3-shell-failed) "\n\n"))
+   ((t3-shell-session-thread-id session)
+    (propertize "  ◔ Opening thread…\n\n" 'face 't3-shell-dim))
+   (t
+    (let ((env (t3-shell-session-env session)))
+      (concat (propertize "  New T3 thread" 'face 't3-shell-fragment-label)
+              (propertize (format " in %s on %s\n" (t3-shell-project-name env (t3-shell-session-project-id session))
+                                  (t3-shell-env-label env))
+                          'face 't3-shell-dim)
+              (propertize "  Type a prompt and press RET to start it.\n\n" 'face 't3-shell-dim))))))
+
+(defun t3-shell--status-blocks (session)
+  (let ((env (t3-shell-session-env session)) (blocks '()))
+    (unless (eq (t3-shell-env-state env) 'connected)
+      (push (cons "connection"
+                  ;; Stock's banner: "ENV is reconnecting" with Retry now.
+                  (propertize (format "  ⚡ %s %s%s%s\n\n" (t3-shell-env-label env)
+                                      (cond ((eq (t3-shell-env-state env) 'connecting) "is connecting")
+                                            ((t3-shell-env-wanted env) "is reconnecting")
+                                            (t "is disconnected"))
+                                      (if-let* ((m (t3-shell-env-message env))) (concat ": " m) "")
+                                      (substitute-command-keys "  (\\[t3-shell-reconnect-now] retries now)"))
+                              'face 't3-shell-failed))
+            blocks))
+    (when (and (t3-shell-session-projection session) (t3-shell-session-failure session))
+      (push (cons "failure" (propertize (format "  ✗ %s\n\n" (t3-shell-session-failure session)) 'face 't3-shell-failed)) blocks))
+    (when-let* ((compose (t3-shell-compose-block)))
+      (push (cons "compose" compose) blocks))
+    ;; Stock keeps counting while the run waits on a request.
+    (let ((counting (or (eq (t3-shell-session-status session) 'working)
+                        (and (eq (t3-shell-session-status session) 'blocked) (t3-shell--active-run-start session)))))
+      (when counting (push (cons "working" (t3-shell--working-line session)) blocks))
+      (t3-shell--working-timer counting))
+    (nreverse blocks)))
+
+(defun t3-shell--active-run-start (session)
+  (seq-some (lambda (run) (and (member (alist-get 'status run) '("running" "starting"))
+                               (t3-shell-string (alist-get 'startedAt run))))
+            (alist-get 'runs (t3-shell-session-projection session))))
+
+(defun t3-shell--working-line (session)
+  "Stock's running-turn label, such as \"Working for 12s\".
+It counts from the active run's start."
+  (propertize (if-let* ((start (t3-shell--active-run-start session)))
+                  (format "  ◔ Working for %s\n" (t3-shell-ui-working-seconds start))
+                "  ◔ Working…\n")
+              'face 't3-shell-running))
+
+(defvar-local t3-shell--tick-timer nil "Timer refreshing the working line once a second.")
+
+(defun t3-shell--working-timer (on)
+  "Start (ON non-nil) or stop the once-a-second refresh of the working line."
+  (cond
+   ((and on (not (timerp t3-shell--tick-timer)))
+    (let ((buffer (current-buffer)))
+      (setq t3-shell--tick-timer
+            (run-at-time 1 1 (lambda () (when (buffer-live-p buffer)
+                                          (with-current-buffer buffer (t3-shell--tick))))))))
+   ((and (not on) (timerp t3-shell--tick-timer))
+    (cancel-timer t3-shell--tick-timer)
+    (setq t3-shell--tick-timer nil))))
+
+(defun t3-shell--tick ()
+  "Rewrite only the working line, reusing the other rendered blocks."
+  (if (not (and t3-shell--session (memq (t3-shell-session-status t3-shell--session) '(working blocked))))
+      (t3-shell--working-timer nil)
+    (let ((line (t3-shell--working-line t3-shell--session))
+          (blocks (mapcar (lambda (entry) (cons (nth 0 entry) (nth 1 entry))) t3-shell-ui--blocks)))
+      (when-let* ((cell (assoc "working" blocks)))
+        (unless (equal-including-properties (cdr cell) line)
+          (setcdr cell line)
+          (t3-shell-ui-update blocks))))))
+
+;;;; Header and mode line
+
+(defun t3-shell--status-icon (status)
+  "STATUS's `t3-shell-status-glyph' and label in the glyph's face."
+  (let* ((label (pcase status
+                  ('working "working") ('blocked "needs you") ('failed "failed")
+                  ('limited "limited") ('stopped "stopped") ('background "background")
+                  ('done "ready")))
+         (glyph (if label (t3-shell-status-glyph status) (t3-shell-status-glyph 'new))))
+    (propertize (concat glyph " " (or label "new")) 'face (get-text-property 0 'face glyph))))
+
+(defconst t3-shell--runtime-mode-labels
+  '(("approval-required" . "Supervised") ("auto-accept-edits" . "Auto-accept edits")
+    ("auto" . "Auto") ("full-access" . "Full access"))
+  "Stock's names for runtime (permission) modes (web runtimeModeConfig.ts).")
+
+(defun t3-shell--runtime-mode-label (mode)
+  (or (cdr (assoc mode t3-shell--runtime-mode-labels)) mode "Default access"))
+
+(defvar-local t3-shell--options-requested nil "Non-nil once launch options were requested for the header.")
+
+(defun t3-shell--model-entry (selection)
+  "The launch-options model entry for SELECTION.
+Fetch options once when missing."
+  (unless (or t3-shell--launch-options t3-shell--options-requested (not t3-shell--session))
+    (setq t3-shell--options-requested t)
+    (ignore-errors (t3-shell--options (lambda (_) (force-mode-line-update)))))
+  (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model selection))
+                             (equal (alist-get 'instanceId m) (alist-get 'instanceId selection))))
+            (alist-get 'models t3-shell--launch-options)))
+
+(defun t3-shell--option-value (selection id)
+  (alist-get 'value (seq-find (lambda (o) (equal (alist-get 'id o) id)) (append (alist-get 'options selection) nil))))
+
+(defun t3-shell--model-label (selection)
+  "Stock's composer label for SELECTION: model short name, reasoning level, Fast."
+  (let* ((entry (t3-shell--model-entry selection))
+         (name (or (t3-shell-string (alist-get 'shortName entry)) (t3-shell-string (alist-get 'name entry))
+                   (alist-get 'model selection) "default"))
+         (descriptors (append (alist-get 'optionDescriptors (alist-get 'capabilities entry)) nil))
+         (reasoning (seq-find (lambda (d) (and (equal (alist-get 'type d) "select")
+                                               (or (equal (alist-get 'role d) "reasoning")
+                                                   (string-match-p "effort\\|reasoning\\|think" (alist-get 'id d)))))
+                              descriptors))
+         (value (and reasoning (or (t3-shell--option-value selection (alist-get 'id reasoning))
+                                   (alist-get 'currentValue reasoning)
+                                   (alist-get 'id (seq-find (lambda (o) (t3-shell-truthy (alist-get 'isDefault o)))
+                                                            (append (alist-get 'options reasoning) nil))))))
+         (level (or (and reasoning (alist-get 'label (seq-find (lambda (o) (equal (alist-get 'id o) value))
+                                                               (append (alist-get 'options reasoning) nil))))
+                    ;; No descriptor yet (options not fetched): show the raw value, as before.
+                    (and (not entry) (seq-some (lambda (o) (and (string-match-p "effort\\|reasoning\\|think" (or (alist-get 'id o) ""))
+                                                                (alist-get 'value o)))
+                                               (append (alist-get 'options selection) nil)))))
+         (fast (eq t (t3-shell--option-value selection "fastMode"))))
+    (concat name (if level (concat " " level) "") (if fast " · Fast" ""))))
+
+(defun t3-shell--provider-label (selection)
+  (or (t3-shell-string (alist-get 'providerName (t3-shell--model-entry selection)))
+      (alist-get 'instanceId selection) "T3"))
+
+(defconst t3-shell--runtime-catalog-drivers '("opencode" "antigravity" "cursor" "pi" "acpRegistry")
+  "Stock's RUNTIME_MODEL_CATALOG_DRIVERS.
+Their composer keeps a model missing from the catalog.")
+
+(defun t3-shell-effective-model-selection (selection models)
+  "The model stock's composer shows, and sends, for a thread's stored SELECTION.
+MODELS are launch-option model entries.  A model in its instance's catalog (by
+slug or display name) stays; a missing one becomes the catalog's default model,
+else its first (resolveAppModelSelectionForInstance), except for drivers that
+discover models at runtime.  Without a catalog for the instance, SELECTION
+stays."
+  (let* ((instance (alist-get 'instanceId selection))
+         (slug (t3-shell-string (alist-get 'model selection)))
+         (own (seq-filter (lambda (m) (equal instance (alist-get 'instanceId m))) (append models nil)))
+         (named (lambda (m)
+                  (or (string-equal-ignore-case slug (or (alist-get 'name m) ""))
+                      (seq-some (lambda (alias) (string-equal-ignore-case slug alias))
+                                (append (alist-get 'aliases m) nil)))))
+         (found (and slug own (or (seq-find (lambda (m) (equal slug (alist-get 'model m))) own)
+                                  (seq-find named own)))))
+    (cond
+     ((or (null own) (null slug)) selection)
+     (found (if (equal slug (alist-get 'model found)) selection
+              `((instanceId . ,instance) (model . ,(alist-get 'model found))
+                ,@(seq-remove (lambda (cell) (memq (car cell) '(instanceId model))) selection))))
+     ((member (alist-get 'driver (car own)) t3-shell--runtime-catalog-drivers) selection)
+     (t `((instanceId . ,instance)
+          (model . ,(alist-get 'model (or (seq-find (lambda (m) (t3-shell-truthy (alist-get 'isDefault m))) own)
+                                          (car own)))))))))
+
+(defun t3-shell--catalog (session)
+  "The launch-option models SESSION's buffer has fetched, or nil."
+  (let ((buffer (t3-shell-session-buffer session)))
+    (and (buffer-live-p buffer) (alist-get 'models (buffer-local-value 't3-shell--launch-options buffer)))))
+
+(defun t3-shell--settings (session)
+  "Current (MODEL-SELECTION RUNTIME-MODE INTERACTION-MODE) of SESSION.
+A thread's model is the one stock's composer shows for it."
+  (let ((thread (t3-shell-session-thread session))
+        (draft (t3-shell-session-draft session)))
+    (list (if-let* ((stored (alist-get 'modelSelection thread)))
+              (t3-shell-effective-model-selection stored (t3-shell--catalog session))
+            (plist-get draft :model-selection))
+          (or (alist-get 'runtimeMode thread) (plist-get draft :runtime-mode))
+          (or (alist-get 'interactionMode thread) (plist-get draft :interaction-mode) "default"))))
+
+(defun t3-shell--header-segment (text command help)
+  (propertize text 'mouse-face 'mode-line-highlight 'help-echo help
+              'local-map (let ((map (make-sparse-keymap)))
+                           (define-key map [header-line mouse-1] command) map)))
+
+(defun t3-shell--workspace-label (session)
+  "Where SESSION runs: a side chat, a new worktree for a draft, or its branch."
+  (let* ((thread (t3-shell-session-thread session))
+         (draft (t3-shell-session-draft session)))
+    (cond
+     ((t3-shell-lifecycle-draft-workspace-label session))
+     ((and (not thread) (plist-get draft :side-parent)) "side chat")
+     ((alist-get 'sideChat (alist-get 'lineage thread)) "side chat")
+     ((t3-shell-string (alist-get 'branch thread))
+      (concat (if (alist-get 'worktreePath thread) "⑂ " "") (alist-get 'branch thread))))))
+
+(defun t3-shell--header-line ()
+  (when-let* ((session t3-shell--session))
+    (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
+                 (env (t3-shell-session-env session))
+                 (sep (propertize " ➤ " 'face 't3-shell-dim)))
+      (concat " "
+              ;; First, so a narrow window still shows that a child waits.
+              (t3-shell--header-child-inputs session)
+              (t3-shell--header-delegator session)
+              (propertize (t3-shell--provider-label model) 'face 'bold)
+              sep (t3-shell--header-segment (t3-shell--model-label model) #'t3-shell-set-model "Change model (C-c C-v)")
+              sep (t3-shell--header-segment (if (equal interaction "plan") "Plan" "Default") #'t3-shell-cycle-interaction-mode "Interaction mode (C-c C-m)")
+              sep (t3-shell--header-segment (t3-shell--runtime-mode-label runtime) #'t3-shell-set-runtime-mode "Runtime mode (C-c C-r)")
+              sep (propertize (t3-shell-project-name env (t3-shell-session-project-id session)) 'face 't3-shell-dim)
+              (if (cdr (t3-shell-environments))
+                  (concat (propertize " @ " 'face 't3-shell-dim) (propertize (t3-shell-env-label env) 'face 't3-shell-dim))
+                "")
+              (if-let* ((where (t3-shell--workspace-label session)))
+                  (concat sep (propertize where 'face 't3-shell-dim))
+                "")
+              (if-let* ((pr (t3-shell--pull-request session)))
+                  (concat sep (t3-shell--header-segment (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request
+                                                        (format "Open %s" (alist-get 'url pr))))
+                "")
+              sep (t3-shell-session-title session)
+              (if (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))
+                  (propertize "  archived" 'face 't3-shell-dim)
+                "")
+              "  " (t3-shell--header-status session)))))
+
+(defun t3-shell--timestamp (string)
+  (or (and (stringp string) (ignore-errors (float-time (date-to-time string)))) 0))
+
+(defun t3-shell-current-pull-request (links)
+  "The pull request link of LINKS stock's thread panel shows.
+This is stock's resolveThreadCurrentPullRequestLink. The one open link; of
+several open, the newest linked; else the latest updated. Stack chains are not
+modelled: a stack's top is approximated by its newest link."
+  (let* ((visible (seq-remove (lambda (link) (equal "stack-dismissed" (alist-get 'source link))) (append links nil)))
+         (open (seq-filter (lambda (link) (let ((snapshot (alist-get 'snapshot link)))
+                                            (or (null snapshot) (equal "open" (alist-get 'state snapshot)))))
+                           visible))
+         (newest (lambda (links key)
+                   (car (sort (copy-sequence links)
+                              (lambda (a b) (> (t3-shell--timestamp (funcall key a)) (t3-shell--timestamp (funcall key b)))))))))
+    (cond ((null visible) nil)
+          ((= 1 (length open)) (car open))
+          (open (funcall newest open (lambda (link) (alist-get 'linkedAt link))))
+          (t (funcall newest visible (lambda (link) (or (alist-get 'updatedAt (alist-get 'snapshot link))
+                                                        (alist-get 'linkedAt link))))))))
+
+(defun t3-shell--pull-request (session)
+  "The pull request SESSION's thread shows.
+That is its current link, else its branch's pull request."
+  (let ((thread (t3-shell-session-thread session)))
+    (or (t3-shell-current-pull-request (or (alist-get 'pullRequests thread)
+                                           (alist-get 'pullRequests (t3-shell-session-row session))))
+        (let ((branch (alist-get 'branchPullRequest thread)))
+          (and (alist-get 'number branch) (t3-shell-string (alist-get 'url branch)) branch)))))
+
+(defun t3-shell-pull-request-label (pr)
+  "Stock's thread-panel row for PR: \"#N: TITLE\" and its state.
+The state is Open, Draft, Merged or Closed."
+  (let* ((snapshot (alist-get 'snapshot pr))
+         (title (t3-shell-string (string-trim (or (alist-get 'title snapshot) (alist-get 'title pr) ""))))
+         (state (or (alist-get 'state snapshot) (alist-get 'state pr))))
+    (concat (format "#%s" (alist-get 'number pr))
+            (if title (concat ": " title) "")
+            (if (stringp state)
+                (concat " · " (if (and (equal state "open") (t3-shell-truthy (or (alist-get 'isDraft snapshot) (alist-get 'isDraft pr))))
+                                  "Draft" (capitalize state)))
+              ""))))
+
+(defun t3-shell-open-pull-request ()
+  "Open the pull request this thread is linked to in the browser."
+  (interactive)
+  (let ((pr (and t3-shell--session (t3-shell--pull-request t3-shell--session))))
+    (unless pr (user-error "This thread has no linked pull request"))
+    (browse-url (alist-get 'url pr))))
+
+(defun t3-shell--header-delegator (session)
+  "Stock's Delegated from row.
+It names the thread on another server that delegated SESSION's."
+  (pcase (t3-shell-row-delegator (t3-shell-session-env session) (t3-shell-session-thread session))
+    (`(,env ,_ ,title)
+     (concat (t3-shell--header-segment
+              (concat "⇠ Delegated from " (or title "a thread")
+                      (if env (concat " @ " (t3-shell-env-label env)) ""))
+              #'t3-shell-parent (if env "Open the delegating thread (C-c C-x p)" "Its server is not connected here"))
+             (propertize " ➤ " 'face 't3-shell-dim)))
+    (_ "")))
+
+(defun t3-shell--header-child-inputs (session)
+  "Stock's child-input line for SESSION's children waiting on you.
+The children are subagents, side chats or delegated tasks."
+  (if-let* (((not (eq (t3-shell-session-status session) 'blocked)))
+            (id (t3-shell-session-thread-id session))
+            (children (t3-shell-child-inputs (t3-shell-session-env session) id)))
+      (concat (propertize (concat "⚠ " (t3-shell-child-inputs-title (mapcar #'cdr children)) ": "
+                                  (mapconcat (lambda (child) (t3-shell-string (alist-get 'title (cdr child))))
+                                             children ", "))
+                          'face 'warning)
+              (propertize " ➤ " 'face 't3-shell-dim))
+    ""))
+
+(defun t3-shell--refresh-headers ()
+  "Redraw shell header lines: a child's or a delegated task's request shows there."
+  (dolist (buffer (t3-shell-buffers)) (with-current-buffer buffer (force-mode-line-update))))
+
+(add-hook 't3-shell-rows-changed-hook #'t3-shell--refresh-headers)
+
+(defun t3-shell--header-status (session)
+  "SESSION's status icon.
+A launched thread that never ran shows its shelf, as stock does."
+  (let ((status (t3-shell-session-status session))
+        (shelf (alist-get 'shelf (t3-shell-session-row session))))
+    (cond
+     ;; Stock's banner: "ENV is reconnecting" while the server is cut off.
+     ((and (t3-shell-session-thread-id session)
+           (not (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)))
+      (propertize "⟳ reconnecting" 'face 'warning))
+     ((and (eq status 'new) (t3-shell-session-thread-id session) (equal shelf "settled"))
+      (propertize "✓ settled" 'face 't3-shell-dim))
+     (t (t3-shell--status-icon status)))))
+
+(defun t3-shell--mode-line-status ()
+  (when t3-shell--session
+    (pcase (t3-shell-session-status t3-shell--session)
+      ('working ":working") ('blocked ":needs-you") ('failed ":failed") ('limited ":limited") (_ ""))))
+
+;;;; Visiting (marks a thread read only when its buffer is really shown)
+
+(defun t3-shell--maybe-visit (&rest _)
+  (when-let* ((session t3-shell--session)
+              (row (t3-shell-session-row session)))
+    (when (and (or (t3-shell-truthy (alist-get 'unread row))
+                   ;; A woken thread is visited when shown, as stock clears Woke.
+                   (and (fboundp 't3-shell-sidebar-woke-p) (t3-shell-sidebar-woke-p row)))
+               (eq (window-buffer (selected-window)) (current-buffer))
+               (not (minibufferp (window-buffer (selected-window))))
+               (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected))
+      (setf (alist-get 'unread row) :false)
+      (t3-shell-session-call session "thread-organize" '((action . "visit")) #'ignore))))
+
+;;;; Input
+
+(defun t3-shell-return ()
+  "Send the input, or act on the item at point in the transcript."
+  (interactive)
+  (cond
+   ((t3-shell--in-input-p) (t3-shell-send-input))
+   ((get-text-property (point) 't3-shell-action) (t3-shell-ui-press))
+   ((or (get-text-property (point) 't3-shell-fold) (get-text-property (point) 't3-shell-fold-body)) (t3-shell-ui-toggle))
+   ((get-text-property (point) 't3-shell-link) (t3-shell-markdown-follow-link))
+   (t (goto-char (point-max)))))
+
+(defun t3-shell-send-input (&optional mode)
+  "Send the prompt.  While the agent works, steer it (or queue with MODE `queue').
+A lone built-in command such as /model runs here instead; while editing a queued
+prompt, this saves the edit."
+  (interactive)
+  (let* ((session t3-shell--session)
+         (buffer (current-buffer))
+         (raw (string-trim-right (t3-shell--input)))
+         (builtin (t3-shell-compose-builtin-at-submit raw session)))
+    ;; Stock's composer keeps the draft and says "Not connected: message not sent".
+    (unless (or builtin (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected))
+      (user-error "Not connected: message not sent.  Reconnecting to %s; try again once it is connected"
+                  (t3-shell-env-label (t3-shell-session-env session))))
+    ;; A draft stays bound to its environment, even if another server now answers at its URL.
+    (let ((bound (t3-shell-session-env-id session))
+          (now (t3-shell-env-id (t3-shell-session-env session))))
+      (when (and (not builtin) (not (t3-shell-session-thread-id session)) bound now (not (equal bound now)))
+        (user-error "This draft belongs to a different T3 environment than the one now at %s; not launched"
+                    (t3-shell-env-url (t3-shell-session-env session)))))
+    ;; Stock: /side where side chats are unavailable is refused, not sent as text.
+    (unless t3-shell-compose--editing (t3-shell-lifecycle-check-side-command session raw))
+    (cond
+     (t3-shell-compose--editing (t3-shell-compose-save-edit))
+     ((and (t3-shell-compose-side-question raw) (t3-shell-session-thread-id session))
+      (let ((question (t3-shell-compose-side-question raw)))
+        (if (string-empty-p question)
+            (progn (t3-shell--set-input "") (t3-shell-side-chat))
+          (let ((composition (t3-shell-compose-take)))
+            (t3-shell-session-call
+             session "side-chat-create"
+             `((text . ,question) ,@(t3-shell-compose-params composition))
+             (lambda (result failure)
+               (t3-shell-compose-settle buffer composition failure)
+               (funcall (t3-shell-lifecycle--open-result session) result failure)))))))
+     (builtin (t3-shell--set-input "") (t3-shell-compose-run-builtin builtin))
+     (t
+      (when (and (string-blank-p raw) (null t3-shell-compose--files)) (user-error "Type a prompt first"))
+      (let* ((composition (t3-shell-compose-take))
+             (text (plist-get composition :text)))
+        ;; Keep the composition's text properties: M-p brings back its references and mentions.
+        (unless (string-blank-p text) (ring-insert t3-shell--input-ring (string-trim-right (plist-get composition :string))))
+        (setq t3-shell--input-ring-index nil)
+        (t3-shell--emit "input-submitted" session (list :text text))
+        (cond
+         ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session)
+               (not (string-blank-p text)) (null (plist-get composition :files)))
+          ;; Stock's composer: typed text is your own answer to the pending question.
+          (let* ((item (t3-shell--pending-question session))
+                 (question (car (alist-get 'questions item))))
+            (t3-shell-session-call session "answer-questions"
+                                   `((requestId . ,(alist-get 'requestId item))
+                                     (answers . ((,(intern (alist-get 'id question)) . ,text))))
+                                   (lambda (_r failure)
+                                     (unless failure (t3-shell--emit "question-response" session))
+                                     (t3-shell-compose-settle buffer composition failure)))))
+         ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-approvals session))
+          (t3-shell--answer-approvals-with session buffer composition))
+         (t (t3-shell--dispatch-input session buffer composition mode))))))))
+
+(defun t3-shell--pending-question (session)
+  "SESSION's pending single-question user-input item, or nil."
+  (let ((projection (t3-shell-session-projection session)))
+    (seq-some (lambda (row)
+                (let ((item (alist-get 'item row)))
+                  (and (equal (alist-get 'type item) "user_input_request")
+                       (= 1 (length (alist-get 'questions item)))
+                       (not (t3-shell-truthy (alist-get 'multiSelect (car (alist-get 'questions item)))))
+                       (t3-shell-ui--pending-request projection (alist-get 'requestId item))
+                       item)))
+              (reverse (alist-get 'visibleTurnItems projection)))))
+
+(defun t3-shell--pending-approvals (session)
+  "SESSION's pending live approval requests, oldest first."
+  (seq-filter (lambda (request) (and (equal (alist-get 'status request) "pending")
+                                     (not (member (alist-get 'kind request) '("user_input" "auth_refresh" "dynamic_tool_call")))
+                                     (equal (alist-get 'type (alist-get 'responseCapability request)) "live")))
+              (alist-get 'runtimeRequests (t3-shell-session-projection session))))
+
+(defun t3-shell--answer-approvals-with (session buffer composition)
+  "Stock's composer while a permission is pending.
+The text declines the first request as feedback when it takes feedback;
+otherwise every pending request is declined and the text goes to the agent as a
+redirect."
+  (let* ((approvals (t3-shell--pending-approvals session))
+         (first (car approvals))
+         (text (plist-get composition :text)))
+    (if (and (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability first)))
+             (not (string-blank-p text)) (null (plist-get composition :files)))
+        (t3-shell-session-call session "respond" `((requestId . ,(alist-get 'id first)) (decision . "decline")
+                                                   (feedback . ,text))
+                               (lambda (_r failure)
+                                 (when failure (message "T3: %s" failure))
+                                 (t3-shell-compose-settle buffer composition failure)))
+      (let ((pending (mapcar (lambda (a) (alist-get 'id a)) approvals)) (failed nil))
+        (cl-labels ((next ()
+                      (if (or failed (null pending))
+                          (if failed (t3-shell-compose-settle buffer composition failed)
+                            (when (buffer-live-p buffer)
+                              (with-current-buffer buffer (t3-shell--dispatch-input session buffer composition nil))))
+                        (t3-shell-session-call session "respond" `((requestId . ,(pop pending)) (decision . "decline"))
+                                               (lambda (_r failure) (setq failed failure) (next))))))
+          (next))))))
+
+(defun t3-shell--dispatch-input (session buffer composition mode)
+  "Send COMPOSITION to SESSION's thread, or launch it.
+MODE is nil, \"steer\" or \"queue\"."
+  (let ((text (plist-get composition :text)))
+        (if (t3-shell-session-thread-id session)
+            (let* ((delivery (or mode (and (memq (t3-shell-session-status session) '(working blocked)) "steer")))
+                   (fresh (and t3-shell-compose--fresh (t3-shell-compose-fresh-available session)))
+                   (stored (alist-get 'modelSelection (t3-shell-session-thread session)))
+                   (shown (car (t3-shell--settings session)))
+                   (send (lambda ()
+                           (t3-shell-session-call
+                            session "send" `((text . ,text) ,@(and delivery `((mode . ,delivery)))
+                                             ,@(and fresh '((freshContext . t)))
+                                             ,@(t3-shell-compose-params composition))
+                            (lambda (_result failure)
+                              (when failure (message "T3: %s" failure))
+                              ;; Like stock, the arm ends only when the fresh message went through.
+                              (when (and fresh (not failure) (buffer-live-p buffer))
+                                (with-current-buffer buffer (setq t3-shell-compose--fresh nil) (t3-shell-rerender)))
+                              (t3-shell-compose-settle buffer composition failure))))))
+              ;; Stock sends the model its composer shows; a stored model the catalog lacks moves first.
+              (if (and stored (not (equal stored shown)))
+                  (t3-shell-session-call session "set-model-selection"
+                                         `((modelSelection . ,(t3-shell--json-selection shown)))
+                                         (lambda (_result failure)
+                                           (if (not failure) (funcall send)
+                                             (message "T3: %s" failure)
+                                             (t3-shell-compose-settle buffer composition failure))))
+                (funcall send)))
+          (t3-shell--launch session composition))))
+
+(defun t3-shell-queue-input ()
+  "Queue the input to run after the current turn."
+  (interactive)
+  (unless (t3-shell-session-thread-id t3-shell--session) (user-error "Start the thread first"))
+  (t3-shell-send-input "queue"))
+
+(defun t3-shell-previous-input (n)
+  "Replace the input with the Nth previous prompt."
+  (interactive "p")
+  (when (ring-empty-p t3-shell--input-ring) (user-error "No earlier input"))
+  (setq t3-shell--input-ring-index
+        (mod (+ (or t3-shell--input-ring-index -1) n) (ring-length t3-shell--input-ring)))
+  (t3-shell--set-input (ring-ref t3-shell--input-ring t3-shell--input-ring-index)))
+
+(defun t3-shell-next-input (n)
+  "Replace the input with the Nth next prompt."
+  (interactive "p")
+  (t3-shell-previous-input (- n)))
+
+;;;; Launching a draft
+
+(defun t3-shell--launch (session composition)
+  "Create SESSION's thread from its draft with COMPOSITION as the first prompt."
+  (let* ((env (t3-shell-session-env session))
+         (buffer (t3-shell-session-buffer session))
+         (draft (t3-shell-session-draft session))
+         (params `((text . ,(plist-get composition :text))
+                   ,@(t3-shell-compose-params composition)
+                   ,@(when-let* ((p (plist-get draft :project-id))) `((projectId . ,p)))
+                   ,@(when-let* ((m (plist-get draft :model-selection))) `((modelSelection . ,(t3-shell--json-selection m))))
+                   ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
+                   ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
+                   ,@(when-let* ((w (plist-get draft :workspace-strategy))) `((workspaceStrategy . ,w)))
+                   ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
+    (setf (t3-shell-session-failure session) nil)
+    (funcall
+     (if (plist-get draft :side-parent)
+         (lambda (callback) (t3-shell-lifecycle-launch-side-chat session composition callback))
+       (lambda (callback) (t3-shell-request env "launch" params callback)))
+     (lambda (result failure)
+       (when failure (message "T3: %s" failure))
+       (t3-shell-compose-settle buffer composition failure)
+       (unless failure
+         (setf (t3-shell-session-thread-id session) (alist-get 'threadId result))
+         (t3-shell--set-status session 'working nil)
+         (t3-shell-open-session session (lambda (_s _f) (t3-shell-refresh-rows env)))
+         (when (t3-shell-session-live-p session)
+           (with-current-buffer (t3-shell-session-buffer session) (t3-shell-rerender))))))))
+
+(defun t3-shell--json-selection (selection)
+  "SELECTION with list-valued options turned into a vector for `json-serialize'."
+  (let ((copy (copy-alist selection)))
+    (when (assq 'options copy) (setf (alist-get 'options copy) (vconcat (alist-get 'options copy))))
+    copy))
+
+;;;; Requests
+
+(defun t3-shell--offer-request ()
+  "Move point to a new request when the user is idle at an empty prompt."
+  (when (and (t3-shell--in-input-p) (string-empty-p (t3-shell--input)))
+    (t3-shell-jump-to-request t)))
+
+(defun t3-shell-jump-to-request (&optional quiet)
+  "Move point to the latest pending permission or question.
+QUIET skips the message."
+  (interactive)
+  (let ((pos nil) (p (point-min)))
+    ;; Visit the start of every run of the property; keep the last pending one.
+    (while (< p t3-shell-ui--end)
+      (when (get-text-property p 't3-shell-request) (setq pos p))
+      (setq p (next-single-property-change p 't3-shell-request nil t3-shell-ui--end)))
+    (cond
+     (pos (goto-char pos)
+          (when-let* ((button (text-property-search-forward 't3-shell-action nil (lambda (_ v) v) nil)))
+            (goto-char (prop-match-beginning button)))
+          (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window (point))))
+     ((not quiet) (user-error "No pending request")))))
+
+(defun t3-shell-respond (request-id decision)
+  "Answer approval REQUEST-ID with DECISION."
+  (interactive)
+  (let ((session t3-shell--session))
+    (t3-shell-session-call session "respond" `((requestId . ,request-id) (decision . ,decision))
+                           (lambda (_result failure)
+                             (if failure (message "T3: %s" failure)
+                               (t3-shell--emit "permission-response" session (list :decision decision)))))
+    (goto-char (point-max))))
+
+(defun t3-shell-view-request (request-id)
+  "Show the full details of approval REQUEST-ID."
+  (let* ((projection (t3-shell-session-projection t3-shell--session))
+         (item (seq-find (lambda (i) (equal (alist-get 'requestId i) request-id))
+                         (mapcar (lambda (row) (alist-get 'item row)) (alist-get 'visibleTurnItems projection)))))
+    (with-current-buffer (get-buffer-create "*T3 Request*")
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (insert (or (alist-get 'prompt item) (alist-get 'title item) "") "\n\n"
+                (or (alist-get 'reason item) ""))
+        (goto-char (point-min))
+        (special-mode))
+      (display-buffer (current-buffer)))))
+
+(defun t3-shell--question-item (request-id)
+  (seq-find (lambda (i) (equal (alist-get 'requestId i) request-id))
+            (mapcar (lambda (row) (alist-get 'item row))
+                    (alist-get 'visibleTurnItems (t3-shell-session-projection t3-shell--session)))))
+
+(defun t3-shell--send-answers (request-id answers)
+  (let ((session t3-shell--session))
+    (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers))
+                           (lambda (_result failure)
+                             (if failure (message "T3: %s" failure)
+                               (t3-shell--emit "question-response" session))))
+    (goto-char (point-max))))
+
+(defun t3-shell-answer-digit (request-id n)
+  "Answer a single-choice question REQUEST-ID with option N."
+  (let* ((question (car (alist-get 'questions (t3-shell--question-item request-id))))
+         (option (nth (1- n) (alist-get 'options question))))
+    (unless option (user-error "No option %d" n))
+    (t3-shell--send-answers request-id
+                            `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option)))))))
+
+(defun t3-shell-answer (request-id)
+  "Answer every question of REQUEST-ID in the minibuffer."
+  (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
+         (answers
+          (mapcar (lambda (question)
+                    (let* ((options (alist-get 'options question))
+                           (labels (mapcar (lambda (o) (alist-get 'label o)) options))
+                           (prompt (format "%s: " (alist-get 'question question)))
+                           (value (lambda (label)
+                                    (if-let* ((o (seq-find (lambda (o) (equal (alist-get 'label o) label)) options)))
+                                        (or (alist-get 'value o) label)
+                                      label))))
+                      (cons (intern (alist-get 'id question))
+                            (if (t3-shell-truthy (alist-get 'multiSelect question))
+                                (vconcat (mapcar value (completing-read-multiple prompt labels)))
+                              (funcall value (completing-read prompt labels))))))
+                  questions)))
+    (t3-shell--send-answers request-id answers)))
+
+(defun t3-shell-open-html-render (source-item-id)
+  "Download the html_render page of item SOURCE-ITEM-ID and open the local copy.
+A local file keeps the agent's page off the T3 server's origin (stock frames it
+in a sandbox)."
+  (let ((session t3-shell--session)
+        (directory (make-temp-file "t3-shell-page-" t)))
+    (t3-shell-session-call session "download-html-render"
+                           `((sourceItemId . ,source-item-id) (directory . ,directory))
+                           (lambda (result failure)
+                             (if failure
+                                 (progn (delete-directory directory t) (message "T3: %s" failure))
+                               (run-at-time 0 nil #'browse-url-of-file (alist-get 'path result)))))))
+
+(defun t3-shell-open-child-thread (thread-id)
+  "Open subagent THREAD-ID of this shell's thread in its own shell."
+  (t3-shell-open-thread (t3-shell-session-env t3-shell--session) thread-id t))
+
+(defun t3-shell-dismiss-question (request-id)
+  "Dismiss question REQUEST-ID."
+  (t3-shell-session-call t3-shell--session "dismiss-question" `((requestId . ,request-id))))
+
+;;;; Interrupt, history, queue
+
+(defun t3-shell-interrupt ()
+  "Stop the running turn, or reject the permission at point."
+  (interactive)
+  (let ((session t3-shell--session))
+    (cond
+     ((and (not (t3-shell--in-input-p)) (eq (get-text-property (point) 't3-shell-request-kind) 'permission))
+      (t3-shell-respond (get-text-property (point) 't3-shell-request) "decline"))
+     ((not (memq (t3-shell-session-status session) '(working blocked background)))
+      (user-error "Nothing is running"))
+     ((or (not t3-shell-confirm-interrupt) (y-or-n-p "Stop the running turn? "))
+      (t3-shell-session-call session "stop" nil
+                             (lambda (_r failure) (message (if failure (concat "T3: " failure) "Stopping…"))))))))
+
+(defun t3-shell-load-earlier ()
+  "Load the previous page of this thread's history."
+  (interactive)
+  (t3-shell-session-call t3-shell--session "history" nil
+                         (lambda (_r failure) (when failure (message "T3: %s" failure)))))
+
+(defun t3-shell-queue-action (action run-id)
+  "Apply ACTION (promote, cancel, start, resume) to queued RUN-ID."
+  (let* ((session t3-shell--session)
+         (method (pcase action ("promote" "promote-queued-prompt") ("cancel" "cancel-queued-prompt")
+                        ("start" "start-queued-prompt") ("resume" "resume-queue"))))
+    (if (equal action "promote")
+        (t3-shell-session-call session "queued-prompts" '((forPromotion . t))
+                               (lambda (result failure)
+                                 (if failure (message "T3: %s" failure)
+                                   (let ((entry (seq-find (lambda (e) (equal (alist-get 'runId e) run-id)) result)))
+                                     (if (not entry) (message "T3: that prompt cannot steer now")
+                                       (t3-shell-session-call session method `((runId . ,run-id) (targetRunId . ,(alist-get 'targetRunId entry)))))))))
+      (t3-shell-session-call session method (and run-id `((runId . ,run-id)))))))
+
+(defun t3-shell-queue-menu ()
+  "Act on a queued prompt."
+  (interactive)
+  (let ((session t3-shell--session))
+    (t3-shell-session-call
+     session "queued-prompts" nil
+     (lambda (result failure)
+       (cond (failure (message "T3: %s" failure))
+             ((null result) (message "No queued prompts"))
+             (t (run-at-time
+                 0 nil
+                 (lambda ()
+                   (with-current-buffer (t3-shell-session-buffer session)
+                     (let* ((choices (mapcar (lambda (e) (cons (alist-get 'preview e) (alist-get 'runId e))) result))
+                            (choice (completing-read "Queued prompt: " choices nil t))
+                            (action (completing-read "Action: " '("edit" "promote" "cancel" "start") nil t)))
+                       (if (equal action "edit")
+                           (t3-shell-queue-edit (cdr (assoc choice choices)))
+                         (t3-shell-queue-action action (cdr (assoc choice choices))))))))))))))
+
+;;;; Pickers
+
+(defun t3-shell--options (callback)
+  "Fetch launch options for this session's project; call CALLBACK with them."
+  (let ((session t3-shell--session) (buffer (current-buffer)))
+    (if t3-shell--launch-options
+        (funcall callback t3-shell--launch-options)
+      (t3-shell-request (t3-shell-session-env session) "launch-options"
+                        (when-let* ((p (t3-shell-session-project-id session))) `((projectId . ,p)))
+                        (lambda (result failure)
+                          ;; A shell closed while the request was in flight has nothing to update.
+                          (cond (failure (message "T3: %s" failure))
+                                ((buffer-live-p buffer)
+                                 (with-current-buffer buffer
+                                   (setq t3-shell--launch-options result)
+                                   (run-at-time 0 nil (lambda ()
+                                                        (when (buffer-live-p buffer)
+                                                          (with-current-buffer buffer (funcall callback result)))))))))))))
+
+(defun t3-shell--apply-setting (key value method params)
+  "Store draft KEY as VALUE, or send METHOD with PARAMS for a live thread."
+  (let ((session t3-shell--session))
+    (if (t3-shell-session-thread-id session)
+        (t3-shell-session-call session method params
+                               (lambda (_r failure) (when failure (message "T3: %s" failure))))
+      (setf (t3-shell-session-draft session) (plist-put (t3-shell-session-draft session) key value))
+      (force-mode-line-update))))
+
+(defun t3-shell-set-model ()
+  "Choose this thread's model."
+  (interactive)
+  (t3-shell--options
+   (lambda (options)
+     (let* ((models (alist-get 'models options))
+            (choices (mapcar (lambda (m) (cons (alist-get 'label m) m)) models))
+            (model (cdr (assoc (completing-read "Model: " choices nil t) choices)))
+            (selection `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model)))))
+       (t3-shell--apply-setting :model-selection selection "set-model-selection"
+                                `((modelSelection . ,selection)))))))
+
+(defun t3-shell--descriptors (options)
+  (pcase-let* ((`(,selection ,_ ,_) (t3-shell--settings t3-shell--session))
+               (model (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model selection))
+                                                 (equal (alist-get 'instanceId m) (alist-get 'instanceId selection))))
+                                (alist-get 'models options))))
+    (cons selection (alist-get 'optionDescriptors (alist-get 'capabilities model)))))
+
+(defun t3-shell--option-choices (descriptor selection)
+  "DESCRIPTOR's choices a picker offers for SELECTION, as stock's composer.
+Prompt-injected values such as Ultrathink are typed in the prompt, and the
+Plan agent stays hidden unless SELECTION already uses it."
+  (let* ((id (alist-get 'id descriptor))
+         (injected (append (alist-get 'promptInjectedValues descriptor) nil))
+         (current (alist-get 'value (seq-find (lambda (o) (equal (alist-get 'id o) id))
+                                              (append (alist-get 'options selection) nil)))))
+    (seq-remove (lambda (choice)
+                  (let ((value (alist-get 'id choice)))
+                    (or (member value injected)
+                        (and (equal id "agent") (equal value "plan") (not (equal current "plan"))))))
+                (append (alist-get 'options descriptor) nil))))
+
+(defun t3-shell--choose-option (descriptor selection)
+  (let* ((id (alist-get 'id descriptor))
+         (value (if (equal (alist-get 'type descriptor) "boolean")
+                    (if (y-or-n-p (format "%s? " (alist-get 'label descriptor))) t :false)
+                  (let ((choices (mapcar (lambda (o) (cons (alist-get 'label o) (alist-get 'id o)))
+                                            (t3-shell--option-choices descriptor selection))))
+                    (cdr (assoc (completing-read (format "%s: " (alist-get 'label descriptor)) choices nil t) choices)))))
+         (others (seq-remove (lambda (o) (equal (alist-get 'id o) id)) (append (alist-get 'options selection) nil)))
+         (new (append (seq-remove (lambda (cell) (eq (car cell) 'options)) selection)
+                      `((options . ,(vconcat others (list `((id . ,id) (value . ,value)))))))))
+    (t3-shell--apply-setting :model-selection new "set-model-selection" `((modelSelection . ,(t3-shell--json-selection new))))))
+
+(defun t3-shell-set-effort ()
+  "Choose the model's reasoning effort."
+  (interactive)
+  (t3-shell--options
+   (lambda (options)
+     (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
+       (let ((descriptor (seq-find (lambda (d) (or (equal (alist-get 'role d) "reasoning")
+                                                   (string-match-p "effort\\|reasoning\\|think" (alist-get 'id d))))
+                                   descriptors)))
+         (unless descriptor (user-error "This model has no reasoning setting"))
+         (t3-shell--choose-option descriptor selection))))))
+
+(defun t3-shell-set-option ()
+  "Set any other option the model offers."
+  (interactive)
+  (t3-shell--options
+   (lambda (options)
+     (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
+       (unless descriptors (user-error "This model has no options"))
+       (let* ((choices (mapcar (lambda (d) (cons (alist-get 'label d) d)) descriptors))
+              (descriptor (cdr (assoc (completing-read "Option: " choices nil t) choices))))
+         (t3-shell--choose-option descriptor selection))))))
+
+(defun t3-shell-set-interaction-mode (mode)
+  "Set the interaction MODE (default or plan)."
+  (interactive (list (completing-read "Interaction mode: " '("default" "plan") nil t)))
+  (t3-shell--apply-setting :interaction-mode mode "set-interaction-mode" `((interactionMode . ,mode))))
+
+(defun t3-shell-cycle-interaction-mode ()
+  "Switch between default and plan mode."
+  (interactive)
+  (t3-shell-set-interaction-mode (if (equal (nth 2 (t3-shell--settings t3-shell--session)) "plan") "default" "plan")))
+
+(defun t3-shell-open-attachment (id)
+  "Open sent attachment ID in a browser, through a download link T3 mints for it."
+  (let ((session (or t3-shell--session (user-error "Not a T3 Shell buffer"))))
+    (t3-shell-request (t3-shell-session-env session) "attachment-url" `((attachmentId . ,id))
+                      (lambda (result failure)
+                        (if failure (message "T3: %s" failure)
+                          (when-let* ((url (alist-get 'url result))) (browse-url url)))))))
+
+(defun t3-shell-reveal-message (buffer id)
+  "Make shell BUFFER show message or item ID.
+It is shown even when its tool visibility hides it. A quote or search jump
+calls this before it looks for the row, as stock reveals a cited message."
+  (with-current-buffer buffer
+    (unless (or (eq t3-shell-ui-tool-visibility 'show-all) (equal t3-shell-ui-revealed-message id))
+      (setq t3-shell-ui-revealed-message id)
+      (t3-shell-rerender))))
+
+(defconst t3-shell--tool-visibility-choices
+  '(("Show all" . show-all) ("Hide successful" . hide-successful) ("Hide all" . hide-all) ("Zen" . zen)))
+
+(defun t3-shell-set-tool-visibility (mode)
+  "Show tool calls in this shell per MODE.
+MODE is all, failures only, none, or Zen (final answers)."
+  (interactive (list (cdr (assoc (completing-read "Tool calls in chat: " t3-shell--tool-visibility-choices nil t)
+                                 t3-shell--tool-visibility-choices))))
+  (setq t3-shell-ui-tool-visibility mode)
+  (t3-shell-rerender)
+  (message "Tool calls: %s" (car (rassq mode t3-shell--tool-visibility-choices))))
+
+(defun t3-shell-set-runtime-mode (mode)
+  "Set the runtime (permission) MODE."
+  (interactive (list (let ((choice (completing-read "Permission mode: " (mapcar #'cdr t3-shell--runtime-mode-labels) nil t)))
+                       (car (rassoc choice t3-shell--runtime-mode-labels)))))
+  (t3-shell--apply-setting :runtime-mode mode "set-runtime-mode" `((runtimeMode . ,mode))))
+
+;;;; Links
+
+(defun t3-shell--follow-link (dest)
+  (t3-shell-markdown-open-destination dest (t3-shell--directory t3-shell--session)))
+
+;;;; Entry points
+
+(defun t3-shell--recent-rows (env project-id)
+  (let (rows)
+    (maphash (lambda (_id row)
+               (when (and (or (null project-id) (equal (alist-get 'projectId row) project-id))
+                          (not (equal (alist-get 'location row) "archive")))
+                 (push row rows)))
+             (t3-shell-rows env))
+    (sort rows (lambda (a b) (string> (or (alist-get 'updatedAt a) "") (or (alist-get 'updatedAt b) ""))))))
+
+(defun t3-shell-project-for-directory (directory &optional env)
+  "(ENV . PROJECT) of the project whose workspace holds DIRECTORY, or nil.
+Every connected server is searched, or only ENV when given.  The deepest
+workspace root wins; between equal roots, the first server in connected order."
+  (let ((dir (file-truename (file-name-as-directory directory)))
+        best)
+    (dolist (e (if env (list env) (t3-shell-connected-environments)))
+      (dolist (project (t3-shell-projects e))
+        (when-let* ((root (alist-get 'workspaceRoot project))
+                    (root (file-truename (file-name-as-directory root)))
+                    ((string-prefix-p root dir))
+                    ((or (null best) (> (length root) (car best)))))
+          (setq best (list (length root) e project)))))
+    (and best (cons (nth 1 best) (nth 2 best)))))
+
+(defun t3-shell--environment-for-directory (directory)
+  "The connected environment with a project holding DIRECTORY.
+Ask only when several do or none does."
+  (let ((owners (seq-filter (lambda (env) (t3-shell-project-for-directory directory env))
+                            (t3-shell-connected-environments))))
+    (if (= 1 (length owners)) (car owners)
+      (t3-shell-read-environment "T3 environment: " t))))
+
+(defun t3-shell-open-thread (env thread-id &optional display)
+  "Show THREAD-ID of ENV in a T3 Shell buffer, reusing a live one.
+DISPLAY non-nil means pop to it.  Returns the buffer."
+  (let* ((session (or (t3-shell-find-session env thread-id)
+                      (t3-shell-make-session env thread-id)))
+         (buffer (t3-shell--session-buffer session)))
+    (unless (or (t3-shell-session-opened session) (t3-shell-session-opening session))
+      (t3-shell-open-session session (lambda (s _failure)
+                                       (when (t3-shell-session-live-p s)
+                                         (with-current-buffer (t3-shell-session-buffer s) (t3-shell-rerender))))))
+    (when display (pop-to-buffer buffer t3-shell-display-action))
+    buffer))
+
+(defun t3-shell-new (env &optional project-id draft display)
+  "Open a new thread shell on ENV in PROJECT-ID with DRAFT settings.
+The thread is created on the first prompt.  DISPLAY pops to it."
+  (let* ((session (t3-shell-make-session env nil (append (list :project-id project-id) draft)))
+         (buffer (t3-shell--session-buffer session)))
+    ;; Fill unset draft settings from T3's launch defaults, so the header shows the real model.
+    (when (eq (t3-shell-env-state env) 'connected)
+      (t3-shell-request env "launch-options" (and project-id `((projectId . ,project-id)))
+                        (lambda (options failure)
+                          (unless failure
+                            (when (buffer-live-p buffer)
+                              (with-current-buffer buffer (setq t3-shell--launch-options options)))
+                            (let ((defaults (alist-get 'defaults options))
+                                  (current (copy-sequence (t3-shell-session-draft session))))
+                              (dolist (pair `((:model-selection . ,(alist-get 'modelSelection defaults))
+                                              (:runtime-mode . ,(alist-get 'runtimeMode defaults))
+                                              (:interaction-mode . ,(alist-get 'interactionMode defaults))))
+                                (when (and (cdr pair) (not (plist-get current (car pair))))
+                                  (setq current (plist-put current (car pair) (cdr pair)))))
+                              (setf (t3-shell-session-draft session) current)
+                              (when (buffer-live-p buffer) (with-current-buffer buffer (force-mode-line-update))))))))
+    (when display (pop-to-buffer buffer t3-shell-display-action))
+    buffer))
+
+(defun t3-shell--pick (env project-id)
+  "Pick a thread of ENV's PROJECT-ID, or an action, and act on it."
+  (let ((choice (t3-shell-resume-read
+                 env project-id
+                 (list (cons "New thread" :new)
+                       (cons "New thread in a new worktree…" :new-worktree)
+                       (cons "New thread in another project…" :new-other)
+                       (cons "New scratch thread (no project)" :new-scratch)
+                       (cons "Switch to a shell buffer…" :switch)))))
+    (pcase choice
+      (:new (t3-shell-new env project-id nil t))
+      (:new-other (t3-shell-new env (alist-get 'id (t3-shell-read-project env)) nil t))
+      (:new-worktree (t3-shell-new-worktree env project-id))
+      (:new-scratch (t3-shell-new-scratch env))
+      (:switch (t3-shell-other-buffer))
+      (row (t3-shell-open-thread env (alist-get 'id row) t)))))
+
+(defun t3-shell-read-project (env)
+  "Read one of ENV's projects."
+  (let ((choices (mapcar (lambda (p) (cons (format "%s  %s" (t3-shell-project-name env (alist-get 'id p))
+                                                   (propertize (or (alist-get 'workspaceRoot p) "") 'face 't3-shell-dim))
+                                           p))
+                         (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env)))))
+    (cdr (assoc (completing-read "Project: " choices nil t) choices))))
+
+(defun t3-shell--ensure-connected (callback)
+  (let ((envs (t3-shell-connected-environments)))
+    (if (and envs (seq-every-p (lambda (env) (t3-shell-projects env)) envs))
+        (funcall callback envs)
+      (t3-shell-connect-configured
+       (lambda (envs)
+         (if (null envs) (message "T3 Shell: no connected server; set `t3-shell-servers' or run `t3-shell-connect'")
+           (let ((left (length envs)))
+             (dolist (env envs)
+               (t3-shell-refresh-rows env (lambda (_f) (when (zerop (cl-decf left)) (funcall callback envs))))))))))))
+
+(defvar t3-shell-default-project-function nil
+  "Function of ENV returning the project to use outside every project.
+It is used when the directory is in none; it may return nil.
+`t3-shell-projects' sets it to the first project of your saved order.")
+
+;;;###autoload
+(defun t3-shell (&optional arg)
+  "Open a T3 Code shell for the current project.
+Without ARG follow `t3-shell-session-strategy'; with \\[universal-argument]
+start a new thread; with \\[universal-argument] \\[universal-argument] pick."
+  (interactive "P")
+  (let ((directory default-directory))
+    (t3-shell--ensure-connected
+     (lambda (_envs)
+       (run-at-time
+        0 nil
+        (lambda ()
+          (let* ((env (t3-shell--environment-for-directory directory))
+                 (project (or (cdr (t3-shell-project-for-directory directory env))
+                              (and t3-shell-default-project-function
+                                   (funcall t3-shell-default-project-function env))))
+                 (project-id (alist-get 'id project))
+                 (strategy (pcase arg ('(4) 'new) ('(16) 'prompt) (_ t3-shell-session-strategy)))
+                 (live (seq-find (lambda (b) (let ((s (buffer-local-value 't3-shell--session b)))
+                                               (and s (eq (t3-shell-session-env s) env)
+                                                    (equal (t3-shell-session-project-id s) project-id))))
+                                 (t3-shell-buffers))))
+            (pcase strategy
+              ('new (t3-shell-new env project-id nil t))
+              ('latest (if live (pop-to-buffer live t3-shell-display-action)
+                         (if-let* ((row (car (t3-shell--recent-rows env project-id))))
+                             (t3-shell-open-thread env (alist-get 'id row) t)
+                           (t3-shell-new env project-id nil t))))
+              (_ (t3-shell--pick env project-id))))))))))
+
+(defun t3-shell-other-buffer ()
+  "Switch to another T3 Shell buffer."
+  (interactive)
+  (let* ((buffers (seq-remove (lambda (b) (eq b (current-buffer))) (t3-shell-buffers))))
+    (unless buffers (user-error "No other T3 Shell buffers"))
+    (pop-to-buffer (if (cdr buffers) (read-buffer "T3 Shell: " (buffer-name (car buffers)) t
+                                                  (lambda (b) (memq (get-buffer (if (consp b) (car b) b)) buffers)))
+                     (car buffers))
+                   t3-shell-display-action)))
+
+(defun t3-shell-help ()
+  "Describe T3 Shell keys."
+  (interactive)
+  (describe-keymap 't3-shell-mode-map))
+
+(provide 't3-shell)
+;;; t3-shell.el ends here

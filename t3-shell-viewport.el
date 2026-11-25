@@ -1,0 +1,648 @@
+;;; t3-shell-viewport.el --- View and compose pages for T3 Shell -*- lexical-binding: t; -*-
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; A port of agent-shell's viewport to T3 Shell.  Each shell can have one
+;; viewport buffer, named after it with a " [viewport]" suffix, that shows one
+;; interaction (a prompt and its response) per page:
+;;
+;; * View pages (`t3-shell-viewport-view-mode'): read the conversation one
+;;   page at a time with `f' and `b'; folds, buttons, permission keys and links
+;;   work as in the shell and act on the shell's session.  Pages come from the
+;;   history the shell has loaded; `b' on the first loaded page asks T3 for the
+;;   previous page of history, and nothing else does.
+;; * The compose page (`t3-shell-viewport-compose-mode'): write a prompt with
+;;   the shell's `@', `/' and `$' completion and attachments; `C-c C-c' sends it
+;;   through the shell's own input, so drafts launch, busy threads are steered,
+;;   built-in commands run and `t3-shell-compose-params-functions' apply exactly
+;;   as from the shell.
+;;
+;; `C-c C-o' (`t3-shell-viewport-toggle') switches between a shell and its
+;; viewport, keeping the place: from the shell's prompt it opens the compose
+;; page with the unsent draft, from the transcript the page under point.
+;;
+;; The viewport follows the session through `t3-shell-subscribe-to': the last
+;; page streams while the agent works, and the viewport dies with its shell.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 't3-shell)
+
+(defgroup t3-shell-viewport nil
+  "View and compose pages for T3 Shell."
+  :group 't3-shell)
+
+(defconst t3-shell-viewport--suffix " [viewport]"
+  "Suffix of a viewport buffer's name, after its shell's name.")
+
+;;;; State (kept across the view and compose modes)
+
+(defvar-local t3-shell-viewport--shell nil "The shell buffer this viewport belongs to.")
+(defvar-local t3-shell-viewport--session nil "The shell's session.")
+(defvar-local t3-shell-viewport--subscription nil "Session event subscription token.")
+(defvar-local t3-shell-viewport--page nil
+  "The shown page's prompt item id, or nil to follow the newest page.")
+(defvar-local t3-shell-viewport--pending-earlier nil
+  "The first loaded page's id while an earlier history page is being loaded.")
+(defvar-local t3-shell-viewport--fold-table nil "This viewport's fold states (key -> open/closed).")
+(defvar-local t3-shell-viewport--page-points nil "Alist of page id -> point last read there.")
+(defvar-local t3-shell-viewport--compose-snapshot nil
+  "A parked compose draft: plist (:string :files :point).")
+(defvar-local t3-shell-viewport--position nil "(INDEX . TOTAL) of the page shown, 1-based.")
+
+(dolist (var '(t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
+               t3-shell-viewport--page t3-shell-viewport--pending-earlier t3-shell-viewport--fold-table
+               t3-shell-viewport--page-points t3-shell-viewport--compose-snapshot))
+  (put var 'permanent-local t))
+
+;;;; Buffers
+
+(defun t3-shell-viewport-buffer (shell &optional existing-only)
+  "SHELL's viewport buffer; create it unless EXISTING-ONLY."
+  (or (seq-find (lambda (buffer) (eq (buffer-local-value 't3-shell-viewport--shell buffer) shell))
+                (buffer-list))
+      (unless existing-only
+        (let ((session (or (t3-shell-buffer-session shell) (user-error "Not a T3 Shell buffer")))
+              (buffer (generate-new-buffer (concat (buffer-name shell) t3-shell-viewport--suffix))))
+          (with-current-buffer buffer
+            (setq t3-shell-viewport--shell shell
+                  t3-shell-viewport--session session
+                  t3-shell-viewport--fold-table (make-hash-table :test #'equal)
+                  default-directory (buffer-local-value 'default-directory shell))
+            (setq t3-shell-viewport--subscription
+                  (t3-shell-subscribe-to :session session
+                                         :on-event (lambda (event)
+                                                     (when (buffer-live-p buffer)
+                                                       (with-current-buffer buffer (t3-shell-viewport--on-event event))))))
+            (t3-shell-viewport-view-mode))
+          buffer))))
+
+(defun t3-shell-viewport--live-shell ()
+  "This viewport's shell buffer; signal when it is gone."
+  (if (buffer-live-p t3-shell-viewport--shell) t3-shell-viewport--shell
+    (user-error "This viewport's shell is gone")))
+
+(defun t3-shell-viewport--shell-of-current ()
+  "The shell buffer of the current shell or viewport buffer."
+  (cond ((derived-mode-p 't3-shell-mode) (current-buffer))
+        (t3-shell-viewport--shell (t3-shell-viewport--live-shell))
+        (t (user-error "Not in a T3 Shell or viewport buffer"))))
+
+(defun t3-shell-viewport--kill ()
+  (when t3-shell-viewport--subscription
+    (t3-shell-unsubscribe t3-shell-viewport--subscription)
+    (setq t3-shell-viewport--subscription nil)))
+
+(defun t3-shell-viewport--on-event (event)
+  (pcase (plist-get event :event)
+    ("clean-up" (let ((kill-buffer-query-functions nil)) (kill-buffer (current-buffer))))
+    ("title-changed"
+     (when (buffer-live-p t3-shell-viewport--shell)
+       (rename-buffer (concat (buffer-name t3-shell-viewport--shell) t3-shell-viewport--suffix) t))
+     (force-mode-line-update))
+    ((or "projection" "state-changed" "history-paged" "connection" "thread-deleted" "error")
+     (when (derived-mode-p 't3-shell-viewport-view-mode)
+       (t3-shell-viewport--render))
+     (force-mode-line-update))))
+
+;;;; Pages
+
+(defun t3-shell-viewport--block-type (text)
+  "The item type of the transcript row in block TEXT, or nil."
+  (when-let* ((pos (text-property-not-all 0 (length text) 't3-shell-row nil text)))
+    (alist-get 'type (alist-get 'item (get-text-property pos 't3-shell-row text)))))
+
+(defun t3-shell-viewport-pages (session)
+  "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
+ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt and
+its response, rendered with the current buffer's folds.  Rows before the first
+loaded prompt join the first page.  The newest page also carries the prompt
+queue and, while the agent works, a working line."
+  (let* ((projection (t3-shell-session-projection session))
+         (working (eq (t3-shell-session-status session) 'working))
+         (blocks (and projection (t3-shell-ui-blocks projection (t3-shell-session-history session) working)))
+         (pages '()) (current nil) (id nil) (leading '()))
+    (dolist (block blocks)
+      (cond
+       ((equal (car block) "history"))
+       ((equal (t3-shell-viewport--block-type (cdr block)) "user_message")
+        (when id (push (cons id (nreverse current)) pages))
+        ;; `current' is built newest first; rows before the first prompt lead its page.
+        (setq id (car block) current (cons block leading) leading nil))
+       (id (push block current))
+       (t (push block leading))))
+    (cond (id (push (cons id (nreverse current)) pages))
+          (leading (push (cons "" (nreverse leading)) pages)))
+    (setq pages (nreverse pages))
+    (when (and pages working)
+      (let ((last (car (last pages))))
+        (setcdr last (append (cdr last) (list (cons "working" (propertize "  ◔ Working…\n" 'face 't3-shell-running)))))))
+    pages))
+
+(defun t3-shell-viewport--index (pages)
+  "Index in PAGES of the page to show."
+  (or (and t3-shell-viewport--page
+           (seq-position pages t3-shell-viewport--page (lambda (page id) (equal (car page) id))))
+      (max 0 (1- (length pages)))))
+
+(defun t3-shell-viewport--more-history-p ()
+  (t3-shell-truthy (alist-get 'hasMoreHistory (t3-shell-session-history t3-shell-viewport--session))))
+
+(defun t3-shell-viewport-position ()
+  "The page shown as (INDEX . TOTAL), counting loaded pages from 1."
+  t3-shell-viewport--position)
+
+;;;; Rendering a page
+
+(defun t3-shell-viewport--in-shell (command shell)
+  "A command that runs COMMAND in SHELL, where its session lives."
+  (lambda ()
+    (interactive)
+    (with-current-buffer shell
+      (save-excursion (call-interactively command)))))
+
+(defun t3-shell-viewport--shell-map (map shell)
+  "A copy of MAP whose commands run in SHELL.
+Fold and button commands stay: the view mode remaps them to page-aware ones."
+  (let ((new (make-sparse-keymap)))
+    (map-keymap (lambda (event binding)
+                  (cond ((memq binding '(t3-shell-ui-press t3-shell-ui-toggle))
+                         (define-key new (vector event) binding))
+                        ((keymapp binding)
+                         (define-key new (vector event) (t3-shell-viewport--shell-map binding shell)))
+                        ((commandp binding)
+                         (define-key new (vector event) (t3-shell-viewport--in-shell binding shell)))))
+                map)
+    new))
+
+(defun t3-shell-viewport--adapt (text shell)
+  "TEXT with its permission and question keys acting on SHELL's session."
+  (let ((text (copy-sequence text)) (pos 0) (end (length text)))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'keymap text end))
+            (map (get-text-property pos 'keymap text)))
+        (when (and map (get-text-property pos 't3-shell-request text))
+          (put-text-property pos next 'keymap (t3-shell-viewport--shell-map map shell) text))
+        (setq pos next)))
+    text))
+
+(defun t3-shell-viewport--property-equal (start end prop value)
+  "First position in START..END whose PROP is `equal' to VALUE, or nil."
+  (let ((pos start) found)
+    (while (and (not found) pos (< pos end))
+      (if (equal (get-text-property pos prop) value)
+          (setq found pos)
+        (setq pos (next-single-property-change pos prop nil end))))
+    found))
+
+(defun t3-shell-viewport--block-start (key)
+  "Start of the shown block KEY in the current buffer, or nil."
+  (seq-some (lambda (block) (and (equal (car block) key) (marker-position (nth 2 block))))
+            (append t3-shell-ui--blocks nil)))
+
+(defun t3-shell-viewport--render (&optional goto)
+  "Show the current page.  GOTO is `top', `remembered' or (KEY . OFFSET)."
+  (let* ((session t3-shell-viewport--session)
+         (shell t3-shell-viewport--shell)
+         (pages (t3-shell-viewport-pages session)))
+    ;; An earlier history page arrived: show the interaction before the one shown.
+    (when t3-shell-viewport--pending-earlier
+      (let ((at (seq-position pages t3-shell-viewport--pending-earlier (lambda (p id) (equal (car p) id)))))
+        (cond ((and at (> at 0))
+               (setq t3-shell-viewport--page (car (nth (1- at) pages))
+                     t3-shell-viewport--pending-earlier nil
+                     goto 'top)
+               (message nil))
+              ((not (t3-shell-truthy (alist-get 'loading (t3-shell-session-history session))))
+               (unless (t3-shell-viewport--more-history-p) (setq t3-shell-viewport--pending-earlier nil))))))
+    (let* ((index (t3-shell-viewport--index pages))
+           (page (nth index pages)))
+      (setq t3-shell-viewport--position (and pages (cons (1+ index) (length pages))))
+      (t3-shell-ui-update
+       (if page
+           (mapcar (lambda (block) (cons (car block) (t3-shell-viewport--adapt (cdr block) shell))) (cdr page))
+         (list (cons "empty" (propertize "  No interactions yet.  Press r to write a prompt.\n" 'face 't3-shell-dim)))))
+      (pcase goto
+        ('top (goto-char (point-min)))
+        ('remembered
+         (let ((pos (alist-get (car page) t3-shell-viewport--page-points nil nil #'equal)))
+           (goto-char (if (and pos (<= (point-min) pos (point-max))) pos (point-min)))))
+        (`(,key . ,offset)
+         (goto-char (if-let* ((start (t3-shell-viewport--block-start key)))
+                        (min (+ start offset) (max (point-min) (1- t3-shell-ui--end)))
+                      (point-min)))))
+      (when goto
+        (dolist (window (get-buffer-window-list nil nil t))
+          (set-window-point window (point))
+          (set-window-start window (save-excursion (goto-char (point-min)) (point)) t)))
+      (force-mode-line-update))))
+
+;;;; View mode
+
+(defun t3-shell-viewport--follow-link (dest)
+  (with-current-buffer (t3-shell-viewport--live-shell)
+    (t3-shell-markdown-open-destination dest default-directory)))
+
+(defvar t3-shell-viewport-view-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [remap t3-shell-ui-toggle] #'t3-shell-viewport-toggle-fold)
+    (define-key map [remap t3-shell-ui-press] #'t3-shell-viewport-press)
+    (define-key map (kbd "RET") #'t3-shell-viewport-return)
+    (define-key map (kbd "TAB") #'t3-shell-ui-next-item)
+    (define-key map (kbd "<backtab>") #'t3-shell-ui-previous-item)
+    (define-key map (kbd "n") #'t3-shell-ui-next-item)
+    (define-key map (kbd "p") #'t3-shell-ui-previous-item)
+    (define-key map (kbd "f") #'t3-shell-viewport-next-page)
+    (define-key map (kbd "b") #'t3-shell-viewport-previous-page)
+    (define-key map (kbd "<") #'t3-shell-viewport-first-page)
+    (define-key map (kbd ">") #'t3-shell-viewport-last-page)
+    (define-key map (kbd "r") #'t3-shell-viewport-reply)
+    (define-key map (kbd "R") #'t3-shell-viewport-quote-reply)
+    (define-key map (kbd "g") #'t3-shell-viewport-refresh)
+    (define-key map (kbd "q") #'bury-buffer)
+    (define-key map (kbd "C-c C-c") #'t3-shell-viewport-interrupt)
+    (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
+    (define-key map (kbd "?") #'t3-shell-viewport-help)
+    map)
+  "Keymap for `t3-shell-viewport-view-mode'.")
+
+(define-derived-mode t3-shell-viewport-view-mode special-mode "T3 Viewport"
+  "Read a T3 Shell conversation one interaction per page.
+
+\\{t3-shell-viewport-view-mode-map}"
+  (let ((inhibit-read-only t)) (erase-buffer))
+  (setq-local t3-shell-ui--end (point-min-marker))
+  (setq-local t3-shell-ui--blocks nil)
+  (setq-local t3-shell-ui--folds (or t3-shell-viewport--fold-table (make-hash-table :test #'equal)))
+  (setq-local t3-shell-markdown-link-function #'t3-shell-viewport--follow-link)
+  (setq-local truncate-lines nil)
+  (setq-local word-wrap t)
+  (setq-local font-lock-defaults '(nil t))
+  (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
+  (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
+
+(defun t3-shell-viewport--header-line ()
+  (when-let* ((session t3-shell-viewport--session))
+    (let ((sep (propertize " ➤ " 'face 't3-shell-dim)))
+      (concat " " (propertize (if (derived-mode-p 't3-shell-viewport-compose-mode) "Compose" "View") 'face 'bold)
+              sep (t3-shell-session-title session)
+              "  " (t3-shell--status-icon (t3-shell-session-status session))
+              (if (derived-mode-p 't3-shell-viewport-compose-mode)
+                  (concat (if t3-shell-compose--files
+                              (concat sep "◈ " (mapconcat (lambda (f) (file-name-nondirectory (plist-get f :path)))
+                                                          t3-shell-compose--files " "))
+                            "")
+                          sep (propertize (substitute-command-keys
+                                           "\\<t3-shell-viewport-compose-mode-map>\\[t3-shell-viewport-compose-send] send · \\[t3-shell-viewport-compose-queue] queue · \\[t3-shell-viewport-compose-cancel] cancel")
+                                          'face 't3-shell-dim))
+                (concat sep
+                        (if t3-shell-viewport--pending-earlier
+                            (propertize "loading earlier… " 'face 't3-shell-dim)
+                          "")
+                        (if-let* ((pos t3-shell-viewport--position))
+                            (format "%d/%d%s" (car pos) (cdr pos) (if (t3-shell-viewport--more-history-p) "+" ""))
+                          "0/0")))))))
+
+(defun t3-shell-viewport--remember-point ()
+  (when (and (derived-mode-p 't3-shell-viewport-view-mode) t3-shell-viewport--position)
+    (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
+           (page (nth (t3-shell-viewport--index pages) pages)))
+      (when page (setf (alist-get (car page) t3-shell-viewport--page-points nil nil #'equal) (point))))))
+
+(defun t3-shell-viewport--enter-view (&optional goto)
+  "Switch this viewport to view mode and show its page, placing point by GOTO."
+  (unless (derived-mode-p 't3-shell-viewport-view-mode) (t3-shell-viewport-view-mode))
+  (t3-shell-viewport--render (or goto 'top)))
+
+(defun t3-shell-viewport--ensure-view ()
+  (unless (derived-mode-p 't3-shell-viewport-view-mode) (user-error "Not on a view page")))
+
+(defun t3-shell-viewport--go (index pages)
+  (t3-shell-viewport--remember-point)
+  (setq t3-shell-viewport--page (if (= index (1- (length pages))) nil (car (nth index pages))))
+  (t3-shell-viewport--render 'remembered))
+
+(defun t3-shell-viewport-next-page (&optional n)
+  "Show the next interaction; with N, move N pages."
+  (interactive "p")
+  (t3-shell-viewport--ensure-view)
+  (let* ((n (or n 1))
+         (pages (t3-shell-viewport-pages t3-shell-viewport--session))
+         (index (t3-shell-viewport--index pages)))
+    (cond ((< n 0) (t3-shell-viewport-previous-page (- n)))
+          ((>= index (1- (length pages))) (user-error "Last page"))
+          (t (t3-shell-viewport--go (min (1- (length pages)) (+ index n)) pages)))))
+
+(defun t3-shell-viewport-previous-page (&optional n)
+  "Show the previous interaction; with N, move N pages.
+From the compose page, return to the page last read.  On the first loaded page,
+ask T3 for the previous page of history when it has one."
+  (interactive "p")
+  (let ((n (or n 1)))
+    (cond
+     ((derived-mode-p 't3-shell-viewport-compose-mode)
+      (t3-shell-viewport--park-draft)
+      (t3-shell-viewport--enter-view 'remembered))
+     ((< n 0) (t3-shell-viewport-next-page (- n)))
+     (t
+      (let* ((session t3-shell-viewport--session)
+             (pages (t3-shell-viewport-pages session))
+             (index (t3-shell-viewport--index pages)))
+        (cond
+         ((> index 0) (t3-shell-viewport--go (max 0 (- index n)) pages))
+         (t3-shell-viewport--pending-earlier (message "Loading earlier messages…"))
+         ((t3-shell-viewport--more-history-p)
+          (let ((viewport (current-buffer)))
+            (setq t3-shell-viewport--pending-earlier (car (car pages)))
+            (force-mode-line-update)
+            (message "Loading earlier messages…")
+            (t3-shell-session-call session "history" nil
+                                   (lambda (_result failure)
+                                     (when failure
+                                       (message "T3: %s" failure)
+                                       (when (buffer-live-p viewport)
+                                         (with-current-buffer viewport
+                                           (setq t3-shell-viewport--pending-earlier nil)
+                                           (force-mode-line-update))))))))
+         (t (user-error "First page"))))))))
+
+(defun t3-shell-viewport-first-page ()
+  "Show the first loaded interaction."
+  (interactive)
+  (t3-shell-viewport--ensure-view)
+  (let ((pages (t3-shell-viewport-pages t3-shell-viewport--session)))
+    (when pages (t3-shell-viewport--go 0 pages))))
+
+(defun t3-shell-viewport-last-page ()
+  "Show the newest interaction, and keep following it."
+  (interactive)
+  (t3-shell-viewport--ensure-view)
+  (let ((pages (t3-shell-viewport-pages t3-shell-viewport--session)))
+    (when pages (t3-shell-viewport--go (1- (length pages)) pages))))
+
+(defun t3-shell-viewport-refresh ()
+  "Redraw the page shown."
+  (interactive)
+  (t3-shell-viewport--ensure-view)
+  (t3-shell-viewport--render))
+
+(defun t3-shell-viewport-toggle-fold (&optional event)
+  "Expand or collapse the fragment at point (or at mouse EVENT) on this page."
+  (interactive (list last-nonmenu-event))
+  (when (mouse-event-p event) (mouse-set-point event))
+  (let ((key (or (get-text-property (point) 't3-shell-fold)
+                 (get-text-property (point) 't3-shell-fold-body))))
+    (unless key (user-error "Nothing to fold here"))
+    (let* ((default (let ((pos (or (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key) (point))))
+                      (get-text-property pos 't3-shell-fold-default)))
+           (closed (t3-shell-ui--folded-p key default)))
+      (puthash key (if closed 'open 'closed) t3-shell-ui--folds))
+    (t3-shell-viewport--render)
+    (when-let* ((pos (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key)))
+      (goto-char pos))))
+
+(defun t3-shell-viewport-press (&optional event)
+  "Run the button at point in the shell, where its session lives.
+With mouse EVENT, run the button at the click."
+  (interactive (list last-nonmenu-event))
+  (when (mouse-event-p event) (mouse-set-point event))
+  (let ((action (get-text-property (point) 't3-shell-action)))
+    (unless action (user-error "No button here"))
+    (with-current-buffer (t3-shell-viewport--live-shell)
+      (save-excursion (if (commandp action) (call-interactively action) (funcall action))))))
+
+(defun t3-shell-viewport-return ()
+  "Act on the button, fold or link at point."
+  (interactive)
+  (cond ((get-text-property (point) 't3-shell-action) (t3-shell-viewport-press))
+        ((or (get-text-property (point) 't3-shell-fold) (get-text-property (point) 't3-shell-fold-body))
+         (t3-shell-viewport-toggle-fold))
+        ((get-text-property (point) 't3-shell-link) (t3-shell-markdown-follow-link))
+        (t (user-error "Nothing to act on here"))))
+
+(defun t3-shell-viewport-interrupt ()
+  "Stop the running turn of this viewport's shell."
+  (interactive)
+  (with-current-buffer (t3-shell-viewport--live-shell)
+    (save-excursion (goto-char (point-max)) (call-interactively #'t3-shell-interrupt))))
+
+(defun t3-shell-viewport-help ()
+  "Describe the viewport's keys."
+  (interactive)
+  (describe-keymap (if (derived-mode-p 't3-shell-viewport-compose-mode)
+                       't3-shell-viewport-compose-mode-map
+                     't3-shell-viewport-view-mode-map)))
+
+;;;; Compose mode
+
+(defvar t3-shell-viewport-compose-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-c") #'t3-shell-viewport-compose-send)
+    (define-key map (kbd "M-RET") #'t3-shell-viewport-compose-queue)
+    (define-key map (kbd "M-<return>") #'t3-shell-viewport-compose-queue)
+    (define-key map (kbd "C-c C-q") #'t3-shell-viewport-compose-queue)
+    (define-key map (kbd "C-c C-k") #'t3-shell-viewport-compose-cancel)
+    (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
+    (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
+    (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
+    (define-key map (kbd "C-c C-d") #'t3-shell-detach)
+    (define-key map (kbd "C-c ?") #'t3-shell-viewport-help)
+    map)
+  "Keymap for `t3-shell-viewport-compose-mode'.")
+
+(define-derived-mode t3-shell-viewport-compose-mode text-mode "T3 Compose"
+  "Write a prompt for a T3 Shell session.
+
+\\{t3-shell-viewport-compose-mode-map}"
+  (setq buffer-read-only nil)
+  (let ((inhibit-read-only t)) (erase-buffer))
+  ;; The shell's completion reads the input from `t3-shell--input-start'.
+  (setq-local t3-shell--input-start (point-min-marker))
+  (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
+  (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
+  (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t)
+  (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t))
+
+(defun t3-shell-viewport--completion-at-point ()
+  "The shell's `@', `/' and `$' completion, for this viewport's session."
+  ;; `t3-shell--session' stays unset here: commands that see it redraw a shell.
+  (let ((t3-shell--session t3-shell-viewport--session))
+    (t3-shell-compose-completion-at-point)))
+
+(defun t3-shell-viewport--park-draft ()
+  "Keep the compose page's draft for later."
+  (when (derived-mode-p 't3-shell-viewport-compose-mode)
+    (setq t3-shell-viewport--compose-snapshot
+          (and (or (not (string-blank-p (buffer-string))) t3-shell-compose--files)
+               (list :string (buffer-string) :files t3-shell-compose--files :point (point))))
+    (setq t3-shell-compose--files nil)))
+
+(defun t3-shell-viewport--enter-compose (&optional draft files quote)
+  "Show the compose page with the parked draft, then DRAFT, FILES and QUOTE."
+  (t3-shell-viewport--remember-point)
+  (let ((snapshot t3-shell-viewport--compose-snapshot))
+    (unless (derived-mode-p 't3-shell-viewport-compose-mode) (t3-shell-viewport-compose-mode))
+    (setq t3-shell-viewport--compose-snapshot nil)
+    (let ((parts (seq-remove #'string-empty-p
+                             (list (or (plist-get snapshot :string) "") (or draft "")
+                                   (if quote (concat (t3-shell-viewport--block-quote quote) "\n\n") "")))))
+      (setq t3-shell-compose--files (append (plist-get snapshot :files) files))
+      (goto-char (point-max))
+      (insert (string-join parts "\n\n"))
+      (goto-char (if (and snapshot (not draft) (not quote)) (min (plist-get snapshot :point) (point-max)) (point-max))))
+    (force-mode-line-update)))
+
+(defun t3-shell-viewport--block-quote (text)
+  (mapconcat (lambda (line) (concat "> " line)) (split-string (string-trim text) "\n") "\n"))
+
+(defun t3-shell-viewport-compose-send (&optional mode)
+  "Send the compose page's prompt through the shell, as RET at its prompt would.
+MODE `queue' queues it behind the running turn."
+  (interactive)
+  (let ((shell (t3-shell-viewport--live-shell))
+        (string (buffer-string))
+        (files t3-shell-compose--files))
+    (when (and (string-blank-p string) (null files)) (user-error "Type a prompt first"))
+    (with-current-buffer shell
+      (when (or (not (string-blank-p (t3-shell--input))) t3-shell-compose--files t3-shell-compose--editing)
+        (user-error "The shell has an unsent prompt or edit; send or clear it first"))
+      (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
+        (user-error "Start the thread first"))
+      (t3-shell--set-input "")
+      (let ((inhibit-read-only t))
+        (goto-char (point-max))
+        (insert string))
+      (setq t3-shell-compose--files files)
+      (condition-case err
+          (t3-shell-send-input mode)
+        (error
+         ;; Nothing was sent: the prompt stays on the compose page only.
+         (when (buffer-live-p shell)
+           (setq t3-shell-compose--files nil)
+           (t3-shell--set-input ""))
+         (signal (car err) (cdr err)))))
+    (setq t3-shell-compose--files nil
+          t3-shell-viewport--compose-snapshot nil
+          t3-shell-viewport--page nil)
+    (let ((inhibit-read-only t)) (erase-buffer))
+    (t3-shell-viewport--enter-view 'top)))
+
+(defun t3-shell-viewport-compose-queue ()
+  "Queue the compose page's prompt behind the running turn."
+  (interactive)
+  (t3-shell-viewport-compose-send "queue"))
+
+(defun t3-shell-viewport-compose-cancel ()
+  "Discard the compose page's draft and return to reading."
+  (interactive)
+  (when (and (not (string-blank-p (buffer-string)))
+             (not (y-or-n-p "Discard this draft? ")))
+    (user-error "Kept the draft"))
+  (t3-shell-compose-cleanup)
+  (setq t3-shell-compose--files nil t3-shell-viewport--compose-snapshot nil)
+  (t3-shell-viewport--enter-view 'remembered))
+
+(defun t3-shell-viewport-reply ()
+  "Write a prompt on the compose page."
+  (interactive)
+  (t3-shell-viewport--enter-compose))
+
+(defun t3-shell-viewport-quote-reply ()
+  "Write a prompt that quotes the region, or this page's response."
+  (interactive)
+  (t3-shell-viewport--ensure-view)
+  (let ((text (if (use-region-p)
+                  (buffer-substring-no-properties (region-beginning) (region-end))
+                (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
+                       (page (nth (t3-shell-viewport--index pages) pages)))
+                  (mapconcat #'substring-no-properties
+                             (mapcar #'cdr (seq-filter (lambda (b) (equal (t3-shell-viewport--block-type (cdr b)) "assistant_message"))
+                                                       (cdr page)))
+                             "\n")))))
+    (when (string-blank-p text) (user-error "Nothing to quote"))
+    (t3-shell-viewport--enter-compose nil nil text)))
+
+;;;; Entry points and the shell <-> viewport toggle
+
+(defun t3-shell-viewport--page-of-key (pages key)
+  (seq-find (lambda (page) (assoc key (cdr page))) pages))
+
+(defun t3-shell-viewport--block-key-at (pos)
+  "(KEY . OFFSET) of the transcript block holding POS in the current buffer."
+  (when-let* ((i (t3-shell-ui--block-at pos))
+              (block (aref t3-shell-ui--blocks i)))
+    (cons (car block) (- pos (nth 2 block)))))
+
+;;;###autoload
+(defun t3-shell-viewport-view (&optional location)
+  "Show this shell's viewport on its newest page; return the viewport buffer.
+LOCATION (KEY . OFFSET) shows the page with that transcript block instead."
+  (interactive)
+  (let* ((shell (t3-shell-viewport--shell-of-current))
+         (viewport (t3-shell-viewport-buffer shell)))
+    (with-current-buffer viewport
+      (t3-shell-viewport--park-draft)
+      (unless (derived-mode-p 't3-shell-viewport-view-mode) (t3-shell-viewport-view-mode))
+      (let ((page (and location (t3-shell-viewport--page-of-key (t3-shell-viewport-pages t3-shell-viewport--session)
+                                                                (car location)))))
+        (when page
+          (let ((pages (t3-shell-viewport-pages t3-shell-viewport--session)))
+            (setq t3-shell-viewport--page (if (eq page (car (last pages))) nil (car page)))))
+        (when (and location (not page)) (setq location nil))
+        (unless location (setq t3-shell-viewport--page nil))
+        (t3-shell-viewport--render (or location 'top))))
+    (switch-to-buffer viewport)
+    viewport))
+
+;;;###autoload
+(defun t3-shell-viewport-compose ()
+  "Write a prompt for this shell on its viewport's compose page.
+Return the viewport."
+  (interactive)
+  (let* ((shell (t3-shell-viewport--shell-of-current))
+         (viewport (t3-shell-viewport-buffer shell)))
+    (with-current-buffer viewport (t3-shell-viewport--enter-compose))
+    (switch-to-buffer viewport)
+    viewport))
+
+;;;###autoload
+(defun t3-shell-viewport-toggle ()
+  "Switch between a T3 Shell and its viewport, keeping the place.
+From the shell's prompt, open the compose page with the unsent draft; from the
+transcript, the page under point.  From a view page, return to the shell at the
+same place; from the compose page, return to the shell's prompt."
+  (interactive)
+  (cond
+   ((derived-mode-p 't3-shell-mode)
+    (if (t3-shell--in-input-p)
+        (let* ((draft (buffer-substring t3-shell--input-start (point-max)))
+               (files t3-shell-compose--files)
+               (viewport (t3-shell-viewport-buffer (current-buffer))))
+          (when t3-shell-compose--editing (user-error "Finish editing the queued prompt first"))
+          (setq t3-shell-compose--files nil)
+          (t3-shell--set-input "")
+          (t3-shell-rerender)
+          (with-current-buffer viewport
+            (t3-shell-viewport--enter-compose (and (not (string-blank-p draft)) draft) files))
+          (switch-to-buffer viewport))
+      (t3-shell-viewport-view (t3-shell-viewport--block-key-at (point)))))
+   ((derived-mode-p 't3-shell-viewport-view-mode)
+    (let ((location (t3-shell-viewport--block-key-at (point)))
+          (shell (t3-shell-viewport--live-shell)))
+      (switch-to-buffer shell)
+      (goto-char (or (and location
+                          (when-let* ((start (t3-shell-viewport--block-start (car location))))
+                            (min (+ start (cdr location)) (max (point-min) (1- t3-shell-ui--end)))))
+                     (point-max)))))
+   ((derived-mode-p 't3-shell-viewport-compose-mode)
+    (switch-to-buffer (t3-shell-viewport--live-shell))
+    (goto-char (point-max)))
+   (t (user-error "Not in a T3 Shell or viewport buffer"))))
+
+(provide 't3-shell-viewport)
+;;; t3-shell-viewport.el ends here

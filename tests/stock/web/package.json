@@ -1,0 +1,9 @@
+{
+  "name": "t3-stock-web-screens",
+  "private": true,
+  "description": "Reference screenshots of the stock T3 web client (tests/stock/web-screens.mjs). Not a helper dependency.",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.57.0"
+  }
+}

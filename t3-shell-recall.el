@@ -1,0 +1,622 @@
+;;; t3-shell-recall.el --- Recall T3 threads and prompts through T3's search -*- lexical-binding: t; -*-
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; Two ways back into earlier work, with no local transcript files:
+;;
+;; * `t3-shell-recall' searches thread titles and messages on every
+;;   connected T3 server at once (T3's own `searchThreads', through the
+;;   helper's `search' request).  Each message hit is a candidate showing its
+;;   snippet, annotated with who wrote it, the thread, project, server and
+;;   age; title hits follow as plain thread candidates.  Choosing a hit opens
+;;   the thread (reusing a live shell), pages in history until the message
+;;   is loaded, moves point to it and highlights the query.  With a prefix
+;;   argument the search stays in the current shell's project.
+;;
+;; * `t3-shell-recall-read' searches the same way but opens the hit in the
+;;   reader view: a read-only buffer over T3's whole transcript of the thread
+;;   (no shell), clean by default (prompts and answers only), with n/p N/P ] [
+;;   to move by prompt, answer and message, c for the full view, m for a
+;;   Markdown export on demand and RET to open the thread in a shell there.
+;;   `t3-shell-recall-reader' opens it from a shell.
+;;
+;; * `t3-shell-recall-input' recalls an earlier prompt into the composer:
+;;   this shell's sent prompts and the user messages it has loaded first,
+;;   then those of the other open shells.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 'json)
+(require 't3-shell)
+(require 't3-shell-markdown)
+
+(defgroup t3-shell-recall nil
+  "Recall T3 threads and prompts."
+  :group 't3-shell)
+
+(defcustom t3-shell-recall-timeout 15
+  "Seconds to wait for every server's search results."
+  :type 'number
+  :group 't3-shell-recall)
+
+(defcustom t3-shell-recall-snippet-width 70
+  "Widest a hit's snippet is drawn, in columns."
+  :type 'natnum
+  :group 't3-shell-recall)
+
+(defface t3-shell-recall-match '((t :inherit isearch))
+  "Face for the recalled query in the transcript."
+  :group 't3-shell-recall)
+
+(defconst t3-shell-recall--key-char #x100000
+  "First private-use character of the invisible candidate keys.")
+
+(defvar t3-shell-recall--hits nil
+  "Vector of the last read's hits; a candidate's invisible key indexes it.")
+
+(defvar-local t3-shell-recall--overlay nil "Highlight of the last recalled match in this shell.")
+
+;;;; Search
+
+(defun t3-shell-recall--search (targets query)
+  "Search QUERY on every (ENV . PROJECT-ID) of TARGETS at once.
+Returns a list of (ENV RESULT FAILURE) in TARGETS' order."
+  (let* ((results (make-vector (length targets) nil))
+         (pending (length targets))
+         (deadline (+ (float-time) t3-shell-recall-timeout)))
+    (cl-loop for target in targets
+             for i from 0
+             do (let ((i i) (env (car target)))
+                  (t3-shell-request env "search"
+                                    `((query . ,query) ,@(and (cdr target) `((projectId . ,(cdr target)))))
+                                    (lambda (result failure)
+                                      (aset results i (list env result failure))
+                                      (cl-decf pending)))))
+    (while (and (> pending 0) (< (float-time) deadline))
+      (accept-process-output nil 0.05))
+    (cl-loop for target in targets
+             for i from 0
+             collect (or (aref results i) (list (car target) nil "no answer")))))
+
+(defun t3-shell-recall--one-line (text)
+  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (or text ""))))
+
+(defun t3-shell-recall--hits-of (env result)
+  "ENV's RESULT as hits: plists with :env :thread :title :project :match.
+Title matches first, then message matches in T3's rank, then any other thread."
+  (let* ((threads (append (alist-get 'threads result) nil))
+         (by-id (lambda (id) (seq-find (lambda (thread) (equal (alist-get 'id thread) id)) threads)))
+         (hit (lambda (id &optional match)
+                (let ((thread (funcall by-id id)))
+                  (list :env env :thread id
+                        :title (or (t3-shell-string (alist-get 'title thread))
+                                   (t3-shell-string (alist-get 'title (t3-shell-row env id))) "Untitled")
+                        :project (or (alist-get 'projectId thread) (alist-get 'projectId match))
+                        :match match))))
+         (titles (append (alist-get 'titleIds result) nil))
+         (matches (append (alist-get 'matches result) nil))
+         (shown (append titles (mapcar (lambda (m) (alist-get 'threadId m)) matches))))
+    (append (mapcar hit titles)
+            (mapcar (lambda (match) (funcall hit (alist-get 'threadId match) match)) matches)
+            (delq nil (mapcar (lambda (thread)
+                                (unless (member (alist-get 'id thread) shown) (funcall hit (alist-get 'id thread))))
+                              threads)))))
+
+(defun t3-shell-recall--targets (project-scope)
+  "Servers to search.
+Every connected one by label, or PROJECT-SCOPE's (ENV . PROJECT-ID)."
+  (if project-scope
+      (list project-scope)
+    (mapcar #'list (sort (t3-shell-connected-environments)
+                         (lambda (a b) (string< (t3-shell-env-label a) (t3-shell-env-label b)))))))
+
+(defun t3-shell-recall--current-project ()
+  "(ENV . PROJECT-ID) of the shell in the current buffer, or nil."
+  (when-let* ((session (t3-shell-buffer-session (current-buffer)))
+              (project (t3-shell-session-project-id session)))
+    (cons (t3-shell-session-env session) project)))
+
+;;;; Candidates
+
+(defun t3-shell-recall--candidate (hit index)
+  "HIT's candidate: the snippet (or the title) and an invisible key for INDEX."
+  (let* ((match (plist-get hit :match))
+         (text (if match
+                   (truncate-string-to-width (t3-shell-recall--one-line (alist-get 'snippet match))
+                                             t3-shell-recall-snippet-width nil nil "…")
+                 (propertize (plist-get hit :title) 'face 'bold))))
+    (concat text (propertize (char-to-string (+ t3-shell-recall--key-char index)) 'invisible t))))
+
+(defun t3-shell-recall--hit (candidate)
+  "The hit CANDIDATE stands for, or nil."
+  (let ((key (and (> (length candidate) 0) (- (aref candidate (1- (length candidate))) t3-shell-recall--key-char))))
+    (and key (>= key 0) (< key (length t3-shell-recall--hits)) (aref t3-shell-recall--hits key))))
+
+(defun t3-shell-recall--age (timestamp)
+  "TIMESTAMP's `t3-shell-age', or an empty string."
+  (or (t3-shell-age timestamp) ""))
+
+(defun t3-shell-recall--annotate (candidate)
+  "The annotation of CANDIDATE: source · thread · project · server · age."
+  (when-let* ((hit (t3-shell-recall--hit candidate)))
+    (let* ((env (plist-get hit :env))
+           (match (plist-get hit :match))
+           (fields (delq nil (list (cond ((null match) "title")
+                                         ((equal (alist-get 'source match) "user") "you")
+                                         (t "agent"))
+                                   (and match (truncate-string-to-width (plist-get hit :title) 40 nil nil "…"))
+                                   (t3-shell-project-name env (plist-get hit :project))
+                                   (and (cdr (t3-shell-connected-environments)) (t3-shell-env-label env))
+                                   (and match (t3-shell-string (t3-shell-recall--age (alist-get 'messageCreatedAt match))))))))
+      (concat (propertize " " 'display `(space :align-to ,(+ 2 t3-shell-recall-snippet-width)))
+              (propertize (string-join fields " · ") 'face 't3-shell-dim)))))
+
+(defun t3-shell-recall--table (candidates)
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        '(metadata (category . t3-shell-recall)
+                   (annotation-function . t3-shell-recall--annotate)
+                   (display-sort-function . identity)
+                   (cycle-sort-function . identity))
+      (complete-with-action action candidates string predicate))))
+
+;;;; Opening at a hit
+
+(defun t3-shell-recall--item-id (projection message-id)
+  "The id of PROJECTION's visible item for MESSAGE-ID, or nil."
+  (seq-some (lambda (row)
+              (let ((item (alist-get 'item row)))
+                (when (or (equal (alist-get 'messageId item) message-id)
+                          (equal (alist-get 'id item) message-id)
+                          (equal (alist-get 'sourceItemId row) message-id))
+                  (alist-get 'id item))))
+            (alist-get 'visibleTurnItems projection)))
+
+(defun t3-shell-recall--block-start (item-id)
+  "Start of the transcript block showing ITEM-ID in this buffer, or nil."
+  (let ((pos (point-min)) found)
+    (while (and pos (not found))
+      (let ((row (get-text-property pos 't3-shell-row)))
+        (if (and row (equal (alist-get 'id (alist-get 'item row)) item-id))
+            (setq found pos)
+          (setq pos (next-single-property-change pos 't3-shell-row)))))
+    found))
+
+(defun t3-shell-recall-goto (message-id &optional query)
+  "Move to MESSAGE-ID in this shell and highlight QUERY (or its first word) in it.
+Returns point, or nil when the message is not shown."
+  (when-let* ((session (t3-shell-buffer-session (current-buffer)))
+              (item (t3-shell-recall--item-id (t3-shell-session-projection session) message-id))
+              (start (progn (t3-shell-reveal-message (current-buffer) item)
+                            (t3-shell-recall--block-start item))))
+    (let* ((end (or (next-single-property-change start 't3-shell-row) (point-max)))
+           (words (and query (split-string query nil t)))
+           (case-fold-search t)
+           ;; The whole query when the block has it, else its first word.
+           (hit (save-excursion
+                  (seq-some (lambda (needle)
+                              (goto-char start)
+                              (and (search-forward needle end t) (cons (match-beginning 0) (match-end 0))))
+                            (and words (list (string-trim query) (car words)))))))
+      (when t3-shell-recall--overlay (delete-overlay t3-shell-recall--overlay))
+      (setq t3-shell-recall--overlay
+            (and hit (let ((overlay (make-overlay (car hit) (cdr hit))))
+                       (overlay-put overlay 'face 't3-shell-recall-match)
+                       overlay)))
+      (goto-char (if hit (car hit) start))
+      (dolist (window (get-buffer-window-list nil nil t))
+        (set-window-point window (point))
+        (with-selected-window window (recenter)))
+      (point))))
+
+(defun t3-shell-recall--page-to (buffer message-id query)
+  "Load BUFFER's history through MESSAGE-ID, then go to it."
+  (let ((session (t3-shell-buffer-session buffer)))
+    (if (with-current-buffer buffer (t3-shell-recall-goto message-id query))
+        (message "Recalled %s" (t3-shell-session-title session))
+      (t3-shell-session-call
+       session "history" `((throughEntryId . ,message-id))
+       (lambda (result failure)
+         (cond
+          (failure (message "T3: %s" failure))
+          ((not (buffer-live-p buffer)))
+          ((with-current-buffer buffer (t3-shell-rerender) (t3-shell-recall-goto message-id query))
+           (message "Recalled %s" (t3-shell-session-title session)))
+          ((t3-shell-truthy (alist-get 'found result))
+           (message "T3 found the message, but this shell shows no row for it"))
+          (t (message "T3 no longer has that message"))))))))
+
+(defun t3-shell-recall-open (env thread-id &optional message-id query)
+  "Show THREAD-ID of ENV.
+With MESSAGE-ID, move to that message highlighting QUERY."
+  (let* ((buffer (t3-shell-open-thread env thread-id t))
+         (session (t3-shell-buffer-session buffer)))
+    (when message-id
+      (if (t3-shell-session-opened session)
+          (t3-shell-recall--page-to buffer message-id query)
+        (let (token)
+          (setq token (t3-shell-subscribe-to
+                       :event "session-restored" :session session
+                       :on-event (lambda (_event)
+                                   (t3-shell-unsubscribe token)
+                                   ;; Let the open callback render the transcript first.
+                                   (run-at-time 0 nil #'t3-shell-recall--page-to buffer message-id query)))))))
+    buffer))
+
+;;;###autoload
+(defun t3-shell-recall (query &optional this-project)
+  "Search every connected T3 server for QUERY and open the chosen hit in its shell.
+With THIS-PROJECT (prefix argument in a shell), search only the shell's project."
+  (interactive (t3-shell-recall--read-query))
+  (let ((hit (t3-shell-recall--choose query this-project)))
+    (t3-shell-recall-open (plist-get hit :env) (plist-get hit :thread)
+                          (alist-get 'messageId (plist-get hit :match)) query)))
+
+;;;###autoload
+(defun t3-shell-recall-read (query &optional this-project)
+  "Search every connected T3 server for QUERY and read the chosen hit's thread.
+The thread opens in the reader view (`t3-shell-recall-read-thread') at the
+hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
+  (interactive (t3-shell-recall--read-query))
+  (let ((hit (t3-shell-recall--choose query this-project)))
+    (t3-shell-recall-read-thread (plist-get hit :env) (plist-get hit :thread)
+                                 (alist-get 'messageId (plist-get hit :match)) query)))
+
+(defun t3-shell-recall--read-query ()
+  "Interactive arguments of the recall commands: (QUERY SCOPE)."
+  (let ((scope (and current-prefix-arg (or (t3-shell-recall--current-project)
+                                           (user-error "Not in a T3 Shell with a project")))))
+    (list (read-string (if scope "Recall in this project: " "Recall: ")) scope)))
+
+(defun t3-shell-recall--choose (query scope)
+  "Search for QUERY (in SCOPE, a (ENV . PROJECT-ID), or everywhere) and read a hit."
+  (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
+  (let* ((targets (t3-shell-recall--targets scope))
+         (answers (progn (unless targets (user-error "No connected T3 server"))
+                         (t3-shell-recall--search targets query)))
+         (hits (vconcat (mapcan (lambda (answer) (t3-shell-recall--hits-of (nth 0 answer) (nth 1 answer))) answers))))
+    (dolist (answer answers)
+      (when (nth 2 answer) (message "T3 %s: %s" (t3-shell-env-label (nth 0 answer)) (nth 2 answer))))
+    (when (zerop (length hits)) (user-error "No T3 thread matches %S" query))
+    (setq t3-shell-recall--hits hits)
+    (let* ((candidates (cl-loop for hit across hits for i from 0 collect (t3-shell-recall--candidate hit i)))
+           (hit (t3-shell-recall--hit (completing-read (format "Recall %s: " query)
+                                                       (t3-shell-recall--table candidates) nil t))))
+      (or hit (user-error "No hit chosen")))))
+
+;;;; Reader view
+;;
+;; A read-only buffer over T3's whole transcript of a thread (the helper's
+;; `thread-transcript', older pages included), with no shell and no
+;; subscription.  The clean view shows prompts and answers only; tools,
+;; thoughts and other activity stay in the buffer under an invisibility spec,
+;; so `c' toggles them without a re-render.
+
+(defcustom t3-shell-recall-reader-clean t
+  "Whether a new reader starts in the clean view (prompts and answers only)."
+  :type 'boolean
+  :group 't3-shell-recall)
+
+(defface t3-shell-recall-reader-heading '((t :inherit bold))
+  "Face for the You/Agent heading of a message in the reader."
+  :group 't3-shell-recall)
+
+(defvar-local t3-shell-recall-reader--source nil
+  "(ENV THREAD-ID TITLE ROWS) of this reader.")
+
+(defvar t3-shell-recall-reader-mode-map
+  (let ((map (make-sparse-keymap)))
+    (set-keymap-parent map special-mode-map)
+    (define-key map "n" #'t3-shell-recall-reader-next-user)
+    (define-key map "p" #'t3-shell-recall-reader-previous-user)
+    (define-key map "N" #'t3-shell-recall-reader-next-agent)
+    (define-key map "P" #'t3-shell-recall-reader-previous-agent)
+    (define-key map "]" #'t3-shell-recall-reader-next-message)
+    (define-key map "[" #'t3-shell-recall-reader-previous-message)
+    (define-key map "c" #'t3-shell-recall-reader-toggle-clean)
+    (define-key map "m" #'t3-shell-recall-reader-export)
+    (define-key map (kbd "RET") #'t3-shell-recall-reader-open-shell)
+    (define-key map "o" #'t3-shell-recall-reader-open-shell)
+    (define-key map "g" #'t3-shell-recall-reader-refresh)
+    (define-key map "?" #'describe-mode)
+    map)
+  "Keys of `t3-shell-recall-reader-mode'.")
+
+(define-derived-mode t3-shell-recall-reader-mode special-mode "T3-Reader"
+  "Read a T3 thread's whole transcript.
+\\<t3-shell-recall-reader-mode-map>
+\\[t3-shell-recall-reader-next-user] / \\[t3-shell-recall-reader-previous-user]  next / previous prompt
+\\[t3-shell-recall-reader-next-agent] / \\[t3-shell-recall-reader-previous-agent]  next / previous answer
+\\[t3-shell-recall-reader-next-message] / \\[t3-shell-recall-reader-previous-message]  next / previous message
+\\[t3-shell-recall-reader-toggle-clean]  clean view (prompts and answers only) or full view
+\\[t3-shell-recall-reader-export]  Markdown of what the view shows, in a new buffer
+\\[t3-shell-recall-reader-open-shell]  open the thread in a shell at this message
+\\[t3-shell-recall-reader-refresh]  read the transcript again"
+  (setq truncate-lines nil)
+  (visual-line-mode 1))
+
+(defun t3-shell-recall-reader--kind (item)
+  (pcase (alist-get 'type item)
+    ("user_message" 'user)
+    ("assistant_message" 'agent)
+    (_ 'activity)))
+
+(defun t3-shell-recall-reader--activity-text (item)
+  "One line for activity ITEM.
+Its title and input (a command), else its text or type."
+  (let ((title (t3-shell-string (alist-get 'title item)))
+        (input (and (stringp (alist-get 'input item)) (t3-shell-string (alist-get 'input item)))))
+    (t3-shell-recall--one-line
+     (cond ((and title input (not (equal title input))) (concat title " · " input))
+           ((or title input))
+           ((t3-shell-string (alist-get 'text item)))
+           (t (alist-get 'type item))))))
+
+(defun t3-shell-recall-reader--render-item (item)
+  "The reader's block for transcript ITEM, as a string."
+  (let* ((kind (t3-shell-recall-reader--kind item))
+         (body (pcase kind
+                 ('user (concat (propertize "You" 'face 't3-shell-recall-reader-heading) "\n"
+                                (string-trim-right (or (alist-get 'text item) "")) "\n\n"))
+                 ('agent (concat (propertize "Agent" 'face 't3-shell-recall-reader-heading) "\n"
+                                 (string-trim-right (t3-shell-markdown-render (or (alist-get 'text item) ""))) "\n\n"))
+                 (_ (propertize (concat "  ▸ " (t3-shell-recall-reader--activity-text item) "\n\n")
+                                'face 't3-shell-dim 'invisible 't3-shell-recall-activity)))))
+    (setq body (concat body))
+    (add-text-properties 0 (length body)
+                         (list 't3-shell-recall-block (list :id (alist-get 'id item) :kind kind
+                                                            :message (alist-get 'messageId item) :item item))
+                         body)
+    (put-text-property 0 1 't3-shell-recall-start kind body)
+    body))
+
+(defun t3-shell-recall-reader--fill (buffer env thread-id title rows)
+  "Render ROWS of THREAD-ID (ENV, TITLE) into reader BUFFER."
+  (with-current-buffer buffer
+    (let ((inhibit-read-only t)
+          (clean (if t3-shell-recall-reader--source
+                     (memq 't3-shell-recall-activity (if (listp buffer-invisibility-spec) buffer-invisibility-spec))
+                   t3-shell-recall-reader-clean)))
+      (erase-buffer)
+      (insert (propertize title 'face 'bold) "\n"
+              (propertize (format "%s · %s · %d items\n\n" (t3-shell-env-label env)
+                                  (if clean "clean view" "full view") (length rows))
+                          'face 't3-shell-dim))
+      (dolist (row rows)
+        (insert (t3-shell-recall-reader--render-item (alist-get 'item row))))
+      (setq t3-shell-recall-reader--source (list env thread-id title rows))
+      (if clean (add-to-invisibility-spec 't3-shell-recall-activity)
+        (remove-from-invisibility-spec 't3-shell-recall-activity))
+      (goto-char (point-min)))))
+
+(defun t3-shell-recall-reader--parse (text)
+  "TITLE and rows of `thread-transcript' TEXT: (TITLE . ROWS)."
+  (let* ((lines (split-string (or text "") "\n" t))
+         (parse (lambda (line) (ignore-errors (json-parse-string line :object-type 'alist :null-object nil
+                                                                 :false-object nil :array-type 'list))))
+         (header (funcall parse (car lines))))
+    (cons (t3-shell-string (alist-get 'title header))
+          (sort (delq nil (mapcar parse (cdr lines)))
+                (lambda (a b) (< (or (alist-get 'position a) 0) (or (alist-get 'position b) 0)))))))
+
+;;;###autoload
+(defun t3-shell-recall-read-thread (env thread-id &optional message-id query)
+  "Show THREAD-ID of ENV in a reader buffer and return it.
+T3's whole transcript is fetched; with MESSAGE-ID, point goes to that message
+and QUERY (or its first word) is highlighted in it."
+  (let* ((title (or (t3-shell-string (alist-get 'title (t3-shell-row env thread-id))) "T3 thread"))
+         (buffer (get-buffer-create (format "*T3 Reader: %s*" title))))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 't3-shell-recall-reader-mode) (t3-shell-recall-reader-mode))
+      (let ((inhibit-read-only t))
+        (when (zerop (buffer-size)) (insert (propertize "Reading the transcript…" 'face 't3-shell-dim)))))
+    (t3-shell-thread-call
+     env thread-id "thread-transcript" nil
+     (lambda (result failure)
+       (cond
+        (failure (message "T3: %s" failure))
+        ((buffer-live-p buffer)
+         (pcase-let ((`(,heading . ,rows) (t3-shell-recall-reader--parse result)))
+           (t3-shell-recall-reader--fill buffer env thread-id (or heading title) rows)
+           (with-current-buffer buffer
+             (when (and heading (not (string-search heading (buffer-name))))
+               (rename-buffer (format "*T3 Reader: %s*" heading) t))
+             (when message-id (t3-shell-recall-reader-goto message-id query))))))))
+    (pop-to-buffer buffer t3-shell-display-action)
+    buffer))
+
+(defun t3-shell-recall-reader--block-start (predicate)
+  "Start of the first block whose plist satisfies PREDICATE, or nil."
+  (let ((pos (point-min)) found)
+    (while (and pos (not found))
+      (let ((block (get-text-property pos 't3-shell-recall-block)))
+        (if (and (get-text-property pos 't3-shell-recall-start) (funcall predicate block))
+            (setq found pos)
+          (setq pos (next-single-property-change pos 't3-shell-recall-start)))))
+    found))
+
+(defun t3-shell-recall-reader-goto (message-id &optional query)
+  "Move to MESSAGE-ID in this reader and highlight QUERY (or its first word) in it."
+  (when-let* ((start (t3-shell-recall-reader--block-start
+                      (lambda (block) (or (equal (plist-get block :message) message-id)
+                                          (equal (plist-get block :id) message-id))))))
+    (when (eq 'activity (plist-get (get-text-property start 't3-shell-recall-block) :kind))
+      (remove-from-invisibility-spec 't3-shell-recall-activity))
+    (let* ((end (or (next-single-property-change start 't3-shell-recall-block) (point-max)))
+           (words (and query (split-string query nil t)))
+           (case-fold-search t)
+           (hit (save-excursion
+                  (seq-some (lambda (needle)
+                              (goto-char start)
+                              (and (search-forward needle end t) (cons (match-beginning 0) (match-end 0))))
+                            (and words (list (string-trim query) (car words)))))))
+      (when t3-shell-recall--overlay (delete-overlay t3-shell-recall--overlay))
+      (setq t3-shell-recall--overlay
+            (and hit (let ((overlay (make-overlay (car hit) (cdr hit))))
+                       (overlay-put overlay 'face 't3-shell-recall-match)
+                       overlay)))
+      (goto-char (if hit (car hit) start))
+      (dolist (window (get-buffer-window-list nil nil t))
+        (set-window-point window (point))
+        (with-selected-window window (recenter)))
+      (point))))
+
+(defun t3-shell-recall-reader--move (direction kinds)
+  "Move to the next (DIRECTION 1) or previous (-1) visible block start of KINDS."
+  (let ((pos (point)) found)
+    ;; From inside a block, a backward move first leaves that block's start behind.
+    (while (and (not found)
+                (setq pos (if (> direction 0)
+                              (next-single-property-change pos 't3-shell-recall-start)
+                            (previous-single-property-change pos 't3-shell-recall-start))))
+      (let ((kind (get-text-property pos 't3-shell-recall-start)))
+        (when (and kind (memq kind kinds) (not (invisible-p pos)) (/= pos (point)))
+          (setq found pos))))
+    (unless found
+      (user-error "No %s %s" (if (> direction 0) "next" "previous")
+                  (pcase kinds ('(user) "prompt") ('(agent) "answer") (_ "message"))))
+    (goto-char found)))
+
+(defun t3-shell-recall-reader-next-user ()
+  "Go to the next prompt."
+  (interactive) (t3-shell-recall-reader--move 1 '(user)))
+(defun t3-shell-recall-reader-previous-user ()
+  "Go to the previous prompt."
+  (interactive) (t3-shell-recall-reader--move -1 '(user)))
+(defun t3-shell-recall-reader-next-agent ()
+  "Go to the next answer."
+  (interactive) (t3-shell-recall-reader--move 1 '(agent)))
+(defun t3-shell-recall-reader-previous-agent ()
+  "Go to the previous answer."
+  (interactive) (t3-shell-recall-reader--move -1 '(agent)))
+(defun t3-shell-recall-reader-next-message ()
+  "Go to the next prompt or answer."
+  (interactive) (t3-shell-recall-reader--move 1 '(user agent)))
+(defun t3-shell-recall-reader-previous-message ()
+  "Go to the previous prompt or answer."
+  (interactive) (t3-shell-recall-reader--move -1 '(user agent)))
+
+(defun t3-shell-recall-reader--clean-p ()
+  (and (listp buffer-invisibility-spec) (memq 't3-shell-recall-activity buffer-invisibility-spec) t))
+
+(defun t3-shell-recall-reader-toggle-clean ()
+  "Switch between the clean view (prompts and answers) and the full view."
+  (interactive)
+  (if (t3-shell-recall-reader--clean-p)
+      (remove-from-invisibility-spec 't3-shell-recall-activity)
+    (add-to-invisibility-spec 't3-shell-recall-activity))
+  (save-excursion
+    (goto-char (point-min))
+    (when (re-search-forward "\\(clean\\|full\\) view" (line-end-position 2) t)
+      (let ((inhibit-read-only t))
+        (replace-match (if (t3-shell-recall-reader--clean-p) "clean view" "full view") t t))))
+  (message "%s view" (if (t3-shell-recall-reader--clean-p) "Clean" "Full")))
+
+(defun t3-shell-recall-reader-export ()
+  "Show the reader's thread as Markdown in a new buffer and return that buffer.
+The clean view exports prompts and answers; the full view adds each tool,
+thought and other activity as a quoted line."
+  (interactive)
+  (pcase-let* ((`(,_env ,_thread ,title ,rows) (or t3-shell-recall-reader--source (user-error "Nothing read yet")))
+               (clean (t3-shell-recall-reader--clean-p))
+               (buffer (generate-new-buffer (format "*T3 Markdown: %s*" title))))
+    (with-current-buffer buffer
+      (insert "# " title "\n")
+      (dolist (row rows)
+        (let* ((item (alist-get 'item row))
+               (kind (t3-shell-recall-reader--kind item)))
+          (pcase kind
+            ('user (insert "\n## You\n\n" (string-trim (or (alist-get 'text item) "")) "\n"))
+            ('agent (insert "\n## Agent\n\n" (string-trim (or (alist-get 'text item) "")) "\n"))
+            (_ (unless clean (insert "\n> " (t3-shell-recall-reader--activity-text item) "\n"))))))
+      (if (fboundp 'markdown-mode) (markdown-mode) (text-mode))
+      (goto-char (point-min)))
+    (when (called-interactively-p 'interactive) (pop-to-buffer buffer))
+    buffer))
+
+(defun t3-shell-recall-reader-open-shell ()
+  "Open this reader's thread in a T3 Shell at the message at point."
+  (interactive)
+  (pcase-let ((`(,env ,thread ,_title ,_rows) (or t3-shell-recall-reader--source (user-error "Nothing read yet")))
+              (block (get-text-property (point) 't3-shell-recall-block)))
+    (t3-shell-recall-open env thread (plist-get block :message))))
+
+(defun t3-shell-recall-reader-refresh ()
+  "Read this reader's transcript from T3 again."
+  (interactive)
+  (pcase-let ((`(,env ,thread ,_title ,_rows) (or t3-shell-recall-reader--source (user-error "Nothing read yet"))))
+    (t3-shell-recall-read-thread env thread)))
+
+;;;###autoload
+(defun t3-shell-recall-reader ()
+  "Read the current shell's thread in the reader view, at the message at point."
+  (interactive)
+  (let* ((session (or (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell")))
+         (thread (or (t3-shell-session-thread-id session) (user-error "This shell has no thread yet")))
+         (item (alist-get 'item (get-text-property (point) 't3-shell-row))))
+    (t3-shell-recall-read-thread (t3-shell-session-env session) thread
+                                 (and item (or (alist-get 'messageId item) (alist-get 'id item))))))
+
+;;;; Prompt history
+
+(defun t3-shell-recall--user-messages (session)
+  "Texts of the user messages SESSION has loaded, newest first."
+  (let (texts)
+    (dolist (row (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
+      (let ((item (alist-get 'item row)))
+        (when (equal (alist-get 'type item) "user_message")
+          (when-let* ((text (t3-shell-string (alist-get 'text item))))
+            (push text texts)))))
+    texts))
+
+(defun t3-shell-recall--prompts (buffer)
+  "Prompts to recall in BUFFER: ((TEXT . TITLE-OR-NIL) ...).
+This shell's come first, with no repeats."
+  (let ((seen (make-hash-table :test #'equal)) prompts)
+    (cl-flet ((add (text title)
+                (let ((key (string-trim (t3-shell-ui-strip-bootstrap text))))
+                  (unless (or (string-empty-p key) (gethash key seen))
+                    (puthash key t seen)
+                    (push (cons text title) prompts)))))
+      (with-current-buffer buffer
+        (dolist (text (and t3-shell--input-ring (ring-elements t3-shell--input-ring))) (add text nil)))
+      (when-let* ((session (t3-shell-buffer-session buffer)))
+        (dolist (text (t3-shell-recall--user-messages session)) (add text nil)))
+      (dolist (other (t3-shell-buffers))
+        (unless (eq other buffer)
+          (let ((session (t3-shell-buffer-session other)))
+            (dolist (text (t3-shell-recall--user-messages session)) (add text (t3-shell-session-title session)))))))
+    (nreverse prompts)))
+
+(defun t3-shell-recall-input ()
+  "Replace the prompt with an earlier prompt from this or another open shell."
+  (interactive)
+  (unless (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell"))
+  (let* ((prompts (t3-shell-recall--prompts (current-buffer)))
+         (_ (unless prompts (user-error "No earlier prompts")))
+         (candidates (cl-loop for (text . title) in prompts
+                              for i from 0
+                              collect (concat (propertize (t3-shell-recall--one-line text) 'face nil)
+                                              (propertize (char-to-string (+ t3-shell-recall--key-char i)) 'invisible t))))
+         (table (lambda (string predicate action)
+                  (if (eq action 'metadata)
+                      `(metadata (category . t3-shell-prompt)
+                                 (display-sort-function . identity) (cycle-sort-function . identity)
+                                 (annotation-function
+                                  . ,(lambda (c)
+                                       (when-let* ((title (cdr (nth (- (aref c (1- (length c))) t3-shell-recall--key-char)
+                                                                    prompts))))
+                                         (propertize (concat "  " title) 'face 't3-shell-dim)))))
+                    (complete-with-action action candidates string predicate))))
+         (choice (completing-read "Recall prompt: " table nil t))
+         (index (and (> (length choice) 0) (- (aref choice (1- (length choice))) t3-shell-recall--key-char))))
+    (unless (and index (<= 0 index) (< index (length prompts))) (user-error "No prompt chosen"))
+    (t3-shell--set-input (car (nth index prompts)))))
+
+(provide 't3-shell-recall)
+;;; t3-shell-recall.el ends here

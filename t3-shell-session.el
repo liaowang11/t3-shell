@@ -1,0 +1,639 @@
+;;; t3-shell-session.el --- Session records and events for T3 Shell -*- lexical-binding: t; -*-
+
+;; This file is not part of GNU Emacs.
+
+;;; Commentary:
+
+;; The session layer sits between the helper transport and every UI module.
+;;
+;; * Rows: each connected environment keeps every live thread's T3 shell row
+;;   (status, pending request, last visible message, shelf, unread).  Sidebar,
+;;   switcher and program status read rows only, so they see every thread
+;;   without subscribing to its transcript.
+;; * Sessions: a thread with an open buffer holds a detail subscription and its
+;;   full projection.  A session without a thread is an unsent draft.
+;; * Events: `t3-shell-subscribe-to' delivers the same event names
+;;   agent-shell-vertico consumes (state-changed, turn-complete,
+;;   permission-request, ...), derived from row and projection changes.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'subr-x)
+(require 't3-shell-client)
+
+(cl-defstruct (t3-shell-session (:constructor t3-shell-session--make) (:copier nil))
+  env thread-id buffer projection history
+  ;; Derived status symbol and, when blocked, `permission' or `question'.
+  (status 'new) blocked-kind
+  ;; Unsent draft settings: plist with :project-id :model-selection :runtime-mode
+  ;; :interaction-mode :workspace-strategy.
+  draft
+  opening opened failure
+  ;; Non-nil when the helper reported the thread's stream failed (`thread-failed'); the thread
+  ;; is reopened when its environment reconnects.
+  lost
+  ;; Item id -> status string, to report tool and message progress once.
+  (seen (make-hash-table :test #'equal))
+  created-at
+  ;; The environment id the session was opened on; a draft never launches on another.
+  env-id)
+
+(defvar t3-shell--sessions nil "Live sessions, newest first.")
+
+(defvar t3-shell--rows (make-hash-table :test #'equal)
+  "Environment URL -> hash table of thread id -> row alist.")
+(defvar t3-shell--row-order (make-hash-table :test #'equal)
+  "Environment URL -> thread ids in T3's navigator order.")
+(defvar t3-shell--projects (make-hash-table :test #'equal)
+  "Environment URL -> list of project alists.")
+(defvar t3-shell--row-refresh (make-hash-table :test #'equal)
+  "Environment URL -> `busy' or `again' while a row refresh is in flight.")
+
+(defvar t3-shell-rows-changed-hook nil
+  "Hook run after any environment's rows or projects change.")
+
+;;;; Subscriptions
+
+(defvar t3-shell--subscriptions nil
+  "List of (TOKEN EVENT SESSION FUNCTION).")
+(defvar t3-shell--subscription-counter 0)
+
+(cl-defun t3-shell-subscribe-to (&key event session on-event)
+  "Call ON-EVENT for EVENT (a string, or nil for all) on SESSION (nil for all).
+ON-EVENT receives a plist with :event, :session and :data.  Returns a token
+for `t3-shell-unsubscribe'."
+  (let ((token (cl-incf t3-shell--subscription-counter)))
+    (push (list token event session on-event) t3-shell--subscriptions)
+    token))
+
+(defun t3-shell-unsubscribe (token)
+  "Remove the subscription TOKEN."
+  (setq t3-shell--subscriptions (cl-remove token t3-shell--subscriptions :key #'car)))
+
+(defun t3-shell--emit (event session &optional data)
+  (dolist (entry t3-shell--subscriptions)
+    (pcase-let ((`(,_ ,wanted ,target ,fn) entry))
+      (when (and (or (null wanted) (equal wanted event))
+                 (or (null target) (eq target session)))
+        (condition-case-unless-debug err
+            (funcall fn (list :event event :session session :data data))
+          (error (message "T3 Shell %s handler: %s" event (error-message-string err))))))))
+
+;;;; Rows
+
+(defun t3-shell-rows (env)
+  "Hash table of ENV's thread rows keyed by thread id."
+  (or (gethash (t3-shell-env-url env) t3-shell--rows)
+      (puthash (t3-shell-env-url env) (make-hash-table :test #'equal) t3-shell--rows)))
+
+(defun t3-shell-row (env thread-id)
+  "ENV's row for THREAD-ID, or nil."
+  (and env thread-id (gethash thread-id (t3-shell-rows env))))
+
+(defun t3-shell-row-list (env)
+  "ENV's rows in T3's navigator order.
+Pinned, active, working, snoozed, settled, archived."
+  (let ((table (t3-shell-rows env)))
+    (delq nil (mapcar (lambda (id) (gethash id table)) (gethash (t3-shell-env-url env) t3-shell--row-order)))))
+
+(defun t3-shell-all-rows ()
+  "All rows of connected environments as a list of (ENV . ROW).
+Each server's rows are in T3's order."
+  (mapcan (lambda (env) (mapcar (lambda (row) (cons env row)) (t3-shell-row-list env)))
+          (t3-shell-connected-environments)))
+
+(defun t3-shell-projects (env)
+  "ENV's projects."
+  (gethash (t3-shell-env-url env) t3-shell--projects))
+
+(defun t3-shell-project (env project-id)
+  "ENV's project with PROJECT-ID."
+  (seq-find (lambda (project) (equal (alist-get 'id project) project-id)) (t3-shell-projects env)))
+
+(defun t3-shell-project-name (env project-id)
+  "Short name of PROJECT-ID in ENV."
+  (let ((project (t3-shell-project env project-id)))
+    (cond ((null project) "T3")
+          ((t3-shell-truthy (alist-get 'scratch project)) "No project")
+          (t (or (t3-shell-string (alist-get 'title project))
+                 (file-name-nondirectory (directory-file-name (or (alist-get 'workspaceRoot project) "")))
+                 "project")))))
+
+(defcustom t3-shell-working-shelf t
+  "Non-nil keeps running threads on a Working shelf.
+Stock's sidebar setting does the same."
+  :type 'boolean :group 't3-shell)
+
+(defun t3-shell-refresh-rows (env &optional callback)
+  "Reload ENV's rows and projects; coalesce overlapping refreshes."
+  (let ((url (t3-shell-env-url env)))
+    (if (gethash url t3-shell--row-refresh)
+        (puthash url 'again t3-shell--row-refresh)
+      (puthash url 'busy t3-shell--row-refresh)
+      (t3-shell-request
+       env "projects" nil
+       (lambda (projects _failure)
+         (when projects (puthash url projects t3-shell--projects))
+         (t3-shell-request
+          env "threads" `((archived . :false) (olderPages . 0)
+                          (workingShelf . ,(if t3-shell-working-shelf t :false)))
+          (lambda (result failure)
+            (let ((again (eq (gethash url t3-shell--row-refresh) 'again)))
+              (remhash url t3-shell--row-refresh)
+              (unless failure
+                (t3-shell--apply-rows env (if (and (consp result) (assq 'threads result))
+                                               (alist-get 'threads result) result)))
+              (when callback (funcall callback failure))
+              (when again (t3-shell-refresh-rows env))))))))))
+
+(defun t3-shell--apply-rows (env rows)
+  (let* ((table (t3-shell-rows env))
+         (old (copy-hash-table table)))
+    (clrhash table)
+    (dolist (row rows) (puthash (alist-get 'id row) row table))
+    (puthash (t3-shell-env-url env) (mapcar (lambda (row) (alist-get 'id row)) rows) t3-shell--row-order)
+    (dolist (session t3-shell--sessions)
+      (when (and (eq (t3-shell-session-env session) env) (t3-shell-session-thread-id session))
+        (let* ((id (t3-shell-session-thread-id session))
+               (before (gethash id old))
+               (after (gethash id table)))
+          (when after (t3-shell--row-changed session before after)))))
+    (t3-shell--roll-up-delegated)
+    (t3-shell--sync-child-details)
+    (run-hooks 't3-shell-rows-changed-hook)))
+
+;;;; Children that need you (subagents, side chats, delegated tasks)
+
+(defun t3-shell--present (value) (and (t3-shell-truthy value) value))
+
+(defun t3-shell-row-delegator (env row)
+  "ROW's `delegatedFrom' as (DELEGATOR-ENV THREAD-ID TITLE).
+The value is non-nil only when it names another environment. DELEGATOR-ENV is
+nil when that environment is not connected here (stock DelegatedFromRow)."
+  (when-let* ((from (t3-shell--present (alist-get 'delegatedFrom row)))
+              (id (t3-shell-string (alist-get 'environmentId from)))
+              ((not (equal id (t3-shell-env-id env)))))
+    (let* ((delegator (t3-shell-env-by-id id))
+           (delegator (and delegator (eq (t3-shell-env-state delegator) 'connected) delegator))
+           (thread (alist-get 'threadId from)))
+      ;; Its title now when that server is connected here, else the one it had at delegation.
+      (list delegator thread
+            (or (and delegator (t3-shell-string (alist-get 'title (t3-shell-row delegator thread))))
+                (t3-shell-string (alist-get 'title from)))))))
+
+(defun t3-shell-row-parent (env row)
+  "(PARENT-ENV . THREAD-ID) of the thread ROW shows under.
+That is a side chat's or subagent's parent on ENV, else the delegator of a task
+a connected environment delegated here (stock isShownUnderParent).  Nil for a
+listed thread."
+  (let ((lineage (alist-get 'lineage row)))
+    (if (or (equal (alist-get 'relationshipToParent lineage) "subagent")
+            (t3-shell-truthy (alist-get 'sideChat lineage)))
+        (when-let* ((parent (t3-shell-string (alist-get 'parentThreadId lineage)))) (cons env parent))
+      (pcase (t3-shell-row-delegator env row)
+        (`(,(and delegator (pred identity)) ,id ,_) (cons delegator id))))))
+
+(defun t3-shell--request-kind (row)
+  "`approval' or `user_input' for ROW's pending request.
+This follows stock's pendingSubagentRequest."
+  (let ((kind (alist-get 'kind (t3-shell--present (alist-get 'pendingRuntimeRequest row)))))
+    (cond ((or (null kind) (equal kind "auth_refresh")) nil)
+          ((equal kind "user_input") "user_input")
+          (t "approval"))))
+
+(defun t3-shell--child-run-live-p (row)
+  "Whether ROW's run is live (stock isChildRunLive)."
+  (if (assq 'activityRunStatus row)
+      (t3-shell--present (alist-get 'activityRunStatus row))
+    (member (alist-get 'status row) '("preparing" "starting" "running" "waiting"))))
+
+(defun t3-shell-child-request (row)
+  "What ROW, a child thread, asks of its parent's user, or nil.
+This is stock's subagentRequest and sideChatRequest.  A side chat asks
+directly; a subagent or delegated task counts while its run is live, and
+Claude's native subagents, which ask on their parent, never count."
+  (let ((lineage (alist-get 'lineage row))
+        (request (t3-shell--request-kind row)))
+    (cond ((null request) nil)
+          ((t3-shell-truthy (alist-get 'sideChat lineage)) request)
+          ((and (or (equal (alist-get 'relationshipToParent lineage) "subagent")
+                    (t3-shell--present (alist-get 'delegatedFrom row)))
+                (not (and (equal (alist-get 'relationshipToParent lineage) "subagent")
+                          (equal (alist-get 'creationSource row) "provider")))
+                (t3-shell--child-run-live-p row))
+           request))))
+
+(defun t3-shell-child-inputs (env thread-id)
+  "Descendants of THREAD-ID on ENV that wait for the user.
+The value is a list of (ENV . ROW) entries: its subagents and side chats, and
+tasks it delegated to connected environments, at any depth (stock
+childThreadInputsAtom)."
+  (let ((children (make-hash-table :test #'equal))
+        (seen (list (cons (t3-shell-env-url env) thread-id)))
+        (pending (list (cons (t3-shell-env-url env) thread-id)))
+        out)
+    (dolist (entry (t3-shell-all-rows))
+      (when-let* ((parent (t3-shell-row-parent (car entry) (cdr entry))))
+        (push entry (gethash (cons (t3-shell-env-url (car parent)) (cdr parent)) children))))
+    (while pending
+      (dolist (child (reverse (gethash (pop pending) children)))
+        (let ((key (cons (t3-shell-env-url (car child)) (alist-get 'id (cdr child)))))
+          (unless (member key seen)
+            (push key seen)
+            (setq pending (append pending (list key)))
+            (when (t3-shell-child-request (cdr child)) (push child out))))))
+    (nreverse out)))
+
+(defun t3-shell-child-inputs-title (children)
+  "Stock's childThreadInputsTitle for CHILDREN.
+CHILDREN is a list of child rows that wait for the user."
+  (let* ((count (length children))
+         (approvals (seq-count (lambda (row) (equal "approval" (t3-shell--request-kind row))) children))
+         (need (cond ((zerop approvals) "input") ((= approvals count) "approval") (t "you")))
+         (sides (seq-count (lambda (row) (t3-shell-truthy (alist-get 'sideChat (alist-get 'lineage row)))) children))
+         (kind (cond ((= sides count) 'side) ((zerop sides) 'subagent) (t 'thread))))
+    (if (= count 1)
+        (format "%s needs %s" (if (eq kind 'side) "Side chat" "Subagent") need)
+      (format "%d %s need %s" count (pcase kind ('side "side chats") ('subagent "subagents") (_ "threads")) need))))
+
+(defun t3-shell--row-put (table id key value)
+  "Set KEY to VALUE in the row ID of TABLE, in place."
+  (let ((row (gethash id table)))
+    (if-let* ((cell (assq key row))) (setcdr cell value) (puthash id (cons (cons key value) row) table))))
+
+(defun t3-shell--roll-up-delegated ()
+  "Flag delegators whose tasks in other connected environments wait for the user.
+Stock's delegatedSubagentRequestsAtom: an approval, or a user-only question, of
+a task (its own or one rolled up from its subagents) flags the delegating
+thread in `attention' and climbs its subagent and side-chat chain; ordinary
+questions go to the coordinator.  Rows keep the helper's own values in
+`t3-helper-attention' and `t3-helper-project-activity', so every pass starts
+from them; a flagged active thread's projectActivity becomes Attention."
+  (let ((envs (t3-shell-connected-environments))
+        (flags (make-hash-table :test #'equal)))
+    (dolist (env envs)
+      (let ((table (t3-shell-rows env)))
+        (maphash (lambda (id row)
+                   (if (assq 't3-helper-attention row)
+                       (progn (t3-shell--row-put table id 'attention (alist-get 't3-helper-attention row))
+                              (t3-shell--row-put table id 'projectActivity (alist-get 't3-helper-project-activity row)))
+                     (t3-shell--row-put table id 't3-helper-attention (alist-get 'attention row))
+                     (t3-shell--row-put table id 't3-helper-project-activity (alist-get 'projectActivity row))))
+                 table)))
+    (let ((flag (lambda (env id request)
+                  (let ((seen nil) (changed nil))
+                    (while (and id (not (member id seen)))
+                      (push id seen)
+                      (let ((key (cons (t3-shell-env-url env) id)))
+                        (unless (equal (gethash key flags) "approval")
+                          (unless (equal (gethash key flags) request) (setq changed t))
+                          (puthash key request flags)))
+                      (let ((lineage (alist-get 'lineage (t3-shell-row env id))))
+                        (setq id (and (or (equal (alist-get 'relationshipToParent lineage) "subagent")
+                                          (t3-shell-truthy (alist-get 'sideChat lineage)))
+                                      (t3-shell-string (alist-get 'parentThreadId lineage))))))
+                    changed)))
+          (passes 0) (changed t))
+      ;; Each pass settles one more hop of a delegation chain; flags only grow.
+      (while (and changed (< (cl-incf passes) 10))
+        (setq changed nil)
+        (dolist (env envs)
+          (dolist (row (hash-table-values (t3-shell-rows env)))
+            (pcase (t3-shell-row-delegator env row)
+              (`(,(and delegator (pred identity)) ,parent ,_)
+               (let* ((own (and (t3-shell--present (alist-get 'delegatedFrom row)) (t3-shell-child-request row)))
+                      (own (if (and (equal own "user_input")
+                                    (not (t3-shell-truthy (alist-get 'userOnly (alist-get 'pendingRuntimeRequest row)))))
+                               'question own))
+                      ;; What its own subagents (the helper's value, less its own request) or its tasks ask.
+                      (nested (let ((helper (alist-get 't3-helper-attention row))
+                                    (rolled (gethash (cons (t3-shell-env-url env) (alist-get 'id row)) flags)))
+                                (cond ((or (equal rolled "approval")
+                                           (and (equal helper "approval") (not (equal (t3-shell--request-kind row) "approval"))))
+                                       "approval")
+                                      (rolled)
+                                      ((and helper (null (t3-shell--request-kind row))) helper))))
+                      (request (if (equal own "approval") own (or nested own))))
+                 (when (and (stringp request) (funcall flag delegator parent request))
+                   (setq changed t)))))))))
+    (maphash (lambda (key request)
+               (when-let* ((env (t3-shell-env-by-url (car key)))
+                           (table (t3-shell-rows env))
+                           ((gethash (cdr key) table)))
+                 (let* ((row (gethash (cdr key) table))
+                        (helper (alist-get 'attention row))
+                        (lineage (alist-get 'lineage row)))
+                   (t3-shell--row-put table (cdr key) 'attention
+                                      (if (or (equal helper "approval") (equal request "approval")) "approval"
+                                        (or helper request)))
+                   ;; The helper's projectActivity (Attention = 4) for an active, listed thread, as stock's
+                   ;; projectActivity reads pendingSubagentRequest; the project index shows it.
+                   (when (and (member (alist-get 'shelf row) '("active" "working"))
+                              (not (equal (alist-get 'relationshipToParent lineage) "subagent"))
+                              (not (t3-shell-truthy (alist-get 'sideChat lineage))))
+                     (t3-shell--row-put table (cdr key) 'projectActivity 4)))))
+             flags)))
+
+;;;; Child approvals answered from the parent (stock ChildThreadApprovals)
+
+(defvar t3-shell--child-detail-sessions nil
+  "Sessions opened without a buffer.
+They exist only to read a waiting child's approval for its parent.")
+
+(defvar t3-shell--child-approval-keys (make-hash-table :test #'eq :weakness 'key)
+  "Parent session -> the child approvals its shell last showed.
+This is used to redraw it on a change.")
+
+(defun t3-shell-pending-approvals (projection)
+  "PROJECTION's pending approvals as (REQUEST . ITEM).
+This follows how stock's pendingRequests reads them."
+  (let ((items (reverse (mapcar (lambda (row) (alist-get 'item row)) (alist-get 'visibleTurnItems projection)))))
+    (delq nil (mapcar (lambda (request)
+                        (and (equal (alist-get 'status request) "pending")
+                             (not (member (alist-get 'kind request) '("user_input" "auth_refresh" "dynamic_tool_call")))
+                             (cons request
+                                   (seq-find (lambda (item) (and (equal (alist-get 'type item) "approval_request")
+                                                                 (equal (alist-get 'requestId item) (alist-get 'id request))))
+                                             items))))
+                      (alist-get 'runtimeRequests projection)))))
+
+(defun t3-shell--approval-children (env thread-id)
+  "THREAD-ID's waiting descendants on ENV that ask for approval.
+Descendants on connected servers count too."
+  (seq-filter (lambda (entry) (equal "approval" (t3-shell--request-kind (cdr entry))))
+              (t3-shell-child-inputs env thread-id)))
+
+(defun t3-shell-child-approvals (env thread-id)
+  "Approvals THREAD-ID's descendants wait on.
+The value is a list of (CHILD-ENV CHILD-ROW REQUEST ITEM), one per request, for
+the children whose detail is loaded.  Questions are left out, as stock does:
+they are answered in the child's own thread."
+  (mapcan (lambda (entry)
+            (when-let* ((session (t3-shell-find-session (car entry) (alist-get 'id (cdr entry))))
+                        (projection (t3-shell-session-projection session)))
+              (mapcar (lambda (pair) (list (car entry) (cdr entry) (car pair) (cdr pair)))
+                      (t3-shell-pending-approvals projection))))
+          (t3-shell--approval-children env thread-id)))
+
+(defun t3-shell--parent-sessions ()
+  "Sessions shown in a buffer, for a launched thread."
+  (seq-filter (lambda (session) (and (t3-shell-session-live-p session) (t3-shell-session-thread-id session)))
+              t3-shell--sessions))
+
+(defun t3-shell--sync-child-details ()
+  "Open the detail of every child that asks a shown parent for approval.
+Close those no longer asked. Stock subscribes to such a child's detail to show
+its card in the parent."
+  (let ((wanted nil))
+    (dolist (parent (t3-shell--parent-sessions))
+      (when (eq (t3-shell-env-state (t3-shell-session-env parent)) 'connected)
+        (dolist (entry (t3-shell--approval-children (t3-shell-session-env parent) (t3-shell-session-thread-id parent)))
+          (push (cons (car entry) (alist-get 'id (cdr entry))) wanted))))
+    (dolist (child wanted)
+      (unless (or (t3-shell-find-session (car child) (cdr child))
+                  (not (eq (t3-shell-env-state (car child)) 'connected)))
+        (let ((session (t3-shell-make-session (car child) (cdr child))))
+          (push session t3-shell--child-detail-sessions)
+          (t3-shell-open-session session))))
+    (dolist (session t3-shell--child-detail-sessions)
+      (cond ((t3-shell-session-live-p session)
+             ;; The user opened it: its buffer owns it now.
+             (setq t3-shell--child-detail-sessions (delq session t3-shell--child-detail-sessions)))
+            ((not (member (cons (t3-shell-session-env session) (t3-shell-session-thread-id session)) wanted))
+             (setq t3-shell--child-detail-sessions (delq session t3-shell--child-detail-sessions))
+             (t3-shell-close-session session))))
+    (t3-shell--notify-parents)))
+
+(defvar t3-shell--notifying nil)
+
+(defun t3-shell--notify-parents (&rest _)
+  "Redraw each shown parent whose child approvals changed."
+  (unless t3-shell--notifying
+    (let ((t3-shell--notifying t))
+      (dolist (parent (t3-shell--parent-sessions))
+        (let* ((approvals (t3-shell-child-approvals (t3-shell-session-env parent) (t3-shell-session-thread-id parent)))
+               (keys (mapcar (lambda (a) (list (t3-shell-env-url (nth 0 a)) (alist-get 'id (nth 1 a))
+                                               (alist-get 'id (nth 2 a)) (nth 3 a)))
+                             approvals)))
+          (unless (equal keys (gethash parent t3-shell--child-approval-keys))
+            (puthash parent keys t3-shell--child-approval-keys)
+            (t3-shell--emit "projection" parent)))))))
+
+;;;; Status
+
+(defconst t3-shell--live-statuses '("queued" "preparing" "starting" "running" "waiting"))
+
+(defun t3-shell-row-status (row)
+  "Derive (STATUS . BLOCKED-KIND) from a T3 thread ROW.
+STATUS is one of new, working, blocked, done, failed, limited, stopped,
+background; BLOCKED-KIND is permission or question when STATUS is blocked."
+  (let* ((request (alist-get 'pendingRuntimeRequest row))
+         (kind (alist-get 'kind request))
+         (status (alist-get 'status row))
+         (activity (alist-get 'activityRunStatus row)))
+    (cond
+     ((and kind (not (equal kind "auth_refresh"))
+           (not (eq (alist-get 'blocking request) :false)))
+      (cons 'blocked (if (equal kind "user_input") 'question 'permission)))
+     ((or (member activity t3-shell--live-statuses) (member status t3-shell--live-statuses))
+      (cons 'working nil))
+     ((null (alist-get 'latestRunId row)) (cons 'new nil))
+     ((equal status "failed")
+      (cons (if (equal (alist-get 'lastErrorClass row) "usage_limit") 'limited 'failed) nil))
+     ((member status '("interrupted" "cancelled")) (cons 'stopped nil))
+     ((alist-get 'pendingBackgroundTasks row) (cons 'background nil))
+     (t (cons 'done nil)))))
+
+(defun t3-shell-session-row (session)
+  "SESSION's current row."
+  (t3-shell-row (t3-shell-session-env session) (t3-shell-session-thread-id session)))
+
+(defun t3-shell--set-status (session status kind)
+  (let ((before (t3-shell-session-status session))
+        (before-kind (t3-shell-session-blocked-kind session)))
+    (unless (and (eq before status) (eq before-kind kind))
+      (setf (t3-shell-session-status session) status
+            (t3-shell-session-blocked-kind session) kind)
+      (t3-shell--emit "state-changed" session (list :from before :to status :kind kind))
+      (when (eq status 'blocked)
+        (t3-shell--emit (if (eq kind 'question) "question-request" "permission-request") session))
+      (when (and (memq before '(working blocked)) (memq status '(done failed limited stopped background)))
+        (t3-shell--emit "turn-complete" session (list :status status)))
+      (pcase status
+        ('failed (t3-shell--emit "error" session (list :message (alist-get 'lastError (t3-shell-session-row session)))))
+        ('limited (t3-shell--emit "rate-limit-rejected" session
+                                  (list :reset-at (alist-get 'usageLimitResetAt (t3-shell-session-row session)))))
+        ((or 'done 'stopped) (t3-shell--emit "idle" session))))))
+
+(defun t3-shell--row-changed (session before after)
+  (pcase-let ((`(,status . ,kind) (t3-shell-row-status after)))
+    (t3-shell--set-status session status kind))
+  (when (and before (not (equal (alist-get 'title before) (alist-get 'title after))))
+    (t3-shell--emit "title-changed" session (list :title (alist-get 'title after))))
+  (when (and before (not (equal (alist-get 'shelf before) (alist-get 'shelf after))))
+    (t3-shell--emit "shelf-changed" session (list :shelf (alist-get 'shelf after)))))
+
+;;;; Sessions
+
+(defun t3-shell-find-session (env thread-id)
+  "The live session for THREAD-ID on ENV."
+  (seq-find (lambda (session) (and (eq (t3-shell-session-env session) env)
+                                   (equal (t3-shell-session-thread-id session) thread-id)))
+            t3-shell--sessions))
+
+(defun t3-shell-session-title (session)
+  "SESSION's title."
+  (or (t3-shell-string (alist-get 'title (t3-shell-session-row session)))
+      (t3-shell-string (t3-shell-get (t3-shell-session-projection session) 'thread 'title))
+      (if (t3-shell-session-thread-id session) "Untitled" "New thread")))
+
+(defun t3-shell-session-thread (session)
+  "SESSION's thread object: the projection's when open, else its row."
+  (or (alist-get 'thread (t3-shell-session-projection session))
+      (t3-shell-session-row session)))
+
+(defun t3-shell-session-project-id (session)
+  "SESSION's project id."
+  (or (alist-get 'projectId (t3-shell-session-thread session))
+      (plist-get (t3-shell-session-draft session) :project-id)))
+
+(defun t3-shell-session-live-p (session)
+  "Non-nil when SESSION's buffer is live."
+  (buffer-live-p (t3-shell-session-buffer session)))
+
+(defun t3-shell-make-session (env &optional thread-id draft)
+  "Register a session for THREAD-ID (or a DRAFT plist) on ENV."
+  (let ((session (t3-shell-session--make :env env :thread-id thread-id :draft draft
+                                         :created-at (float-time) :env-id (t3-shell-env-id env))))
+    (when-let* ((row (t3-shell-row env thread-id)))
+      (pcase-let ((`(,status . ,kind) (t3-shell-row-status row)))
+        (setf (t3-shell-session-status session) status
+              (t3-shell-session-blocked-kind session) kind)))
+    (push session t3-shell--sessions)
+    session))
+
+(defun t3-shell-open-session (session &optional callback)
+  "Subscribe SESSION's thread; CALLBACK gets (SESSION ERROR) once synchronized."
+  (let ((env (t3-shell-session-env session))
+        (id (t3-shell-session-thread-id session)))
+    (setf (t3-shell-session-opening session) t)
+    (t3-shell-request
+     env "open" `((threadId . ,id) (keep . t))
+     (lambda (_result failure)
+       (setf (t3-shell-session-opening session) nil
+             (t3-shell-session-opened session) (not failure)
+             (t3-shell-session-lost session) (and failure (t3-shell-session-lost session))
+             (t3-shell-session-failure session) failure)
+       (unless failure (t3-shell--emit "session-restored" session))
+       (when callback (funcall callback session failure))))))
+
+(defun t3-shell-close-session (session)
+  "Forget SESSION and drop its thread subscription."
+  (setq t3-shell--sessions (delq session t3-shell--sessions))
+  (let ((env (t3-shell-session-env session))
+        (id (t3-shell-session-thread-id session)))
+    (when (and id (eq (t3-shell-env-state env) 'connected)
+               ;; Another session (a second view) may still use the subscription.
+               (not (t3-shell-find-session env id)))
+      (t3-shell-request env "close" `((threadId . ,id)) #'ignore)))
+  (t3-shell--emit "clean-up" session))
+
+(defun t3-shell-thread-call (env thread-id method &optional params callback)
+  "Call thread METHOD on ENV for THREAD-ID with PARAMS; no open buffer is needed.
+For row-level actions (thread-organize, thread-link, search) from lists and
+pickers. CALLBACK gets (RESULT FAILURE); without one, a failure is reported as
+a message."
+  (unless (eq (t3-shell-env-state env) 'connected)
+    (user-error "T3 environment %s is not connected" (t3-shell-env-label env)))
+  (t3-shell-request env method `((threadId . ,thread-id) ,@params)
+                    (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
+
+(defun t3-shell-session-call (session method &optional params callback)
+  "Call thread METHOD for SESSION with PARAMS plus its threadId."
+  (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+  (unless (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
+    (user-error "T3 environment %s is not connected" (t3-shell-env-label (t3-shell-session-env session))))
+  (t3-shell-request (t3-shell-session-env session) method
+                    `((threadId . ,(t3-shell-session-thread-id session)) ,@params)
+                    (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
+
+;;;; Projection diffing (events for open sessions)
+
+(defconst t3-shell--tool-types
+  '("command_execution" "file_change" "file_search" "web_search" "dynamic_tool" "subagent"))
+
+(defun t3-shell--projection-events (session projection)
+  (let ((seen (t3-shell-session-seen session)))
+    (dolist (row (alist-get 'visibleTurnItems projection))
+      (let* ((item (alist-get 'item row))
+             (id (alist-get 'id item))
+             (type (alist-get 'type item))
+             (key (format "%s|%s|%s" (alist-get 'status item)
+                          (length (or (alist-get 'text item) ""))
+                          (length (or (alist-get 'output item) "")))))
+        (unless (equal (gethash id seen) key)
+          (let ((first (null (gethash id seen))))
+            (puthash id key seen)
+            (cond
+             ((equal type "assistant_message")
+              (t3-shell--emit "agent-message-chunk" session (list :item item :first first)))
+             ((member type t3-shell--tool-types)
+              (t3-shell--emit "tool-call-update" session (list :item item :first first))))))))))
+
+(defun t3-shell--on-event (env frame)
+  (pcase (alist-get 'event frame)
+    ("thread"
+     (let* ((id (alist-get 'threadId frame))
+            (projection (alist-get 'projection frame)))
+       (dolist (session t3-shell--sessions)
+         (when (and (eq (t3-shell-session-env session) env)
+                    (equal (t3-shell-session-thread-id session) id))
+           (let ((paged (and (t3-shell-session-history session)
+                             (not (equal (alist-get 'historyCursor (t3-shell-session-history session))
+                                         (alist-get 'historyCursor (alist-get 'history frame)))))))
+             (setf (t3-shell-session-projection session) projection
+                   (t3-shell-session-history session) (alist-get 'history frame))
+             (t3-shell--projection-events session projection)
+             (t3-shell--emit "projection" session)
+             (when paged (t3-shell--emit "history-paged" session)))))
+       (t3-shell--notify-parents env id)))
+    ((or "thread-deleted" "thread-failed")
+     (let ((id (alist-get 'threadId frame)))
+       (dolist (session t3-shell--sessions)
+         (when (and (eq (t3-shell-session-env session) env) (equal (t3-shell-session-thread-id session) id))
+           (setf (t3-shell-session-opened session) nil
+                 (t3-shell-session-lost session) (equal (alist-get 'event frame) "thread-failed")
+                 (t3-shell-session-failure session)
+                 (or (alist-get 'message frame) "This T3 thread was deleted."))
+           (t3-shell--emit (if (equal (alist-get 'event frame) "thread-deleted") "thread-deleted" "error")
+                           session (list :message (t3-shell-session-failure session)))))))
+    ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
+    ("provider-banners" (t3-shell--emit "provider-banners" nil (list :env env :banners (alist-get 'banners frame))))))
+
+(defun t3-shell--on-state (env)
+  (let ((connected (eq (t3-shell-env-state env) 'connected)))
+    (if (and connected (t3-shell-env-id env)) (t3-shell-refresh-rows env)
+      ;; Its delegated tasks no longer flag threads on the servers still connected.
+      (t3-shell--roll-up-delegated)
+      (t3-shell--sync-child-details)
+      (run-hooks 't3-shell-rows-changed-hook))
+    (dolist (session t3-shell--sessions)
+      (when (eq (t3-shell-session-env session) env)
+        (cond
+         ;; A restarted helper holds no subscriptions (a reconnected one replays its own), and a
+         ;; stream that broke with the socket is gone: reopen so the transcript resyncs.
+         ((and connected (t3-shell-session-thread-id session) (not (t3-shell-session-opening session))
+               (or (t3-shell-session-opened session) (t3-shell-session-lost session)))
+          (t3-shell-open-session session))
+         ;; The stream broke because the connection did; the connection line says so.
+         ((and (not connected) (t3-shell-session-lost session))
+          (setf (t3-shell-session-failure session) nil)))
+        (t3-shell--emit "connection" session (list :state (t3-shell-env-state env)))))))
+
+(add-hook 't3-shell-client-event-functions #'t3-shell--on-event)
+(add-hook 't3-shell-client-state-functions #'t3-shell--on-state)
+
+(provide 't3-shell-session)
+;;; t3-shell-session.el ends here

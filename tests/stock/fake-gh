@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# A stand-in `gh` for stock T3 scenarios (tests/stock/shell-github.setup.sh). Link it as `gh` into a
+# directory that comes first on the server's PATH, beside a file `http_unix_socket` holding the
+# socket path of tests/stock/fake-github.mjs. It answers only what stock asks gh for:
+#   gh --version                      → a version new enough for `auth status --json`
+#   gh config get http_unix_socket    → the socket path, so every GitHub API request goes to the fake
+#   gh auth status --json hosts       → one github.com account using GH_TOKEN
+# Anything else exits 1. Each call's arguments (never the environment) go to calls.log beside it.
+dir=$(cd "$(dirname "$0")" && pwd -P)
+printf '%s\n' "$*" >> "$dir/calls.log"
+case "$*" in
+  --version) printf 'gh version 2.83.0 (2026-01-01)\nhttps://github.com/cli/cli/releases/tag/v2.83.0\n' ;;
+  "config get http_unix_socket") cat "$dir/http_unix_socket" ;;
+  "auth status --json hosts")
+    printf '{"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"%s","tokenSource":"GH_TOKEN"}]}}\n' \
+      "$(cat "$dir/login")" ;;
+  *) echo "fake gh: unsupported: $*" >&2; exit 1 ;;
+esac

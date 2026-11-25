@@ -1,0 +1,813 @@
+;;; t3-shell-sidebar-unit.el --- Unit tests for the T3 Shell sidebar -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-sidebar-unit.el -f ert-run-tests-batch-and-exit
+(require 'ert)
+(require 't3-shell-sidebar)
+
+(defun t3-shell-sidebar-unit--row (id title &rest fields)
+  ;; FIELDS come first, so they win over the defaults in `alist-get'.
+  `(,@(cl-loop for (k v) on fields by #'cddr collect (cons k v))
+    (id . ,id) (title . ,title) (projectId . "p1") (latestRunId . "r1") (status . "completed")
+    (shelf . "active") (updatedAt . ,(format-time-string "%FT%TZ" (time-subtract nil 300) t))))
+
+(defmacro t3-shell-sidebar-unit--with-rows (rows &rest body)
+  "Run BODY with one connected server holding ROWS and a sidebar buffer current."
+  (declare (indent 1))
+  `(let* ((t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--row-order (make-hash-table :test #'equal))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (t3-shell--sessions nil)
+          (t3-shell-rows-changed-hook nil)
+          (env (t3-shell-env--make :url "unit" :state 'connected)))
+     (puthash "unit" env t3-shell--environments)
+     (puthash "unit" '(((id . "p1") (title . "alpha"))) t3-shell--projects)
+     (t3-shell--apply-rows env ,rows)
+     (with-temp-buffer
+       (t3-shell-sidebar-mode)
+       ,@body)))
+
+(defun t3-shell-sidebar-unit--lines ()
+  (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n"))
+
+(ert-deftest t3-shell-sidebar-sections-follow-t3-shelves ()
+  (let ((row (lambda (&rest fields) (apply #'t3-shell-sidebar-unit--row "t" "T" fields))))
+    (should (eq 'pinned (t3-shell-sidebar-section (funcall row 'shelf "pinned" 'attention "approval"))))
+    (should (eq 'snoozed (t3-shell-sidebar-section (funcall row 'shelf "snoozed"))))
+    (should (eq 'settled (t3-shell-sidebar-section (funcall row 'shelf "settled"))))
+    (should (eq 'attention (t3-shell-sidebar-section
+                            (funcall row 'pendingRuntimeRequest '((kind . "user_input") (blocking . t))))))
+    (should (eq 'attention (t3-shell-sidebar-section (funcall row 'attention "user_input"))))
+    (should (eq 'working (t3-shell-sidebar-section (funcall row 'shelf "working"))))
+    (should (eq 'working (t3-shell-sidebar-section (funcall row 'activityRunStatus "running"))))
+    (should (eq 'idle (t3-shell-sidebar-section (funcall row))))))
+
+;; A pinned thread stays in Pinned but still counts as needing you, and j reaches it.
+(ert-deftest t3-shell-sidebar-pinned-thread-can-need-you ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned waits" 'shelf "pinned"
+                                        'pendingRuntimeRequest '((kind . "command_approval")))
+            (t3-shell-sidebar-unit--row "b" "Done"))
+    (t3-shell-sidebar-render)
+    (should (eq 'pinned (t3-shell-sidebar-section (t3-shell-row env "a"))))
+    (should (string-search "1 need you" header-line-format))
+    (goto-char (point-max))
+    (t3-shell-sidebar-next-attention)
+    (should (equal "a" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))))
+
+(ert-deftest t3-shell-sidebar-renders-sections-details-and-families ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned one" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Asks" 'pendingRuntimeRequest '((kind . "user_input")))
+            (t3-shell-sidebar-unit--row "c" "Done one" 'unread t
+                                        'latestVisibleMessage '((text . "All tests\npass.")))
+            (t3-shell-sidebar-unit--row "d" "Side of done" 'lineage '((sideChat . t) (parentThreadId . "c")))
+            (t3-shell-sidebar-unit--row "e" "Broke" 'status "failed" 'lastError "HTTP 400")
+            (t3-shell-sidebar-unit--row "f" "Later" 'shelf "snoozed" 'snoozedUntil "2099-01-01T09:00:00Z")
+            (t3-shell-sidebar-unit--row "g" "Gone" 'shelf "archive"))
+    (t3-shell-sidebar-render)
+    (let* ((text (buffer-string))
+           (lines (t3-shell-sidebar-unit--lines))
+           (pos (lambda (s) (or (string-search s text) (error "Missing %S" s)))))
+      ;; Sections in agent-view order; archived threads are not listed.
+      (should (< (funcall pos "Pinned") (funcall pos "Needs input") (funcall pos "Completed") (funcall pos "Snoozed")))
+      (should-not (string-search "Gone" text))
+      ;; Stock's status label on the title line: the question is Input, the unread completion Done.
+      (should (string-match-p "Asks +Input$" text))
+      (should (string-match-p "Done one +Done$" text))
+      (should (string-match-p "Broke +Failed$" text))
+      ;; Details: the last message on one line, the error, the wake time.
+      (should (string-search "All tests pass." text))
+      (should (string-search "HTTP 400" text))
+      (should (string-search "Wakes " text))
+      ;; The side chat sits under its parent, indented, in the parent's section.
+      (let ((parent (seq-position lines "Done one" (lambda (s line) (string-search line s))))
+            (child (seq-position lines "Side of done" (lambda (s line) (string-search line s)))))
+        (should (and parent child (< parent child)))
+        (should (string-prefix-p "   " (nth child lines))))
+      (should (< (funcall pos "Side of done") (funcall pos "Snoozed")))
+      ;; Unread is bold; the header line counts who needs you.
+      (should (eq 't3-shell-sidebar-unread (get-text-property (1+ (funcall pos "Done one")) 'face)))
+      (should (string-search "1 need you" header-line-format)))))
+
+(ert-deftest t3-shell-sidebar-rows-are-single-stops-and-marks-target-actions ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First" 'latestVisibleMessage '((text . "detail line")))
+            (t3-shell-sidebar-unit--row "b" "Second" 'latestVisibleMessage '((text . "more detail"))))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (should (equal "a" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+    ;; The detail and project lines belong to the same row: one step reaches the next thread.
+    (t3-shell-sidebar-next-row)
+    (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+    (t3-shell-sidebar-previous-row)
+    (should (equal "a" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+    (let (calls)
+      (cl-letf (((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id method params callback) (push (list id method params) calls) (funcall callback nil nil))))
+        ;; Without marks the action targets the row at point.
+        (t3-shell-sidebar-settle)
+        (should (equal '(("a" "thread-organize" ((action . "settle")))) calls))
+        (setq calls nil)
+        (t3-shell-sidebar-mark)
+        (t3-shell-sidebar-mark)
+        (should (= 2 (length t3-shell-sidebar--marks)))
+        (t3-shell-sidebar-mark-unread)
+        (should (equal '("a" "b") (sort (mapcar #'car calls) #'string<)))
+        (should (seq-every-p (lambda (c) (equal (nth 2 c) '((action . "unread")))) calls))
+        ;; A finished bulk action drops the marks.
+        (should-not t3-shell-sidebar--marks)))))
+
+(ert-deftest t3-shell-sidebar-keeps-point-on-the-row-across-renders ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row 2)
+    (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+    ;; "a" moves to Pinned, above "b"; point stays on "b".
+    (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "a" "First" 'shelf "pinned")
+                                    (t3-shell-sidebar-unit--row "b" "Second")))
+    (t3-shell-sidebar-render)
+    (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))))
+
+;;;; Stock labels and shelves
+
+(ert-deftest t3-shell-sidebar-status-labels-follow-stock ()
+  (let ((label (lambda (&rest fields) (t3-shell-sidebar-status-label (apply #'t3-shell-sidebar-unit--row "t" "T" fields)))))
+    (should (equal "Approval" (funcall label 'pendingRuntimeRequest '((kind . "command_approval")))))
+    (should (equal "Input" (funcall label 'pendingRuntimeRequest '((kind . "user_input")))))
+    (should (equal "Approval" (funcall label 'attention "approval")))
+    (should (equal "Input" (funcall label 'attention "user_input")))
+    (should (equal "Working" (funcall label 'activityRunStatus "running")))
+    (should (equal "Failed" (funcall label 'status "failed")))
+    ;; Stock drops Failed once the failure has been seen (resolveSidebarRowStatus).
+    (should (equal "Failed" (funcall label 'status "failed" 'latestRunId "r"
+                                     'latestRunCompletedAt "2026-01-02T00:00:00Z"
+                                     'lastVisitedAt "2026-01-01T00:00:00Z")))
+    (should-not (funcall label 'status "failed" 'latestRunId "r"
+                         'latestRunCompletedAt "2026-01-02T00:00:00Z"
+                         'lastVisitedAt "2026-01-03T00:00:00Z"))
+    (should (equal "Limited" (funcall label 'status "failed" 'lastErrorClass "usage_limit")))
+    (should (equal "Done" (funcall label 'unread t)))
+    (should (equal "Woke" (funcall label 'wokeAt "2026-01-02T00:00:00Z" 'lastVisitedAt "2026-01-01T00:00:00Z")))
+    ;; Milliseconds count: T3 wakes a thread a few ms after a visit.
+    (should (equal "Woke" (funcall label 'wokeAt "2026-11-24T13:56:05.273Z" 'lastVisitedAt "2026-11-24T13:56:05.237Z")))
+    ;; A visit after the wake acknowledges it.
+    (should-not (funcall label 'wokeAt "2026-01-02T00:00:00Z" 'lastVisitedAt "2026-01-03T00:00:00Z"))
+    (should-not (funcall label))))
+
+;; Stock's list: Pinned, the active threads, the Working shelf below them, Snoozed, Settled.
+(ert-deftest t3-shell-sidebar-working-shelf-sits-below-the-active-threads ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Runs" 'shelf "working" 'activityRunStatus "running")
+            (t3-shell-sidebar-unit--row "b" "Finished")
+            (t3-shell-sidebar-unit--row "c" "Parked" 'shelf "settled"))
+    (t3-shell-sidebar-render)
+    (let ((text (buffer-string)))
+      (should (< (string-search "Completed" text) (string-search "Working" text) (string-search "Settled" text)))
+      (should (string-match-p "Runs +Working$" text)))))
+
+;; Snoozed and settled rows are one quiet line each, as stock's shelves draw them.
+(ert-deftest t3-shell-sidebar-parked-rows-are-compact ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Parked" 'shelf "settled" 'unread t 'branch "main"
+                                        'latestVisibleMessage '((text . "old reply")))
+            (t3-shell-sidebar-unit--row "b" "Live" 'branch "feature/x"))
+    (t3-shell-sidebar-render)
+    (let ((text (buffer-string)))
+      (should-not (string-search "old reply" text))
+      (should-not (string-search "unread" text))
+      (should (string-match-p "Parked +[0-9]+m$" text))
+      ;; The live row's project line names its branch, as stock's row does.
+      (should (string-search "alpha · feature/x" text))
+      (should (string-match-p "^Settled 1$" (replace-regexp-in-string "^[▾▸] " "" (car (seq-filter (lambda (l) (string-search "Settled" l)) (t3-shell-sidebar-unit--lines)))))))))
+
+;; Like stock, a snoozed row shows how long until it wakes, with the wake time below.
+(ert-deftest t3-shell-sidebar-snoozed-row-shows-time-to-wake ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Later" 'shelf "snoozed"
+                                        'snoozedUntil (format-time-string "%FT%T.000Z" (time-add nil 3590) t))
+            (t3-shell-sidebar-unit--row "b" "Tomorrow" 'shelf "snoozed"
+                                        'snoozedUntil (format-time-string "%FT%T.000Z" (time-add nil (* 30 3600)) t)))
+    (t3-shell-sidebar-render)
+    (should (string-match-p "Later +1h$" (buffer-string)))
+    (should (string-match-p "Tomorrow +1d$" (buffer-string)))
+    (should (string-search "Wakes " (buffer-string)))))
+
+(ert-deftest t3-shell-sidebar-empty-list-says-no-threads-yet ()
+  (t3-shell-sidebar-unit--with-rows nil
+    (t3-shell-sidebar-render)
+    (should (string-search "No threads yet" (buffer-string)))))
+
+;; Dismissing Woke acknowledges exactly the wake time and opens nothing.
+(ert-deftest t3-shell-sidebar-dismiss-wake-sends-the-wake-time ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Woken" 'wokeAt "2026-01-02T00:00:00.000Z" 'lastVisitedAt "2026-01-01T00:00:00.000Z")
+            (t3-shell-sidebar-unit--row "b" "Plain"))
+    (t3-shell-sidebar-render)
+    (should (string-match-p "Woken +Woke$" (buffer-string)))
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (let (calls opened)
+      (cl-letf (((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id method params callback) (push (list id method params) calls) (funcall callback nil nil)))
+                ((symbol-function 't3-shell-open-thread) (lambda (&rest _) (setq opened t))))
+        (t3-shell-sidebar-dismiss-wake)
+        (should (equal '(("a" "thread-organize" ((action . "dismiss-wake") (wokeAt . "2026-01-02T00:00:00.000Z")))) calls))
+        (should-not opened)
+        (setq calls nil)
+        (t3-shell-sidebar-next-row)
+        (should-error (t3-shell-sidebar-dismiss-wake) :type 'user-error)
+        (should-not calls)))))
+
+;; Stock's bulk menu offers Unpin only for the pinned threads among the selection.
+(ert-deftest t3-shell-sidebar-bulk-pin-unpins-only-the-pinned ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Loose"))
+    (t3-shell-sidebar-render)
+    (setq t3-shell-sidebar--marks '(("unit" . "a") ("unit" . "b")))
+    (let (calls)
+      (cl-letf (((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id method params callback) (push (list id method params) calls) (funcall callback nil nil))))
+        (t3-shell-sidebar-pin)
+        (should (equal '(("a" "thread-organize" ((action . "unpin")))) calls))))))
+
+(ert-deftest t3-shell-sidebar-delete-asks-with-stock-wording ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One") (t3-shell-sidebar-unit--row "b" "Two"))
+    (t3-shell-sidebar-render)
+    (let (asked)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) nil)))
+        (goto-char (point-min))
+        (t3-shell-sidebar-next-row)
+        (should-error (t3-shell-sidebar-delete) :type 'user-error)
+        (setq t3-shell-sidebar--marks '(("unit" . "a") ("unit" . "b")))
+        (should-error (t3-shell-sidebar-delete) :type 'user-error))
+      (should (equal (reverse asked)
+                     '("Delete thread \"One\"? This permanently clears conversation history for this thread. "
+                       "Delete 2 threads? This permanently clears conversation history for these threads. "))))))
+
+;;;; Row actions: auto-settle, project filter, find
+
+(defmacro t3-shell-sidebar-unit--calls (&rest body)
+  "Run BODY with `t3-shell-thread-call' recorded in `calls' as (ID METHOD PARAMS)."
+  `(let (calls)
+     (cl-letf (((symbol-function 't3-shell-thread-call)
+                (lambda (_env id method params &optional callback)
+                  (push (list id method params) calls) (when callback (funcall callback nil nil)))))
+       ,@body)
+     calls))
+
+(ert-deftest t3-shell-sidebar-auto-settle-offers-stock-choices ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Kept" 'canSetAutoSettle t)
+            (t3-shell-sidebar-unit--row "b" "Never settles" 'canSetAutoSettle t 'autoSettleDisabledAt "2026-01-01T00:00:00Z")
+            (t3-shell-sidebar-unit--row "c" "Old server"))
+    (t3-shell-sidebar-render)
+    (let (offered)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &optional _pred _req _init _hist default)
+                   (push (list choices default) offered)
+                   (if (equal default "Never") "Follow settings" "Never"))))
+        (let ((calls (t3-shell-sidebar-unit--calls
+                      (goto-char (point-min))
+                      (t3-shell-sidebar-next-row) (t3-shell-sidebar-auto-settle)
+                      (t3-shell-sidebar-next-row) (t3-shell-sidebar-auto-settle)
+                      (t3-shell-sidebar-next-row)
+                      (should-error (t3-shell-sidebar-auto-settle) :type 'user-error))))
+          (should (equal (reverse offered) '((("Follow settings" "Never") "Follow settings")
+                                             (("Follow settings" "Never") "Never"))))
+          (should (equal (reverse calls) '(("a" "thread-organize" ((action . "auto-settle") (enabled . :false)))
+                                           ("b" "thread-organize" ((action . "auto-settle") (enabled . t)))))))))))
+
+(ert-deftest t3-shell-sidebar-filter-by-project-keeps-the-row-group ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First" 'projectId "p1")
+            (t3-shell-sidebar-unit--row "b" "Related" 'projectId "p2")
+            (t3-shell-sidebar-unit--row "c" "Other" 'projectId "p3"))
+    (puthash "unit" '(((id . "p1") (title . "first") (groupKey . "g"))
+                      ((id . "p2") (title . "related") (groupKey . "g"))
+                      ((id . "p3") (title . "other") (groupKey . "h")))
+             t3-shell--projects)
+    (cl-letf (((symbol-function 't3-shell-request) (lambda (&rest _) nil)))
+      (t3-shell-sidebar-render)
+      (goto-char (point-min))
+      (t3-shell-sidebar-next-row)
+      (t3-shell-sidebar-filter-by-project)
+      (should (string-search "First" (buffer-string)))
+      (should (string-search "Related" (buffer-string)))
+      (should-not (string-search "Other" (buffer-string)))
+      (should (string-search "first" header-line-format))
+      (goto-char (point-min))
+      (t3-shell-sidebar-next-row)
+      (t3-shell-sidebar-filter-by-project)
+      (should (string-search "Other" (buffer-string))))))
+
+;; Rows, the filter and the menu name a project by its group, as stock's deriveProjectGroupLabel:
+;; two checkouts of one repository share its display name; a lone checkout keeps its title.
+(ert-deftest t3-shell-sidebar-rows-name-the-project-group ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First" 'projectId "p1" 'branch "main")
+            (t3-shell-sidebar-unit--row "b" "Related" 'projectId "p2")
+            (t3-shell-sidebar-unit--row "c" "Other" 'projectId "p3"))
+    (let ((spoon '((name . "Spoon-Knife") (origin . ((displayName . "octocat/Spoon-Knife") (canonicalKey . "github.com/octocat/spoon-knife")))))
+          (hello '((name . "Hello-World") (origin . ((displayName . "octocat/Hello-World"))))))
+      (puthash "unit" `(((id . "p1") (title . "first") (groupKey . "g") (repositoryIdentity . ,spoon))
+                        ((id . "p2") (title . "related") (groupKey . "g") (repositoryIdentity . ,spoon))
+                        ((id . "p3") (title . "unrelated") (groupKey . "h") (repositoryIdentity . ,hello)))
+               t3-shell--projects))
+    (cl-letf (((symbol-function 't3-shell-request) (lambda (&rest _) nil)))
+      (t3-shell-sidebar-render)
+      (let ((text (buffer-string)))
+        (should (string-search "octocat/Spoon-Knife · main" text))
+        (should (string-search "unrelated" text))
+        (should-not (string-search "first" text)))
+      (goto-char (point-min))
+      (t3-shell-sidebar-next-row)
+      (should (assoc "Filter by octocat/Spoon-Knife" (t3-shell-sidebar--menu-items (t3-shell-sidebar--entry))))
+      (t3-shell-sidebar-filter-by-project)
+      (should (string-search "in octocat/Spoon-Knife" header-line-format)))))
+
+;; The project view groups checkouts as stock does: one heading per project group.
+(ert-deftest t3-shell-sidebar-project-view-has-one-heading-per-group ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First" 'projectId "p1")
+            (t3-shell-sidebar-unit--row "b" "Related" 'projectId "p2")
+            (t3-shell-sidebar-unit--row "c" "Other" 'projectId "p3"))
+    (let ((spoon '((name . "Spoon-Knife") (origin . ((displayName . "octocat/Spoon-Knife"))))))
+      (puthash "unit" `(((id . "p1") (title . "first") (groupKey . "g") (repositoryIdentity . ,spoon))
+                        ((id . "p2") (title . "related") (groupKey . "g") (repositoryIdentity . ,spoon))
+                        ((id . "p3") (title . "unrelated") (groupKey . "h")))
+               t3-shell--projects))
+    (setq t3-shell-sidebar--view 'projects)
+    (t3-shell-sidebar-render)
+    (let ((headings (seq-filter (lambda (line) (string-prefix-p "▾" line)) (t3-shell-sidebar-unit--lines))))
+      (should (= 2 (length headings)))
+      (should (= 1 (seq-count (lambda (line) (string-search "octocat/Spoon-Knife" line)) headings))))))
+
+(ert-deftest t3-shell-sidebar-find-opens-the-thread-at-its-match ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Target") (t3-shell-sidebar-unit--row "b" "Elsewhere"))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (let (opened searched)
+      (cl-letf (((symbol-function 't3-shell-request-sync)
+                 (lambda (_env method params &rest _)
+                   (push (cons method params) searched)
+                   '((threads . [((id . "b")) ((id . "a"))])
+                     (matches . [((threadId . "b") (messageId . "mb")) ((threadId . "a") (messageId . "ma"))]))))
+                ((symbol-function 't3-shell-recall-open) (lambda (_env id message query) (setq opened (list id message query)))))
+        (t3-shell-sidebar-find "needle")
+        (should (equal '("a" "ma" "needle") opened))
+        (should (equal '("search" (query . "needle") (projectId . "p1")) (car searched)))))))
+
+;;;; Phase 2: filter DSL, mode-line count, jumps, dispatch, peek
+
+(ert-deftest t3-shell-sidebar-filter-dsl ()
+  (should (equal '(:state "done" :text ("alpha")) (t3-shell-sidebar-filter-parse "s:Done alpha")))
+  (should (equal '(:project "app" :name "x") (t3-shell-sidebar-filter-parse "project:app n:x")))
+  (should-not (t3-shell-sidebar-filter-parse "s: "))
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Alpha one" 'unread t 'latestVisibleMessage '((text . "zebra stripes")))
+            (t3-shell-sidebar-unit--row "b" "Beta two" 'pendingRuntimeRequest '((kind . "command_approval")))
+            (t3-shell-sidebar-unit--row "c" "Gamma" 'shelf "settled"))
+    (let ((ids (lambda (filter)
+                 (t3-shell-sidebar-filter filter)
+                 (mapcar (lambda (e) (alist-get 'id (cdr e))) (t3-shell-sidebar--entries)))))
+      (should (equal '("a") (funcall ids "s:done")))
+      (should (equal '("b") (funcall ids "status:approval")))
+      (should (equal '("b") (funcall ids "s:needs")))
+      (should (equal '("c") (funcall ids "s:settled")))
+      (should (equal '("a") (funcall ids "o:zebra")))
+      (should (equal '("a" "b" "c") (funcall ids "p:alpha")))
+      (should (equal '("b") (funcall ids "n:beta two")))
+      (should (equal '("a" "b" "c") (funcall ids "")))
+      (should (equal '() (funcall ids "a:nosuchagent"))))))
+
+(ert-deftest t3-shell-sidebar-mode-line-counts-who-needs-you ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Waits" 'pendingRuntimeRequest '((kind . "user_input")))
+            (t3-shell-sidebar-unit--row "b" "Child asks" 'attention "approval")
+            (t3-shell-sidebar-unit--row "c" "Done"))
+    (should (= 2 (t3-shell-sidebar-need-you-count)))
+    (should (string-match-p "2 need you" (t3-shell-sidebar--mode-line-text)))
+    ;; A side chat's question shows on its parent; stock lists only the parent, so it counts once.
+    (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "p" "Parent" 'attention "user_input")
+                                    (t3-shell-sidebar-unit--row "s" "Side chat" 'pendingRuntimeRequest '((kind . "user_input"))
+                                                                'lineage '((parentThreadId . "p") (sideChat . t)))))
+    (should (= 1 (t3-shell-sidebar-need-you-count)))
+    (t3-shell-sidebar-render)
+    (should (string-search "1 need you" header-line-format))
+    (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "c" "Done")))
+    (should (equal "" (t3-shell-sidebar--mode-line-text)))
+    (unwind-protect
+        (progn (t3-shell-sidebar-mode-line-mode 1)
+               (should (member 't3-shell-sidebar--mode-line-format global-mode-string))
+               (should (memq #'t3-shell-sidebar--update-mode-line t3-shell-rows-changed-hook)))
+      (t3-shell-sidebar-mode-line-mode -1))
+    (should-not (member 't3-shell-sidebar--mode-line-format global-mode-string))))
+
+(ert-deftest t3-shell-sidebar-jumps-by-index-and-key ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Done")
+            (t3-shell-sidebar-unit--row "c" "Parked" 'shelf "settled"))
+    (t3-shell-sidebar-render)
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry) (lambda (entry &rest _) (push (alist-get 'id (cdr entry)) opened))))
+        (t3-shell-sidebar-jump-to-index 3)
+        (should (equal '("c") opened))
+        (should-error (t3-shell-sidebar-jump-to-index 4) :type 'user-error)
+        ;; The keys are drawn on the rows while the key is read.
+        (cl-letf (((symbol-function 'read-key)
+                   (lambda (&rest _)
+                     (let ((two (seq-find (lambda (o) (equal "2" (substring-no-properties (overlay-get o 'display))))
+                                          (overlays-in (point-min) (point-max)))))
+                       (should two)
+                       (should (string-search "Done" (buffer-substring (overlay-start two) (save-excursion (goto-char (overlay-start two)) (line-end-position))))))
+                     ?2)))
+          (t3-shell-sidebar-jump-by-key))
+        (should (equal '("b" "c") opened))
+        (should-not (overlays-in (point-min) (point-max)))))))
+
+(ert-deftest t3-shell-sidebar-dispatch-launches-without-a-buffer ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Here" 'projectId "p1"))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (let (sent (buffers (length (buffer-list))))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method params &optional callback &rest _)
+                   (push (cons method params) sent) (when callback (funcall callback '((threadId . "new")) nil)))))
+        (t3-shell-sidebar-dispatch "Do the thing"))
+      (should (equal '(("launch" (projectId . "p1") (text . "Do the thing"))) sent))
+      (should (= buffers (length (buffer-list)))))))
+
+;; The peek is driven from the sidebar's window; closing it must not close that window.
+(ert-deftest t3-shell-sidebar-peek-quit-keeps-the-selected-window ()
+  (save-window-excursion
+    (delete-other-windows)
+    (let* ((sidebar (display-buffer-in-side-window (get-buffer-create " unit sidebar") '((side . left) (slot . 0))))
+           (peek (get-buffer-create " unit peek")))
+      (display-buffer-in-side-window peek '((side . left) (slot . 1)))
+      (select-window sidebar)
+      (with-current-buffer peek
+        (t3-shell-sidebar-peek-mode)
+        (t3-shell-sidebar-peek-quit))
+      (should (window-live-p sidebar))
+      (should-not (buffer-live-p peek)))))
+
+(defun t3-shell-sidebar-unit--peek-session (env id projection)
+  (let ((session (t3-shell-make-session env id)))
+    (setf (t3-shell-session-opened session) t (t3-shell-session-projection session) projection)
+    session))
+
+(ert-deftest t3-shell-sidebar-peek-answers-without-opening ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Asks" 'pendingRuntimeRequest '((id . "r1") (kind . "user_input"))
+                                        'latestVisibleMessage '((text . "Pick one")))
+            (t3-shell-sidebar-unit--row "b" "Allows" 'pendingRuntimeRequest '((id . "r2") (kind . "command_approval"))))
+    (t3-shell-sidebar-unit--peek-session
+     env "a" '((runtimeRequests . [((id . "r1") (status . "pending") (kind . "user_input"))])
+               (visibleTurnItems . [((item . ((requestId . "r1")
+                                               (questions . [((id . "q1") (header . "Fixture") (question . "Which fixture?")
+                                                              (options . (((label . "Fixture Alpha")) ((label . "Fixture Beta")))))]))))])))
+    (t3-shell-sidebar-unit--peek-session
+     env "b" '((runtimeRequests . [((id . "r2") (status . "pending") (kind . "command_approval"))])
+               ;; Stock rows often carry no latestVisibleMessage; the open transcript has it.
+               (visibleTurnItems . [((item . ((type . "assistant_message") (text . "Earlier\nreply"))))
+                                    ((item . ((requestId . "r2") (requestKind . "command") (prompt . "printf gamma"))))])))
+    (t3-shell-sidebar-render)
+    (let ((sidebar (current-buffer)) shown)
+      (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) (setq shown t) (get-buffer-create " unit shell")))
+                ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
+        (goto-char (point-min))
+        (t3-shell-sidebar-next-row)
+        (let* ((peek (t3-shell-sidebar-peek))
+               (text (with-current-buffer peek (buffer-string))))
+          (should (eq sidebar (current-buffer)))
+          ;; The peek opens (subscribes) the thread without showing it.
+          (should shown)
+          (dolist (needle '("Asks" "Input" "Which fixture?" "1. Fixture Alpha" "2. Fixture Beta" "Pick one"))
+            (should (string-search needle text)))
+          (let ((calls (t3-shell-sidebar-unit--calls
+                        (with-current-buffer peek
+                          (t3-shell-sidebar-peek-answer 2)
+                          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Thanks")))
+                            (t3-shell-sidebar-peek-reply))))))
+            (should (equal (reverse calls)
+                           '(("a" "answer-questions" ((requestId . "r1") (answers . ((q1 . "Fixture Beta")))))
+                             ("a" "send" ((text . "Thanks") (mode . "steer")))))))
+          (with-current-buffer sidebar
+            (t3-shell-sidebar-next-row)
+            (t3-shell-sidebar-peek))
+          (should (string-search "Run command: printf gamma" (with-current-buffer peek (buffer-string))))
+          (should (string-search "Earlier reply" (with-current-buffer peek (buffer-string))))
+          (let ((calls (t3-shell-sidebar-unit--calls
+                        (with-current-buffer peek
+                          (t3-shell-sidebar-peek-allow)
+                          (t3-shell-sidebar-peek-allow-always)
+                          (t3-shell-sidebar-peek-reject)))))
+            (should (equal (mapcar (lambda (c) (alist-get 'decision (nth 2 c))) (reverse calls))
+                           '("accept" "acceptForSession" "decline"))))
+          (kill-buffer peek))))))
+
+(provide 't3-shell-sidebar-unit)
+;;; t3-shell-sidebar-unit.el ends here
+
+(ert-deftest t3-shell-sidebar-copy-path ()
+  ;; Stock's thread menu Copy path: the thread's worktree, else its project's root.
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "In worktree" 'worktreePath "/srv/wt")
+            (t3-shell-sidebar-unit--row "b" "In root"))
+    (puthash "unit" '(((id . "p1") (title . "alpha") (workspaceRoot . "/srv/alpha"))) t3-shell--projects)
+    (t3-shell-sidebar-render)
+    (let ((kill-ring nil))
+      (goto-char (point-min)) (search-forward "In worktree")
+      (call-interactively (key-binding (kbd "w")))
+      (should (equal "/srv/wt" (car kill-ring)))
+      (goto-char (point-min)) (search-forward "In root")
+      (call-interactively (key-binding (kbd "w")))
+      (should (equal "/srv/alpha" (car kill-ring))))))
+
+;;;; Nested subagent and delegated attention
+
+(ert-deftest t3-shell-sidebar-child-inputs-title-follows-stock ()
+  ;; Stock childThreadInputsTitle: kind by lineage (side chat, subagent, mixed), need by request.
+  (let ((sub (lambda (kind) `((pendingRuntimeRequest . ((kind . ,kind))) (lineage . ((relationshipToParent . "subagent"))))))
+        (side (lambda (kind) `((pendingRuntimeRequest . ((kind . ,kind))) (lineage . ((sideChat . t)))))))
+    (should (equal "Subagent needs approval" (t3-shell-child-inputs-title (list (funcall sub "command")))))
+    (should (equal "Subagent needs input" (t3-shell-child-inputs-title (list (funcall sub "user_input")))))
+    (should (equal "Side chat needs approval" (t3-shell-child-inputs-title (list (funcall side "file_change")))))
+    (should (equal "Side chat needs input" (t3-shell-child-inputs-title (list (funcall side "user_input")))))
+    (should (equal "2 subagents need you" (t3-shell-child-inputs-title (list (funcall sub "command") (funcall sub "user_input")))))
+    (should (equal "2 side chats need approval" (t3-shell-child-inputs-title (list (funcall side "command") (funcall side "command")))))
+    (should (equal "2 threads need input" (t3-shell-child-inputs-title (list (funcall side "user_input") (funcall sub "user_input")))))))
+
+(ert-deftest t3-shell-sidebar-nested-subagents-sit-under-their-root ()
+  ;; T3's delegate_task chain: parent > Child A > Child B, whose approval the helper rolls up.
+  (let ((running '(activityRunStatus "running" status "running")))
+    (t3-shell-sidebar-unit--with-rows
+        (list (t3-shell-sidebar-unit--row "p" "Parent" 'attention "approval")
+              (t3-shell-sidebar-unit--row "a" "Child A" 'attention "approval" 'creationSource "mcp"
+                                          'lineage '((parentThreadId . "p") (relationshipToParent . "subagent")))
+              (apply #'t3-shell-sidebar-unit--row "b" "Child B" 'attention "approval" 'creationSource "mcp"
+                     'pendingRuntimeRequest '((kind . "command") (blocking . t))
+                     'lineage '((parentThreadId . "a") (relationshipToParent . "subagent")) running)
+              (t3-shell-sidebar-unit--row "o" "Other"))
+      (t3-shell-sidebar-render)
+      (let ((lines (t3-shell-sidebar-unit--lines))
+            (text (buffer-string)))
+        ;; Stock wording by lineage, not "A side chat needs approval".
+        (should-not (string-search "side chat" text))
+        (should (= 2 (1- (length (split-string text "Subagent needs approval")))))
+        ;; Children follow their parent, indented a level deeper each.
+        (let ((p (seq-position lines "Parent" (lambda (s l) (string-search l s))))
+              (a (seq-position lines "Child A" (lambda (s l) (string-search l s))))
+              (b (seq-position lines "Child B" (lambda (s l) (string-search l s))))
+              (o (seq-position lines "Other" (lambda (s l) (string-search l s)))))
+          (should (< p a b))
+          (should (< (string-search "Child A" (nth a lines)) (string-search "Child B" (nth b lines))))
+          ;; Other is in Completed, below the family in Needs input.
+          (should (< b o)))
+        ;; Stock lists only the parent, so the family needs you once.
+        (should (string-search "1 need you" header-line-format))
+        (should (= 1 (t3-shell-sidebar-need-you-count)))))))
+
+(ert-deftest t3-shell-sidebar-nested-question-does-not-flag-or-count ()
+  ;; A grandchild's ordinary question goes to its coordinator: no parent flag, no count, and the
+  ;; grandchild stays with its family on the parent's shelf.
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "p" "Parent" 'shelf "working" 'activityRunStatus "running")
+            (t3-shell-sidebar-unit--row "a" "Child QA" 'shelf "working" 'creationSource "mcp"
+                                        'lineage '((parentThreadId . "p") (relationshipToParent . "subagent")))
+            (t3-shell-sidebar-unit--row "b" "Child QB" 'attention "user_input" 'creationSource "mcp" 'activityRunStatus "running"
+                                        'pendingRuntimeRequest '((kind . "user_input") (blocking . t))
+                                        'lineage '((parentThreadId . "a") (relationshipToParent . "subagent"))))
+    (t3-shell-sidebar-render)
+    (should (= 0 (t3-shell-sidebar-need-you-count)))
+    (should-not (string-search "need you" header-line-format))
+    ;; Stock counts the family once on the Working shelf.
+    (should (string-search "1 working" header-line-format))
+    (should-not (string-search "Needs input" (buffer-string)))
+    (should (eq 'working (t3-shell-sidebar-section (t3-shell-row env "p"))))
+    ;; The parent's thread view lists the grandchild's question, as stock's "Subagent needs input".
+    (should (equal '("b") (mapcar (lambda (e) (alist-get 'id (cdr e))) (t3-shell-child-inputs env "p"))))
+    (should (equal "Subagent needs input" (t3-shell-child-inputs-title (mapcar #'cdr (t3-shell-child-inputs env "p")))))))
+
+(ert-deftest t3-shell-sidebar-provider-native-subagent-does-not-count ()
+  ;; Claude's own Agent tool children ask on their parent (stock isProviderNativeSubagentThread).
+  (let ((row (t3-shell-sidebar-unit--row "b" "Native" 'creationSource "provider" 'activityRunStatus "running"
+                                         'pendingRuntimeRequest '((kind . "command"))
+                                         'lineage '((parentThreadId . "a") (relationshipToParent . "subagent")))))
+    (should-not (t3-shell-child-request row))
+    (should (equal "approval" (t3-shell-child-request (cons '(creationSource . "mcp") row))))
+    ;; A subagent whose run ended no longer counts.
+    (should-not (t3-shell-child-request `((creationSource . "mcp") (activityRunStatus) ,@row)))))
+
+(defmacro t3-shell-sidebar-unit--with-two (main peer &rest body)
+  "Run BODY with servers `main' (env id m) holding MAIN rows and `peer' (env id q) holding PEER rows."
+  (declare (indent 2))
+  `(let* ((t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--row-order (make-hash-table :test #'equal))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (t3-shell--sessions nil)
+          (t3-shell-rows-changed-hook nil)
+          (main (t3-shell-env--make :url "main" :name "main" :id "m" :state 'connected))
+          (peer (t3-shell-env--make :url "peer" :name "peer" :id "q" :state 'connected)))
+     (puthash "main" main t3-shell--environments)
+     (puthash "peer" peer t3-shell--environments)
+     (puthash "main" '(((id . "p1") (title . "alpha"))) t3-shell--projects)
+     (puthash "peer" '(((id . "p1") (title . "beta"))) t3-shell--projects)
+     (t3-shell--apply-rows main ,main)
+     (t3-shell--apply-rows peer ,peer)
+     (with-temp-buffer
+       (t3-shell-sidebar-mode)
+       ,@body)))
+
+(defun t3-shell-sidebar-unit--task (request &rest fields)
+  "A peer row delegated from main's thread P, asking REQUEST (a pendingRuntimeRequest or nil)."
+  (apply #'t3-shell-sidebar-unit--row "t" "Peer task"
+         (append fields (list 'activityRunStatus "running" 'status "running"
+                              'pendingRuntimeRequest request
+                              'attention (and request (if (equal (alist-get 'kind request) "user_input") "user_input" "approval"))
+                              'delegatedFrom '((environmentId . "m") (threadId . "p") (title . "Parent"))))))
+
+(ert-deftest t3-shell-sidebar-delegated-approval-flags-its-delegator ()
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "r" "Root")
+            (t3-shell-sidebar-unit--row "p" "Parent" 'creationSource "mcp" 'shelf "working"
+                                        'lineage '((parentThreadId . "r") (relationshipToParent . "subagent"))))
+      (list (t3-shell-sidebar-unit--task '((kind . "command") (blocking . t))))
+    ;; The task's approval flags its delegator and climbs the delegator's subagent chain.
+    (should (equal "approval" (alist-get 'attention (t3-shell-row main "p"))))
+    (should (equal "approval" (alist-get 'attention (t3-shell-row main "r"))))
+    (should (equal '(main "p" "Parent")
+                   (pcase (t3-shell-row-delegator peer (t3-shell-row peer "t"))
+                     (`(,env ,id ,title) (list (and (eq env main) 'main) id title)))))
+    (t3-shell-sidebar-render)
+    (let ((lines (t3-shell-sidebar-unit--lines)))
+      ;; The task sits under its delegator in the root's section; the family needs you once.
+      (let ((r (seq-position lines "Root" (lambda (s l) (string-search l s))))
+            (p (seq-position lines "Parent" (lambda (s l) (string-search l s))))
+            (q (seq-position lines "Peer task" (lambda (s l) (string-search l s)))))
+        (should (< r p q)))
+      (should (string-search "Subagent needs approval" (buffer-string)))
+      (should (string-search "1 need you" header-line-format)))
+    ;; The task settles on the peer: the flag goes with the next refresh.
+    (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task nil)))
+    (should-not (alist-get 'attention (t3-shell-row main "p")))
+    (should-not (alist-get 'attention (t3-shell-row main "r")))
+    ;; The peer disconnects: nothing flags main.
+    (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task '((kind . "command")))))
+    (should (alist-get 'attention (t3-shell-row main "p")))
+    (setf (t3-shell-env-state peer) 'disconnected)
+    (t3-shell--on-state peer)
+    (should-not (alist-get 'attention (t3-shell-row main "p")))))
+
+(ert-deftest t3-shell-sidebar-delegated-questions-follow-stock ()
+  (let ((question '((kind . "user_input") (blocking . t))))
+    ;; An ordinary question goes to the coordinator; a user-only one flags the delegator.
+    (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Parent"))
+        (list (t3-shell-sidebar-unit--task question))
+      (should-not (alist-get 'attention (t3-shell-row main "p")))
+      (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task (cons '(userOnly . t) question))))
+      (should (equal "user_input" (alist-get 'attention (t3-shell-row main "p"))))
+      ;; A subagent of the task asks for approval: the helper's roll-up on the task flags main too.
+      (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task nil 'attention "approval")))
+      (should (equal "approval" (alist-get 'attention (t3-shell-row main "p"))))
+      ;; A task delegated within one environment, or whose run ended, flags nothing across.
+      (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task '((kind . "command")) 'activityRunStatus nil)))
+      (should-not (alist-get 'attention (t3-shell-row main "p"))))
+    (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Parent"))
+        (list (t3-shell-sidebar-unit--row "t" "Same env" 'activityRunStatus "running" 'pendingRuntimeRequest '((kind . "command"))
+                                          'delegatedFrom '((environmentId . "q") (threadId . "p") (title . "Parent"))))
+      (should-not (alist-get 'attention (t3-shell-row main "p"))))))
+
+(ert-deftest t3-shell-sidebar-open-parent-follows-the-delegator ()
+  (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Parent"))
+      (list (t3-shell-sidebar-unit--task nil))
+    (t3-shell-sidebar-render)
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry) (lambda (entry) (setq opened entry))))
+        (goto-char (point-min)) (search-forward "Peer task")
+        (call-interactively (key-binding (kbd "^"))))
+      (should (eq main (car opened)))
+      (should (equal "p" (alist-get 'id (cdr opened)))))))
+
+(ert-deftest t3-shell-sidebar-delegation-chains-settle-across-hops ()
+  ;; main P delegates T to the peer; T delegates U back to main; U asks approval: T and P flag.
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "p" "Parent")
+            (t3-shell-sidebar-unit--row "u" "Back task" 'activityRunStatus "running" 'attention "approval"
+                                        'pendingRuntimeRequest '((kind . "command"))
+                                        'delegatedFrom '((environmentId . "q") (threadId . "t") (title . "Peer task"))))
+      (list (t3-shell-sidebar-unit--task nil))
+    (should (equal "approval" (alist-get 'attention (t3-shell-row peer "t"))))
+    (should (equal "approval" (alist-get 'attention (t3-shell-row main "p"))))
+    ;; U settles: both flags go.
+    (t3-shell--apply-rows main (list (t3-shell-sidebar-unit--row "p" "Parent")
+                                     (t3-shell-sidebar-unit--row "u" "Back task"
+                                                                 'delegatedFrom '((environmentId . "q") (threadId . "t") (title . "Peer task")))))
+    (should-not (alist-get 'attention (t3-shell-row peer "t")))
+    (should-not (alist-get 'attention (t3-shell-row main "p")))))
+
+(ert-deftest t3-shell-sidebar-delegator-title-is-live ()
+  ;; Stock DelegatedFromRow: the parent's title now, else the one it had at delegation.
+  (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Renamed parent"))
+      (list (t3-shell-sidebar-unit--task nil))
+    (should (equal "Renamed parent" (nth 2 (t3-shell-row-delegator peer (t3-shell-row peer "t")))))
+    (setf (t3-shell-env-state main) 'disconnected)
+    (should (equal "Parent" (nth 2 (t3-shell-row-delegator peer (t3-shell-row peer "t")))))
+    (should-not (car (t3-shell-row-delegator peer (t3-shell-row peer "t"))))))
+
+(ert-deftest t3-shell-sidebar-own-async-question-keeps-the-last-message ()
+  ;; A thread's own non-blocking question is not a child's: its detail stays its last message.
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Asks async" 'attention "user_input"
+                                        'pendingRuntimeRequest '((kind . "user_input") (blocking . :false))
+                                        'latestVisibleMessage '((text . "Which color?")))
+            (t3-shell-sidebar-unit--row "f" "Flagged" 'attention "approval"))
+    (should (equal "Which color?" (t3-shell-sidebar-detail (t3-shell-row env "a") env)))
+    (should (equal "Subagent needs approval" (t3-shell-sidebar-detail (t3-shell-row env "f") env)))))
+
+(ert-deftest t3-shell-sidebar-row-shows-its-pull-request ()
+  ;; Stock's row badge: the newest linked pull request, never a dismissed stack link.
+  (let ((row '((branch . "t3code/pr-7/pr-head")
+               (pullRequests . [((number . 5) (source . "stack-dismissed") (linkedAt . "2026-11-25T03:00:00Z") (snapshot))
+                                ((number . 6) (source . "prompt-link") (linkedAt . "2026-11-24T01:00:00Z") (snapshot))
+                                ((number . 7) (source . "prompt-link") (linkedAt . "2026-11-24T02:00:00Z")
+                                 (snapshot . ((updatedAt . "2026-11-24T02:30:00Z"))))]))))
+    (cl-letf (((symbol-function 't3-shell-sidebar--project-label) (lambda (_env _row) "fixture")))
+      (should (equal "fixture · t3code/pr-7/pr-head · #7" (t3-shell-sidebar--project-line nil row)))
+      (should (equal "fixture · main" (t3-shell-sidebar--project-line nil '((branch . "main"))))))))
+
+;;;; Child approvals answered from the parent (stock ChildThreadApprovals)
+
+(defun t3-shell-sidebar-unit--child-projection (request-id kind prompt)
+  `((thread . ((id . "t")))
+    (runtimeRequests . [((id . ,request-id) (kind . ,kind) (status . "pending")
+                         (responseCapability . ((type . "live"))))])
+    (visibleTurnItems . [((item . ((type . "approval_request") (id . "i1") (requestId . ,request-id)
+                                   (requestKind . ,kind) (prompt . ,prompt))))])))
+
+(ert-deftest t3-shell-sidebar-child-approval-card-answers-the-child ()
+  ;; A delegated task on the peer waits on approval: its parent's shell shows stock's card and
+  ;; y answers the child's request on the child's server.
+  (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Parent"))
+      (list (t3-shell-sidebar-unit--task '((kind . "command") (id . "req1"))))
+    (let* ((parent (t3-shell-session--make :env main :thread-id "p" :projection '((thread . ((id . "p"))))))
+           (child (t3-shell-session--make :env peer :thread-id "t"
+                                          :projection (t3-shell-sidebar-unit--child-projection "req1" "command" "touch delegated-file")))
+           (t3-shell--sessions (list parent child))
+           calls)
+      (should (equal '("req1") (mapcar (lambda (a) (alist-get 'id (nth 2 a))) (t3-shell-child-approvals main "p"))))
+      (let* ((blocks (t3-shell-ui-blocks (t3-shell-session-projection parent) nil))
+             (card (cdr (seq-find (lambda (b) (string-prefix-p "child:" (car b))) blocks))))
+        (should card)
+        (should (string-search "Approval needed from Peer task" card))
+        (should (string-search "touch delegated-file" card))
+        (should (string-search "[ Allow (y) ]" card))
+        (should (string-search "[ Open thread (o) ]" card))
+        (should (eq 'child-permission (get-text-property 0 't3-shell-request-kind card)))
+        (cl-letf (((symbol-function 't3-shell-thread-call)
+                   (lambda (env id method params &rest _) (push (list env id method params) calls))))
+          (call-interactively (lookup-key (get-text-property 0 'keymap card) (kbd "y"))))
+        (should (equal `((,peer "t" "respond" ((requestId . "req1") (decision . "accept")))) calls)))
+      ;; A question is answered in the child's own thread: no card.
+      (setf (t3-shell-session-projection child)
+            '((runtimeRequests . [((id . "q1") (kind . "user_input") (status . "pending"))])))
+      (should-not (t3-shell-child-approvals main "p")))))
+
+(ert-deftest t3-shell-sidebar-child-details-open-and-close-with-the-request ()
+  ;; Stock subscribes to a waiting child's detail; T3 Shell opens it while a shown parent needs it.
+  (let (requests)
+    (cl-letf (((symbol-function 't3-shell-request)
+               (lambda (env method params &rest _) (push (list (t3-shell-env-url env) method (alist-get 'threadId params)) requests)))
+              ((symbol-function 't3-shell-session-live-p)
+               (lambda (session) (equal "p" (t3-shell-session-thread-id session)))))
+      (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Parent")) nil
+        (let ((t3-shell--child-detail-sessions nil)
+              (parent (t3-shell-make-session main "p")))
+          (ignore parent)
+          (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task '((kind . "command") (id . "req1")))))
+          (should (member '("peer" "open" "t") requests))
+          (should (t3-shell-find-session peer "t"))
+          (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task nil)))
+          (should (member '("peer" "close" "t") requests))
+          (should-not (t3-shell-find-session peer "t")))))))
+
+(ert-deftest t3-shell-sidebar-delegated-flag-shows-in-the-project-index ()
+  ;; Stock's projectActivity reads the roll-up: the delegator's project shows Attention.
+  (require 't3-shell-projects)
+  (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "p" "Parent" 'projectActivity 1))
+      (list (t3-shell-sidebar-unit--task '((kind . "command"))))
+    (should (= 4 (alist-get 'projectActivity (t3-shell-row main "p"))))
+    (should (= 4 (cdr (t3-shell-projects--thread-stats (list (cons main '((id . "p1"))))))))
+    (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--task nil)))
+    (should (= 1 (alist-get 'projectActivity (t3-shell-row main "p"))))))

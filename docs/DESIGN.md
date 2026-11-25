@@ -1,0 +1,159 @@
+# T3 Shell: design
+
+## Goal
+
+A standalone Emacs frontend for T3 Code that looks and works like `agent-shell` plus
+`agent-shell-vertico`. It talks to the T3 server in T3's own protocol through the existing Node
+helper (`helper.ts`: pinned Effect RPC/WebSocket and HTTP contracts). It does not use ACP and
+does not depend on `agent-shell`, `agent-shell-vertico`, or `shell-maker`; those are the reference
+design only. It replaced the earlier `emacs-t3code` transcript, draft, and navigator UI, which
+was deleted at M8.
+
+Package prefix: `t3-shell` (mirrors `agent-shell`).
+
+## Layers
+
+| Layer | Files | Responsibility |
+| --- | --- | --- |
+| Transport | `helper.ts`, `t3-shell-client.el` | Helper process per T3 environment, request/notify, auth token files, reconnect with replay or replacement snapshot. Extracted from the old UI's transport; no UI. |
+| Session | `t3-shell-session.el` | One session record per open T3 thread (and per unsent draft). Derives status and emits events (below) from T3 projection changes. Every UI module reads only this layer. |
+| Shell | `t3-shell.el`, `t3-shell-ui.el`, `t3-shell-markdown.el` | The session buffer, fragments, rendering, input, pickers, completion, attachments. |
+| Projects | `t3-shell-projects.el`, `t3-shell-acp.el` | Project index and management (add, clone, hosted clone, settings, groups, order), Claude/Codex session import, ACP registry sessions. |
+| Command output | `t3-shell-output.el` | Live output of a command (stock's output panel). |
+| Viewport | `t3-shell-viewport.el` | View/compose pages, one per interaction. |
+| Vertico features | `t3-shell-switch.el`, `-consult.el`, `-links.el`, `-sidebar.el`, `-resume.el`, `-recall.el`, `-queue.el`, `-program-status.el` | Native versions of the agent-shell-vertico modules, reading the session layer. Vertico, Consult, Marginalia, Embark stay optional (`declare-function`, feature checks). |
+
+### Session record and status
+
+Fields: environment id, thread id (nil while a draft), project and logical group, worktree/cwd,
+title, provider instance, model selection and options, interaction mode, runtime mode, pending
+runtime requests, queued/steered runs, unread (T3 visit watermark), shelf (pinned, active,
+working, snoozed, settled, archived), wake time, parent (side chat / fork / subagent lineage),
+background work, last agent message, timestamps.
+
+Status mapping (sidebar and switcher use these names, as agent-shell-vertico does):
+
+| T3 state | Status |
+| --- | --- |
+| no thread yet / launching | `new` / `starting` |
+| active run streaming | `working` |
+| pending approval / user-input request | `blocked` (kind `permission` / `question`) |
+| last run completed | `done` |
+| last run failed | `failed`; provider usage-limit error → `limited` |
+| last run interrupted | `stopped` |
+| child runs / async tasks still active after the turn | `background` |
+
+Events (same names agent-shell-vertico consumes, so its designs port directly):
+`input-submitted`, `agent-message-chunk`, `tool-call-update`, `turn-complete`, `permission-request`
+/ `-response`, `question-request` / `-response`, `error`, `state-changed`, `rate-limit-rejected`,
+`session-restored`, `prompt-ready`, `idle`, `clean-up`, plus T3 extras `shelf-changed`,
+`title-changed`, `history-paged`. Subscribe with `t3-shell-subscribe-to`.
+
+Unlike agent-shell-vertico, pin, snooze, settle, unread and auto-settle are **server state** in
+T3. The sidebar reads and writes them through the helper; there is no local state file for them.
+
+## The shell buffer (agent-shell look)
+
+- **Buffer:** `t3-shell-mode`, derived from `comint-mode`-like text mode written here (no
+  shell-maker). Name `T3 <provider> @ <project>`; unique per thread. Persistent writable prompt at
+  the bottom (`T3> `, or chat badges ` Me ` / ` Claude ` as in agent-shell chat mode); output
+  renders above it while you type ahead.
+- **Transcript fragments:** foldable blocks with left label, right label and body, updated in place
+  by T3 item id. Tool calls show `✓ Command  title  +N -M`, collapsed by default; consecutive tool
+  calls and thoughts fold under an activity group header (`Ran 3 commands, read a file`); thoughts
+  `✶ Thinking`; plans as step rows; diffs faced unified diff. Icons: ◔ ✓ ✗ ⊘ ⏹.
+- **Markdown:** streaming renderer that hides markup: bold/italic, headings, inline code, links
+  (all link forms already verified against stock), `path:line` file refs, fenced code with
+  highlighting, tables with Unicode borders, details blocks. Reuses the verified link scanner.
+- **History:** T3 history is paged. A session opens on the server's bounded window; an
+  `Earlier messages` fragment at the top loads the previous page (also on `M-<` or moving past the
+  top). Search and jump page in automatically, as today.
+- **Requests:** permission box (`╭─ ⚠ Tool Permission ⚠ … [ View (v) ] [ Allow (y) ] [ Reject
+  (C-c C-c) ] [ Always Allow (!) ] ╰─`) for T3 approvals; T3 user-input questions as an inline
+  form (digits pick options, `y` submits, `d` declines); secret and link cards in the same box style.
+- **Input:** `RET` submits; while busy `RET` steers and `M-RET` queues (T3 `message.dispatch`
+  delivery modes); queued runs show as a fragment with `[Edit (e)] [Steer (s)] [Resume (r)]
+  [Remove (d)]`. `C-c C-c` stops (confirm), `M-p`/`M-n` history, `@` completes workspace files
+  (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
+  `yank` pastes images, drag-and-drop attaches files.
+- **Pickers:** `C-c C-m` interaction mode, `C-<tab>` cycle it, `C-c C-v` model, `C-c C-t`
+  thought/effort, `C-c C-s` other provider options, `C-c C-r` runtime (permission) mode. All
+  `completing-read`; also clickable in a text header line:
+  `Claude ➤ Opus 5.5 · high ➤ Default ➤ full-access ➤ project ➤ title ◔`.
+- **Other keys (shell map):** `TAB`/`n` and `S-TAB`/`p` next/previous item, `r` quote region,
+  `C-c C-o` other buffer (shell ↔ viewport), `C-c C-w` copy, quote and link menu (`C-c C-k` cancels a queued-prompt edit or keeps the session after `/clear`), `?`/`C-c ?` help transient.
+
+## Sessions and threads
+
+- **Entry:** `M-x t3-shell` is DWIM, like `agent-shell`: reuse the project's shell, `C-u` new,
+  `C-u C-u` pick. `t3-shell-session-strategy`: `new` | `latest` | `prompt` (default).
+- **New sessions are T3 drafts:** a new shell has no T3 thread until the first submit, which
+  launches the thread with the header's launch options (project/worktree/branch, model, modes,
+  attachments). This keeps T3's "drafts stay local until launch" rule with agent-shell's flow.
+- **Picker (`prompt`):** New shell / New scratch shell / New worktree shell / Switch to shell
+  buffer / Show archived, then threads of this project as aligned columns (title, shelf, status,
+  model, age). Backed by T3 thread search and paged older settled threads.
+- **Commands:** fork (`t3-shell-fork`, `-fork-at-point` at a completed response), side chat,
+  merge back, rename, regenerate title, archive/unarchive, delete (with orphaned-worktree prompt),
+  rewind, export plan, open checkpoint patch, copy thread link / reference.
+- **Environments:** several T3 servers at once; each session belongs to one; every mutation
+  routes to the owning environment.
+
+## Vertico features, native
+
+| Module | What it does here | T3 data |
+| --- | --- | --- |
+| `t3-shell-switch` | `t3-shell-switch`, `-other-window`, `-project`; candidates = titles; annotations Status · model · mode · project · environment; narrowing `r w s ! q p` + provider keys; grouping; jump history (`t3-shell-jump-back/forward/history`, vim jumplist semantics); project-scoped send commands; Embark session actions; session imenu | session layer |
+| `t3-shell-consult` | Live previews (never create a viewport), buffer and viewport-wide `consult-line`/`consult-imenu` that unfold blocks | session buffers |
+| `t3-shell-links` | `t3-shell:THREAD?env=ENV` Org links and bookmarks; open reuses the live buffer or opens the thread on its environment; stock hosted links also accepted | thread/env ids |
+| `t3-shell-sidebar` | Agent-view sidebar: Pinned / Needs input / Working / Completed / Snoozed / Settled, or project view (T3 logical groups); rows with status mark, title, age, detail line (`Allow: …`, last line, error, limit); unread FIFO and jump-to-attention; jump-by-key / jump-to-N; peek window with reply/allow/reject/answer; marks, bulk actions, timed snooze, settle, pin, 5 s undo; filter DSL; dispatch prompt to a new hidden session; side chats indented under parents; mode-line "need you" count; persp follow | server shelves, runs, requests |
+| `t3-shell-resume` | Thread picker annotations: Live/Resumable, provider, model, first message; narrowing | `threads`, search |
+| `t3-shell-recall` | Transcript recall without local Markdown files: browse/search all projects' threads through T3 `searchThreads`, open at the hit (pages in), reader view with clean mode (hide tools/thoughts) and `n/p N/P ] [` keys; optional Markdown export | T3 search, history pages |
+| `t3-shell-queue` | Completion over queued runs with edit/steer/remove/resume, `[Resume queue]`, `[Remove all]` | T3 queued runs |
+| `t3-shell-program-status` | Rex OSC 7501 reports (working/blocked/done/error, subagent records, 0.5 s detail merge) | session events |
+
+Evil bindings follow agent-shell-vertico (g-prefixed where Evil owns the key). Doom: optional
+`before-display-function` for persp switching, popup-friendly focus.
+
+## Migration plan
+
+Each milestone ends with stock-server scenarios (`tests/stock/`, scripted fake provider) and an
+`e2e` run with screenshots (`T3_SCREENS_DIR`). Old modules keep working until M8.
+
+| Milestone | Deliverable | Verification |
+| --- | --- | --- |
+| M1 | Transport and session layer extracted; status and events from T3 projections | ERT on recorded projections; stock scenarios for each status and event |
+| M2 | Shell buffer: open thread, bounded history + load earlier, send, stream, fragments, markdown, stop, permissions, questions, queue/steer, pickers | stock scenarios: conversation-approvals/answer, steer, tool-visibility, paged history; screenshots |
+| M3 | Lifecycle: DWIM entry, strategy picker, draft-as-new-shell launch, fork, side chat, merge back, rename, archive, delete, rewind, environments | ports of launch, fork, merge-back, delete, rewind scenarios |
+| M4 | Viewport view/compose pages | stock scenario + screenshots |
+| M5 | Switch, jump history, Embark, Consult previews, links | ERT + stock scenario |
+| M6 | Sidebar (shelves, attention, peek, marks, bulk, undo, filter, dispatch) | ports of undo, bulk, working-shelf, snooze, unread scenarios |
+| M7 | Resume, recall/search, queue picker, program status | stock scenarios; OSC output captured in a pty |
+| M8 | Remove old UI; port remaining scenarios; replace the PARITY.md matrix with the T3 Shell ledger (`docs/T3-SHELL-PARITY.md`); final e2e screenshots | full `run-all.sh` |
+
+## Decisions
+
+Settled (delegated by the maintainer):
+
+1. Package prefix `t3-shell`.
+2. T3's paged history: a session opens on the server's bounded window; an `Earlier messages`
+   fragment loads older pages. No full replay.
+3. Recall uses T3 server search; Markdown export only on demand.
+4. A new shell is an unsent T3 draft until the first submit launches the thread.
+
+## Helper changes this needs
+
+The current helper keeps one open thread (`session.detail`); opening another aborts the first.
+T3 Shell keeps several buffers live, so:
+
+- The shell stream already carries every thread row with status, pending request kind, latest
+  visible message, error, usage-limit reset, shelf and visit fields. The sidebar, switcher and
+  program status read rows only; the helper pushes a compact `rows` event when they change.
+- Only threads with an open buffer hold a detail subscription. Details live in a map keyed by
+  thread id; every thread-scoped method takes `threadId`; `close` drops a subscription; a failed
+  detail stream fails that thread, not the connection; reconnect replays every open thread.
+- A missing `threadId` falls back to the last opened thread. This kept the old UI working until
+  M8 and is still in the helper. T3 Shell's thread-scoped calls pass `threadId`; this was not
+  audited call by call after M8, so a call that omits it would act on the last opened thread.
+- `thread.visit` is sent only when a session buffer is actually selected and displayed; previews,
+  peeks and background buffers never mark a thread read.
