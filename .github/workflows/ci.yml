@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  elisp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: "30.1"
+      - name: Byte-compile Elisp
+        run: |
+          emacs -Q --batch -L . \
+            --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile t3-shell*.el
+          rm -f *.elc
+      - name: Verify autoload generation
+        run: |
+          emacs -Q --batch -L . \
+            --eval '(progn (loaddefs-generate "." "/tmp/t3-shell-autoloads.el") (load "/tmp/t3-shell-autoloads.el" nil t))'
+      - name: Run ERT unit tests
+        run: |
+          for f in tests/t3-shell*-unit.el; do
+            echo "=== $f ==="
+            emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit
+          done
+
+  helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install t3-shell devDependencies
+        run: npm ci
+      - name: Checkout pinned t3code
+        run: |
+          repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
+          rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')
+          git init /tmp/t3code
+          git -C /tmp/t3code remote add origin "https://github.com/${repo}.git"
+          git -C /tmp/t3code fetch --depth 1 origin "$rev"
+          git -C /tmp/t3code checkout --detach FETCH_HEAD
+      - name: Install upstream client-runtime dependencies
+        run: |
+          npm install -g pnpm@12.14.0
+          cd /tmp/t3code
+          pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
+      - name: Typecheck and build helper
+        run: |
+          npm run typecheck -- /tmp/t3code
+          npm run build -- /tmp/t3code
+          test -s dist/helper.mjs
+          test -s dist/T3-LICENSE

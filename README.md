@@ -53,28 +53,89 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 T3 Shell tracks **T3 Code v0.1.11** (`59651c1`); other releases are untested. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
 
-There is no package release yet; install from source.
+T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper binaries for each release tag.
 
 ## Install
 
-Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code v0.1.11 server you can reach. Building the helper also needs pnpm 12.14.0.
+Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code v0.1.11 server you can reach. Building the helper locally from source also needs pnpm 12.14.0.
 
-### 1 · Build the helper
+### 1 · Install T3 Shell in Emacs
 
-The helper imports code from a pinned T3 Code checkout, so build it against v0.1.11:
+#### Doom Emacs
+
+In `packages.el`:
+
+```elisp
+(package! t3-shell
+  :recipe (:host github :repo "liaowang11/t3-shell"))
+```
+
+In `config.el`:
+
+```elisp
+(use-package! t3-shell
+  :config
+  (t3-shell-setup)
+  (setq t3-shell-servers
+        '((:url "http://127.0.0.1:3773" :name "local"
+           :token-file "~/.config/t3/local.token"))))
+```
+
+#### `straight.el` / `use-package`
+
+```elisp
+(use-package t3-shell
+  :straight (:host github :repo "liaowang11/t3-shell")
+  :config
+  (t3-shell-setup)
+  (setq t3-shell-servers
+        '((:url "http://127.0.0.1:3773" :name "local"
+           :token-file "~/.config/t3/local.token"))))
+```
+
+#### From a local checkout
+
+```elisp
+(add-to-list 'load-path "/path/to/t3-shell")
+(require 't3-shell)
+(t3-shell-setup)
+(setq t3-shell-servers
+      '((:url "http://127.0.0.1:3773" :name "local"
+         :token-file "~/.config/t3/local.token")))
+```
+
+`:token` may be a function that returns a token instead of `:token-file`. T3 Shell refreshes the token from its configured source when reconnecting.
+
+### 2 · Get the Node helper
+
+By default, T3 Shell looks for the helper in this order:
+
+1. `t3-shell-helper-command` (when customized)
+2. `t3-shell-helper` on `PATH`
+3. A locally built `dist/helper.mjs` beside `t3-shell-client.el`
+4. A cached helper downloaded by `M-x t3-shell-install-helper` (SHA-256 verified against the matching GitHub Release)
+
+To download the prebuilt helper for the installed version:
+
+```elisp
+M-x t3-shell-install-helper
+```
+
+Or build `dist/helper.mjs` from source against the T3 Code revision pinned in `t3code.lock.json`:
 
 ```sh
 git clone --depth 1 --branch v0.1.11 https://github.com/pingdotgg/t3code.git /path/to/t3code
 (cd /path/to/t3code && pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts)
 
-cd /path/to/emacs-t3code
+cd /path/to/t3-shell
 npm ci
+npm run typecheck -- /path/to/t3code
 npm run build -- /path/to/t3code      # writes dist/helper.mjs
 ```
 
-The build refuses any other T3 Code revision. The helper runs under plain Node; it does not load Electron, React or a DOM.
+The build refuses any other T3 Code revision (pass `--allow-mismatch` to test a different checkout). The helper runs under plain Node; it does not load Electron, React or a DOM.
 
-### 2 · Start a server and issue a token
+### 3 · Start a server and issue a token
 
 Start the stock T3 server on its own (not from the desktop app). With a provider already signed in on that machine:
 
@@ -94,22 +155,11 @@ In another terminal on the same host, issue a short-lived client token (pass `--
 > [!WARNING]
 > Treat the token like a password. It can operate every thread on that server, not only one project. Use HTTPS for any non-loopback server.
 
-### 3 · Load T3 Shell
+Optional integrations (opt-in):
 
-```elisp
-(add-to-list 'load-path "/path/to/emacs-t3code")
-(require 't3-shell)
-(require 't3-shell-sidebar)
-(require 't3-shell-projects)
-(require 't3-shell-switch)
-(require 't3-shell-recall)
-
-(setq t3-shell-servers
-      '((:url "http://127.0.0.1:3773" :name "local"
-         :token-file "~/.config/t3/local.token")))
-```
-
-`:token` may be a function that returns a token instead of `:token-file`. After the token expires, issue a new one; T3 Shell reconnects with backoff when a connection drops.
+- `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
+- `(t3-shell-sidebar-mode-line-mode 1)` — show pending attention count in `global-mode-string`.
+- `(add-to-list 'consult-buffer-sources 't3-shell-consult-buffer-source 'append)` — narrow T3 Shell buffers under `consult-buffer` with `3`.
 
 ## Use
 

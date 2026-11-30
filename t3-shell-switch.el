@@ -389,7 +389,7 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
 (defun t3-shell-switch--display (buffer &optional other-window)
   "Display BUFFER, in another window with OTHER-WINDOW, and record the move."
   (t3-shell-switch--jump-track)
-  (if other-window (switch-to-buffer-other-window buffer) (pop-to-buffer buffer t3-shell-display-action))
+  (t3-shell--display-buffer buffer other-window)
   ;; The window hooks record the move too, but not in batch Emacs or before the next redisplay.
   (t3-shell-switch--jump-track)
   buffer)

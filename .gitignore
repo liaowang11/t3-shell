@@ -1,4 +1,6 @@
 /node_modules/
 /dist/
+/.cache/
+tsconfig.generated.json
 *.elc
 /tests/stock/web/node_modules/

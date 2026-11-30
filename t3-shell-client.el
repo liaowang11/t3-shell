@@ -15,19 +15,45 @@
 (require 'subr-x)
 (require 'seq)
 
+(declare-function url-retrieve-synchronously "url" (url &optional silent inhibit-cookies timeout))
+(defvar url-http-response-status)
+(defvar url-http-end-of-headers)
+
 (defgroup t3-shell nil
   "An agent-shell style frontend for T3 Code."
   :group 'applications
   :prefix "t3-shell-")
 
+(defconst t3-shell-version "0.1.0"
+  "Version of T3 Shell.")
+
 (defconst t3-shell--directory
   (file-name-directory (or load-file-name buffer-file-name))
-  "Directory holding T3 Shell and its default helper.")
+  "Directory holding T3 Shell when loaded.")
 
-(defcustom t3-shell-helper-command
-  (list "node" (expand-file-name "dist/helper.mjs" t3-shell--directory))
-  "Command that starts the T3 helper.  Never put credentials here."
-  :type '(repeat string))
+(defcustom t3-shell-release-base-url
+  "https://github.com/liaowang11/t3-shell/releases/download"
+  "Base URL for downloading prebuilt T3 helper assets."
+  :type 'string)
+
+(defcustom t3-shell-helper-directory
+  (locate-user-emacs-file "t3-shell/")
+  "Directory holding downloaded T3 helper assets."
+  :type 'directory)
+
+(defcustom t3-shell-auto-install-helper 'ask
+  "Whether to download the T3 helper when no local helper is available.
+`ask' prompts before downloading, t downloads automatically, and nil
+requires running `t3-shell-install-helper' or building from source."
+  :type '(choice (const :tag "Ask" ask)
+                 (const :tag "Automatically" t)
+                 (const :tag "Never" nil)))
+
+(defcustom t3-shell-helper-command nil
+  "Command that starts the T3 helper, or nil to locate it automatically.
+Never put credentials here."
+  :type '(choice (const :tag "Auto-detect" nil)
+                 (repeat string)))
 
 (defcustom t3-shell-servers nil
   "T3 servers to connect to, as a list of plists.
@@ -62,7 +88,9 @@ structures (backtraces, inspectors) never show a token.")
   url name process (pending (make-hash-table :test #'eql)) (next-id 0)
   (fragment "") (state 'disconnected) message id
   ;; Whether the user wants this environment connected (drives reconnect).
-  wanted (attempt 0) reconnect-timer stderr
+  wanted (attempt 0) reconnect-timer stderr (stderr-tail "")
+  ;; Plist (:token-file ... :token ...) used to refresh short-lived tokens on reconnect.
+  token-source
   ;; What the server supports, from the connect reply: alist such as ((freshContext . t)).
   capabilities
   ;; The address another T3 server can pair with, or nil on loopback.
@@ -115,6 +143,130 @@ structures (backtraces, inspectors) never show a token.")
     (setq object (and (listp object) (alist-get (pop keys) object))))
   object)
 
+;;;; Helper resolution and installation
+
+(defun t3-shell--source-directory ()
+  "Return the directory holding `t3-shell-client.el', resolving symlinks."
+  (let ((source (or (locate-library "t3-shell-client.el")
+                    load-file-name
+                    buffer-file-name)))
+    (if source
+        (file-name-directory (file-truename source))
+      t3-shell--directory)))
+
+(defun t3-shell--cached-helper-path (&optional version)
+  "Return the cached helper script path for VERSION."
+  (expand-file-name (format "v%s/helper.mjs" (or version t3-shell-version))
+                    t3-shell-helper-directory))
+
+(defun t3-shell--parse-sha256sums (content filename)
+  "Return the expected SHA-256 hex digest for FILENAME from CONTENT, or nil."
+  (let ((case-fold-search t)
+        found)
+    (dolist (line (split-string (or content "") "\n" t))
+      (when (string-match "\\`\\([0-9a-f]\\{64\\}\\)[ \t]+\\*?\\(?:\\./\\)?\\(.+\\)\\'"
+                          (string-trim line))
+        (when (equal (match-string 2 (string-trim line)) filename)
+          (setq found (downcase (match-string 1 (string-trim line)))))))
+    found))
+
+(defun t3-shell--download-bytes (url)
+  "Download URL synchronously and return its raw unibyte body."
+  (unless (fboundp 'url-retrieve-synchronously)
+    (require 'url))
+  (let ((buffer (url-retrieve-synchronously url t t 60)))
+    (unless (buffer-live-p buffer)
+      (error "Failed to download %s" url))
+    (unwind-protect
+        (with-current-buffer buffer
+          (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
+            (unless (eql status 200)
+              (error "Download failed for %s (HTTP %s)" url (or status "unknown"))))
+          (goto-char (point-min))
+          (let ((start (cond
+                        ((and (boundp 'url-http-end-of-headers) url-http-end-of-headers)
+                         url-http-end-of-headers)
+                        ((re-search-forward "\r?\n\r?\n" nil t) (point))
+                        (t (point-min)))))
+            (let ((body (buffer-substring-no-properties start (point-max))))
+              (if (multibyte-string-p body)
+                  (encode-coding-string body 'raw-text)
+                body))))
+      (kill-buffer buffer))))
+
+(defun t3-shell--write-binary-file (file bytes)
+  "Atomically write unibyte BYTES to FILE."
+  (let* ((dir (file-name-directory file))
+         (_ (make-directory dir t))
+         (tmp (make-temp-file (expand-file-name ".helper-" dir))))
+    (unwind-protect
+        (progn
+          (let ((coding-system-for-write 'binary)
+                (write-region-annotate-functions nil)
+                (write-region-post-annotation-function nil))
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert bytes)
+              (write-region (point-min) (point-max) tmp nil 'silent)))
+          (rename-file tmp file t))
+      (when (file-exists-p tmp)
+        (delete-file tmp)))))
+
+;;;###autoload
+(defun t3-shell-install-helper (&optional version force)
+  "Download and verify the prebuilt T3 helper for VERSION from GitHub Releases.
+With FORCE (prefix argument), overwrite an existing cached helper."
+  (interactive (list nil (or current-prefix-arg
+                             (file-exists-p (t3-shell--cached-helper-path)))))
+  (let* ((ver (or version t3-shell-version))
+         (target (t3-shell--cached-helper-path ver)))
+    (if (and (file-exists-p target) (not force))
+        target
+      (let* ((base (format "%s/v%s" (string-remove-suffix "/" t3-shell-release-base-url) ver))
+             (sums-raw (t3-shell--download-bytes (concat base "/SHA256SUMS")))
+             (sums (decode-coding-string sums-raw 'utf-8))
+             (expected (or (t3-shell--parse-sha256sums sums "helper.mjs")
+                           (error "SHA256SUMS for v%s does not list helper.mjs" ver)))
+             (bytes (t3-shell--download-bytes (concat base "/helper.mjs")))
+             (actual (downcase (secure-hash 'sha256 bytes))))
+        (unless (equal actual expected)
+          (error "Checksum mismatch for helper.mjs v%s (expected %s, got %s)" ver expected actual))
+        (t3-shell--write-binary-file target bytes)
+        (ignore-errors
+          (let* ((lic-bytes (t3-shell--download-bytes (concat base "/T3-LICENSE")))
+                 (lic-expected (t3-shell--parse-sha256sums sums "T3-LICENSE")))
+            (when (or (null lic-expected)
+                      (equal (downcase (secure-hash 'sha256 lic-bytes)) lic-expected))
+              (t3-shell--write-binary-file (expand-file-name "T3-LICENSE" (file-name-directory target))
+                                           lic-bytes))))
+        (message "T3 Shell: installed helper v%s to %s" ver target)
+        target))))
+
+(defun t3-shell--resolve-helper-command (&optional allow-install)
+  "Return the command list to start the T3 helper.
+When ALLOW-INSTALL is non-nil, obey `t3-shell-auto-install-helper' if no
+local or cached helper exists."
+  (or t3-shell-helper-command
+      (when-let* ((exe (executable-find "t3-shell-helper")))
+        (list exe))
+      (let ((candidates (delete-dups
+                         (delq nil
+                               (list (expand-file-name "dist/helper.mjs" (t3-shell--source-directory))
+                                     (and t3-shell--directory
+                                          (expand-file-name "dist/helper.mjs" t3-shell--directory)))))))
+        (when-let* ((local (seq-find #'file-exists-p candidates)))
+          (list "node" local)))
+      (let ((cached (t3-shell--cached-helper-path)))
+        (cond
+         ((file-exists-p cached) (list "node" cached))
+         ((and allow-install
+               (or (eq t3-shell-auto-install-helper t)
+                   (and (eq t3-shell-auto-install-helper 'ask)
+                        (y-or-n-p (format "T3 Shell helper v%s is not installed.  Download from GitHub Releases? "
+                                          t3-shell-version)))))
+          (list "node" (t3-shell-install-helper t3-shell-version)))
+         (t (user-error "No T3 helper found; run M-x t3-shell-install-helper or build dist/helper.mjs"))))))
+
 ;;;; Process plumbing
 
 (defun t3-shell-env-token (env)
@@ -126,6 +278,25 @@ structures (backtraces, inspectors) never show a token.")
     (if (and (stringp text) (t3-shell-string token))
         (replace-regexp-in-string (regexp-quote token) "[redacted]" text t t)
       text)))
+
+(defun t3-shell--stderr-filter (process chunk)
+  "Record redacted stderr CHUNK on PROCESS's environment, keeping the tail."
+  (when-let* ((env (process-get process 't3-shell-env)))
+    (let* ((combined (concat (or (t3-shell-env-stderr-tail env) "")
+                             (t3-shell--redact env chunk)))
+           (len (length combined)))
+      (setf (t3-shell-env-stderr-tail env)
+            (if (> len 2000) (substring combined (- len 2000)) combined)))))
+
+(defun t3-shell--format-stderr-tail (env)
+  "Return a compact summary of ENV's captured stderr tail, or nil."
+  (let ((tail (string-trim (or (t3-shell-env-stderr-tail env) ""))))
+    (unless (string-empty-p tail)
+      (let* ((lines (last (split-string tail "\n" t) 3))
+             (joined (string-join lines " | ")))
+        (if (> (length joined) 300)
+            (substring joined (- (length joined) 300))
+          joined)))))
 
 (defun t3-shell--set-state (env state &optional message)
   (let ((changed (not (eq state (t3-shell-env-state env)))))
@@ -190,16 +361,26 @@ structures (backtraces, inspectors) never show a token.")
       (when (eq (t3-shell-env-process env) process)
         (setf (t3-shell-env-process env) nil (t3-shell-env-fragment env) "")
         (when (process-live-p (t3-shell-env-stderr env)) (delete-process (t3-shell-env-stderr env)))
-        (t3-shell--fail-pending env (format "The T3 helper stopped (%s); an unacknowledged request may have run"
-                                            (process-exit-status process)))
-        (t3-shell--set-state env 'disconnected "The T3 helper stopped")))))
+        (let* ((tail (t3-shell--format-stderr-tail env))
+               (suffix (if tail (format ": %s" tail) "")))
+          (t3-shell--fail-pending env (format "The T3 helper stopped (%s); an unacknowledged request may have run%s"
+                                              (process-exit-status process) suffix))
+          (t3-shell--set-state env 'disconnected (format "The T3 helper stopped%s" suffix)))))))
 
 (defun t3-shell--start-helper (env)
   (or (and (process-live-p (t3-shell-env-process env)) (t3-shell-env-process env))
-      (let* ((default-directory t3-shell--directory)
-             (stderr (make-pipe-process :name "t3-shell-helper-stderr" :noquery t :filter #'ignore))
+      (let* ((command (t3-shell--resolve-helper-command t))
+             (script-dir (and (cdr command) (file-name-directory (car (last command)))))
+             (default-directory (cond ((and script-dir (file-directory-p script-dir)) script-dir)
+                                      ((and t3-shell--directory (file-directory-p t3-shell--directory))
+                                       t3-shell--directory)
+                                      (t temporary-file-directory)))
+             (_ (setf (t3-shell-env-stderr-tail env) ""))
+             (stderr (make-pipe-process :name "t3-shell-helper-stderr" :noquery t
+                                        :filter #'t3-shell--stderr-filter))
+             (_ (process-put stderr 't3-shell-env env))
              (process (condition-case err
-                          (make-process :name "t3-shell-helper" :command t3-shell-helper-command
+                          (make-process :name "t3-shell-helper" :command command
                                         :connection-type 'pipe :coding 'utf-8-unix :noquery t
                                         :stderr stderr :filter #'t3-shell--filter
                                         :sentinel #'t3-shell--sentinel)
@@ -267,7 +448,21 @@ PARAMS is an alist (or nil).  Returns the request id."
                                       (eq (t3-shell-env-state env) 'disconnected))
                              (t3-shell--connect env nil))))))))
 
+(defun t3-shell--refresh-token (env)
+  "Refresh ENV's cached token from its configured source when available."
+  (let* ((url (t3-shell-env-url env))
+         (source (or (t3-shell-env-token-source env)
+                     (seq-find (lambda (server) (equal (plist-get server :url) url))
+                               t3-shell-servers))))
+    (when (and source (or (plist-get source :token) (plist-get source :token-file)))
+      (when-let* ((fresh (condition-case nil
+                             (t3-shell--server-token source)
+                           (error nil)))
+                  ((t3-shell-string fresh)))
+        (puthash url fresh t3-shell--tokens)))))
+
 (defun t3-shell--connect (env callback)
+  (t3-shell--refresh-token env)
   (t3-shell--start-helper env)
   (t3-shell--set-state env 'connecting)
   (t3-shell-request
@@ -287,15 +482,19 @@ PARAMS is an alist (or nil).  Returns the request id."
        (run-hook-with-args 't3-shell-client-state-functions env))
      (when callback (funcall callback (and (not failure) env) failure)))))
 
-(defun t3-shell-connect (url token &optional name callback)
+;;;###autoload
+(defun t3-shell-connect (url token &optional name callback token-source)
   "Connect to the T3 server at URL with TOKEN, labelled NAME.
-Calls CALLBACK with (ENV ERROR) when the connection settles.  Returns ENV."
+Calls CALLBACK with (ENV ERROR) when the connection settles.  Optional
+TOKEN-SOURCE is a plist (:token-file ... :token ...) used to refresh
+short-lived tokens on reconnect.  Returns ENV."
   (interactive (list (read-string "T3 server URL: " "http://127.0.0.1:3773")
                      (read-passwd "T3 token: ") nil nil))
   (let ((env (or (gethash url t3-shell--environments)
                  (puthash url (t3-shell-env--make :url url) t3-shell--environments))))
     (puthash url token t3-shell--tokens)
     (setf (t3-shell-env-wanted env) t)
+    (when token-source (setf (t3-shell-env-token-source env) token-source))
     (when name (setf (t3-shell-env-name env) name))
     (when (timerp (t3-shell-env-reconnect-timer env))
       (cancel-timer (t3-shell-env-reconnect-timer env))
@@ -317,12 +516,16 @@ CALLBACK runs once with the list of connected environments."
         (when callback (funcall callback (t3-shell-connected-environments)))
       (setq left (length servers))
       (dolist (server servers)
-        (t3-shell-connect (plist-get server :url) (t3-shell--server-token server) (plist-get server :name)
-                          (lambda (_env failure)
-                            (when failure (message "T3 Shell: %s" failure))
-                            (when (and (zerop (cl-decf left)) callback)
-                              (funcall callback (t3-shell-connected-environments)))))))))
+        (let ((source (append (when-let* ((file (plist-get server :token-file))) (list :token-file file))
+                              (when-let* ((fn (plist-get server :token))) (list :token fn)))))
+          (t3-shell-connect (plist-get server :url) (t3-shell--server-token server) (plist-get server :name)
+                            (lambda (_env failure)
+                              (when failure (message "T3 Shell: %s" failure))
+                              (when (and (zerop (cl-decf left)) callback)
+                                (funcall callback (t3-shell-connected-environments))))
+                            source))))))
 
+;;;###autoload
 (defun t3-shell-disconnect (env)
   "Disconnect ENV and stop its helper."
   (interactive (list (t3-shell-read-environment "Disconnect: ")))
@@ -330,6 +533,7 @@ CALLBACK runs once with the list of connected environments."
   (when (timerp (t3-shell-env-reconnect-timer env)) (cancel-timer (t3-shell-env-reconnect-timer env)))
   (when (process-live-p (t3-shell-env-process env)) (delete-process (t3-shell-env-process env))))
 
+;;;###autoload
 (defun t3-shell-reconnect-now (env)
   "Retry ENV's connection now instead of waiting for its next scheduled attempt.
 Stock's \"Retry now\" on its reconnecting banner."

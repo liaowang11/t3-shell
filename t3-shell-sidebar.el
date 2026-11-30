@@ -730,8 +730,17 @@ the shell itself sends a visit only for unseen output."
   (pcase-let* ((`(,env . ,row) entry)
                (id (alist-get 'id row))
                (buffer (t3-shell-open-thread env id)))
-    (select-window (t3-shell-sidebar--main-window))
-    (if other-window (switch-to-buffer-other-window buffer) (switch-to-buffer buffer))
+    (when (functionp t3-shell-before-display-function)
+      (funcall t3-shell-before-display-function buffer))
+    (cond
+     (other-window
+      (select-window (t3-shell-sidebar--main-window))
+      (switch-to-buffer-other-window buffer))
+     ((equal t3-shell-display-action '(display-buffer-same-window))
+      (select-window (t3-shell-sidebar--main-window))
+      (switch-to-buffer buffer))
+     (t
+      (pop-to-buffer buffer t3-shell-display-action)))
     (when (and (t3-shell-sidebar-woke-p (or (t3-shell-row env id) row))
                (not (t3-shell-truthy (alist-get 'unread (t3-shell-row env id)))))
       (t3-shell-thread-call env id "thread-organize" '((action . "visit")) #'ignore))))
@@ -1361,6 +1370,7 @@ Folded sections are included."
         (mapcan (lambda (group) (mapcar #'car (t3-shell-sidebar--nest (nth 2 group))))
                 (t3-shell-sidebar--groups (t3-shell-sidebar--entries)))))))
 
+;;;###autoload
 (defun t3-shell-sidebar-jump-to-index (index &optional other-window)
   "Show the thread at INDEX (from 1) in the sidebar's order.
 With OTHER-WINDOW, show it in another window. Works with the sidebar hidden:
@@ -1379,6 +1389,7 @@ folded sections still count their threads."
     (when (t3-shell-sidebar--row-start-p (point-min)) (push (point-min) starts))
     (sort starts #'<)))
 
+;;;###autoload
 (defun t3-shell-sidebar-jump-by-key (&optional other-window)
   "Show a thread by the key drawn on its row, `ace-window' style.
 OTHER-WINDOW shows it in another."
@@ -1412,6 +1423,7 @@ OTHER-WINDOW shows it in another."
         (t (let ((env (t3-shell-read-environment "T3 environment: " t)))
              (cons env (t3-shell-read-project env))))))
 
+;;;###autoload
 (defun t3-shell-sidebar-dispatch (prompt)
   "Start a new thread with PROMPT in the row's project.
 No shell is opened for it. The thread runs hidden and shows up in the sidebar;
@@ -1460,6 +1472,7 @@ This works whether or not the sidebar is open."
     (remove-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--update-mode-line))
   (force-mode-line-update t))
 
+;;;###autoload
 (defun t3-shell-sidebar-jump-to-attention ()
   "Show the first thread that needs you, in the sidebar's order."
   (interactive)

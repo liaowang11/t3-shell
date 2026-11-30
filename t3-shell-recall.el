@@ -593,6 +593,7 @@ This shell's come first, with no repeats."
             (dolist (text (t3-shell-recall--user-messages session)) (add text (t3-shell-session-title session)))))))
     (nreverse prompts)))
 
+;;;###autoload
 (defun t3-shell-recall-input ()
   "Replace the prompt with an earlier prompt from this or another open shell."
   (interactive)

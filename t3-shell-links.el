@@ -634,6 +634,7 @@ CALLBACK receives (POSITION FAILURE)."
                      (let ((at (t3-shell-links--land-on-quote buffer pos citation)))
                        (when callback (funcall callback at nil)))))))))))))))
 
+;;;###autoload
 (defun t3-shell-links-open (link &optional callback)
   "Open T3 LINK: a thread link, a new-thread prompt link or an assistant quote.
 CALLBACK receives (RESULT FAILURE)."
@@ -913,6 +914,7 @@ Return the shell buffer."
     (when message (t3-shell-links-goto-message buffer message))
     buffer))
 
+;;;###autoload
 (defun t3-shell-links-org-store ()
   "Store an Org link to this shell's thread, at the message at point."
   (when-let* (((derived-mode-p 't3-shell-mode))
@@ -926,6 +928,7 @@ Return the shell buffer."
                      (if message (concat "&message=" (url-hexify-string message)) ""))
        :description (or (t3-shell-session-title session) id)))))
 
+;;;###autoload
 (defun t3-shell-links-org-follow (path &optional _prefix)
   "Follow Org link PATH, `THREAD?env=ENV[&message=MESSAGE]'."
   (unless (string-match "\\`\\([^?]+\\)\\?\\(.*\\)\\'" path)

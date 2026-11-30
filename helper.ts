@@ -138,6 +138,18 @@ import {
 
 class HelperError extends Error {}
 
+declare const __T3_SHELL_VERSION__: string | undefined;
+declare const __T3_CODE_TAG__: string | undefined;
+declare const __T3_CODE_REV__: string | undefined;
+
+function helperMeta() {
+  return {
+    helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
+    t3CodeTag: typeof __T3_CODE_TAG__ === "string" ? __T3_CODE_TAG__ : null,
+    t3CodeRev: typeof __T3_CODE_REV__ === "string" ? __T3_CODE_REV__ : null,
+  };
+}
+
 const makeClient = RpcClient.make(WsRpcGroup);
 type Client = Effect.Success<typeof makeClient>;
 const Request = Schema.Struct({
@@ -801,9 +813,9 @@ async function connect(origin: string, token: string) {
     if (detail !== undefined) {
       await Effect.runPromise(publishDetail(session, detail));
       if (active !== session) throw new HelperError("The connection attempt was cancelled.");
-      return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext } };
+      return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext }, ...helperMeta() };
     }
-    return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext } };
+    return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext }, ...helperMeta() };
   } catch (error) {
     const reason = message(error, "Could not synchronize with T3.");
     disconnect(session, reason);
@@ -1918,6 +1930,8 @@ async function handle(method: unknown, params: Params) {
     }
     case "connect":
       return connect(endpoint(stringParam(params, "url")), stringParam(params, "token").trim());
+    case "helper-info":
+      return helperMeta();
     case "detach": {
       const session = active;
       active = undefined;

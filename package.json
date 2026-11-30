@@ -1,9 +1,20 @@
 {
-  "name": "emacs-t3code",
+  "name": "t3-shell",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "engines": { "node": ">=24.10.0" },
-  "scripts": { "build": "node build.mjs" },
-  "devDependencies": { "esbuild": "0.27.3" }
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "node typecheck.mjs"
+  },
+  "devDependencies": {
+    "@types/mdast": "4.0.4",
+    "@types/node": "^24.10.0",
+    "esbuild": "0.27.3",
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "typescript": "5.9.3",
+    "unified": "11.0.5"
+  }
 }

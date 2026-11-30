@@ -1,7 +1,11 @@
 ;;; t3-shell.el --- An agent-shell style frontend for T3 Code -*- lexical-binding: t; -*-
 
+;; Author: Liao Wang <lwlw1988@gmail.com>
+;; Version: 0.1.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: tools, ai
+;; URL: https://github.com/liaowang11/t3-shell
+;; SPDX-License-Identifier: MIT
 
 ;; This file is not part of GNU Emacs.
 
@@ -44,9 +48,11 @@
 (autoload 't3-shell-links-org-follow "t3-shell-links")
 (autoload 't3-shell-links-org-store "t3-shell-links")
 (declare-function org-link-set-parameters "ol")
+;;;###autoload
 (with-eval-after-load 'ol
   (org-link-set-parameters "t3-shell" :follow #'t3-shell-links-org-follow :store #'t3-shell-links-org-store))
 (autoload 't3-shell-viewport-toggle "t3-shell-viewport" nil t)
+(autoload 't3-shell-consult-setup "t3-shell-consult" nil t)
 
 (defcustom t3-shell-session-strategy 'prompt
   "What `t3-shell' does without a prefix argument.
@@ -68,6 +74,11 @@
 (defcustom t3-shell-display-action '(display-buffer-same-window)
   "Display action used to show T3 Shell buffers."
   :type 'sexp
+  :group 't3-shell)
+
+(defcustom t3-shell-before-display-function nil
+  "Optional function called with BUFFER right before displaying a T3 Shell buffer."
+  :type '(choice (const :tag "None" nil) function)
   :group 't3-shell)
 
 (defvar-local t3-shell--session nil "This buffer's session.")
@@ -1128,6 +1139,15 @@ Ask only when several do or none does."
     (if (= 1 (length owners)) (car owners)
       (t3-shell-read-environment "T3 environment: " t))))
 
+(defun t3-shell--display-buffer (buffer &optional other-window)
+  "Display shell BUFFER, invoking `t3-shell-before-display-function' first.
+With OTHER-WINDOW, use `switch-to-buffer-other-window'."
+  (when (functionp t3-shell-before-display-function)
+    (funcall t3-shell-before-display-function buffer))
+  (if other-window
+      (switch-to-buffer-other-window buffer)
+    (pop-to-buffer buffer t3-shell-display-action)))
+
 (defun t3-shell-open-thread (env thread-id &optional display)
   "Show THREAD-ID of ENV in a T3 Shell buffer, reusing a live one.
 DISPLAY non-nil means pop to it.  Returns the buffer."
@@ -1138,7 +1158,7 @@ DISPLAY non-nil means pop to it.  Returns the buffer."
       (t3-shell-open-session session (lambda (s _failure)
                                        (when (t3-shell-session-live-p s)
                                          (with-current-buffer (t3-shell-session-buffer s) (t3-shell-rerender))))))
-    (when display (pop-to-buffer buffer t3-shell-display-action))
+    (when display (t3-shell--display-buffer buffer))
     buffer))
 
 (defun t3-shell-new (env &optional project-id draft display)
@@ -1162,7 +1182,7 @@ The thread is created on the first prompt.  DISPLAY pops to it."
                                   (setq current (plist-put current (car pair) (cdr pair)))))
                               (setf (t3-shell-session-draft session) current)
                               (when (buffer-live-p buffer) (with-current-buffer buffer (force-mode-line-update))))))))
-    (when display (pop-to-buffer buffer t3-shell-display-action))
+    (when display (t3-shell--display-buffer buffer))
     buffer))
 
 (defun t3-shell--pick (env project-id)
@@ -1230,21 +1250,36 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
                                  (t3-shell-buffers))))
             (pcase strategy
               ('new (t3-shell-new env project-id nil t))
-              ('latest (if live (pop-to-buffer live t3-shell-display-action)
+              ('latest (if live (t3-shell--display-buffer live)
                          (if-let* ((row (car (t3-shell--recent-rows env project-id))))
                              (t3-shell-open-thread env (alist-get 'id row) t)
                            (t3-shell-new env project-id nil t))))
               (_ (t3-shell--pick env project-id))))))))))
 
+;;;###autoload
 (defun t3-shell-other-buffer ()
   "Switch to another T3 Shell buffer."
   (interactive)
   (let* ((buffers (seq-remove (lambda (b) (eq b (current-buffer))) (t3-shell-buffers))))
     (unless buffers (user-error "No other T3 Shell buffers"))
-    (pop-to-buffer (if (cdr buffers) (read-buffer "T3 Shell: " (buffer-name (car buffers)) t
-                                                  (lambda (b) (memq (get-buffer (if (consp b) (car b) b)) buffers)))
-                     (car buffers))
-                   t3-shell-display-action)))
+    (t3-shell--display-buffer
+     (if (cdr buffers) (read-buffer "T3 Shell: " (buffer-name (car buffers)) t
+                                    (lambda (b) (memq (get-buffer (if (consp b) (car b) b)) buffers)))
+       (car buffers)))))
+
+;;;###autoload
+(defun t3-shell-setup ()
+  "Load T3 Shell's integrated modules and wire optional Consult support."
+  (interactive)
+  (require 't3-shell-links)
+  (require 't3-shell-projects)
+  (require 't3-shell-switch)
+  (require 't3-shell-sidebar)
+  (require 't3-shell-recall)
+  (require 't3-shell-queue)
+  (with-eval-after-load 'consult
+    (require 't3-shell-consult)
+    (t3-shell-consult-setup)))
 
 (defun t3-shell-help ()
   "Describe T3 Shell keys."

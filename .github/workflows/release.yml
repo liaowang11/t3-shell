@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: "30.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Verify release version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg_ver=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("package.json","utf8")).version)')
+          el_ver=$(sed -n 's/^;; Version: *//p' t3-shell.el | head -n 1 | tr -d '[:space:]')
+          client_ver=$(sed -n 's/^(defconst t3-shell-version "\([^"]*\)".*/\1/p' t3-shell-client.el | head -n 1 | tr -d '[:space:]')
+          echo "tag=$tag pkg=$pkg_ver el=$el_ver client=$client_ver"
+          test "$tag" = "$pkg_ver"
+          test "$tag" = "$el_ver"
+          test "$tag" = "$client_ver"
+      - name: Byte-compile and run Elisp unit tests
+        run: |
+          emacs -Q --batch -L . \
+            --eval '(setq byte-compile-error-on-warn t)' \
+            -f batch-byte-compile t3-shell*.el
+          rm -f *.elc
+          for f in tests/t3-shell*-unit.el; do
+            emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit
+          done
+      - name: Install t3-shell devDependencies
+        run: npm ci
+      - name: Checkout pinned t3code
+        run: |
+          repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
+          rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')
+          git init /tmp/t3code
+          git -C /tmp/t3code remote add origin "https://github.com/${repo}.git"
+          git -C /tmp/t3code fetch --depth 1 origin "$rev"
+          git -C /tmp/t3code checkout --detach FETCH_HEAD
+      - name: Install upstream client-runtime dependencies
+        run: |
+          npm install -g pnpm@12.14.0
+          cd /tmp/t3code
+          pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
+      - name: Typecheck, build, and checksum helper assets
+        run: |
+          npm run typecheck -- /tmp/t3code
+          npm run build -- /tmp/t3code
+          cp t3code.lock.json dist/t3code.lock.json
+          (cd dist && sha256sum helper.mjs T3-LICENSE t3code.lock.json > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME}"
+          else
+            tag="v$(node -e 'console.log(JSON.parse(require("fs").readFileSync("package.json","utf8")).version)')"
+          fi
+          t3_tag=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).tag)')
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber \
+              dist/helper.mjs dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
+          else
+            gh release create "$tag" \
+              --title "T3 Shell ${tag} (T3 Code ${t3_tag})" \
+              --notes "Prebuilt Node helper bundle for T3 Shell ${tag}, built against pinned T3 Code ${t3_tag}." \
+              dist/helper.mjs dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
+          fi

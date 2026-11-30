@@ -27,6 +27,7 @@
 (require 't3-shell-client)
 (require 't3-shell-session)
 
+(declare-function dnd-get-local-file-name "dnd" (uri &optional must-exist))
 (declare-function t3-shell--input "t3-shell")
 (declare-function t3-shell--set-input "t3-shell")
 (declare-function t3-shell--in-input-p "t3-shell")

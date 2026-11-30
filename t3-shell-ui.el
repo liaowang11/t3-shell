@@ -498,6 +498,45 @@ This is stock's ChildThreadApprovals."
     (define-key map (kbd "v") (lambda () (interactive) (t3-shell-view-request request-id)))
     map))
 
+(defun t3-shell-request--invoke-key (&rest keys)
+  "Invoke the first action bound to one of KEYS on the request card at point."
+  (unless (get-text-property (point) 't3-shell-request)
+    (user-error "Point is not on a pending T3 request"))
+  (let* ((map (get-text-property (point) 'keymap))
+         (fn (and (keymapp map)
+                  (cl-some (lambda (key)
+                             (let ((cmd (lookup-key map (kbd key))))
+                               (and (commandp cmd) cmd)))
+                           keys))))
+    (unless fn
+      (user-error "That action is not available on this T3 request"))
+    (call-interactively fn)))
+
+(defun t3-shell-request-accept ()
+  "Accept the pending approval or answer the question card at point."
+  (interactive)
+  (t3-shell-request--invoke-key "y"))
+
+(defun t3-shell-request-accept-always ()
+  "Always allow the pending approval card at point for this session."
+  (interactive)
+  (t3-shell-request--invoke-key "!"))
+
+(defun t3-shell-request-decline ()
+  "Decline the pending approval or dismiss the question card at point."
+  (interactive)
+  (t3-shell-request--invoke-key "n" "d"))
+
+(defun t3-shell-request-view ()
+  "View details or open the child thread for the pending request at point."
+  (interactive)
+  (t3-shell-request--invoke-key "v" "o"))
+
+(defun t3-shell-request-answer-digit (n)
+  "Select option N (1-9) on the pending single-choice question card at point."
+  (interactive "nOption (1-9): ")
+  (t3-shell-request--invoke-key (number-to-string n)))
+
 (defvar t3-shell-ui--context-reference-regexp)
 (defun t3-shell-ui--answer-text (value)
   "One answer VALUE as text.
