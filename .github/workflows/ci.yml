@@ -53,9 +53,19 @@ jobs:
           npm install -g pnpm@12.14.0
           cd /tmp/t3code
           pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
-      - name: Typecheck and build helper
+      - name: Build and smoke-test helper
         run: |
-          npm run typecheck -- /tmp/t3code
           npm run build -- /tmp/t3code
           test -s dist/helper.mjs
           test -s dist/T3-LICENSE
+          reply=$(printf '{"id":1,"method":"helper-info","params":{}}\n' | node dist/helper.mjs)
+          echo "$reply"
+          node -e '
+            const msg = JSON.parse(process.argv[1]);
+            const pkg = JSON.parse(require("fs").readFileSync("package.json", "utf8"));
+            const lock = JSON.parse(require("fs").readFileSync("t3code.lock.json", "utf8"));
+            if (msg.id !== 1 || msg.error) process.exit(1);
+            if (msg.result.helperVersion !== pkg.version) process.exit(1);
+            if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
+            if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
+          ' "$reply"

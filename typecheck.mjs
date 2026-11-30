@@ -46,9 +46,30 @@ for (const pkgName of ['contracts', 'shared']) {
   paths[`@t3tools/${pkgName}/*`] = [path.join(pkgDir, 'src/*.ts'), path.join(pkgDir, 'src/*/index.ts')];
 }
 
-// Effect and any transitive runtime packages live in upstream's node_modules.
-paths['effect'] = [path.join(upstream, 'node_modules/effect/dist/dts/index.d.ts')];
-paths['effect/*'] = [path.join(upstream, 'node_modules/effect/dist/dts/*.d.ts')];
+// Effect and any transitive runtime packages live in pnpm's per-package or root node_modules.
+const effectDir = [
+  path.join(runtime, 'node_modules/effect'),
+  path.join(upstream, 'node_modules/effect'),
+].find((candidate) => existsSync(path.join(candidate, 'package.json')));
+
+if (effectDir) {
+  const effectPkg = JSON.parse(readFileSync(path.join(effectDir, 'package.json'), 'utf8'));
+  const effectExports = effectPkg.exports ?? {};
+  for (const [key, entry] of Object.entries(effectExports)) {
+    const target = typeof entry === 'string'
+      ? entry
+      : (entry?.types ?? entry?.default ?? entry?.import);
+    if (typeof target !== 'string') continue;
+    const alias = key === '.' ? 'effect' : `effect${key.slice(1)}`;
+    paths[alias] = [path.resolve(effectDir, target)];
+  }
+  if (!paths['effect']) {
+    paths['effect'] = [path.join(effectDir, 'dist/dts/index.d.ts')];
+  }
+  if (!paths['effect/*']) {
+    paths['effect/*'] = [path.join(effectDir, 'dist/dts/*.d.ts'), path.join(effectDir, 'dist/dts/*/index.d.ts')];
+  }
+}
 
 const tsconfigPath = path.join(here, 'tsconfig.generated.json');
 const tsconfig = {
