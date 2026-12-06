@@ -41,13 +41,21 @@ This is stock's linkDestination."
                     (format ":%s" (url-portspec url)) ""))
       address)))
 
-(defun t3-shell-requests--card (title lines buttons note)
-  "A pending request card: bold TITLE, dim LINES, a row of BUTTONS and a dim NOTE."
-  (concat (propertize (concat "  " title) 'face 'bold) "\n"
-          (mapconcat (lambda (line) (concat "  " (propertize line 'face 't3-shell-dim) "\n")) (delq nil lines) "")
-          "  " (string-join buttons "  ") "\n"
-          (if note (concat "  " (propertize note 'face 't3-shell-dim) "\n") "")
-          "\n"))
+(defun t3-shell-requests--card (title lines buttons note &optional request-id kind actions)
+  "A pending request card: bold TITLE, dim LINES, BUTTONS and a dim NOTE.
+When REQUEST-ID is non-nil, tag the card as a navigable pending request of KIND
+with optional ACTIONS alist."
+  (let ((card (concat (propertize (concat "  " title) 'face 'bold) "\n"
+                      (mapconcat (lambda (line) (concat "  " (propertize line 'face 't3-shell-dim) "\n")) (delq nil lines) "")
+                      "  " (string-join buttons "  ") "\n"
+                      (if note (concat "  " (propertize note 'face 't3-shell-dim) "\n") "")
+                      "\n")))
+    (when request-id
+      (add-text-properties 0 (length card)
+                           `(t3-shell-request ,request-id t3-shell-request-kind ,kind
+                             ,@(and actions `(t3-shell-request-actions ,actions)))
+                           card))
+    card))
 
 (defun t3-shell-requests--outcome (glyph text)
   (propertize (concat (propertize (concat "  " glyph " " text) 'face 't3-shell-dim) "\n") 't3-shell-notice t))
@@ -84,18 +92,21 @@ That is its `url', else the first link in its reason."
       ("pending"
        (if (not (member visibility '(nil "local")))
            (t3-shell-requests--outcome "⋯" (concat label " · Waiting for an answer in the original thread"))
-         (let ((link (t3-shell-requests--secret-link item)))
-           (t3-shell-requests--card
-            label
-            (list (t3-shell-string (alist-get 'reason item))
-                  (and link (t3-shell-string (alist-get 'url item)) (car link)))
-            (delq nil (list (t3-shell-ui-button "Save securely" (lambda () (t3-shell-answer-secret-request id))
-                                                "Type the secret; it is stored by T3 and never shown to the agent")
-                            (and link (t3-shell-ui-button (concat "Open " (cdr link)) (lambda () (browse-url (car link)))))
-                            (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-secret-request id)))))
-            (if (equal (alist-get 'delivery item) "file")
-                "Kept out of chat, in a private file this agent's commands can read for 24 hours"
-              "Stored securely, never shown to the agent")))))
+           (let ((link (t3-shell-requests--secret-link item)))
+             (t3-shell-requests--card
+              label
+              (list (t3-shell-string (alist-get 'reason item))
+                    (and link (t3-shell-string (alist-get 'url item)) (car link)))
+              (delq nil (list (t3-shell-ui-button "Save securely" (lambda () (t3-shell-answer-secret-request id))
+                                                  "Type the secret; it is stored by T3 and never shown to the agent")
+                              (and link (t3-shell-ui-button (concat "Open " (cdr link)) (lambda () (browse-url (car link)))))
+                              (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-secret-request id)))))
+              (if (equal (alist-get 'delivery item) "file")
+                  "Kept out of chat, in a private file this agent's commands can read for 24 hours"
+                "Stored securely, never shown to the agent")
+              id 'secret
+              `((accept . ,(lambda () (t3-shell-answer-secret-request id)))
+                (decline . ,(lambda () (t3-shell-decline-secret-request id))))))))
       ("saved" (t3-shell-requests--outcome "✓" (concat label " · Saved securely and kept private")))
       ("declined" (t3-shell-requests--outcome "–" (concat label " · Declined")))
       (_ (t3-shell-requests--outcome "–" (concat label " · Request ended"))))))
@@ -158,7 +169,10 @@ Paste the secret, or a provider reference."
           (list (t3-shell-ui-button (if (or url (alist-get 'environmentId item)) "Review link…" "Choose machine…")
                                     (lambda () (t3-shell-answer-link-request id)))
                 (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-link-request id))))
-          nil)))
+          nil
+          id 'link
+          `((accept . ,(lambda () (t3-shell-answer-link-request id)))
+            (decline . ,(lambda () (t3-shell-decline-link-request id)))))))
       ("linked"
        (let ((target (or (t3-shell-string (alist-get 'linkedLabel item)) target))
              (access (cdr (assoc (alist-get 'linkedAccess item) t3-shell-requests-access-levels))))
@@ -181,11 +195,14 @@ Paste the secret, or a provider reference."
 
 (defun t3-shell-requests--link (session item-id url access code &optional environment-id)
   (unwind-protect
-      (t3-shell-requests--answer session "answer-link-request"
-                                 `((itemId . ,item-id) (action . "link") (url . ,url) (access . ,access) (pairingCode . ,code)
-                                   ,@(and environment-id `((environmentId . ,environment-id))))
-                                 (format "Linking %s" (t3-shell-requests--origin url)))
-    (clear-string code)))
+      (progn
+        (when (string-blank-p (or code ""))
+          (user-error "Pairing code cannot be empty"))
+        (t3-shell-requests--answer session "answer-link-request"
+                                   `((itemId . ,item-id) (action . "link") (url . ,url) (access . ,access) (pairingCode . ,code)
+                                     ,@(and environment-id `((environmentId . ,environment-id))))
+                                   (format "Linking %s" (t3-shell-requests--origin url))))
+    (when (stringp code) (clear-string code))))
 
 (defun t3-shell-answer-link-request (item-id)
   "Answer the pending link request ITEM-ID.

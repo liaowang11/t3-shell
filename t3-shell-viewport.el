@@ -180,14 +180,32 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
                 map)
     new))
 
+(defun t3-shell-viewport--in-shell-fn (fn shell)
+  "Wrap FN so it executes inside SHELL."
+  (lambda (&rest args)
+    (with-current-buffer shell
+      (save-excursion (apply fn args)))))
+
 (defun t3-shell-viewport--adapt (text shell)
-  "TEXT with its permission and question keys acting on SHELL's session."
+  "TEXT with its request and queue keys acting on SHELL's session."
   (let ((text (copy-sequence text)) (pos 0) (end (length text)))
     (while (< pos end)
       (let ((next (next-single-property-change pos 'keymap text end))
             (map (get-text-property pos 'keymap text)))
-        (when (and map (get-text-property pos 't3-shell-request text))
+        (when (and map (or (get-text-property pos 't3-shell-request text)
+                           (get-text-property pos 't3-shell-queue text)))
           (put-text-property pos next 'keymap (t3-shell-viewport--shell-map map shell) text))
+        (setq pos next)))
+    (setq pos 0)
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 't3-shell-request-actions text end))
+            (actions (get-text-property pos 't3-shell-request-actions text)))
+        (when actions
+          (put-text-property
+           pos next 't3-shell-request-actions
+           (mapcar (lambda (entry) (cons (car entry) (t3-shell-viewport--in-shell-fn (cdr entry) shell)))
+                   actions)
+           text))
         (setq pos next)))
     text))
 
@@ -240,6 +258,8 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
         (dolist (window (get-buffer-window-list nil nil t))
           (set-window-point window (point))
           (set-window-start window (save-excursion (goto-char (point-min)) (point)) t)))
+      (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
+        (t3-shell-ui-sync-evil-overlay))
       (force-mode-line-update))))
 
 ;;;; View mode
@@ -254,7 +274,9 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
     (define-key map [remap t3-shell-ui-press] #'t3-shell-viewport-press)
     (define-key map (kbd "RET") #'t3-shell-viewport-return)
     (define-key map (kbd "TAB") #'t3-shell-ui-next-item)
+    (define-key map (kbd "<tab>") #'t3-shell-ui-next-item)
     (define-key map (kbd "<backtab>") #'t3-shell-ui-previous-item)
+    (define-key map (kbd "S-TAB") #'t3-shell-ui-previous-item)
     (define-key map (kbd "n") #'t3-shell-ui-next-item)
     (define-key map (kbd "p") #'t3-shell-ui-previous-item)
     (define-key map (kbd "f") #'t3-shell-viewport-next-page)

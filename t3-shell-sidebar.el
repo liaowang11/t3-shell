@@ -1421,7 +1421,7 @@ OTHER-WINDOW shows it in another."
          (let ((entry (t3-shell-sidebar--entry-at-point))) (cons (car entry) (alist-get 'projectId (cdr entry)))))
         (t3-shell-sidebar--scope (t3-shell-sidebar--read-checkout))
         (t (let ((env (t3-shell-read-environment "T3 environment: " t)))
-             (cons env (t3-shell-read-project env))))))
+             (cons env (alist-get 'id (t3-shell-read-project env)))))))
 
 ;;;###autoload
 (defun t3-shell-sidebar-dispatch (prompt)

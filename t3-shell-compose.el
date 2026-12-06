@@ -154,7 +154,7 @@ They are cached per provider."
 
 (defun t3-shell-compose--passthrough-all (string table pred _point)
   (let ((all (all-completions string table pred)))
-    (when all (nconc all 0))))
+    (when all (nconc (copy-sequence all) 0))))
 
 (add-to-list 'completion-styles-alist
              '(t3-shell-passthrough t3-shell-compose--passthrough-try t3-shell-compose--passthrough-all
@@ -191,7 +191,7 @@ They are cached per provider."
                       (let ((paths (with-current-buffer buffer
                                      (nth 1 (t3-shell-compose--search-files session string)))))
                         ;; T3 already matched STRING, fuzzily: list every match as is.
-                        (if (eq action t) (if pred (seq-filter pred paths) paths)
+                        (if (eq action t) (if pred (seq-filter pred paths) (copy-sequence paths))
                           (complete-with-action action paths string pred)))))))
       (list (1+ start) (point) table
             :exclusive 'no

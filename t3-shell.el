@@ -53,6 +53,22 @@
   (org-link-set-parameters "t3-shell" :follow #'t3-shell-links-org-follow :store #'t3-shell-links-org-store))
 (autoload 't3-shell-viewport-toggle "t3-shell-viewport" nil t)
 (autoload 't3-shell-consult-setup "t3-shell-consult" nil t)
+(declare-function evil-define-key* "evil-core")
+(declare-function t3-shell-viewport-next-page "t3-shell-viewport")
+(declare-function t3-shell-viewport-previous-page "t3-shell-viewport")
+(declare-function t3-shell-viewport-reply "t3-shell-viewport")
+(declare-function t3-shell-viewport-quote-reply "t3-shell-viewport")
+(declare-function t3-shell-sidebar-next-attention "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-delete "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-peek "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-jump-by-key "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-dispatch "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-new "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-search "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-filter "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-undo "t3-shell-sidebar")
+(defvar t3-shell-viewport-view-mode-map)
+(defvar t3-shell-sidebar-mode-map)
 
 (defcustom t3-shell-session-strategy 'prompt
   "What `t3-shell' does without a prefix argument.
@@ -87,6 +103,7 @@
 (defvar-local t3-shell--input-ring-index nil)
 (defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
 (defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
+(defvar-local t3-shell--base-buffer-name nil "Last un-uniquified buffer name requested for this shell.")
 
 ;;;; Mode
 
@@ -195,11 +212,13 @@
   "Return SESSION's buffer, creating it when needed."
   (if (t3-shell-session-live-p session)
       (t3-shell-session-buffer session)
-    (let ((buffer (generate-new-buffer (t3-shell--buffer-name session))))
+    (let* ((base (t3-shell--buffer-name session))
+           (buffer (generate-new-buffer base)))
       (with-current-buffer buffer
         (t3-shell-mode)
-        (setq t3-shell--session session)
-        (setq default-directory (t3-shell--directory session))
+        (setq t3-shell--session session
+              t3-shell--base-buffer-name base
+              default-directory (t3-shell--directory session))
         (setf (t3-shell-session-buffer session) buffer)
         (setq t3-shell--buffer-subscriptions
               (list (t3-shell-subscribe-to :session session :on-event #'t3-shell--on-session-event)))
@@ -237,7 +256,9 @@
 (defun t3-shell--rename ()
   (when t3-shell--session
     (let ((name (t3-shell--buffer-name t3-shell--session)))
-      (unless (string-prefix-p name (buffer-name)) (rename-buffer name t)))))
+      (unless (equal name t3-shell--base-buffer-name)
+        (setq t3-shell--base-buffer-name name)
+        (rename-buffer name t)))))
 
 (defun t3-shell-rerender ()
   "Redraw this buffer's transcript from its session."
@@ -814,14 +835,16 @@ QUIET skips the message."
       (setq p (next-single-property-change p 't3-shell-request nil t3-shell-ui--end)))
     (cond
      (pos (goto-char pos)
-          (when-let* ((button (text-property-search-forward 't3-shell-action nil (lambda (_ v) v) nil)))
-            (goto-char (prop-match-beginning button)))
+          (let ((card-end (next-single-property-change pos 't3-shell-request nil t3-shell-ui--end)))
+            (save-restriction
+              (narrow-to-region pos card-end)
+              (when-let* ((button (text-property-search-forward 't3-shell-action nil (lambda (_ v) v) nil)))
+                (goto-char (prop-match-beginning button)))))
           (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window (point))))
      ((not quiet) (user-error "No pending request")))))
 
 (defun t3-shell-respond (request-id decision)
   "Answer approval REQUEST-ID with DECISION."
-  (interactive)
   (let ((session t3-shell--session))
     (t3-shell-session-call session "respond" `((requestId . ,request-id) (decision . ,decision))
                            (lambda (_result failure)
@@ -1212,7 +1235,7 @@ The thread is created on the first prompt.  DISPLAY pops to it."
 
 (defun t3-shell--ensure-connected (callback)
   (let ((envs (t3-shell-connected-environments)))
-    (if (and envs (seq-every-p (lambda (env) (t3-shell-projects env)) envs))
+    (if (and envs (seq-every-p #'t3-shell-projects-loaded-p envs))
         (funcall callback envs)
       (t3-shell-connect-configured
        (lambda (envs)
@@ -1267,9 +1290,62 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
                                     (lambda (b) (memq (get-buffer (if (consp b) (car b) b)) buffers)))
        (car buffers)))))
 
+(defun t3-shell-goto-prompt ()
+  "Move point to the shell input prompt."
+  (interactive)
+  (goto-char (point-max)))
+
+(defun t3-shell--sync-evil-buffer ()
+  (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
+    (t3-shell-ui-sync-evil-overlay)))
+
+(defun t3-shell-evil-setup ()
+  "Configure Evil modal safety and g-prefixed keys for T3 Shell buffers."
+  (interactive)
+  (when (fboundp 'evil-define-key*)
+    (dolist (hook '(evil-normal-state-entry-hook evil-visual-state-entry-hook
+                    evil-motion-state-entry-hook evil-operator-state-entry-hook
+                    evil-insert-state-entry-hook evil-emacs-state-entry-hook))
+      (add-hook hook #'t3-shell--sync-evil-buffer))
+    (add-hook 't3-shell-mode-hook #'t3-shell--sync-evil-buffer)
+    (add-hook 't3-shell-viewport-view-mode-hook #'t3-shell--sync-evil-buffer)
+    (evil-define-key* 'normal t3-shell-mode-map
+      (kbd "g y") #'t3-shell-request-accept
+      (kbd "g !") #'t3-shell-request-accept-always
+      (kbd "g n") #'t3-shell-request-decline
+      (kbd "g v") #'t3-shell-request-view
+      (kbd "g a") #'t3-shell-jump-to-request
+      (kbd "g i") #'t3-shell-goto-prompt
+      (kbd "] ]") #'t3-shell-ui-next-item
+      (kbd "[ [") #'t3-shell-ui-previous-item)
+    (with-eval-after-load 't3-shell-viewport
+      (evil-define-key* '(normal motion) t3-shell-viewport-view-mode-map
+        (kbd "g f") #'t3-shell-viewport-next-page
+        (kbd "g b") #'t3-shell-viewport-previous-page
+        (kbd "g r") #'t3-shell-viewport-reply
+        (kbd "g R") #'t3-shell-viewport-quote-reply
+        (kbd "g y") #'t3-shell-request-accept
+        (kbd "g !") #'t3-shell-request-accept-always
+        (kbd "g n") #'t3-shell-request-decline
+        (kbd "g v") #'t3-shell-request-view))
+    (with-eval-after-load 't3-shell-sidebar
+      (evil-define-key* '(normal motion) t3-shell-sidebar-mode-map
+        (kbd "g j") #'t3-shell-sidebar-next-attention
+        (kbd "g k") #'t3-shell-sidebar-delete
+        (kbd "g p") #'t3-shell-sidebar-peek
+        (kbd "g o") #'t3-shell-sidebar-jump-by-key
+        (kbd "g d") #'t3-shell-sidebar-dispatch
+        (kbd "g c") #'t3-shell-sidebar-new
+        (kbd "g s") #'t3-shell-sidebar-search
+        (kbd "g f") #'t3-shell-sidebar-filter
+        (kbd "g U") #'t3-shell-sidebar-undo))))
+
+(with-eval-after-load 'evil
+  (t3-shell-evil-setup))
+
 ;;;###autoload
 (defun t3-shell-setup ()
-  "Load T3 Shell's integrated modules and wire optional Consult support."
+  "Load T3 Shell's integrated modules and wire optional Consult/Evil support."
   (interactive)
   (require 't3-shell-links)
   (require 't3-shell-projects)
@@ -1277,6 +1353,8 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
   (require 't3-shell-sidebar)
   (require 't3-shell-recall)
   (require 't3-shell-queue)
+  (when (fboundp 'evil-define-key*)
+    (t3-shell-evil-setup))
   (with-eval-after-load 'consult
     (require 't3-shell-consult)
     (t3-shell-consult-setup)))

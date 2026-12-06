@@ -196,5 +196,25 @@
       (should-not (buffer-live-p viewport))
       (setq shell (get-buffer-create " t3-viewport-unit-dummy")))))
 
+(ert-deftest t3-shell-viewport-tab-navigates-past-fragment-header ()
+  (t3-viewport-unit--with-shell
+      (session shell (t3-viewport-unit--items
+                      '(1 "ask" "reply"
+                          (((id . "c1") (type . "command_execution") (input . "echo 1") (output . "1") (status . "completed"))
+                           ((id . "a0") (type . "assistant_message") (text . "mid") (status . "completed"))
+                           ((id . "c2") (type . "command_execution") (input . "echo 2") (output . "2") (status . "completed"))))))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (goto-char (point-min))
+        (search-forward "Command")
+        (goto-char (match-beginning 0))
+        (should (get-text-property (point) 't3-shell-fold))
+        (should (eq #'t3-shell-ui-next-item (key-binding (kbd "TAB"))))
+        (should (eq #'t3-shell-ui-next-item (key-binding (kbd "<tab>"))))
+        (let ((start (point)))
+          (call-interactively (key-binding (kbd "TAB")))
+          (should (> (point) start))
+          (should (get-text-property (point) 't3-shell-fold)))))))
+
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here

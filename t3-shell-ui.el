@@ -72,11 +72,49 @@
   "Hash table: fold key -> `open' or `closed' set by the user.")
 (defvar-local t3-shell-ui--end nil
   "Marker at the end of the transcript (start of the prompt).")
+(defvar-local t3-shell-ui--evil-overlay nil
+  "Overlay shielding inline card keys during Evil modal states.")
+
+(defconst t3-shell-ui--card-keys
+  '("y" "!" "a" "n" "v" "o" "d" "s" "e" "r" "1" "2" "3" "4" "5" "6" "7" "8" "9")
+  "Printable card keys yielded to Evil modal states.")
+
+(defun t3-shell-ui--evil-modal-state ()
+  "Active Evil modal state symbol that owns bare letters/digits, or nil."
+  (and (bound-and-true-p evil-local-mode)
+       (memq (bound-and-true-p evil-state) '(normal visual motion operator))
+       (bound-and-true-p evil-state)))
+
+(defun t3-shell-ui--evil-shield-map (state)
+  "Keymap shielding card keys in Evil STATE while keeping RET and C-c active."
+  (let ((state-map (symbol-value (pcase state
+                                   ('normal 'evil-normal-state-map)
+                                   ('visual 'evil-visual-state-map)
+                                   ('motion 'evil-motion-state-map)
+                                   ('operator 'evil-operator-state-map))))
+        (map (make-sparse-keymap)))
+    (dolist (key t3-shell-ui--card-keys)
+      (let* ((vec (kbd key))
+             (binding (and (keymapp state-map) (lookup-key state-map vec))))
+        (define-key map vec (if (and binding (not (numberp binding))) binding #'ignore))))
+    map))
+
+(defun t3-shell-ui-sync-evil-overlay ()
+  "Shield inline card keys when Evil is active in a modal state."
+  (let ((state (t3-shell-ui--evil-modal-state)))
+    (if (not state)
+        (when (overlayp t3-shell-ui--evil-overlay)
+          (delete-overlay t3-shell-ui--evil-overlay)
+          (setq t3-shell-ui--evil-overlay nil))
+      (if (overlayp t3-shell-ui--evil-overlay)
+          (move-overlay t3-shell-ui--evil-overlay (point-min) (point-max))
+        (setq t3-shell-ui--evil-overlay (make-overlay (point-min) (point-max) nil nil t))
+        (overlay-put t3-shell-ui--evil-overlay 'priority 100))
+      (overlay-put t3-shell-ui--evil-overlay 'keymap (t3-shell-ui--evil-shield-map state)))))
 
 (defvar t3-shell-ui-fragment-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") #'t3-shell-ui-toggle)
-    (define-key map (kbd "TAB") #'t3-shell-ui-toggle)
     (define-key map [mouse-1] #'t3-shell-ui-toggle)
     map)
   "Keymap on fragment and group headers.")
@@ -393,7 +431,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
              (keyed (mapcar (lambda (option)
                               (let ((key (pcase (car option)
                                            ("accept" "y") ("acceptForSession" "!") ("acceptAlways" "!")
-                                           ("decline" "n") ("cancel" "C-c C-c"))))
+                                           ("decline" "n") ("cancel" "C-c C-k"))))
                                 (t3-shell-ui-button (format "%s (%s)" (cdr option) key)
                                                     (lambda () (t3-shell-respond request-id (car option))))))
                             options))
@@ -412,8 +450,19 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                                           "Or type feedback at the prompt to decline this request."
                                         "Or type a message at the prompt to decline and redirect the agent.")
                                       'face 't3-shell-dim))))
-             (box (t3-shell-ui--box "⚠ Tool Permission ⚠" body)))
+             (box (t3-shell-ui--box "⚠ Tool Permission ⚠" body))
+             (actions (delq nil
+                            (list (and (assoc "accept" options)
+                                       (cons 'accept (lambda () (t3-shell-respond request-id "accept"))))
+                                  (when-let* ((always (or (car (assoc "acceptForSession" options))
+                                                          (car (assoc "acceptAlways" options)))))
+                                    (cons 'accept-always (lambda () (t3-shell-respond request-id always))))
+                                  (when-let* ((decl (or (car (assoc "decline" options))
+                                                        (car (assoc "cancel" options)))))
+                                    (cons 'decline (lambda () (t3-shell-respond request-id decl))))
+                                  (cons 'view (lambda () (t3-shell-view-request request-id)))))))
         (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'permission
+                                                  't3-shell-request-actions actions
                                                   'keymap (t3-shell-ui--permission-map request-id options))
                              box)
         box))))
@@ -470,9 +519,22 @@ detail arrives."
             (define-key map (kbd key) (lambda () (interactive) (t3-shell-ui-child-respond env id request-id decision)))))))
     (define-key map (kbd "o") (lambda () (interactive) (funcall open)))
     (define-key map (kbd "v") (lambda () (interactive) (funcall open)))
-    (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'child-permission
-                                              'keymap map)
-                         box)
+    (let ((actions (append
+                    (when live
+                      (delq nil
+                            (list (and (assoc "accept" options)
+                                       (cons 'accept (lambda () (t3-shell-ui-child-respond env id request-id "accept"))))
+                                  (when-let* ((always (or (car (assoc "acceptForSession" options))
+                                                          (car (assoc "acceptAlways" options)))))
+                                    (cons 'accept-always (lambda () (t3-shell-ui-child-respond env id request-id always))))
+                                  (when-let* ((decl (or (car (assoc "decline" options))
+                                                        (car (assoc "cancel" options)))))
+                                    (cons 'decline (lambda () (t3-shell-ui-child-respond env id request-id decl)))))))
+                    (list (cons 'view open)))))
+      (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'child-permission
+                                                't3-shell-request-actions actions
+                                                'keymap map)
+                           box))
     box))
 
 (defun t3-shell-ui--child-approval-blocks (projection)
@@ -498,44 +560,53 @@ This is stock's ChildThreadApprovals."
     (define-key map (kbd "v") (lambda () (interactive) (t3-shell-view-request request-id)))
     map))
 
-(defun t3-shell-request--invoke-key (&rest keys)
-  "Invoke the first action bound to one of KEYS on the request card at point."
+(defun t3-shell-request--invoke-action (action-name &rest keys)
+  "Invoke semantic ACTION-NAME or the first binding of KEYS on the request card."
   (unless (get-text-property (point) 't3-shell-request)
     (user-error "Point is not on a pending T3 request"))
-  (let* ((map (get-text-property (point) 'keymap))
-         (fn (and (keymapp map)
-                  (cl-some (lambda (key)
-                             (let ((cmd (lookup-key map (kbd key))))
-                               (and (commandp cmd) cmd)))
-                           keys))))
+  (let* ((actions (get-text-property (point) 't3-shell-request-actions))
+         (action (and action-name (alist-get action-name actions)))
+         (map (get-text-property (point) 'keymap))
+         (fn (or action
+                 (and (keymapp map)
+                      (cl-some (lambda (key)
+                                 (let ((cmd (lookup-key map (kbd key))))
+                                   (and (commandp cmd) cmd)))
+                               keys)))))
     (unless fn
       (user-error "That action is not available on this T3 request"))
-    (call-interactively fn)))
+    (if (commandp fn) (call-interactively fn) (funcall fn))))
 
 (defun t3-shell-request-accept ()
   "Accept the pending approval or answer the question card at point."
   (interactive)
-  (t3-shell-request--invoke-key "y"))
+  (t3-shell-request--invoke-action 'accept "y"))
 
 (defun t3-shell-request-accept-always ()
   "Always allow the pending approval card at point for this session."
   (interactive)
-  (t3-shell-request--invoke-key "!"))
+  (t3-shell-request--invoke-action 'accept-always "!"))
 
 (defun t3-shell-request-decline ()
   "Decline the pending approval or dismiss the question card at point."
   (interactive)
-  (t3-shell-request--invoke-key "n" "d"))
+  (t3-shell-request--invoke-action 'decline "n" "d"))
 
 (defun t3-shell-request-view ()
   "View details or open the child thread for the pending request at point."
   (interactive)
-  (t3-shell-request--invoke-key "v" "o"))
+  (t3-shell-request--invoke-action 'view "v" "o"))
 
 (defun t3-shell-request-answer-digit (n)
   "Select option N (1-9) on the pending single-choice question card at point."
   (interactive "nOption (1-9): ")
-  (t3-shell-request--invoke-key (number-to-string n)))
+  (unless (get-text-property (point) 't3-shell-request)
+    (user-error "Point is not on a pending T3 request"))
+  (let* ((actions (get-text-property (point) 't3-shell-request-actions))
+         (digit-fn (alist-get 'digit actions)))
+    (if digit-fn
+        (funcall digit-fn n)
+      (t3-shell-request--invoke-action nil (number-to-string n)))))
 
 (defvar t3-shell-ui--context-reference-regexp)
 (defun t3-shell-ui--answer-text (value)
@@ -601,7 +672,17 @@ The question text and its answer, else \"Input requested\"."
           (dotimes (i (min 9 (length (alist-get 'options (car questions)))))
             (let ((n (1+ i)))
               (define-key map (kbd (number-to-string n)) (lambda () (interactive) (t3-shell-answer-digit request-id n))))))
-        (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'question 'keymap map) box)
+        (let ((actions `((accept . ,(lambda () (t3-shell-answer request-id)))
+                         (decline . ,(lambda () (t3-shell-dismiss-question request-id)))
+                         ,@(when single
+                             (let ((count (length (alist-get 'options (car questions)))))
+                               (list (cons 'digit (lambda (n)
+                                                    (unless (<= 1 n (min 9 count))
+                                                      (user-error "That action is not available on this T3 request"))
+                                                    (t3-shell-answer-digit request-id n)))))))))
+          (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'question
+                                                    't3-shell-request-actions actions 'keymap map)
+                               box))
         box))))
 
 ;;;; Blocks
@@ -665,7 +746,7 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
                 ;; Stock FreshSessionRow: /clear started a new provider session here.
                 (propertize "  ── New session ──\n" 'face 't3-shell-dim)
               "")
-            prompt body "\n"
+            (propertize (concat prompt body "\n") 't3-shell-turn t)
             (if files (concat (propertize "     ◈ " 'face 't3-shell-dim) (string-join files ", ") "\n") "")
             ;; Stock UserMessageIntentMarker.
             (if (member (alist-get 'inputIntent item) '("steer" "promoted_queued_to_steer"))
@@ -746,25 +827,44 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
   (let* ((messages (alist-get 'messages projection))
          (queued (seq-filter (lambda (run) (and (equal (alist-get 'status run) "queued")
                                                 (not (alist-get 'delegatedTaskId run))))
-                             (alist-get 'runs projection))))
+                             (alist-get 'runs projection)))
+         (held (seq-some (lambda (run) (t3-shell-truthy (alist-get 'queueHeld run))) queued)))
     (when queued
-      (let ((lines
-             (cl-loop for run in queued
-                      for n from 1
-                      collect
-                      (let* ((message (seq-find (lambda (m) (equal (alist-get 'id m) (alist-get 'userMessageId run))) messages))
-                             (run-id (alist-get 'id run)))
-                        (concat (propertize (format "%d. " n) 'face 't3-shell-markdown-bullet)
-                                (t3-shell-ui--first-line (alist-get 'text message) 70) "  "
-                                (t3-shell-ui-button "Steer (s)" (lambda () (t3-shell-queue-action "promote" run-id))) " "
-                                (t3-shell-ui-button "Edit (e)" (lambda () (t3-shell-queue-edit run-id))) " "
-                                (t3-shell-ui-button "Remove (d)" (lambda () (t3-shell-queue-action "cancel" run-id))))))))
-        (concat (propertize (format "  ◷ Queued (%d)" (length queued)) 'face 't3-shell-fragment-label)
-                (if (seq-some (lambda (run) (t3-shell-truthy (alist-get 'queueHeld run))) queued)
-                    (concat "  " (t3-shell-ui-button "Resume queue (r)" (lambda () (t3-shell-queue-action "resume" nil))))
-                  "")
-                "\n"
-                (mapconcat (lambda (l) (concat "    " l "\n")) lines ""))))))
+      (let* ((header-map (when held
+                           (let ((m (make-sparse-keymap)))
+                             (set-keymap-parent m t3-shell-ui-button-map)
+                             (define-key m (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil)))
+                             m)))
+             (lines
+              (cl-loop for run in queued
+                       for n from 1
+                       collect
+                       (let* ((message (seq-find (lambda (m) (equal (alist-get 'id m) (alist-get 'userMessageId run))) messages))
+                              (run-id (alist-get 'id run))
+                              (map (make-sparse-keymap))
+                              (line (concat "    "
+                                            (propertize (format "%d. " n) 'face 't3-shell-markdown-bullet)
+                                            (t3-shell-ui--first-line (alist-get 'text message) 70) "  "
+                                            (t3-shell-ui-button "Steer (s)" (lambda () (t3-shell-queue-action "promote" run-id))) " "
+                                            (t3-shell-ui-button "Edit (e)" (lambda () (t3-shell-queue-edit run-id))) " "
+                                            (t3-shell-ui-button "Remove (d)" (lambda () (t3-shell-queue-action "cancel" run-id)))
+                                            "\n")))
+                         (set-keymap-parent map t3-shell-ui-button-map)
+                         (define-key map (kbd "s") (lambda () (interactive) (t3-shell-queue-action "promote" run-id)))
+                         (define-key map (kbd "e") (lambda () (interactive) (t3-shell-queue-edit run-id)))
+                         (define-key map (kbd "d") (lambda () (interactive) (t3-shell-queue-action "cancel" run-id)))
+                         (when held
+                           (define-key map (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil))))
+                         (add-text-properties 0 (length line) (list 't3-shell-queue run-id 'keymap map) line)
+                         line)))
+             (header (concat (propertize (format "  ◷ Queued (%d)" (length queued)) 'face 't3-shell-fragment-label)
+                             (if held
+                                 (concat "  " (t3-shell-ui-button "Resume queue (r)" (lambda () (t3-shell-queue-action "resume" nil))))
+                               "")
+                             "\n")))
+        (when header-map
+          (add-text-properties 0 (length header) (list 't3-shell-queue t 'keymap header-map) header))
+        (concat header (mapconcat #'identity lines ""))))))
 
 (declare-function t3-shell-open-attachment "t3-shell")
 (declare-function t3-shell-open-html-render "t3-shell")
@@ -1133,7 +1233,9 @@ BLOCKS is a list of (KEY . STRING)."
             (pcase-let ((`(,window ,start-anchor ,point-anchor ,at-input) entry))
               (when-let* ((pos (funcall resolve start-anchor))) (set-window-start window (save-excursion (goto-char pos) (line-beginning-position)) t))
               (unless at-input
-                (when-let* ((pos (funcall resolve point-anchor))) (set-window-point window pos))))))))))
+                (when-let* ((pos (funcall resolve point-anchor))) (set-window-point window pos))))))))
+    (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
+      (t3-shell-ui-sync-evil-overlay))))
 
 (defun t3-shell-ui--fold-pos (key)
   "Position of fold KEY's header; keys are strings, so compare with `equal'."
@@ -1169,16 +1271,24 @@ With N, move N times (negative goes back)."
         (while (and (not found)
                     (setq pos (if (> n 0)
                                   (let ((p pos) next)
-                                    (dolist (prop props) (when-let* ((x (next-single-property-change p prop nil t3-shell-ui--end)))
-                                                           (when (and (< x t3-shell-ui--end) (or (null next) (< x next))) (setq next x))))
+                                    (dolist (prop props)
+                                      (when-let* ((x (next-single-property-change p prop nil t3-shell-ui--end)))
+                                        (when (and (< x t3-shell-ui--end) (or (null next) (< x next))) (setq next x))))
                                     next)
-                                (let ((p pos) prev)
-                                  (dolist (prop props) (when-let* ((x (previous-single-property-change p prop nil (point-min))))
-                                                         (when (and (> x (point-min)) (or (null prev) (> x prev))) (setq prev x))))
-                                  prev))))
+                                (when (> pos (point-min))
+                                  (let ((p pos) prev)
+                                    (dolist (prop props)
+                                      (when-let* ((x (previous-single-property-change p prop nil (point-min))))
+                                        (when (and (< x p) (or (null prev) (> x prev))) (setq prev x))))
+                                    prev)))))
           (when (seq-some (lambda (prop) (get-text-property pos prop)) props)
             (setq found pos)))
-        (if found (goto-char (if (> n 0) found (or (previous-single-property-change (1+ found) (if (get-text-property found 't3-shell-fold) 't3-shell-fold 't3-shell-request) nil (point-min)) found)))
+        (if found
+            (let* ((matched (seq-find (lambda (prop) (get-text-property found prop)) props))
+                   (beg (if (or (> n 0) (not matched) (= found (point-min)))
+                            found
+                          (previous-single-property-change (1+ found) matched nil (point-min)))))
+              (goto-char beg))
           (user-error "No more items"))))))
 
 (defun t3-shell-ui-previous-item (&optional n)

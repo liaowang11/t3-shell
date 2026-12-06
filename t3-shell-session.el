@@ -48,8 +48,10 @@
   "Environment URL -> thread ids in T3's navigator order.")
 (defvar t3-shell--projects (make-hash-table :test #'equal)
   "Environment URL -> list of project alists.")
+(defvar t3-shell--projects-loaded (make-hash-table :test #'equal)
+  "Environment URL -> non-nil once a projects list has been loaded.")
 (defvar t3-shell--row-refresh (make-hash-table :test #'equal)
-  "Environment URL -> `busy' or `again' while a row refresh is in flight.")
+  "Environment URL -> plist (:again :callbacks :next-callbacks) while refreshing.")
 
 (defvar t3-shell-rows-changed-hook nil
   "Hook run after any environment's rows or projects change.")
@@ -108,6 +110,10 @@ Each server's rows are in T3's order."
   "ENV's projects."
   (gethash (t3-shell-env-url env) t3-shell--projects))
 
+(defun t3-shell-projects-loaded-p (env)
+  "Non-nil once ENV's projects have been fetched in this session."
+  (and (gethash (t3-shell-env-url env) t3-shell--projects-loaded) t))
+
 (defun t3-shell-project (env project-id)
   "ENV's project with PROJECT-ID."
   (seq-find (lambda (project) (equal (alist-get 'id project) project-id)) (t3-shell-projects env)))
@@ -126,27 +132,46 @@ Each server's rows are in T3's order."
 Stock's sidebar setting does the same."
   :type 'boolean :group 't3-shell)
 
+(defun t3-shell--run-refresh-callbacks (callbacks failure)
+  (dolist (cb (nreverse (delq nil callbacks)))
+    (condition-case err
+        (funcall cb failure)
+      (error (message "T3 Shell refresh callback error: %s" (error-message-string err))))))
+
+(defun t3-shell--start-row-refresh (env callbacks)
+  (let* ((url (t3-shell-env-url env))
+         (entry (list :again nil :callbacks callbacks :next-callbacks nil)))
+    (puthash url entry t3-shell--row-refresh)
+    (t3-shell-request
+     env "projects" nil
+     (lambda (projects proj-failure)
+       (unless proj-failure
+         (puthash url projects t3-shell--projects)
+         (puthash url t t3-shell--projects-loaded))
+       (t3-shell-request
+        env "threads" `((archived . :false) (olderPages . 0)
+                        (workingShelf . ,(if t3-shell-working-shelf t :false)))
+        (lambda (result failure)
+          (let ((current (gethash url t3-shell--row-refresh)))
+            (remhash url t3-shell--row-refresh)
+            (unless failure
+              (t3-shell--apply-rows env (if (and (consp result) (assq 'threads result))
+                                             (alist-get 'threads result) result)))
+            (let ((err (or failure proj-failure)))
+              (t3-shell--run-refresh-callbacks (plist-get current :callbacks) err))
+            (when (plist-get current :again)
+              (t3-shell--start-row-refresh env (plist-get current :next-callbacks))))))))))
+
 (defun t3-shell-refresh-rows (env &optional callback)
   "Reload ENV's rows and projects; coalesce overlapping refreshes."
-  (let ((url (t3-shell-env-url env)))
-    (if (gethash url t3-shell--row-refresh)
-        (puthash url 'again t3-shell--row-refresh)
-      (puthash url 'busy t3-shell--row-refresh)
-      (t3-shell-request
-       env "projects" nil
-       (lambda (projects _failure)
-         (when projects (puthash url projects t3-shell--projects))
-         (t3-shell-request
-          env "threads" `((archived . :false) (olderPages . 0)
-                          (workingShelf . ,(if t3-shell-working-shelf t :false)))
-          (lambda (result failure)
-            (let ((again (eq (gethash url t3-shell--row-refresh) 'again)))
-              (remhash url t3-shell--row-refresh)
-              (unless failure
-                (t3-shell--apply-rows env (if (and (consp result) (assq 'threads result))
-                                               (alist-get 'threads result) result)))
-              (when callback (funcall callback failure))
-              (when again (t3-shell-refresh-rows env))))))))))
+  (let* ((url (t3-shell-env-url env))
+         (entry (gethash url t3-shell--row-refresh)))
+    (if entry
+        (progn
+          (plist-put entry :again t)
+          (when callback
+            (plist-put entry :next-callbacks (cons callback (plist-get entry :next-callbacks)))))
+      (t3-shell--start-row-refresh env (when callback (list callback))))))
 
 (defun t3-shell--apply-rows (env rows)
   (let* ((table (t3-shell-rows env))
@@ -615,6 +640,8 @@ a message."
 (defun t3-shell--on-state (env)
   (let ((connected (eq (t3-shell-env-state env) 'connected)))
     (if (and connected (t3-shell-env-id env)) (t3-shell-refresh-rows env)
+      (unless connected
+        (remhash (t3-shell-env-url env) t3-shell--projects-loaded))
       ;; Its delegated tasks no longer flag threads on the servers still connected.
       (t3-shell--roll-up-delegated)
       (t3-shell--sync-child-details)
