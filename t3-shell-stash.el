@@ -21,6 +21,8 @@
 (declare-function t3-shell--input "t3-shell")
 (declare-function t3-shell--set-input "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
+(declare-function t3-shell-links--input-chips "t3-shell-links")
+(declare-function t3-shell-links-records "t3-shell-links")
 
 (defcustom t3-shell-stash-directory (locate-user-emacs-file "t3-shell/stash/")
   "Where stashed prompts and copies of their attachments are kept."
@@ -66,37 +68,67 @@ Those are mentions and references."
 
 (defun t3-shell-stash--entry-dir (id) (expand-file-name id t3-shell-stash-directory))
 
+(defconst t3-shell-stash--key-char #x100000
+  "First private-use character used to disambiguate stash candidates.")
+
 (defun t3-shell-stash--drop (entry)
   (ignore-errors (delete-directory (t3-shell-stash--entry-dir (plist-get entry :id)) t)))
+
+(defun t3-shell-stash--unique-id ()
+  "Return a unique stash entry identifier."
+  (let ((base (format-time-string "%Y%m%dT%H%M%S%3N"))
+        (existing (mapcar (lambda (e) (plist-get e :id)) (t3-shell-stash-entries)))
+        (suffix 0)
+        id)
+    (setq id base)
+    (while (or (member id existing) (file-exists-p (t3-shell-stash--entry-dir id)))
+      (setq id (format "%s-%d" base (cl-incf suffix))))
+    id))
+
+(defun t3-shell-stash--copy-files (dir files)
+  "Copy FILES into numbered subdirectories under DIR."
+  (make-directory dir t)
+  (cl-loop for f in files
+           for i from 0
+           collect
+           (let* ((src (plist-get f :path))
+                  (name (file-name-nondirectory src))
+                  (slot-dir (expand-file-name (number-to-string i) dir))
+                  (copy (expand-file-name name slot-dir)))
+             (make-directory slot-dir t)
+             (copy-file src copy t)
+             (list :name name :mime (plist-get f :mime) :file copy))))
+
+(defun t3-shell-stash-save-composition (composition)
+  "Save COMPOSITION (:string :files) to the stash without altering the prompt.
+Returns the saved entries count."
+  (let ((string (or (plist-get composition :string) ""))
+        (files (plist-get composition :files)))
+    (when (and (string-blank-p string) (null files))
+      (user-error "Nothing to stash"))
+    (let* ((id (t3-shell-stash--unique-id))
+           (dir (t3-shell-stash--entry-dir id))
+           (entry (list :id id :created (format-time-string "%FT%T%z")
+                        :string (t3-shell-stash--printable string)
+                        :files (t3-shell-stash--copy-files dir files)))
+           (entries (cons entry (t3-shell-stash-entries))))
+      (mapc #'t3-shell-stash--drop (nthcdr t3-shell-stash-max-entries entries))
+      (t3-shell-stash--save (seq-take entries t3-shell-stash-max-entries))
+      (length (seq-take entries t3-shell-stash-max-entries)))))
 
 (defun t3-shell-stash-prompt ()
   "Set the prompt, its mentions, references and attachments aside.
 This is stock's composer stash."
   (interactive)
-  (let ((string (buffer-substring t3-shell--input-start (point-max)))
-        (files t3-shell-compose--files))
-    (when (and (string-blank-p string) (null files)) (user-error "Nothing to stash"))
-    (let* ((id (format-time-string "%Y%m%dT%H%M%S%3N"))
-           (dir (t3-shell-stash--entry-dir id))
-           (entry (list :id id :created (format-time-string "%FT%T%z")
-                        :string (t3-shell-stash--printable string)
-                        :files (progn
-                                 (make-directory dir t)
-                                 (mapcar (lambda (f)
-                                           (let ((copy (expand-file-name (file-name-nondirectory (plist-get f :path)) dir)))
-                                             (copy-file (plist-get f :path) copy t)
-                                             (list :name (file-name-nondirectory (plist-get f :path)) :mime (plist-get f :mime)
-                                                   :file copy)))
-                                         files))))
-           (entries (cons entry (t3-shell-stash-entries))))
-      (mapc #'t3-shell-stash--drop (nthcdr t3-shell-stash-max-entries entries))
-      (t3-shell-stash--save (seq-take entries t3-shell-stash-max-entries))
-      (dolist (f files) (when (plist-get f :temp) (ignore-errors (delete-file (plist-get f :path)))))
-      (setq t3-shell-compose--files nil)
-      (t3-shell--set-input "")
-      (t3-shell-rerender)
-      (message "Stashed the prompt (%d in the stash; %s restores)" (length (seq-take entries t3-shell-stash-max-entries))
-               (substitute-command-keys "\\[t3-shell-stash-restore]")))))
+  (let* ((string (buffer-substring t3-shell--input-start (point-max)))
+         (files t3-shell-compose--files)
+         (count (t3-shell-stash-save-composition (list :string string :files files))))
+    (dolist (f files) (when (plist-get f :temp) (ignore-errors (delete-file (plist-get f :path)))))
+    (setq t3-shell-compose--files nil)
+    (t3-shell--set-input "")
+    (t3-shell-rerender)
+    (message "Stashed the prompt (%d in the stash; %s restores)" count
+             (substitute-command-keys "\\[t3-shell-stash-restore]"))))
 
 (defun t3-shell-stash--label (entry)
   (let ((text (string-trim (substring-no-properties (plist-get entry :string))))
@@ -107,23 +139,54 @@ This is stock's composer stash."
 
 (defun t3-shell-stash--read (prompt)
   (let* ((entries (or (t3-shell-stash-entries) (user-error "Nothing stashed yet")))
-         (choices (mapcar (lambda (e) (cons (t3-shell-stash--label e) e)) entries)))
-    (cdr (assoc (completing-read prompt choices nil t) choices))))
+         (choices (cl-loop for e in entries
+                           for i from 0
+                           collect (cons (concat (t3-shell-stash--label e)
+                                                 (propertize (char-to-string (+ t3-shell-stash--key-char i))
+                                                             'invisible t))
+                                         e)))
+         (table (lambda (string pred action)
+                  (if (eq action 'metadata)
+                      '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
+                    (complete-with-action action choices string pred)))))
+    (cdr (assoc (completing-read prompt table nil t) choices))))
+
+(defun t3-shell-stash--decorate (start end)
+  "Reapply visual mention faces and link chips on restored text in START..END."
+  (let ((pos start))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 't3-shell-mention nil end)))
+        (when (get-text-property pos 't3-shell-mention)
+          (add-text-properties pos next '(face t3-shell-mention font-lock-face t3-shell-mention)))
+        (setq pos next))))
+  (when (and (fboundp 't3-shell-links--input-chips) (fboundp 't3-shell-links-records))
+    (when-let* ((records (t3-shell-links-records (buffer-substring start end))))
+      (t3-shell-links--input-chips start end records))))
 
 (defun t3-shell-stash-restore (entry)
   "Restore stashed ENTRY into the prompt and take it out of the stash."
   (interactive (list (t3-shell-stash--read "Restore stashed prompt: ")))
+  (unless t3-shell--input-start (user-error "Not in a T3 Shell buffer"))
   (unless (string-blank-p (t3-shell--input)) (user-error "Clear or stash the prompt first"))
   (let ((missing (seq-remove (lambda (f) (file-readable-p (plist-get f :file))) (plist-get entry :files))))
     (when missing (user-error "Stashed files are gone: %s" (mapconcat (lambda (f) (plist-get f :name)) missing ", "))))
-  (let ((inhibit-read-only t))
+  (let ((inhibit-read-only t)
+        start end)
     (goto-char (point-max))
-    (insert (plist-get entry :string)))
+    (setq start (point))
+    (insert (plist-get entry :string))
+    (setq end (point))
+    (t3-shell-stash--decorate start end))
   ;; The copies belong to the prompt now; a send deletes them like any staged temporary file.
-  (setq t3-shell-compose--files
-        (append t3-shell-compose--files
-                (mapcar (lambda (f) (list :path (plist-get f :file) :mime (plist-get f :mime) :temp t)) (plist-get entry :files))))
+  (let ((entry-dir (t3-shell-stash--entry-dir (plist-get entry :id))))
+    (setq t3-shell-compose--files
+          (append t3-shell-compose--files
+                  (mapcar (lambda (f) (list :path (plist-get f :file) :mime (plist-get f :mime)
+                                            :temp t :temp-dir entry-dir))
+                          (plist-get entry :files)))))
   (t3-shell-stash--save (seq-remove (lambda (e) (equal (plist-get e :id) (plist-get entry :id))) (t3-shell-stash-entries)))
+  (unless (plist-get entry :files)
+    (t3-shell-stash--drop entry))
   (t3-shell-rerender)
   (goto-char (point-max))
   (message "Restored the stashed prompt"))

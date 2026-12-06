@@ -33,6 +33,8 @@
 (defconst t3-shell-queue--width 70 "Columns a candidate's first line may use.")
 
 (defvar t3-shell-queue--buffer nil "The shell the last read listed the queue of.")
+(defvar t3-shell-queue--snapshot nil
+  "Last candidate list snapshot: plist (:buffer BUF :entries ALIST).")
 
 (defun t3-shell-queue--runs (session)
   "SESSION's queued runs in T3's queue order: ((RUN . MESSAGE) ...)."
@@ -76,17 +78,31 @@
 
 (defun t3-shell-queue--run-id (candidate)
   "The run id of CANDIDATE, or the queue-wide symbol for an extra entry."
-  (or (get-text-property 0 't3-shell-queue-run candidate)
-      (pcase (substring-no-properties candidate) ("[Resume queue]" 'resume) ("[Remove all]" 'remove-all))
-      ;; Embark may strip properties: fall back to the position.
-      (when-let* ((n (and (string-match "\\`\\([0-9]+\\)\\. " candidate)
-                          (string-to-number (match-string 1 candidate))))
-                  (session (and t3-shell-queue--buffer (t3-shell-buffer-session t3-shell-queue--buffer))))
-        (alist-get 'id (car (nth (1- n) (t3-shell-queue--runs session)))))))
+  (let ((plain (substring-no-properties candidate)))
+    (or (get-text-property 0 't3-shell-queue-run candidate)
+        (pcase plain ("[Resume queue]" 'resume) ("[Remove all]" 'remove-all))
+        (and (or (null t3-shell-queue--buffer)
+                 (eq t3-shell-queue--buffer (plist-get t3-shell-queue--snapshot :buffer)))
+             (cdr (assoc plain (plist-get t3-shell-queue--snapshot :entries))))
+        ;; Embark may strip properties: fall back to the position only when first-line matches.
+        (when-let* ((n (and (string-match "\\`\\([0-9]+\\)\\. \\(.*\\)\\'" plain)
+                            (string-to-number (match-string 1 plain))))
+                    (session (and t3-shell-queue--buffer (t3-shell-buffer-session t3-shell-queue--buffer)))
+                    (entry (nth (1- n) (t3-shell-queue--runs session)))
+                    ((equal (t3-shell-queue--first-line (alist-get 'text (cdr entry)))
+                            (match-string 2 plain))))
+          (alist-get 'id (car entry))))))
 
 (defun t3-shell-queue--candidates (session)
-  (let ((entries (t3-shell-queue--runs session)))
-    (append (cl-loop for entry in entries for i from 0 collect (t3-shell-queue--candidate entry i))
+  (let* ((entries (t3-shell-queue--runs session))
+         (numbered (cl-loop for entry in entries for i from 0
+                            collect (t3-shell-queue--candidate entry i))))
+    (setq t3-shell-queue--snapshot
+          (list :buffer (t3-shell-session-buffer session)
+                :entries (cl-loop for cand in numbered for entry in entries
+                                  collect (cons (substring-no-properties cand)
+                                                (alist-get 'id (car entry))))))
+    (append numbered
             (and (seq-some (lambda (e) (t3-shell-truthy (alist-get 'queueHeld (car e)))) entries)
                  (list (propertize "[Resume queue]" 'face 'bold)))
             (and entries (list (propertize "[Remove all]" 'face 'bold))))))
@@ -178,7 +194,16 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
 (defun t3-shell-queue--embark (action)
   (lambda (candidate)
     (interactive "s")
-    (t3-shell-queue-act t3-shell-queue--buffer (t3-shell-queue--run-id candidate) action)))
+    (let* ((buffer (or t3-shell-queue--buffer (plist-get t3-shell-queue--snapshot :buffer)))
+           (session (and (buffer-live-p buffer) (t3-shell-buffer-session buffer)))
+           (run-id (t3-shell-queue--run-id candidate)))
+      (unless (and run-id
+                   (or (not (stringp run-id))
+                       (and session
+                            (seq-some (lambda (e) (equal (alist-get 'id (car e)) run-id))
+                                      (t3-shell-queue--runs session)))))
+        (user-error "That queued prompt is no longer in the queue"))
+      (t3-shell-queue-act buffer run-id action))))
 
 (defalias 't3-shell-queue-embark-edit (t3-shell-queue--embark 'edit) "Edit the queued prompt.")
 (defalias 't3-shell-queue-embark-steer (t3-shell-queue--embark 'steer) "Steer the queued prompt into the running turn.")

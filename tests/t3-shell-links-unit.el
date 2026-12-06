@@ -670,4 +670,40 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
         (t3-shell-send-input))
       (should (equal pasted (alist-get 'text (t3-shell-links-unit--request requests "send")))))))
 
+(ert-deftest t3-shell-links-goto-message-tolerates-killed-buffer ()
+  (t3-shell-links-unit--with-envs
+    (let* ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+           (session (t3-shell-buffer-session buffer))
+           (result :unset))
+      (setf (t3-shell-session-opened session) nil)
+      (t3-shell-links-goto-message buffer "m1" (lambda (pos f) (setq result (list pos f))))
+      (kill-buffer buffer)
+      (should (t3-shell-links-unit--spin (lambda () (not (eq result :unset)))))
+      (should (null (car result))))))
+
+(ert-deftest t3-shell-viewport-follows-t3-links-and-stores-org-links ()
+  (require 't3-shell-viewport)
+  (require 'ol)
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers
+            `(("resolve-thread-link" . ,(lambda (e _params)
+                                          (if (eq e env) '(((environmentId . "e2")))
+                                            '(((environmentId . "e2") (threadId . "t2"))))))))
+           (buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (messageId . "m1")
+                                (text . "See [other](t3code://threads/e2/t2)")))))
+           (viewport (with-current-buffer buffer (t3-shell-viewport-view))))
+      (unwind-protect
+          (with-current-buffer viewport
+            (goto-char (point-min))
+            (search-forward "other")
+            (goto-char (match-beginning 0))
+            (t3-shell-markdown-follow-link)
+            (should (t3-shell-links-unit--spin (lambda () (t3-shell-find-session env2 "t2"))))
+            (cl-letf (((symbol-function 'org-link-store-props) (lambda (&rest plist) plist)))
+              (let ((stored (t3-shell-links-org-store)))
+                (should (equal "t3-shell:t1?env=e1&message=m1" (plist-get stored :link))))))
+        (when (buffer-live-p viewport) (kill-buffer viewport))))))
+
 ;;; t3-shell-links-unit.el ends here

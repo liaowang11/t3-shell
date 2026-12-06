@@ -241,11 +241,17 @@ With MESSAGE-ID, move to that message highlighting QUERY."
           (t3-shell-recall--page-to buffer message-id query)
         (let (token)
           (setq token (t3-shell-subscribe-to
-                       :event "session-restored" :session session
-                       :on-event (lambda (_event)
-                                   (t3-shell-unsubscribe token)
-                                   ;; Let the open callback render the transcript first.
-                                   (run-at-time 0 nil #'t3-shell-recall--page-to buffer message-id query)))))))
+                       :event nil :session session
+                       :on-event (lambda (ev)
+                                   (pcase (plist-get ev :event)
+                                     ("session-restored"
+                                      (t3-shell-unsubscribe token)
+                                      ;; Let the open callback render the transcript first.
+                                      (run-at-time 0 nil (lambda ()
+                                                           (when (buffer-live-p buffer)
+                                                             (t3-shell-recall--page-to buffer message-id query)))))
+                                     ((or "error" "thread-deleted" "clean-up")
+                                      (t3-shell-unsubscribe token)))))))))
     buffer))
 
 ;;;###autoload
@@ -404,15 +410,30 @@ Its title and input (a command), else its text or type."
           (sort (delq nil (mapcar parse (cdr lines)))
                 (lambda (a b) (< (or (alist-get 'position a) 0) (or (alist-get 'position b) 0)))))))
 
+(defvar-local t3-shell-recall-reader--target nil
+  "The (ENV . THREAD-ID) shown by this reader buffer.")
+
+(defun t3-shell-recall-reader--find (env thread-id)
+  "Return an existing live reader buffer for (ENV . THREAD-ID), or nil."
+  (let ((target (cons env thread-id)))
+    (seq-find (lambda (buf)
+                (and (buffer-live-p buf)
+                     (with-current-buffer buf
+                       (and (derived-mode-p 't3-shell-recall-reader-mode)
+                            (equal t3-shell-recall-reader--target target)))))
+              (buffer-list))))
+
 ;;;###autoload
 (defun t3-shell-recall-read-thread (env thread-id &optional message-id query)
   "Show THREAD-ID of ENV in a reader buffer and return it.
 T3's whole transcript is fetched; with MESSAGE-ID, point goes to that message
 and QUERY (or its first word) is highlighted in it."
   (let* ((title (or (t3-shell-string (alist-get 'title (t3-shell-row env thread-id))) "T3 thread"))
-         (buffer (get-buffer-create (format "*T3 Reader: %s*" title))))
+         (buffer (or (t3-shell-recall-reader--find env thread-id)
+                     (generate-new-buffer (format "*T3 Reader: %s*" title)))))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-recall-reader-mode) (t3-shell-recall-reader-mode))
+      (setq t3-shell-recall-reader--target (cons env thread-id))
       (let ((inhibit-read-only t))
         (when (zerop (buffer-size)) (insert (propertize "Reading the transcript…" 'face 't3-shell-dim)))))
     (t3-shell-thread-call

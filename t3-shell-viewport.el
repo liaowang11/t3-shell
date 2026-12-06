@@ -57,7 +57,8 @@
 
 (dolist (var '(t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
                t3-shell-viewport--page t3-shell-viewport--pending-earlier t3-shell-viewport--fold-table
-               t3-shell-viewport--page-points t3-shell-viewport--compose-snapshot))
+               t3-shell-viewport--page-points t3-shell-viewport--compose-snapshot
+               t3-shell-compose--temp-dir))
   (put var 'permanent-local t))
 
 ;;;; Buffers
@@ -96,7 +97,11 @@
 (defun t3-shell-viewport--kill ()
   (when t3-shell-viewport--subscription
     (t3-shell-unsubscribe t3-shell-viewport--subscription)
-    (setq t3-shell-viewport--subscription nil)))
+    (setq t3-shell-viewport--subscription nil))
+  (dolist (file (plist-get t3-shell-viewport--compose-snapshot :files))
+    (t3-shell-compose--cleanup-temp-file file))
+  (setq t3-shell-viewport--compose-snapshot nil)
+  (t3-shell-compose-cleanup))
 
 (defun t3-shell-viewport--on-event (event)
   (pcase (plist-get event :event)
@@ -265,8 +270,13 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
 ;;;; View mode
 
 (defun t3-shell-viewport--follow-link (dest)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (t3-shell-markdown-open-destination dest default-directory)))
+  (if (string-prefix-p "#" dest)
+      (t3-shell-markdown-open-destination dest default-directory)
+    (let ((shell (t3-shell-viewport--live-shell)))
+      (with-current-buffer shell
+        (funcall (or t3-shell-markdown-link-function
+                     (lambda (d) (t3-shell-markdown-open-destination d default-directory)))
+                 dest)))))
 
 (defvar t3-shell-viewport-view-mode-map
   (let ((map (make-sparse-keymap)))

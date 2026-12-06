@@ -36,6 +36,7 @@
 (declare-function pulse-momentary-highlight-region "pulse")
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
+(defvar t3-shell-viewport--session)
 
 (defgroup t3-shell-links nil
   "Links, references, copy and quote in T3 Shell."
@@ -47,9 +48,16 @@
 
 ;;;; Small helpers
 
+(defun t3-shell-links--buffer-session (&optional buffer)
+  "Session for BUFFER (a shell or viewport), defaulting to current buffer."
+  (let ((buf (or buffer (current-buffer))))
+    (or (t3-shell-buffer-session buf)
+        (and (boundp 't3-shell-viewport--session)
+             (buffer-local-value 't3-shell-viewport--session buf)))))
+
 (defun t3-shell-links--session ()
   "This buffer's session, or a user error."
-  (or (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell buffer")))
+  (or (t3-shell-links--buffer-session (current-buffer)) (user-error "Not in a T3 Shell buffer")))
 
 (defun t3-shell-links--live-session ()
   (let ((session (t3-shell-links--session)))
@@ -453,27 +461,41 @@ in one response and not cross Markdown markup.  CALLBACK receives
   "Move point in shell BUFFER to message or item ID.
 Page in older history as needed. CALLBACK receives (POSITION FAILURE)."
   (let* ((session (or (t3-shell-buffer-session buffer) (user-error "Not a T3 Shell buffer")))
+         (fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure))))
          (land (lambda (pos)
-                 (with-current-buffer buffer
-                   (goto-char pos)
-                   (dolist (window (get-buffer-window-list buffer nil t)) (set-window-point window pos)))
-                 (when callback (funcall callback pos nil))))
-         (fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure)))))
+                 (if (buffer-live-p buffer)
+                     (progn
+                       (with-current-buffer buffer
+                         (goto-char pos)
+                         (dolist (window (get-buffer-window-list buffer nil t)) (set-window-point window pos)))
+                       (when callback (funcall callback pos nil)))
+                   (funcall fail "Shell buffer was closed")))))
     (t3-shell-links--wait
-     (lambda () (or (t3-shell-session-opened session) (t3-shell-session-failure session)))
+     (lambda () (or (not (buffer-live-p buffer))
+                    (t3-shell-session-opened session)
+                    (t3-shell-session-failure session)))
      t3-shell-links-goto-timeout
      (lambda (_)
        (cond
+        ((not (buffer-live-p buffer)) (funcall fail "Shell buffer was closed"))
         ((not (t3-shell-session-opened session)) (funcall fail (or (t3-shell-session-failure session) "The thread did not open")))
         ((t3-shell-links--message-position session id) (funcall land (t3-shell-links--message-position session id)))
         (t (t3-shell-session-call
             session "history" `((throughEntryId . ,id))
             (lambda (result failure)
-              (if failure (funcall fail failure)
-                (t3-shell-links--wait
-                 (lambda () (and (buffer-live-p buffer) (t3-shell-links--message-position session id)))
-                 (if (eq t (alist-get 'found result)) t3-shell-links-goto-timeout 1)
-                 (lambda (pos) (if pos (funcall land pos) (funcall fail (format "Message %s was not found in this thread" id))))))))))))))
+              (cond
+               (failure (funcall fail failure))
+               ((not (buffer-live-p buffer)) (funcall fail "Shell buffer was closed"))
+               (t (t3-shell-links--wait
+                   (lambda () (or (not (buffer-live-p buffer))
+                                  (t3-shell-links--message-position session id)))
+                   (if (eq t (alist-get 'found result)) t3-shell-links-goto-timeout 1)
+                   (lambda (ready)
+                     (if (and ready (buffer-live-p buffer))
+                         (funcall land ready)
+                       (funcall fail (if (buffer-live-p buffer)
+                                         (format "Message %s was not found in this thread" id)
+                                       "Shell buffer was closed")))))))))))))))
 
 ;;;; Opening links
 
@@ -903,7 +925,7 @@ CALLBACK receives (RESULT FAILURE)."
 (defun t3-shell-links--message-at-point ()
   "The message id of the transcript row at point, or nil."
   (when-let* ((row (t3-shell-row-at-point))
-              (session (t3-shell-buffer-session (current-buffer))))
+              (session (t3-shell-links--buffer-session (current-buffer))))
     (or (alist-get 'messageId (alist-get 'item row))
         (alist-get 'messageId (alist-get 'item (t3-shell-links--projected session (alist-get 'id (alist-get 'item row))))))))
 
@@ -917,8 +939,8 @@ Return the shell buffer."
 ;;;###autoload
 (defun t3-shell-links-org-store ()
   "Store an Org link to this shell's thread, at the message at point."
-  (when-let* (((derived-mode-p 't3-shell-mode))
-              (session (t3-shell-buffer-session (current-buffer)))
+  (when-let* (((derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode))
+              (session (t3-shell-links--buffer-session (current-buffer)))
               (id (t3-shell-session-thread-id session)))
     (let ((message (t3-shell-links--message-at-point)))
       (org-link-store-props
@@ -975,6 +997,7 @@ Return the shell buffer."
   (setq-local bookmark-make-record-function #'t3-shell-links-bookmark-make-record))
 
 (add-hook 't3-shell-mode-hook #'t3-shell-links--install-bookmarks)
+(add-hook 't3-shell-viewport-view-mode-hook #'t3-shell-links--install-bookmarks)
 
 ;;;; Markdown links in shells follow T3 links here
 

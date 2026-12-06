@@ -34,6 +34,7 @@
 (declare-function t3-shell-rerender "t3-shell")
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
+(declare-function t3-shell-stash-save-composition "t3-shell-stash")
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
 
@@ -65,6 +66,8 @@ This is like the stock composer's default."
   "Plist describing the queued prompt being edited, or nil.
 While editing a queued prompt: plist (:run-id :updated-at :stored :stash
 :stash-files).")
+(defvar t3-shell-compose--pending-temp-dirs (make-hash-table :test #'equal)
+  "Dead-buffer temp directories retained while sends are in flight.")
 
 ;;;; Triggers
 
@@ -364,6 +367,7 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                     (list (list :path path :temp temp
                                 :mime (or (mailcap-file-name-to-mime-type path) "application/octet-stream"))))))
     (t3-shell-rerender)
+    (force-mode-line-update)
     (message "Attached %s" (file-name-nondirectory path))))
 
 (defun t3-shell-attach-file (file)
@@ -406,10 +410,34 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (t3-shell-compose--stage file)
     'private))
 
+(defun t3-shell-compose--cleanup-temp-file (file &optional remaining)
+  "Delete temp FILE and remove its owned :temp-dir when no REMAINING file uses it."
+  (when (plist-get file :temp)
+    (ignore-errors (delete-file (plist-get file :path)))
+    (when-let* ((dir (plist-get file :temp-dir)))
+      (unless (seq-some (lambda (other) (equal (plist-get other :temp-dir) dir)) remaining)
+        (ignore-errors (delete-directory dir t))))))
+
+(defun t3-shell-compose--staged-choices (files)
+  "Build unique (LABEL . FILE) choices for staged FILES."
+  (let ((counts (make-hash-table :test #'equal)))
+    (dolist (f files)
+      (let ((base (file-name-nondirectory (plist-get f :path))))
+        (puthash base (1+ (gethash base counts 0)) counts)))
+    (cl-loop for f in files
+             for i from 1
+             collect
+             (let* ((path (plist-get f :path))
+                    (base (file-name-nondirectory path))
+                    (label (if (= 1 (gethash base counts))
+                               base
+                             (format "%s (%s)" base (abbreviate-file-name (file-name-directory path))))))
+               (cons (if (assoc label nil) (format "%s #%d" label i) label) f)))))
+
 (defun t3-shell-detach ()
   "Remove a staged attachment, or a stored one while editing a queued prompt."
   (interactive)
-  (let* ((staged (mapcar (lambda (f) (cons (file-name-nondirectory (plist-get f :path)) f)) t3-shell-compose--files))
+  (let* ((staged (t3-shell-compose--staged-choices t3-shell-compose--files))
          (stored (mapcar (lambda (a) (cons (format "%s (stored)" (alist-get 'name a)) a))
                          (plist-get t3-shell-compose--editing :stored)))
          (choices (append staged stored)))
@@ -417,9 +445,10 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (let ((choice (cdr (assoc (completing-read "Remove attachment: " choices nil t) choices))))
       (if (memq choice (mapcar #'cdr staged))
           (progn (setq t3-shell-compose--files (delq choice t3-shell-compose--files))
-                 (when (plist-get choice :temp) (ignore-errors (delete-file (plist-get choice :path)))))
+                 (t3-shell-compose--cleanup-temp-file choice t3-shell-compose--files))
         (plist-put t3-shell-compose--editing :stored (delq choice (plist-get t3-shell-compose--editing :stored))))
-      (t3-shell-rerender))))
+      (t3-shell-rerender)
+      (force-mode-line-update))))
 
 (defun t3-shell-compose-files-param ()
   "The staged files as the helper's `files' parameter, or nil."
@@ -460,12 +489,13 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 
 (defun t3-shell-compose-take ()
   "Empty the prompt and return what it held.
-The value is a plist (:text :string :mentions :files)."
+The value is a plist (:text :string :mentions :files :buffer-temp-dir)."
   (let* ((string (buffer-substring t3-shell--input-start (point-max)))
          (composition (list :text (string-trim-right (substring-no-properties string))
                             :string string
                             :mentions (t3-shell-compose-mentions)
-                            :files t3-shell-compose--files)))
+                            :files t3-shell-compose--files
+                            :buffer-temp-dir t3-shell-compose--temp-dir)))
     (setq t3-shell-compose--files nil)
     (cl-incf t3-shell-compose--sending)
     (t3-shell--set-input "")
@@ -489,29 +519,44 @@ The additions come from `t3-shell-compose-params-functions'."
                                               files)))))
      (mapcan (lambda (f) (copy-sequence (funcall f composition))) t3-shell-compose-params-functions))))
 
+(defun t3-shell-compose--release-dead-temp-dir (dir)
+  "Decrement dead-buffer hold on DIR and delete it once zero."
+  (when dir
+    (let ((count (1- (gethash dir t3-shell-compose--pending-temp-dirs 0))))
+      (if (> count 0)
+          (puthash dir count t3-shell-compose--pending-temp-dirs)
+        (remhash dir t3-shell-compose--pending-temp-dirs)
+        (ignore-errors (delete-directory dir t))))))
+
 (defun t3-shell-compose-settle (buffer composition failure)
-  "After a send from BUFFER, restore COMPOSITION on FAILURE.
-It is put back only if the prompt is still empty."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))
-      (if failure
-          (when (string-empty-p (t3-shell--input))
-            (let ((inhibit-read-only t))
-              (goto-char (point-max))
-              (insert (plist-get composition :string)))
-            (setq t3-shell-compose--files (append (plist-get composition :files) t3-shell-compose--files))
-            (t3-shell-rerender))
-        (dolist (file (plist-get composition :files))
-          (when (plist-get file :temp) (ignore-errors (delete-file (plist-get file :path))))))))
-  (unless (buffer-live-p buffer)
-    (dolist (file (plist-get composition :files))
-      (when (plist-get file :temp) (ignore-errors (delete-file (plist-get file :path)))))))
+  "After a send from BUFFER, restore or stash COMPOSITION on FAILURE."
+  (let ((files (plist-get composition :files))
+        (dead-dir (plist-get composition :buffer-temp-dir)))
+    (if (buffer-live-p buffer)
+        (with-current-buffer buffer
+          (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))
+          (if failure
+              (if (and (string-empty-p (t3-shell--input)) (null t3-shell-compose--files))
+                  (progn
+                    (let ((inhibit-read-only t))
+                      (goto-char (point-max))
+                      (insert (plist-get composition :string)))
+                    (setq t3-shell-compose--files (append files t3-shell-compose--files))
+                    (t3-shell-rerender))
+                (require 't3-shell-stash)
+                (ignore-errors (t3-shell-stash-save-composition composition))
+                (dolist (file files) (t3-shell-compose--cleanup-temp-file file))
+                (message "T3: send failed; saved the unsent prompt to stash"))
+            (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
+      (dolist (file files) (t3-shell-compose--cleanup-temp-file file))
+      (t3-shell-compose--release-dead-temp-dir dead-dir))))
 
 (defun t3-shell-compose-cleanup ()
   "Delete this buffer's clipboard files unless a send still needs them."
-  (when (and t3-shell-compose--temp-dir (zerop t3-shell-compose--sending))
-    (ignore-errors (delete-directory t3-shell-compose--temp-dir t))))
+  (when t3-shell-compose--temp-dir
+    (if (zerop t3-shell-compose--sending)
+        (ignore-errors (delete-directory t3-shell-compose--temp-dir t))
+      (puthash t3-shell-compose--temp-dir t3-shell-compose--sending t3-shell-compose--pending-temp-dirs))))
 
 ;;;; Editing a queued prompt
 
@@ -569,7 +614,8 @@ Otherwise drop a fresh session armed by /clear and keep the current one."
        (keptAttachments . ,(vconcat (mapcar (lambda (a) (alist-get 'id a)) (plist-get editing :stored))))
        ,@(t3-shell-compose-params composition))
      (lambda (_result failure)
-       (when (buffer-live-p buffer)
+       (if (not (buffer-live-p buffer))
+           (t3-shell-compose-settle buffer composition failure)
          (with-current-buffer buffer
            (if failure
                (progn

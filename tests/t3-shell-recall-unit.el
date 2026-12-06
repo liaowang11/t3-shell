@@ -518,4 +518,63 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         (t3-shell--emit "projection" session)
         (should (equal '(("idle")) (funcall msgs)))))))
 
+(ert-deftest t3-shell-queue-embark-refuses-shifted-run ()
+  (t3-shell-recall-unit--with-envs '("a")
+    (let* ((buffer (t3-shell-recall-unit--queue-shell (car envs)))
+           (session (t3-shell-buffer-session buffer)))
+      (with-current-buffer buffer
+        (let* ((candidates (t3-shell-queue--candidates session))
+               ;; Strip properties as Embark does before acting.
+               (plain-first (substring-no-properties (car candidates)))
+               (proj (copy-tree (t3-shell-session-projection session)))
+               (kept-runs (cl-remove "r1" (alist-get 'runs proj)
+                                     :key (lambda (r) (alist-get 'id r)) :test #'equal)))
+          (setq t3-shell-queue--buffer buffer)
+          ;; Simulate r1 starting so r2 moves into position 1.
+          (setf (t3-shell-session-projection session)
+                (cons (cons 'runs kept-runs) (cl-remove 'runs proj :key #'car)))
+          (should-error (t3-shell-queue-embark-remove plain-first) :type 'user-error)
+          (should-not requests))))))
+
+(ert-deftest t3-shell-recall-open-cleans-subscription-and-keeps-reader-separate ()
+  (t3-shell-recall-unit--with-envs '("a" "b")
+    (let ((before (length t3-shell--subscriptions))
+          (t3-shell-recall-unit--answers
+           (lambda (_e method _p)
+             (when (equal method "thread-transcript")
+               (cons (json-encode '((title . "Same") (threadId . "t1"))) nil)))))
+      (cl-letf (((symbol-function 't3-shell-open-session) #'ignore))
+        (let* ((buf (t3-shell-recall-open (car envs) "t-fail" "m1" "q"))
+               (session (t3-shell-buffer-session buf))
+               (after-open (length t3-shell--subscriptions)))
+          (t3-shell--emit "error" session '(:message "boom"))
+          (should (= (1- after-open) (length t3-shell--subscriptions)))
+          (kill-buffer buf)
+          (should (= before (length t3-shell--subscriptions)))))
+      (let ((r1 (t3-shell-recall-read-thread (car envs) "t1"))
+            (r2 (t3-shell-recall-read-thread (nth 1 envs) "t2")))
+        (unwind-protect
+            (should-not (eq r1 r2))
+          (when (buffer-live-p r1) (kill-buffer r1))
+          (when (buffer-live-p r2) (kill-buffer r2)))))))
+
+(ert-deftest t3-shell-output-keys-by-environment ()
+  (require 't3-shell-output)
+  (t3-shell-recall-unit--with-envs '("a" "b")
+    (let* ((s1 (t3-shell-make-session (car envs) "t1"))
+           (s2 (t3-shell-make-session (nth 1 envs) "t1"))
+           (b1 (t3-shell--session-buffer s1))
+           (b2 (t3-shell--session-buffer s2))
+           (proj '((visibleTurnItems . (((sourceItemId . "x") (item . ((id . "c1") (type . "command_execution") (input . "ls")))))))))
+      (setf (t3-shell-session-projection s1) proj
+            (t3-shell-session-projection s2) proj)
+      (with-current-buffer b1 (t3-shell-rerender))
+      (with-current-buffer b2 (t3-shell-rerender))
+      (let ((out1 (with-current-buffer b1 (goto-char (point-min)) (search-forward "Command") (t3-shell-command-output)))
+            (out2 (with-current-buffer b2 (goto-char (point-min)) (search-forward "Command") (t3-shell-command-output))))
+        (unwind-protect
+            (should-not (eq out1 out2))
+          (when (buffer-live-p out1) (kill-buffer out1))
+          (when (buffer-live-p out2) (kill-buffer out2)))))))
+
 ;;; t3-shell-recall-unit.el ends here

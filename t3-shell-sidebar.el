@@ -59,7 +59,7 @@ Settled.")
 (defvar-local t3-shell-sidebar--filter nil "The filter string rows must match (`t3-shell-sidebar-filter-parse'), or nil.")
 (defvar-local t3-shell-sidebar--project-filter nil
   "Label of the project group this sidebar is filtered to from a row, or nil.")
-(defvar-local t3-shell-sidebar--undo-env nil "Server of the last undoable action.")
+(defvar-local t3-shell-sidebar--undo-envs nil "Servers touched by the last undoable action.")
 (defvar-local t3-shell-sidebar--scope nil
   "The checkouts this buffer lists, as ((URL . PROJECT-ID) ...).
 Nil means every thread.")
@@ -784,11 +784,13 @@ message, paging history in as needed."
                                            10)))
         (dolist (hit (t3-shell-recall--hits-of (car target) result))
           (let* ((match (plist-get hit :match))
-                 (label (format "%s  %s%s" (plist-get hit :title)
-                                (propertize (t3-shell-project-name (car target) (plist-get hit :project)) 'face 't3-shell-dim)
-                                (if match (concat "  " (t3-shell-sidebar--one-line (alist-get 'snippet match))) ""))))
-            (unless (assoc label choices)
-              (push (cons label (list (car target) (plist-get hit :thread) (alist-get 'messageId match))) choices))))))
+                 (base (format "%s  %s%s" (or (plist-get hit :title) "")
+                               (propertize (t3-shell-project-name (car target) (plist-get hit :project)) 'face 't3-shell-dim)
+                               (if match (concat "  " (t3-shell-sidebar--one-line (alist-get 'snippet match))) "")))
+                 (label (if (assoc base choices)
+                            (concat base (propertize (char-to-string (+ #x100000 (length choices))) 'invisible t))
+                          base)))
+            (push (cons label (list (car target) (plist-get hit :thread) (alist-get 'messageId match))) choices)))))
     (unless choices (user-error "No thread matches %S" query))
     (setq choices (nreverse choices))
     (pcase-let ((`(,env ,id ,message) (cdr (assoc (completing-read "Open thread: " choices nil t) choices))))
@@ -876,7 +878,7 @@ PARAMS-FN maps an entry to extra params."
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
                (when (member action '("settle" "snooze" "unpin" "archive"))
-                 (setq t3-shell-sidebar--undo-env (car (car targets))))
+                 (setq t3-shell-sidebar--undo-envs (cl-delete-duplicates (mapcar #'car targets) :test #'eq)))
                (setq t3-shell-sidebar--marks nil)
                (t3-shell-sidebar--refresh-buffer)))))))))
 
@@ -975,7 +977,7 @@ closes."
   (let* ((targets (t3-shell-sidebar--targets))
          (session (and (null (cdr targets))
                        (t3-shell-find-session (car (car targets)) (alist-get 'id (cdr (car targets)))))))
-    (if session
+    (if (and session (t3-shell-session-live-p session))
         (with-current-buffer (t3-shell-session-buffer session) (t3-shell-delete))
       (unless (yes-or-no-p (if (cdr targets)
                                (format "Delete %d threads? This permanently clears conversation history for these threads. "
@@ -1033,13 +1035,23 @@ closes."
 Also undo the same kind done just before it. T3 keeps an action undoable for
 five seconds."
   (interactive)
-  (let ((env (or t3-shell-sidebar--undo-env (car (t3-shell-sidebar--entry-at-point)) (car (t3-shell-connected-environments)))))
-    (unless env (user-error "Not connected"))
-    (t3-shell-request env "thread-undo" nil
-                      (lambda (result failure)
-                        (if failure (message "T3: %s" failure)
-                          (message "T3: undid %s on %d thread%s" (alist-get 'action result) (alist-get 'undone result)
-                                   (if (eql 1 (alist-get 'undone result)) "" "s")))))))
+  (let ((envs (or t3-shell-sidebar--undo-envs
+                  (when-let* ((env (or (car (t3-shell-sidebar--entry-at-point))
+                                       (car (t3-shell-connected-environments)))))
+                    (list env)))))
+    (unless envs (user-error "Not connected"))
+    (let ((left (length envs)) (undone 0) (action nil) (failures nil))
+      (dolist (env envs)
+        (t3-shell-request
+         env "thread-undo" nil
+         (lambda (result failure)
+           (if failure (push failure failures)
+             (setq undone (+ undone (or (alist-get 'undone result) 0))
+                   action (or action (alist-get 'action result))))
+           (when (zerop (cl-decf left))
+             (if failures
+                 (message "T3: %s (%d failed, %d undone)" (car failures) (length failures) undone)
+               (message "T3: undid %s on %d thread%s" (or action "action") undone (if (eql 1 undone) "" "s"))))))))))
 
 ;;;; Row actions from stock's thread menu
 
@@ -1157,6 +1169,7 @@ With a click EVENT, the thread at the click."
 
 (defvar-local t3-shell-sidebar--peek nil "The (ENV . THREAD-ID) this peek buffer shows.")
 (defvar-local t3-shell-sidebar--peek-token nil "Session subscription that redraws this peek.")
+(defvar-local t3-shell-sidebar--peek-owned nil "Hidden shell buffer opened by this peek, to kill when closed.")
 
 (defvar t3-shell-sidebar-peek-mode-map
   (let ((map (make-sparse-keymap)))
@@ -1179,9 +1192,22 @@ With a click EVENT, the thread at the click."
   (setq truncate-lines nil)
   (add-hook 'kill-buffer-hook #'t3-shell-sidebar--peek-unsubscribe nil t))
 
+(defun t3-shell-sidebar--peek-release-owned (&optional keep-buffer)
+  "Kill the hidden shell owned by this peek unless it is KEEP-BUFFER or shown."
+  (let ((owned t3-shell-sidebar--peek-owned))
+    (setq t3-shell-sidebar--peek-owned nil)
+    (when (and owned (not (eq owned keep-buffer)) (buffer-live-p owned)
+               (not (get-buffer-window owned t)))
+      (kill-buffer owned))))
+
 (defun t3-shell-sidebar--peek-unsubscribe ()
   (when t3-shell-sidebar--peek-token (t3-shell-unsubscribe t3-shell-sidebar--peek-token))
-  (setq t3-shell-sidebar--peek-token nil))
+  (setq t3-shell-sidebar--peek-token nil)
+  (t3-shell-sidebar--peek-release-owned)
+  (unless (seq-some (lambda (b) (and (not (eq b (current-buffer)))
+                                     (with-current-buffer b (derived-mode-p 't3-shell-sidebar-peek-mode))))
+                    (buffer-list))
+    (remove-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--refresh-peeks)))
 
 (defun t3-shell-sidebar--peek-session ()
   (pcase-let ((`(,env . ,id) (or t3-shell-sidebar--peek (user-error "Nothing is peeked"))))
@@ -1217,13 +1243,16 @@ The value is (REQUEST . ITEM)."
                       (propertize (t3-shell-sidebar--project-line env row) 'face 't3-shell-sidebar-detail)
                       "")))
     (cond
-     ((and pending (alist-get 'questions item))
-      (dolist (question (append (alist-get 'questions item) nil))
-        (setq lines (append lines (list (concat (propertize (or (alist-get 'header question) "") 'face 'bold) "  "
-                                                (or (alist-get 'question question) "")))
-                            (cl-loop for option in (append (alist-get 'options question) nil) for n from 1
-                                     collect (format "  %d. %s" n (alist-get 'label option)))
-                            (list ""))))
+     ((and pending (or (alist-get 'questions item)
+                       (equal (alist-get 'kind (car pending)) "user_input")))
+      (if-let* ((questions (append (alist-get 'questions item) nil)))
+          (dolist (question questions)
+            (setq lines (append lines (list (concat (propertize (or (alist-get 'header question) "") 'face 'bold) "  "
+                                                    (or (alist-get 'question question) "")))
+                                (cl-loop for option in (append (alist-get 'options question) nil) for n from 1
+                                         collect (format "  %d. %s" n (alist-get 'label option)))
+                                (list ""))))
+        (setq lines (append lines (list (propertize "Waiting for your answer…" 'face 't3-shell-dim) ""))))
       (setq keys "1-9 answer  r reply"))
      (pending
       (let ((what (pcase (alist-get 'requestKind item)
@@ -1266,12 +1295,23 @@ thread, so it is not marked read.  Point stays in the sidebar."
   (interactive)
   (pcase-let* ((`(,env . ,row) (t3-shell-sidebar--entry))
                (id (alist-get 'id row))
-               (peek (get-buffer-create t3-shell-sidebar--peek-buffer-name)))
-    ;; Opening subscribes the thread's detail; the buffer stays undisplayed, so no visit is sent.
-    (t3-shell-open-thread env id)
+               (peek (get-buffer-create t3-shell-sidebar--peek-buffer-name))
+               (prev-owned (buffer-local-value 't3-shell-sidebar--peek-owned peek))
+               (existing (t3-shell-find-session env id))
+               ;; Opening subscribes the thread's detail; the buffer stays undisplayed, so no visit is sent.
+               (shell-buf (t3-shell-open-thread env id)))
     (with-current-buffer peek
       (unless (derived-mode-p 't3-shell-sidebar-peek-mode) (t3-shell-sidebar-peek-mode))
+      (setq t3-shell-sidebar--peek-owned nil)
       (t3-shell-sidebar--peek-unsubscribe)
+      (when (and (buffer-live-p prev-owned) (not (eq prev-owned shell-buf))
+                 (not (get-buffer-window prev-owned t)))
+        (kill-buffer prev-owned))
+      (setq t3-shell-sidebar--peek-owned
+            (cond ((eq prev-owned shell-buf) prev-owned)
+                  ((and (null existing) (buffer-live-p shell-buf)
+                        (not (get-buffer-window shell-buf t)))
+                   shell-buf)))
       (setq t3-shell-sidebar--peek (cons env id))
       (when-let* ((session (t3-shell-find-session env id)))
         (setq t3-shell-sidebar--peek-token
@@ -1297,6 +1337,7 @@ thread, so it is not marked read.  Point stays in the sidebar."
   "Open the peeked thread in the main window and close the peek."
   (interactive)
   (pcase-let ((`(,env . ,id) (or t3-shell-sidebar--peek (user-error "Nothing is peeked"))))
+    (setq t3-shell-sidebar--peek-owned nil)
     (t3-shell-sidebar-peek-quit)
     (t3-shell-sidebar--open-entry (cons env (or (t3-shell-row env id) `((id . ,id)))))))
 
@@ -1307,7 +1348,9 @@ thread, so it is not marked read.  Point stays in the sidebar."
 
 (defun t3-shell-sidebar--peek-respond (decision)
   (let ((pending (t3-shell-sidebar--peek-request (t3-shell-sidebar--peek-session))))
-    (unless (and pending (not (alist-get 'questions (cdr pending))))
+    (unless (and pending
+                 (not (alist-get 'questions (cdr pending)))
+                 (not (equal (alist-get 'kind (car pending)) "user_input")))
       (user-error "Nothing here waits for an approval"))
     (t3-shell-sidebar--peek-call "respond" `((requestId . ,(alist-get 'id (car pending))) (decision . ,decision)))))
 

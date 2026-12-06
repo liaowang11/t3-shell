@@ -22,6 +22,7 @@
 (require 'subr-x)
 (require 'tabulated-list)
 (require 'json)
+(require 'url-parse)
 (require 't3-shell)
 (require 't3-shell-sidebar)
 
@@ -509,11 +510,18 @@ Its threads go too.  Files stay."
     (t3-shell-projects--each entries "project-remove" (lambda (e) `((id . ,(alist-get 'id (cdr e)))))
                              "Removed" '((organize . :false)))))
 
+(defun t3-shell-projects--local-env-p (env)
+  "Non-nil when ENV connects to a local loopback T3 server."
+  (let ((host (downcase (or (url-host (url-generic-parse-url (t3-shell-env-url env))) ""))))
+    (member host '("127.0.0.1" "localhost" "::1" "[::1]"))))
+
 (defun t3-shell-projects-add (env directory title)
   "Add DIRECTORY on server ENV as a T3 project named TITLE."
   (interactive
    (let* ((env (t3-shell-read-environment "T3 server: " t))
-          (directory (expand-file-name (read-directory-name "Project directory (on the T3 server): "))))
+          (directory (if (t3-shell-projects--local-env-p env)
+                         (expand-file-name (read-directory-name "Project directory (on the T3 server): "))
+                       (read-string "Project directory (on the T3 server): "))))
      (list env (directory-file-name directory)
            (read-string "Title: " (file-name-nondirectory (directory-file-name directory))))))
   (t3-shell-request env "project-add" `((workspaceRoot . ,directory) (title . ,title))

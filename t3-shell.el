@@ -724,9 +724,11 @@ redirect."
       (let ((pending (mapcar (lambda (a) (alist-get 'id a)) approvals)) (failed nil))
         (cl-labels ((next ()
                       (if (or failed (null pending))
-                          (if failed (t3-shell-compose-settle buffer composition failed)
-                            (when (buffer-live-p buffer)
-                              (with-current-buffer buffer (t3-shell--dispatch-input session buffer composition nil))))
+                          (if failed
+                              (t3-shell-compose-settle buffer composition failed)
+                            (if (buffer-live-p buffer)
+                                (with-current-buffer buffer (t3-shell--dispatch-input session buffer composition nil))
+                              (t3-shell-compose-settle buffer composition nil)))
                         (t3-shell-session-call session "respond" `((requestId . ,(pop pending)) (decision . "decline"))
                                                (lambda (_r failure) (setq failed failure) (next))))))
           (next))))))
@@ -906,6 +908,21 @@ QUIET skips the message."
                   questions)))
     (t3-shell--send-answers request-id answers)))
 
+(defvar t3-shell--html-render-dirs nil
+  "Temporary directories created for downloaded html_render pages.")
+
+(defun t3-shell--cleanup-html-renders (&optional keep)
+  "Delete old temporary HTML render directories beyond KEEP newest entries."
+  (let ((limit (or keep 0)))
+    (while (> (length t3-shell--html-render-dirs) limit)
+      (let* ((last-cell (last t3-shell--html-render-dirs))
+             (dir (car last-cell)))
+        (setq t3-shell--html-render-dirs (butlast t3-shell--html-render-dirs))
+        (when (and dir (file-directory-p dir))
+          (ignore-errors (delete-directory dir t)))))))
+
+(add-hook 'kill-emacs-hook #'t3-shell--cleanup-html-renders)
+
 (defun t3-shell-open-html-render (source-item-id)
   "Download the html_render page of item SOURCE-ITEM-ID and open the local copy.
 A local file keeps the agent's page off the T3 server's origin (stock frames it
@@ -915,9 +932,14 @@ in a sandbox)."
     (t3-shell-session-call session "download-html-render"
                            `((sourceItemId . ,source-item-id) (directory . ,directory))
                            (lambda (result failure)
-                             (if failure
-                                 (progn (delete-directory directory t) (message "T3: %s" failure))
-                               (run-at-time 0 nil #'browse-url-of-file (alist-get 'path result)))))))
+                             (let ((path (alist-get 'path result)))
+                               (if (or failure (not path))
+                                   (progn
+                                     (ignore-errors (delete-directory directory t))
+                                     (when failure (message "T3: %s" failure)))
+                                 (push directory t3-shell--html-render-dirs)
+                                 (t3-shell--cleanup-html-renders 8)
+                                 (run-at-time 0 nil #'browse-url-of-file path)))))))
 
 (defun t3-shell-open-child-thread (thread-id)
   "Open subagent THREAD-ID of this shell's thread in its own shell."

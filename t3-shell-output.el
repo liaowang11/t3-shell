@@ -88,7 +88,7 @@ This is stock's output panel."
       (user-error "Point is not on a command"))
     (let* ((env (t3-shell-session-env session))
            (thread (or (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session)))
-           (key (format "%s/%s" thread id))
+           (key (list (t3-shell-env-url env) thread id))
            (existing (seq-find (lambda (buffer) (and (buffer-live-p buffer)
                                                      (equal key (buffer-local-value 't3-shell-output--key buffer))))
                                (hash-table-values t3-shell-output--views))))

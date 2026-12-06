@@ -312,3 +312,9 @@
       (should (equal '("GitHub (github, authenticated)" "Forgejo (forgejo, unknown)") offered))
       (should (equal '((provider . "github") (repository . "o/r")) (cadr (assoc "clone-lookup" calls))))
       (should (equal (list one "https://example.invalid/o/r.git" "/w/r" "R") cloned)))))
+
+(ert-deftest t3-shell-projects-add-does-not-expand-remote-paths-locally ()
+  (let ((remote (t3-shell-env--make :url "https://devbox.example.com:3773" :name "devbox" :state 'connected))
+        (local (t3-shell-env--make :url "http://127.0.0.1:3773" :name "local" :state 'connected)))
+    (should (t3-shell-projects--local-env-p local))
+    (should-not (t3-shell-projects--local-env-p remote))))
