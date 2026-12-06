@@ -89,7 +89,11 @@
                        (let ((buf (generate-new-buffer " *mock-http*")))
                          (with-current-buffer buf
                            (set-buffer-multibyte nil)
-                           (insert (format "HTTP/1.1 %d OK\r\n\r\n" status))
+                           (insert (format "HTTP/1.1 %d OK\n\n" status))
+                           ;; `url-http' strips the CRs from the header lines and
+                           ;; leaves this marker on the blank line ending them, one
+                           ;; newline before the first body byte.
+                           (setq-local url-http-end-of-headers (copy-marker (- (point) 1)))
                            (cond
                             ((string-suffix-p "/SHA256SUMS" url)
                              (insert (if bad-hash (concat (make-string 64 ?0) "  helper.mjs\n") sums)))

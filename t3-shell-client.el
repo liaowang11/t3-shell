@@ -198,9 +198,13 @@ structures (backtraces, inspectors) never show a token.")
             (unless (eql status 200)
               (error "Download failed for %s (HTTP %s)" url (or status "unknown"))))
           (goto-char (point-min))
+          ;; `url-http' leaves its header-end marker on the blank line that
+          ;; ends the headers, not on the first body byte.
           (let ((start (cond
-                        ((and (boundp 'url-http-end-of-headers) url-http-end-of-headers)
-                         url-http-end-of-headers)
+                        ((and (boundp 'url-http-end-of-headers)
+                              (> url-http-end-of-headers (point-min)))
+                         (goto-char url-http-end-of-headers)
+                         (if (looking-at "\r?\n") (match-end 0) (point)))
                         ((re-search-forward "\r?\n\r?\n" nil t) (point))
                         (t (point-min)))))
             (let ((body (buffer-substring-no-properties start (point-max))))
