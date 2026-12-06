@@ -120,15 +120,6 @@ That is assistant text.")
   (list 'face 't3-shell-markdown-link 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
         'follow-link t 't3-shell-link destination 'help-echo destination))
 
-(defun t3-shell-markdown--trim-url (url)
-  "Drop trailing punctuation that ends a sentence rather than URL."
-  (while (and (> (length url) 0)
-              (or (memq (aref url (1- (length url))) '(?. ?, ?\; ?: ?! ?? ?' ?\"))
-                  (and (eq (aref url (1- (length url))) ?\))
-                       (> (cl-count ?\) url) (cl-count ?\( url)))))
-    (setq url (substring url 0 -1)))
-  url)
-
 (defun t3-shell-markdown--closing-bracket (text start)
   "Index of the `]' matching the `[' just before START in TEXT, or nil."
   (let ((depth 1) (i start) (n (length text)))

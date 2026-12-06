@@ -88,7 +88,7 @@ const tsconfig = {
       path.join(upstream, 'node_modules/@types'),
     ],
   },
-  files: ['helper.ts', 'thread-history.ts', 'transcript-markdown.ts'],
+  files: ['helper.ts', 'thread-history.ts'],
 };
 
 writeFileSync(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`);

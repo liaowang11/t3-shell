@@ -9,7 +9,6 @@ import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { copyMarkdownAt } from "./transcript-markdown";
 import { deriveLogicalProjectKeyFromSettings, derivePhysicalProjectKeyFromPath } from "@t3tools/client-runtime/state/project-grouping";
 
 import { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPath, getDefaultCloneUrl } from "@t3tools/client-runtime/operations/projects";
@@ -1936,16 +1935,6 @@ async function rewindPrompt(session: Session & { client: Client }, params: Param
 
 async function handle(method: unknown, params: Params) {
   switch (method) {
-    case "copy-markdown-at": {
-      const { characters, format } = params;
-      if (typeof characters !== "number" || !Number.isSafeInteger(characters) || characters < 0) {
-        throw new HelperError("Invalid Markdown position.");
-      }
-      if (format !== "code" && format !== "markdown" && format !== "csv") {
-        throw new HelperError("Unknown Markdown copy format.");
-      }
-      return copyMarkdownAt(stringParam(params, "markdown"), characters, format);
-    }
     case "connect":
       return connect(endpoint(stringParam(params, "url")), stringParam(params, "token").trim());
     case "set-token": {

@@ -450,12 +450,6 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
       (t3-shell-rerender)
       (force-mode-line-update))))
 
-(defun t3-shell-compose-files-param ()
-  "The staged files as the helper's `files' parameter, or nil."
-  (when t3-shell-compose--files
-    (vconcat (mapcar (lambda (f) `((path . ,(plist-get f :path)) (mimeType . ,(plist-get f :mime))))
-                     t3-shell-compose--files))))
-
 (defun t3-shell-compose-block ()
   "A transcript block listing staged attachments and an edit in progress, or nil."
   (let ((stored (plist-get t3-shell-compose--editing :stored)))
