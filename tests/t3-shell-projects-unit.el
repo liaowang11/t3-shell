@@ -318,3 +318,31 @@
         (local (t3-shell-env--make :url "http://127.0.0.1:3773" :name "local" :state 'connected)))
     (should (t3-shell-projects--local-env-p local))
     (should-not (t3-shell-projects--local-env-p remote))))
+
+(ert-deftest t3-shell-projects-on-rows-changed-skips-fetch-when-projects-unchanged ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((buf (get-buffer-create t3-shell-projects--buffer-name))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (fetch-rpcs 0))
+      (puthash "one" (list (t3-shell-projects-unit--project "p1" "Alpha" "/w/a" "k1")) t3-shell--projects)
+      (puthash "two" nil t3-shell--projects)
+      (unwind-protect
+          (cl-letf (((symbol-function 't3-shell-request)
+                     (lambda (env method _params &optional cb _t)
+                       (when (equal method "projects")
+                         (cl-incf fetch-rpcs)
+                         (when cb (funcall cb (gethash (t3-shell-env-url env) t3-shell--projects) nil))))))
+            (with-current-buffer buf
+              (t3-shell-projects-mode)
+              (t3-shell-projects--fetch))
+            (should (= 2 fetch-rpcs))
+            ;; Unchanged projects -> re-renders without issuing any "projects" RPC.
+            (t3-shell-projects--on-rows-changed)
+            (should (= 2 fetch-rpcs))
+            ;; Changed projects -> triggers a fresh fetch.
+            (puthash "one" (list (t3-shell-projects-unit--project "p1" "Alpha" "/w/a" "k1")
+                                 (t3-shell-projects-unit--project "p2" "Beta" "/w/b" "k2"))
+                     t3-shell--projects)
+            (t3-shell-projects--on-rows-changed)
+            (should (= 4 fetch-rpcs)))
+        (when (buffer-live-p buf) (kill-buffer buf))))))

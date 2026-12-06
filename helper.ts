@@ -136,7 +136,13 @@ import {
   type ThreadHistoryMeta,
 } from "./thread-history.ts";
 
-class HelperError extends Error {}
+class HelperError extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 declare const __T3_SHELL_VERSION__: string | undefined;
 declare const __T3_CODE_TAG__: string | undefined;
@@ -206,7 +212,7 @@ interface UndoEntry { action: UndoAction; threadId: ThreadId; plan?: ThreadUndoP
 
 interface Session {
   readonly origin: string;
-  readonly token: string;
+  token: string;
   readonly lifetime: AbortController;
   readonly shellReady: PromiseWithResolvers<void>;
   environmentId?: EnvironmentId;
@@ -254,8 +260,13 @@ function emit(value: object): void {
   if (!closing) stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-function connection(state: "connecting" | "connected" | "disconnected", message?: string): void {
-  emit({ event: "connection", state, ...(message !== undefined ? { message } : {}) });
+function connection(state: "connecting" | "connected" | "disconnected", message?: string, code?: string): void {
+  emit({
+    event: "connection",
+    state,
+    ...(message !== undefined ? { message } : {}),
+    ...(code !== undefined ? { code } : {}),
+  });
 }
 
 function message(error: unknown, fallback: string): string {
@@ -270,7 +281,7 @@ function tag(error: unknown): unknown {
 function subscriptionError(error: unknown, fallback: string): HelperError {
   switch (tag(error)) {
     case "EnvironmentAuthorizationError":
-      return new HelperError("The T3 session lacks the orchestration:read grant.");
+      return new HelperError("The T3 session lacks the orchestration:read grant.", "auth");
     case "RpcClientError":
       return new HelperError("The T3 WebSocket became unavailable.");
     default:
@@ -306,11 +317,11 @@ function closeSession(session: Session, reason: string): void {
   session.lifetime.abort();
 }
 
-function disconnect(session: Session, reason: string): void {
+function disconnect(session: Session, reason: string, code?: string): void {
   if (active !== session) return;
   active = undefined;
   closeSession(session, reason);
-  connection("disconnected", reason);
+  connection("disconnected", reason, code);
 }
 
 function endpoint(text: string): string {
@@ -348,7 +359,7 @@ async function fetchJson(session: Session, path: string, token?: string): Promis
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     if (isTicket && (response.status === 401 || response.status === 403)) {
-      throw new HelperError("T3 rejected the session credential. Check that it is valid and unexpired.");
+      throw new HelperError("T3 rejected the session credential. Check that it is valid and unexpired.", "auth");
     }
     throw new HelperError(`Could not ${action} (HTTP ${response.status}).`);
   }
@@ -687,7 +698,13 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
   });
 }
 
-async function subscribeThread(session: Session, id: ThreadId, cursor?: ThreadCursor, keep = false): Promise<void> {
+async function subscribeThread(
+  session: Session,
+  id: ThreadId,
+  cursor?: ThreadCursor,
+  keep = false,
+  focus = true,
+): Promise<void> {
   const client = session.client;
   if (active !== session || client === undefined) throw new HelperError("Not connected to T3.");
   // An unkept open supersedes every pending open, as the single-thread client expects.
@@ -700,7 +717,7 @@ async function subscribeThread(session: Session, id: ThreadId, cursor?: ThreadCu
   const open = session.details.get(id);
   if (open !== undefined) {
     if (keep) open.keep = true;
-    session.focus = id;
+    if (focus) session.focus = id;
     if (!keep) {
       for (const other of [...session.details.values()]) {
         if (other.id === id) continue;
@@ -752,7 +769,7 @@ async function subscribeThread(session: Session, id: ThreadId, cursor?: ThreadCu
   const timeout = setTimeout(() => detail.initial.reject(new HelperError("Timed out loading the T3 thread.")), INITIAL_TIMEOUT_MS);
   try {
     await detail.initial.promise;
-    session.focus = id;
+    if (focus) session.focus = id;
   } finally {
     clearTimeout(timeout);
     if (session.openings.get(id) === detail) {
@@ -781,7 +798,8 @@ async function connect(origin: string, token: string) {
   const timeout = setTimeout(() => disconnect(session, "Timed out connecting to T3."), INITIAL_TIMEOUT_MS);
   void prepareSocket(session, token).then((url) =>
     Effect.runPromise(runSocket(session, url), { signal: session.lifetime.signal }),
-  ).catch((error: unknown) => disconnect(session, message(error, "Could not connect to the T3 WebSocket.")));
+  ).catch((error: unknown) =>
+    disconnect(session, message(error, "Could not connect to the T3 WebSocket."), error instanceof HelperError ? error.code : undefined));
 
   try {
     await session.shellReady.promise;
@@ -794,7 +812,7 @@ async function connect(origin: string, token: string) {
     // Replay the focused thread last so it stays the default target.
     for (const cursor of [...cursors.filter((c) => !c.focus), ...cursors.filter((c) => c.focus)]) {
       try {
-        await subscribeThread(session, cursor.projection.thread.id, cursor, cursor.keep);
+        await subscribeThread(session, cursor.projection.thread.id, cursor, cursor.keep, cursor.focus);
       } catch (error) {
         resumeError ??= message(error, "Could not reopen the selected T3 thread.");
         if (cursor.keep) emit({ event: "thread-failed", threadId: cursor.projection.thread.id,
@@ -1930,6 +1948,13 @@ async function handle(method: unknown, params: Params) {
     }
     case "connect":
       return connect(endpoint(stringParam(params, "url")), stringParam(params, "token").trim());
+    case "set-token": {
+      const session = attached();
+      const token = stringParam(params, "token").trim();
+      if (!token) throw new HelperError("Enter a session token.");
+      session.token = token;
+      return { updated: true };
+    }
     case "helper-info":
       return helperMeta();
     case "detach": {
@@ -3008,7 +3033,7 @@ async function handle(method: unknown, params: Params) {
       const id = ThreadId.make(stringParam(params, "threadId").trim());
       if (session.details.get(id)?.rewinding || (params.keep !== true && session.focus !== undefined &&
           session.details.get(session.focus)?.rewinding)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-      await subscribeThread(session, id, undefined, params.keep === true);
+      await subscribeThread(session, id, undefined, params.keep === true, params.focus !== false);
       return { threadId: id };
     }
     case "close": {
@@ -3327,7 +3352,11 @@ input.on("line", (line) => {
   }
   void handle(method, params).then(
     (result) => emit({ id, result }),
-    (error: unknown) => emit({ id, error: message(error, "The T3 helper could not complete the request.") }),
+    (error: unknown) => emit({
+      id,
+      error: message(error, "The T3 helper could not complete the request."),
+      ...(error instanceof HelperError && error.code !== undefined ? { errorCode: error.code } : {}),
+    }),
   );
 });
 

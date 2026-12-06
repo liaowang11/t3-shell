@@ -14,7 +14,9 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'seq)
+(require 'url-parse)
 
+(declare-function auth-source-search "auth-source" (&rest spec &key &allow-other-keys))
 (declare-function url-retrieve-synchronously "url" (url &optional silent inhibit-cookies timeout))
 (defvar url-http-response-status)
 (defvar url-http-end-of-headers)
@@ -73,6 +75,10 @@ A timed-out send or approval may still have reached the server."
 The last value repeats."
   :type '(repeat number))
 
+(defcustom t3-shell-use-auth-source nil
+  "When non-nil, look up missing T3 server tokens via `auth-source'."
+  :type 'boolean)
+
 (defvar t3-shell-client-event-functions nil
   "Abnormal hook run with (ENV FRAME) for each helper event.
 FRAME is the decoded event object; its `event' key names the event.")
@@ -89,6 +95,8 @@ structures (backtraces, inspectors) never show a token.")
   (fragment "") (state 'disconnected) message id
   ;; Whether the user wants this environment connected (drives reconnect).
   wanted (attempt 0) reconnect-timer stderr (stderr-tail "")
+  ;; Connect handshake coordination and auth-failure suppression.
+  handshake-in-flight (connect-generation 0) auth-failed
   ;; Plist (:token-file ... :token ...) used to refresh short-lived tokens on reconnect.
   token-source
   ;; What the server supports, from the connect reply: alist such as ((freshContext . t)).
@@ -298,14 +306,41 @@ local or cached helper exists."
             (substring joined (- (length joined) 300))
           joined)))))
 
-(defun t3-shell--set-state (env state &optional message)
+(defun t3-shell--auth-failure-p (message &optional code)
+  "Non-nil when disconnect MESSAGE or CODE indicates an authentication failure."
+  (or (equal code "auth")
+      (and (stringp message)
+           (string-match-p
+            "rejected the session credential\\|lacks the orchestration:read"
+            message))))
+
+(defun t3-shell--set-state (env state &optional message code)
   (let ((changed (not (eq state (t3-shell-env-state env)))))
     (setf (t3-shell-env-state env) state
           (t3-shell-env-message env) (t3-shell--redact env message))
-    (when (eq state 'connected) (setf (t3-shell-env-attempt env) 0))
+    (when (eq state 'connected)
+      (setf (t3-shell-env-attempt env) 0
+            (t3-shell-env-auth-failed env) nil))
     (when changed (run-hook-with-args 't3-shell-client-state-functions env))
     (when (and (eq state 'disconnected) (t3-shell-env-wanted env))
-      (t3-shell--schedule-reconnect env))))
+      (if (t3-shell--auth-failure-p message code)
+          (let ((old (t3-shell-env-token env)))
+            (t3-shell--refresh-token env)
+            (let ((new (t3-shell-env-token env)))
+              (if (and (not (t3-shell-env-auth-failed env))
+                       (t3-shell-string new)
+                       (not (equal old new)))
+                  (progn
+                    (setf (t3-shell-env-auth-failed env) 'retried)
+                    (t3-shell--schedule-reconnect env))
+                (setf (t3-shell-env-auth-failed env) t
+                      (t3-shell-env-wanted env) nil)
+                (when (timerp (t3-shell-env-reconnect-timer env))
+                  (cancel-timer (t3-shell-env-reconnect-timer env))
+                  (setf (t3-shell-env-reconnect-timer env) nil))
+                (message "T3 Shell: authentication failed for %s; update the token before reconnecting"
+                         (t3-shell-env-label env)))))
+        (t3-shell--schedule-reconnect env)))))
 
 (defun t3-shell--finish (env entry result failure)
   (cancel-timer (car entry))
@@ -326,7 +361,7 @@ local or cached helper exists."
      ((equal event "connection")
       (let ((state (pcase (alist-get 'state frame)
                      ("connected" 'connected) ("connecting" 'connecting) (_ 'disconnected))))
-        (t3-shell--set-state env state (alist-get 'message frame))))
+        (t3-shell--set-state env state (alist-get 'message frame) (alist-get 'code frame))))
      (event (run-hook-with-args 't3-shell-client-event-functions env frame))
      (t
       (let* ((id (alist-get 'id frame))
@@ -427,12 +462,31 @@ PARAMS is an alist (or nil).  Returns the request id."
 
 ;;;; Connecting
 
+(defun t3-shell--auth-source-token (url)
+  "Look up a secret for T3 server URL via `auth-source', or nil."
+  (when url
+    (let* ((parsed (url-generic-parse-url url))
+           (host (url-host parsed))
+           (port (url-port parsed)))
+      (when (t3-shell-string host)
+        (unless (fboundp 'auth-source-search) (require 'auth-source))
+        (when-let* ((found (car (apply #'auth-source-search
+                                       `(:host ,host
+                                               ,@(and port `(:port ,port))
+                                               :require (:secret)
+                                               :max 1))))
+                    (secret (plist-get found :secret))
+                    (value (if (functionp secret) (funcall secret) secret)))
+          (t3-shell-string (string-trim value)))))))
+
 (defun t3-shell--server-token (server)
   (let ((file (plist-get server :token-file))
         (fn (plist-get server :token)))
     (cond (fn (funcall fn))
           (file (with-temp-buffer (insert-file-contents (expand-file-name file))
                                   (string-trim (buffer-string))))
+          ((and (or t3-shell-use-auth-source (plist-get server :auth-source))
+                (t3-shell--auth-source-token (plist-get server :url))))
           (t (read-passwd (format "T3 token for %s: " (plist-get server :url)))))))
 
 (defun t3-shell--schedule-reconnect (env)
@@ -453,10 +507,18 @@ PARAMS is an alist (or nil).  Returns the request id."
   (let* ((url (t3-shell-env-url env))
          (source (or (t3-shell-env-token-source env)
                      (seq-find (lambda (server) (equal (plist-get server :url) url))
-                               t3-shell-servers))))
-    (when (and source (or (plist-get source :token) (plist-get source :token-file)))
+                               t3-shell-servers)
+                     (list :url url))))
+    (when (or (plist-get source :token) (plist-get source :token-file)
+              t3-shell-use-auth-source (plist-get source :auth-source))
       (when-let* ((fresh (condition-case nil
-                             (t3-shell--server-token source)
+                             (cond ((plist-get source :token) (funcall (plist-get source :token)))
+                                   ((plist-get source :token-file)
+                                    (with-temp-buffer
+                                      (insert-file-contents (expand-file-name (plist-get source :token-file)))
+                                      (string-trim (buffer-string))))
+                                   ((or t3-shell-use-auth-source (plist-get source :auth-source))
+                                    (t3-shell--auth-source-token url)))
                            (error nil)))
                   ((t3-shell-string fresh)))
         (puthash url fresh t3-shell--tokens)))))
@@ -464,10 +526,14 @@ PARAMS is an alist (or nil).  Returns the request id."
 (defun t3-shell--connect (env callback)
   (t3-shell--refresh-token env)
   (t3-shell--start-helper env)
+  (cl-incf (t3-shell-env-connect-generation env))
+  (setf (t3-shell-env-handshake-in-flight env) t
+        (t3-shell-env-auth-failed env) nil)
   (t3-shell--set-state env 'connecting)
   (t3-shell-request
    env "connect" `((url . ,(t3-shell-env-url env)) (token . ,(t3-shell-env-token env)))
    (lambda (result failure)
+     (setf (t3-shell-env-handshake-in-flight env) nil)
      (if failure
          (when (memq (t3-shell-env-state env) '(connecting connected))
            (t3-shell--set-state env 'disconnected failure))
@@ -483,6 +549,29 @@ PARAMS is an alist (or nil).  Returns the request id."
      (when callback (funcall callback (and (not failure) env) failure)))))
 
 ;;;###autoload
+(defun t3-shell-update-token (env token &optional callback)
+  "Update ENV's session credential to TOKEN without dropping an open connection.
+When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
+  (interactive
+   (let* ((env (t3-shell-read-environment "Update token for T3 server: "))
+          (token (read-passwd (format "New T3 token for %s: " (t3-shell-env-label env)))))
+     (list env token)))
+  (let ((url (t3-shell-env-url env))
+        (trimmed (string-trim (or token ""))))
+    (when (string-empty-p trimmed) (user-error "Enter a session token"))
+    (puthash url trimmed t3-shell--tokens)
+    (setf (t3-shell-env-auth-failed env) nil
+          (t3-shell-env-wanted env) t)
+    (if (eq (t3-shell-env-state env) 'connected)
+        (t3-shell-request env "set-token" `((token . ,trimmed))
+                          (lambda (_r failure)
+                            (when callback (funcall callback (and (not failure) env) failure))
+                            (unless callback
+                              (if failure (message "T3: %s" failure)
+                                (message "T3: updated session token for %s" (t3-shell-env-label env))))))
+      (t3-shell-connect env trimmed nil callback))))
+
+;;;###autoload
 (defun t3-shell-connect (url token &optional name callback token-source)
   "Connect to the T3 server at URL with TOKEN, labelled NAME.
 Calls CALLBACK with (ENV ERROR) when the connection settles.  Optional
@@ -490,17 +579,23 @@ TOKEN-SOURCE is a plist (:token-file ... :token ...) used to refresh
 short-lived tokens on reconnect.  Returns ENV."
   (interactive (list (read-string "T3 server URL: " "http://127.0.0.1:3773")
                      (read-passwd "T3 token: ") nil nil))
-  (let ((env (or (gethash url t3-shell--environments)
-                 (puthash url (t3-shell-env--make :url url) t3-shell--environments))))
+  (let* ((env (or (gethash url t3-shell--environments)
+                  (puthash url (t3-shell-env--make :url url) t3-shell--environments)))
+         (previous (t3-shell-env-token env)))
     (puthash url token t3-shell--tokens)
-    (setf (t3-shell-env-wanted env) t)
+    (setf (t3-shell-env-wanted env) t
+          (t3-shell-env-auth-failed env) nil)
     (when token-source (setf (t3-shell-env-token-source env) token-source))
     (when name (setf (t3-shell-env-name env) name))
     (when (timerp (t3-shell-env-reconnect-timer env))
       (cancel-timer (t3-shell-env-reconnect-timer env))
       (setf (t3-shell-env-reconnect-timer env) nil))
     (if (eq (t3-shell-env-state env) 'connected)
-        (when callback (funcall callback env nil))
+        (if (and (t3-shell-string token) (not (equal token previous)))
+            (t3-shell-request env "set-token" `((token . ,(string-trim token)))
+                              (lambda (_r failure)
+                                (when callback (funcall callback (and (not failure) env) failure))))
+          (when callback (funcall callback env nil)))
       (t3-shell--connect env callback))
     env))
 

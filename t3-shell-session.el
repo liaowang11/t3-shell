@@ -38,7 +38,9 @@
   (seen (make-hash-table :test #'equal))
   created-at
   ;; The environment id the session was opened on; a draft never launches on another.
-  env-id)
+  env-id
+  ;; Connect generation of the most recent automatic reopen attempt.
+  reopen-generation)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 
@@ -52,6 +54,10 @@
   "Environment URL -> non-nil once a projects list has been loaded.")
 (defvar t3-shell--row-refresh (make-hash-table :test #'equal)
   "Environment URL -> plist (:again :callbacks :next-callbacks) while refreshing.")
+(defvar t3-shell--last-env-ids (make-hash-table :test #'equal)
+  "Environment URL -> last connected environment id seen for that URL.")
+(defvar t3-shell--refreshed-generation (make-hash-table :test #'equal)
+  "Environment URL -> connect-generation already queued for initial refresh.")
 
 (defvar t3-shell-rows-changed-hook nil
   "Hook run after any environment's rows or projects change.")
@@ -421,7 +427,7 @@ its card in the parent."
                   (not (eq (t3-shell-env-state (car child)) 'connected)))
         (let ((session (t3-shell-make-session (car child) (cdr child))))
           (push session t3-shell--child-detail-sessions)
-          (t3-shell-open-session session))))
+          (t3-shell-open-session session nil t))))
     (dolist (session t3-shell--child-detail-sessions)
       (cond ((t3-shell-session-live-p session)
              ;; The user opened it: its buffer owns it now.
@@ -539,13 +545,14 @@ background; BLOCKED-KIND is permission or question when STATUS is blocked."
     (push session t3-shell--sessions)
     session))
 
-(defun t3-shell-open-session (session &optional callback)
-  "Subscribe SESSION's thread; CALLBACK gets (SESSION ERROR) once synchronized."
+(defun t3-shell-open-session (session &optional callback no-focus)
+  "Subscribe SESSION's thread; CALLBACK gets (SESSION ERROR) once synchronized.
+With NO-FOCUS non-nil, do not change the helper's focused thread."
   (let ((env (t3-shell-session-env session))
         (id (t3-shell-session-thread-id session)))
     (setf (t3-shell-session-opening session) t)
     (t3-shell-request
-     env "open" `((threadId . ,id) (keep . t))
+     env "open" `((threadId . ,id) (keep . t) ,@(and no-focus '((focus . :false))))
      (lambda (_result failure)
        (setf (t3-shell-session-opening session) nil
              (t3-shell-session-opened session) (not failure)
@@ -578,11 +585,15 @@ a message."
 (defun t3-shell-session-call (session method &optional params callback)
   "Call thread METHOD for SESSION with PARAMS plus its threadId."
   (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
-  (unless (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
-    (user-error "T3 environment %s is not connected" (t3-shell-env-label (t3-shell-session-env session))))
-  (t3-shell-request (t3-shell-session-env session) method
-                    `((threadId . ,(t3-shell-session-thread-id session)) ,@params)
-                    (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
+  (let ((env (t3-shell-session-env session)))
+    (unless (eq (t3-shell-env-state env) 'connected)
+      (user-error "T3 environment %s is not connected" (t3-shell-env-label env)))
+    (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
+               (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
+      (user-error "This thread belongs to a different T3 environment at %s" (t3-shell-env-url env)))
+    (t3-shell-request env method
+                      `((threadId . ,(t3-shell-session-thread-id session)) ,@params)
+                      (or callback (lambda (_result failure) (when failure (message "T3: %s" failure)))))))
 
 ;;;; Projection diffing (events for open sessions)
 
@@ -638,25 +649,56 @@ a message."
     ("provider-banners" (t3-shell--emit "provider-banners" nil (list :env env :banners (alist-get 'banners frame))))))
 
 (defun t3-shell--on-state (env)
-  (let ((connected (eq (t3-shell-env-state env) 'connected)))
-    (if (and connected (t3-shell-env-id env)) (t3-shell-refresh-rows env)
-      (unless connected
-        (remhash (t3-shell-env-url env) t3-shell--projects-loaded))
+  (let* ((connected (eq (t3-shell-env-state env) 'connected))
+         (url (t3-shell-env-url env))
+         (gen (t3-shell-env-connect-generation env))
+         (new-id (t3-shell-env-id env))
+         (prev-id (gethash url t3-shell--last-env-ids))
+         (handshake-pending (and connected (t3-shell-env-handshake-in-flight env))))
+    (cond
+     ((not connected)
+      (remhash url t3-shell--projects-loaded)
+      (remhash url t3-shell--refreshed-generation)
       ;; Its delegated tasks no longer flag threads on the servers still connected.
       (t3-shell--roll-up-delegated)
       (t3-shell--sync-child-details)
       (run-hooks 't3-shell-rows-changed-hook))
+     ((not handshake-pending)
+      (when (and prev-id new-id (not (equal prev-id new-id)))
+        (clrhash (t3-shell-rows env))
+        (remhash url t3-shell--row-order)
+        (remhash url t3-shell--projects)
+        (remhash url t3-shell--projects-loaded)
+        (t3-shell--roll-up-delegated)
+        (t3-shell--sync-child-details)
+        (run-hooks 't3-shell-rows-changed-hook))
+      (when new-id (puthash url new-id t3-shell--last-env-ids))
+      (when (and new-id (not (eql (gethash url t3-shell--refreshed-generation) gen)))
+        (puthash url gen t3-shell--refreshed-generation)
+        (t3-shell-refresh-rows env))))
     (dolist (session t3-shell--sessions)
       (when (eq (t3-shell-session-env session) env)
         (cond
+         ((and connected (not handshake-pending)
+               (t3-shell-session-env-id session) new-id
+               (not (equal (t3-shell-session-env-id session) new-id)))
+          (setf (t3-shell-session-opened session) nil
+                (t3-shell-session-lost session) nil
+                (t3-shell-session-failure session) "A different T3 environment now answers at this URL.")
+          (t3-shell--emit "error" session (list :message (t3-shell-session-failure session))))
          ;; A restarted helper holds no subscriptions (a reconnected one replays its own), and a
-         ;; stream that broke with the socket is gone: reopen so the transcript resyncs.
-         ((and connected (t3-shell-session-thread-id session) (not (t3-shell-session-opening session))
-               (or (t3-shell-session-opened session) (t3-shell-session-lost session)))
-          (t3-shell-open-session session))
+         ;; stream that broke with the socket is gone: reopen once per connect generation.
+         ((and connected (not handshake-pending)
+               (t3-shell-session-thread-id session) (not (t3-shell-session-opening session))
+               (or (t3-shell-session-opened session) (t3-shell-session-lost session))
+               (not (eql (t3-shell-session-reopen-generation session) gen)))
+          (setf (t3-shell-session-reopen-generation session) gen)
+          (t3-shell-open-session session nil (not (t3-shell-session-live-p session))))
          ;; The stream broke because the connection did; the connection line says so.
-         ((and (not connected) (t3-shell-session-lost session))
-          (setf (t3-shell-session-failure session) nil)))
+         ((not connected)
+          (setf (t3-shell-session-reopen-generation session) nil)
+          (when (t3-shell-session-lost session)
+            (setf (t3-shell-session-failure session) nil))))
         (t3-shell--emit "connection" session (list :state (t3-shell-env-state env)))))))
 
 (add-hook 't3-shell-client-event-functions #'t3-shell--on-event)

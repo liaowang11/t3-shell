@@ -1202,7 +1202,8 @@ DISPLAY non-nil means pop to it.  Returns the buffer."
     (unless (or (t3-shell-session-opened session) (t3-shell-session-opening session))
       (t3-shell-open-session session (lambda (s _failure)
                                        (when (t3-shell-session-live-p s)
-                                         (with-current-buffer (t3-shell-session-buffer s) (t3-shell-rerender))))))
+                                         (with-current-buffer (t3-shell-session-buffer s) (t3-shell-rerender))))
+                             (not display)))
     (when display (t3-shell--display-buffer buffer))
     buffer))
 

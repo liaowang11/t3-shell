@@ -56,6 +56,13 @@ By repository, by repository and subdirectory, or not."
 (defvar-local t3-shell-projects--filter nil "Regexp rows must match, or nil.")
 (defvar-local t3-shell-projects--show-archived nil "Non-nil to list archived projects too.")
 (defvar-local t3-shell-projects--loading nil)
+(defvar-local t3-shell-projects--last-sig nil)
+(defvar-local t3-shell-projects--refetch nil)
+
+(defun t3-shell-projects--signature ()
+  "Snapshot of connected environments' current project lists."
+  (mapcar (lambda (env) (cons (t3-shell-env-url env) (t3-shell-projects env)))
+          (t3-shell-connected-environments)))
 
 ;;;; Data
 
@@ -84,16 +91,24 @@ order, whichever server answered first."
 
 (defun t3-shell-projects--fetch (&optional callback)
   "Reload grouped projects from every connected server, then render; then CALLBACK."
-  (let ((buffer (current-buffer)))
-    (setq t3-shell-projects--loading t)
-    (t3-shell-projects--collect
-     (lambda (data failures)
-       (dolist (failure failures) (message "T3 projects on %s" failure))
-       (when (buffer-live-p buffer)
-         (with-current-buffer buffer
-           (setq t3-shell-projects--data data t3-shell-projects--loading nil)
-           (t3-shell-projects--render)
-           (when callback (funcall callback))))))))
+  (if t3-shell-projects--loading
+      (when (not callback) (setq t3-shell-projects--refetch t))
+    (let ((buffer (current-buffer)))
+      (setq t3-shell-projects--loading t
+            t3-shell-projects--refetch nil)
+      (t3-shell-projects--collect
+       (lambda (data failures)
+         (dolist (failure failures) (message "T3 projects on %s" failure))
+         (when (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (setq t3-shell-projects--data data
+                   t3-shell-projects--last-sig (t3-shell-projects--signature)
+                   t3-shell-projects--loading nil)
+             (t3-shell-projects--render)
+             (when callback (funcall callback))
+             (when t3-shell-projects--refetch
+               (setq t3-shell-projects--refetch nil)
+               (t3-shell-projects--fetch)))))))))
 
 (defun t3-shell-projects--scratch-p (project) (t3-shell-truthy (alist-get 'scratch project)))
 (defun t3-shell-projects--archived-p (project) (t3-shell-truthy (alist-get 'archived project)))
@@ -243,7 +258,11 @@ a space."
 (defun t3-shell-projects--on-rows-changed ()
   (when-let* ((buffer (get-buffer t3-shell-projects--buffer-name)))
     (with-current-buffer buffer
-      (unless t3-shell-projects--loading (t3-shell-projects--fetch)))))
+      (cond ((and t3-shell-projects--data
+                  (equal t3-shell-projects--last-sig (t3-shell-projects--signature)))
+             (t3-shell-projects--render))
+            ((not t3-shell-projects--loading)
+             (t3-shell-projects--fetch))))))
 
 ;;;; Mode
 
@@ -290,6 +309,13 @@ a space."
   (setq-local truncate-lines t)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-projects-refresh)))
   (setq mode-line-process '(:eval (if t3-shell-projects--loading " loading" "")))
+  (add-hook 'kill-buffer-hook
+            (lambda ()
+              (unless (seq-some (lambda (b) (and (not (eq b (current-buffer)))
+                                                 (equal (buffer-name b) t3-shell-projects--buffer-name)))
+                                (buffer-list))
+                (remove-hook 't3-shell-rows-changed-hook #'t3-shell-projects--on-rows-changed)))
+            nil t)
   (tabulated-list-init-header))
 
 ;;;###autoload
