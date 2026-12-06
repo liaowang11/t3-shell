@@ -376,6 +376,7 @@ The worktree branches off a chosen branch."
 (defvar t3-shell-checkpoint-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "M-g f") #'t3-shell-checkpoint-goto-file)
+    (define-key map (kbd "q") #'quit-window)
     map))
 
 (define-derived-mode t3-shell-checkpoint-mode diff-mode "T3 Checkpoint"

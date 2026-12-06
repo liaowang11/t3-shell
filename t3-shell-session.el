@@ -58,6 +58,14 @@
   "Environment URL -> last connected environment id seen for that URL.")
 (defvar t3-shell--refreshed-generation (make-hash-table :test #'equal)
   "Environment URL -> connect-generation already queued for initial refresh.")
+(defvar t3-shell--rows-version 0
+  "Monotonic counter incremented whenever row tables change.")
+(defvar t3-shell--provider-banners (make-hash-table :test #'equal)
+  "Environment URL -> list of active provider banners.")
+
+(defun t3-shell-provider-banners (env)
+  "List of active provider banner alists for ENV."
+  (append (gethash (t3-shell-env-url env) t3-shell--provider-banners) nil))
 
 (defvar t3-shell-rows-changed-hook nil
   "Hook run after any environment's rows or projects change.")
@@ -193,6 +201,7 @@ Stock's sidebar setting does the same."
           (when after (t3-shell--row-changed session before after)))))
     (t3-shell--roll-up-delegated)
     (t3-shell--sync-child-details)
+    (cl-incf t3-shell--rows-version)
     (run-hooks 't3-shell-rows-changed-hook)))
 
 ;;;; Children that need you (subagents, side chats, delegated tasks)
@@ -646,7 +655,13 @@ a message."
            (t3-shell--emit (if (equal (alist-get 'event frame) "thread-deleted") "thread-deleted" "error")
                            session (list :message (t3-shell-session-failure session)))))))
     ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
-    ("provider-banners" (t3-shell--emit "provider-banners" nil (list :env env :banners (alist-get 'banners frame))))))
+    ("provider-banners"
+     (let ((banners (alist-get 'banners frame)))
+       (puthash (t3-shell-env-url env) banners t3-shell--provider-banners)
+       (dolist (session t3-shell--sessions)
+         (when (eq (t3-shell-session-env session) env)
+           (t3-shell--emit "provider-banners" session (list :env env :banners banners))))
+       (t3-shell--emit "provider-banners" nil (list :env env :banners banners))))))
 
 (defun t3-shell--on-state (env)
   (let* ((connected (eq (t3-shell-env-state env) 'connected))
@@ -659,9 +674,11 @@ a message."
      ((not connected)
       (remhash url t3-shell--projects-loaded)
       (remhash url t3-shell--refreshed-generation)
+      (remhash url t3-shell--provider-banners)
       ;; Its delegated tasks no longer flag threads on the servers still connected.
       (t3-shell--roll-up-delegated)
       (t3-shell--sync-child-details)
+      (cl-incf t3-shell--rows-version)
       (run-hooks 't3-shell-rows-changed-hook))
      ((not handshake-pending)
       (when (and prev-id new-id (not (equal prev-id new-id)))
@@ -671,6 +688,7 @@ a message."
         (remhash url t3-shell--projects-loaded)
         (t3-shell--roll-up-delegated)
         (t3-shell--sync-child-details)
+        (cl-incf t3-shell--rows-version)
         (run-hooks 't3-shell-rows-changed-hook))
       (when new-id (puthash url new-id t3-shell--last-env-ids))
       (when (and new-id (not (eql (gethash url t3-shell--refreshed-generation) gen)))

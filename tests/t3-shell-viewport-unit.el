@@ -216,5 +216,43 @@
           (should (> (point) start))
           (should (get-text-property (point) 't3-shell-fold)))))))
 
+(ert-deftest t3-shell-viewport-memoizes-pages-and-remembers-scroll ()
+  (t3-viewport-unit--with-shell
+      (session shell (t3-viewport-unit--items
+                      '(1 "first ask" "first reply"
+                          (((id . "c1") (type . "command_execution") (input . "echo 1") (output . "out1") (status . "completed"))))
+                      '(2 "second ask" "second reply")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+          (block-calls 0)
+          (orig-blocks (symbol-function 't3-shell-ui-blocks)))
+      (with-current-buffer viewport
+        (cl-letf (((symbol-function 't3-shell-ui-blocks)
+                   (lambda (&rest args)
+                     (cl-incf block-calls)
+                     (apply orig-blocks args))))
+          (setq t3-shell-viewport--pages-cache nil)
+          (t3-shell-viewport-pages session)
+          (t3-shell-viewport-pages session)
+          (should (= 1 block-calls))
+          ;; Page back to page 1 (which has a command fold), toggle fold, verify cache invalidates.
+          (t3-shell-viewport-previous-page)
+          (should (= 1 block-calls))
+          (goto-char (point-min))
+          (search-forward "Command")
+          (goto-char (match-beginning 0))
+          (t3-shell-viewport-toggle-fold)
+          (t3-shell-viewport-pages session)
+          (should (= 2 block-calls)))
+        ;; Remember point and window-start on page 1 when moving to page 2 and back.
+        (let* ((saved-point (progn (goto-char (point-min)) (search-forward "first reply") (point)))
+               (win (selected-window))
+               (saved-start (progn (set-window-buffer win viewport) (set-window-start win saved-point) (window-start win))))
+          (t3-shell-viewport-next-page)
+          (should (equal '(2 . 2) (t3-shell-viewport-position)))
+          (t3-shell-viewport-previous-page)
+          (should (equal '(1 . 2) (t3-shell-viewport-position)))
+          (should (= saved-point (point)))
+          (should (= saved-start (alist-get "u1" t3-shell-viewport--page-starts nil nil #'equal))))))))
+
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here

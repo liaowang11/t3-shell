@@ -21,6 +21,9 @@
 (require 't3-shell-session)
 (require 't3-shell-markdown)
 
+(declare-function t3-shell-checkpoint-patch "t3-shell-lifecycle")
+(declare-function t3-shell-export-plan "t3-shell-lifecycle")
+
 (defgroup t3-shell-ui nil
   "Transcript rendering in T3 Shell."
   :group 't3-shell)
@@ -814,7 +817,10 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
     (when (> count 0)
       (concat
        (propertize (format "  ◇ %d changed file%s " count (if (= count 1) "" "s")) 'face 't3-shell-dim)
-       (funcall counts (funcall sum 'additions) (funcall sum 'deletions)) "\n"
+       (funcall counts (funcall sum 'additions) (funcall sum 'deletions))
+       "  "
+       (t3-shell-ui-button "View diff" #'t3-shell-checkpoint-patch "Inspect this turn's recorded changes")
+       "\n"
        (mapconcat (lambda (f) (concat "      " (propertize (alist-get 'path f) 'face 't3-shell-dim) " "
                                       (funcall counts (or (alist-get 'additions f) 0) (or (alist-get 'deletions f) 0)) "\n"))
                   (seq-take files t3-shell-ui-checkpoint-files-shown) "")
@@ -897,16 +903,19 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
   (let ((seconds (max 0 (floor (- (or now (float-time)) (t3-shell-ui--iso-seconds start))))))
     (if (< seconds 60) (format "%ds" seconds) (t3-shell-ui-format-duration (* seconds 1000)))))
 
-(defun t3-shell-ui--run-timing (run-id run latest rows)
+(defun t3-shell-ui--run-timing (run-id run latest rows-or-items)
   "The finished turn RUN-ID's timing line, or nil.
 This is stock's MessagesTimeline fold rows.  RUN is its run record or nil,
-LATEST non-nil for the thread's latest run, ROWS the visible turn rows.  The
-latest run uses its own start and end; older turns run from their first entry
-to the end of their last; an older interrupted turn gets no row."
+LATEST non-nil for the thread's latest run, ROWS-OR-ITEMS the visible turn
+rows or pre-filtered non-user items for RUN-ID.  The latest run uses its own
+start and end; older turns run from their first entry to the end of their last;
+an older interrupted turn gets no row."
   (let* ((status (alist-get 'status run))
-         (items (seq-filter (lambda (item) (and (equal (alist-get 'runId item) run-id)
-                                                (not (equal (alist-get 'type item) "user_message"))))
-                            (mapcar (lambda (row) (alist-get 'item row)) rows)))
+         (items (if (or (null rows-or-items) (assq 'item (car rows-or-items)))
+                    (seq-filter (lambda (item) (and (equal (alist-get 'runId item) run-id)
+                                                   (not (equal (alist-get 'type item) "user_message"))))
+                                (mapcar (lambda (row) (alist-get 'item row)) rows-or-items))
+                  rows-or-items))
          ;; Turn items carry startedAt/completedAt/updatedAt; a message ends when last updated.
          (item-start (lambda (item) (or (t3-shell-string (alist-get 'startedAt item)) (t3-shell-string (alist-get 'updatedAt item)))))
          (item-end (lambda (item) (if (equal (alist-get 'type item) "assistant_message")
@@ -1000,6 +1009,17 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
          (sent (alist-get 'sentMessages projection))
          (pages (alist-get 'htmlRenders projection))
          (runs (alist-get 'runs projection))
+         (runs-by-id (let ((ht (make-hash-table :test #'equal)))
+                       (dolist (r (append runs nil)) (puthash (alist-get 'id r) r ht))
+                       ht))
+         (items-by-run (let ((ht (make-hash-table :test #'equal)))
+                         (dolist (row rows)
+                           (let ((item (alist-get 'item row)))
+                             (when-let* ((rid (alist-get 'runId item))
+                                         ((not (equal (alist-get 'type item) "user_message"))))
+                               (push item (gethash rid ht)))))
+                         (maphash (lambda (k v) (puthash k (nreverse v) ht)) ht)
+                         ht))
          (latest-run (alist-get 'id (car (last (seq-filter (lambda (r) (t3-shell-string (alist-get 'startedAt r))) runs)))))
          ;; Stock folds a turn's work under its time; a turn with no tool work gets no row.
          (worked (delete-dups
@@ -1058,8 +1078,8 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
                       ((not (equal type "user_message")))
                       ((not (member run-id timed)))
                       ((member run-id worked))
-                      (line (t3-shell-ui--run-timing run-id (seq-find (lambda (r) (equal (alist-get 'id r) run-id)) runs)
-                                                     (equal run-id latest-run) rows)))
+                      (line (t3-shell-ui--run-timing run-id (gethash run-id runs-by-id)
+                                                     (equal run-id latest-run) (gethash run-id items-by-run))))
             (push run-id timed)
             (flush)
             (push (cons (concat "t:" run-id) (t3-shell-ui--notice line)) blocks))
@@ -1092,7 +1112,14 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
                             (let ((text (alist-get 'text item)))
                               (and (t3-shell-string text) (concat (t3-shell-markdown-render text) "\n"))))
                            ("proposed_plan"
-                            (concat (propertize "  ☰ Proposed plan" 'face 't3-shell-fragment-label) "\n\n"
+                            (concat (propertize "  ☰ Proposed plan" 'face 't3-shell-fragment-label)
+                                    "  "
+                                    (t3-shell-ui-button "Export plan" #'t3-shell-export-plan
+                                                        "Copy, download, or save this proposed plan")
+                                    "  "
+                                    (t3-shell-ui-button "Copy plan" (lambda () (t3-shell-export-plan "Copy to clipboard"))
+                                                        "Copy this plan's Markdown")
+                                    "\n\n"
                                     (t3-shell-markdown-render (alist-get 'markdown item)) "\n"))
                            ("todo_list" (t3-shell-ui--plan-block item))
                            ("approval_request"

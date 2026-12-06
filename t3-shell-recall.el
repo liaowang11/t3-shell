@@ -640,5 +640,53 @@ This shell's come first, with no repeats."
     (unless (and index (<= 0 index) (< index (length prompts))) (user-error "No prompt chosen"))
     (t3-shell--set-input (car (nth index prompts)))))
 
+;;;; In-thread find
+
+(defvar-local t3-shell--find-state nil
+  "Plist (:query QUERY :index INDEX :total TOTAL) from `t3-shell-find'.")
+
+;;;###autoload
+(defun t3-shell-find (query &optional index)
+  "Search this thread's full history for QUERY via the helper and jump to INDEX."
+  (interactive (list (read-string "Find in thread: ")))
+  (when (string-blank-p query) (user-error "Enter text to search"))
+  (let* ((buffer (current-buffer))
+         (session (or (t3-shell-buffer-session buffer) (user-error "Not in a T3 Shell"))))
+    (t3-shell-session-call
+     session "find" `((query . ,query) ,@(and index `((index . ,index))))
+     (lambda (result failure)
+       (if failure
+           (message "T3: %s" failure)
+         (let* ((total (or (alist-get 'total result) 0))
+                (idx (or (alist-get 'index result) 0))
+                (match (alist-get 'match result))
+                (target (or (t3-shell-string (alist-get 'messageId match))
+                            (t3-shell-string (alist-get 'entryId match)))))
+           (if (or (null match) (zerop total))
+               (message "No matches for %S" query)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (setq t3-shell--find-state (list :query query :index idx :total total)))
+               (when target (t3-shell-recall--page-to buffer target query)))
+             (message "Match %d/%d for %S" (1+ idx) total query))))))))
+
+;;;###autoload
+(defun t3-shell-find-next ()
+  "Jump to the next match from the last `t3-shell-find'."
+  (interactive)
+  (let* ((query (or (plist-get t3-shell--find-state :query) (user-error "Run `t3-shell-find' first")))
+         (total (or (plist-get t3-shell--find-state :total) 0))
+         (index (or (plist-get t3-shell--find-state :index) 0)))
+    (t3-shell-find query (if (> total 0) (mod (1+ index) total) 0))))
+
+;;;###autoload
+(defun t3-shell-find-previous ()
+  "Jump to the previous match from the last `t3-shell-find'."
+  (interactive)
+  (let* ((query (or (plist-get t3-shell--find-state :query) (user-error "Run `t3-shell-find' first")))
+         (total (or (plist-get t3-shell--find-state :total) 0))
+         (index (or (plist-get t3-shell--find-state :index) 0)))
+    (t3-shell-find query (if (> total 0) (mod (1- index) total) 0))))
+
 (provide 't3-shell-recall)
 ;;; t3-shell-recall.el ends here

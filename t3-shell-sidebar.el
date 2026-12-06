@@ -1487,20 +1487,30 @@ RET there opens it."
                                   (t3-shell-sidebar--counts-p entry)))
              (t3-shell-all-rows)))
 
+(defvar t3-shell-sidebar--mode-line-cache nil
+  "Cached (ROWS-VERSION . STRING) for `t3-shell-sidebar--mode-line-text'.")
+
 (defun t3-shell-sidebar--mode-line-text ()
-  (let ((count (t3-shell-sidebar-need-you-count)))
-    (if (zerop count) ""
-      (propertize (format " T3: %d need you" count) 'face 'warning
-                  'help-echo "mouse-1: jump to the next thread that needs you"
-                  'mouse-face 'mode-line-highlight
-                  'local-map (let ((map (make-sparse-keymap)))
-                               (define-key map [mode-line mouse-1] #'t3-shell-sidebar-jump-to-attention)
-                               map)))))
+  (if (and t3-shell-sidebar--mode-line-cache
+           (eql (car t3-shell-sidebar--mode-line-cache) t3-shell--rows-version))
+      (cdr t3-shell-sidebar--mode-line-cache)
+    (let* ((count (t3-shell-sidebar-need-you-count))
+           (text (if (zerop count) ""
+                   (propertize (format " T3: %d need you" count) 'face 'warning
+                               'help-echo "mouse-1: jump to the next thread that needs you"
+                               'mouse-face 'mode-line-highlight
+                               'local-map (let ((map (make-sparse-keymap)))
+                                            (define-key map [mode-line mouse-1] #'t3-shell-sidebar-jump-to-attention)
+                                            map)))))
+      (setq t3-shell-sidebar--mode-line-cache (cons t3-shell--rows-version text))
+      text)))
 
 (defconst t3-shell-sidebar--mode-line-format '(:eval (t3-shell-sidebar--mode-line-text))
   "The entry `t3-shell-sidebar-mode-line-mode' adds to `global-mode-string'.")
 
-(defun t3-shell-sidebar--update-mode-line () (force-mode-line-update t))
+(defun t3-shell-sidebar--update-mode-line ()
+  (setq t3-shell-sidebar--mode-line-cache nil)
+  (force-mode-line-update t))
 
 ;;;###autoload
 (define-minor-mode t3-shell-sidebar-mode-line-mode

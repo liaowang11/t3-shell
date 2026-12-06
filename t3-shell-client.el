@@ -102,7 +102,9 @@ structures (backtraces, inspectors) never show a token.")
   ;; What the server supports, from the connect reply: alist such as ((freshContext . t)).
   capabilities
   ;; The address another T3 server can pair with, or nil on loopback.
-  peer-address)
+  peer-address
+  ;; Helper build metadata from connect/helper-info reply.
+  helper-info)
 
 (defvar t3-shell--environments (make-hash-table :test #'equal)
   "Environments keyed by server URL.")
@@ -111,6 +113,11 @@ structures (backtraces, inspectors) never show a token.")
 
 (defvar t3-shell--empty-object (make-hash-table :test #'equal :size 1)
   "An empty JSON object for requests without parameters.")
+
+(defun t3-shell-env-local-p (env)
+  "Non-nil when ENV connects to a local loopback T3 server."
+  (let ((host (downcase (or (url-host (url-generic-parse-url (t3-shell-env-url env))) ""))))
+    (member host '("127.0.0.1" "localhost" "::1" "[::1]"))))
 
 (defun t3-shell-environments ()
   "Return every known environment, connected or not, in the order first connected."
@@ -540,6 +547,13 @@ PARAMS is an alist (or nil).  Returns the request id."
        (setf (t3-shell-env-id env) (alist-get 'environmentId result))
        (setf (t3-shell-env-capabilities env) (alist-get 'capabilities result))
        (setf (t3-shell-env-peer-address env) (t3-shell-string (alist-get 'peerPairingAddress result)))
+       (let ((info (cl-loop for k in '(helperVersion t3CodeTag t3CodeRev)
+                            when (assq k result) collect (cons k (alist-get k result)))))
+         (when info (setf (t3-shell-env-helper-info env) info))
+         (when-let* ((hv (alist-get 'helperVersion result))
+                     ((and (t3-shell-string hv) (not (equal hv t3-shell-version)))))
+           (message "T3 Shell: helper v%s differs from Elisp v%s on %s"
+                    hv t3-shell-version (t3-shell-env-label env))))
        (t3-shell-request env "watch-rows" '((enabled . t)))
        (unless (bound-and-true-p t3-shell-ui-t3-tool-labels)
          (t3-shell-request env "t3-tool-labels" t3-shell--empty-object
@@ -569,7 +583,25 @@ When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
                             (unless callback
                               (if failure (message "T3: %s" failure)
                                 (message "T3: updated session token for %s" (t3-shell-env-label env))))))
-      (t3-shell-connect env trimmed nil callback))))
+      (t3-shell-connect (t3-shell-env-url env) trimmed nil callback))))
+
+;;;###autoload
+(defun t3-shell-helper-info (env)
+  "Report the helper version and pinned t3code revision for ENV."
+  (interactive (list (t3-shell-read-environment "Helper info for T3 server: ")))
+  (let ((report (lambda (info)
+                  (message "T3 helper on %s: version=%s t3code=%s rev=%s"
+                           (t3-shell-env-label env)
+                           (or (alist-get 'helperVersion info) "unknown")
+                           (or (alist-get 't3CodeTag info) "unknown")
+                           (or (alist-get 't3CodeRev info) "unknown")))))
+    (if (t3-shell-env-helper-info env)
+        (funcall report (t3-shell-env-helper-info env))
+      (t3-shell-request env "helper-info" nil
+                        (lambda (info failure)
+                          (if failure (message "T3: %s" failure)
+                            (setf (t3-shell-env-helper-info env) info)
+                            (funcall report info)))))))
 
 ;;;###autoload
 (defun t3-shell-connect (url token &optional name callback token-source)

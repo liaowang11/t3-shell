@@ -35,6 +35,9 @@
 (autoload 't3-shell-queue "t3-shell-queue" nil t)
 (autoload 't3-shell-recall-input "t3-shell-recall" nil t)
 (autoload 't3-shell-recall-read "t3-shell-recall" nil t)
+(autoload 't3-shell-find "t3-shell-recall" nil t)
+(autoload 't3-shell-find-next "t3-shell-recall" nil t)
+(autoload 't3-shell-find-previous "t3-shell-recall" nil t)
 (autoload 't3-shell-stash "t3-shell-stash" nil t)
 (autoload 't3-shell-command-output "t3-shell-output" nil t)
 (autoload 't3-shell-stash-restore "t3-shell-stash" nil t)
@@ -140,6 +143,7 @@
     (define-key map (kbd "C-c C-d") #'t3-shell-detach)
     (define-key map (kbd "C-c C-k") #'t3-shell-cancel-edit)
     (define-key map (kbd "C-c C-x") t3-shell-thread-map)
+    (define-key map (kbd "C-c /") #'t3-shell-find)
     (define-key map (kbd "C-c ?") #'t3-shell-help)
     map)
   "Keymap for `t3-shell-mode'.")
@@ -158,6 +162,7 @@
   (setq-local mode-line-process '((:eval (t3-shell--mode-line-status))))
   (setq-local t3-shell-markdown-link-function #'t3-shell--follow-link)
   (setq-local font-lock-defaults '(nil t))
+  (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (add-hook 'kill-buffer-hook #'t3-shell--kill-buffer nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-compose-completion-at-point nil t)
@@ -226,10 +231,11 @@
       buffer)))
 
 (defun t3-shell--directory (session)
-  (let* ((thread (t3-shell-session-thread session))
-         (project (t3-shell-project (t3-shell-session-env session) (t3-shell-session-project-id session)))
+  (let* ((env (t3-shell-session-env session))
+         (thread (t3-shell-session-thread session))
+         (project (t3-shell-project env (t3-shell-session-project-id session)))
          (dir (or (alist-get 'worktreePath thread) (alist-get 'workspaceRoot project))))
-    (file-name-as-directory (if (and dir (file-directory-p dir)) dir default-directory))))
+    (file-name-as-directory (if (and (t3-shell-env-local-p env) dir (file-directory-p dir)) dir default-directory))))
 
 (defun t3-shell--kill-buffer ()
   (t3-shell--working-timer nil)
@@ -242,7 +248,7 @@
     (when (t3-shell-session-live-p session)
       (with-current-buffer (t3-shell-session-buffer session)
         (pcase (plist-get event :event)
-          ((or "projection" "connection" "thread-deleted" "error")
+          ((or "projection" "connection" "thread-deleted" "error" "provider-banners")
            (t3-shell-rerender)
            (t3-shell--maybe-visit))
           ((or "state-changed" "title-changed")
@@ -289,6 +295,15 @@
 
 (defun t3-shell--status-blocks (session)
   (let ((env (t3-shell-session-env session)) (blocks '()))
+    (let ((idx 0))
+      (dolist (banner (t3-shell-provider-banners env))
+        (let* ((title (or (t3-shell-string (alist-get 'title banner)) "Provider notice"))
+               (detail (or (t3-shell-string (alist-get 'detail banner))
+                           (t3-shell-string (alist-get 'message banner))))
+               (msg (if detail (format "⚠ %s — %s" title detail) (format "⚠ %s" title))))
+          (push (cons (format "banner:%d" (cl-incf idx))
+                      (concat (t3-shell-ui--notice msg 'warning) "\n"))
+                blocks))))
     (unless (eq (t3-shell-env-state env) 'connected)
       (push (cons "connection"
                   ;; Stock's banner: "ENV is reconnecting" with Retry now.
@@ -1382,10 +1397,141 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
     (require 't3-shell-consult)
     (t3-shell-consult-setup)))
 
-(defun t3-shell-help ()
-  "Describe T3 Shell keys."
+(defun t3-shell--first-line (string)
+  "Clean single-line summary of STRING for imenu headings."
+  (let ((line (car (split-string (string-trim (substring-no-properties string)) "\n" t))))
+    (truncate-string-to-width (replace-regexp-in-string "[ \t]+" " " (or line "")) 70 nil nil "…")))
+
+(defun t3-shell-imenu-create-index ()
+  "Build an `imenu' index over prompts, responses, and activity blocks."
+  (let (entries)
+    (when t3-shell-ui--blocks
+      (dotimes (i (length t3-shell-ui--blocks))
+        (let* ((block (aref t3-shell-ui--blocks i))
+               (text (nth 1 block))
+               (pos (marker-position (nth 2 block)))
+               (row (and (> (length text) 0) (get-text-property 0 't3-shell-row text)))
+               (type (alist-get 'type (alist-get 'item row)))
+               (frag (and (> (length text) 0) (get-text-property 0 't3-shell-fold text))))
+          (when pos
+            (cond
+             ((equal type "user_message")
+              (push (cons (concat "Prompt: " (t3-shell--first-line text)) pos) entries))
+             ((equal type "assistant_message")
+              (push (cons (concat "Response: " (t3-shell--first-line text)) pos) entries))
+             (frag
+              (push (cons (concat "Activity: " (t3-shell--first-line text)) pos) entries)))))))
+    (nreverse entries)))
+
+(defun t3-shell--target-shell (&optional target)
+  "Resolve live target shell buffer TARGET, else match directory or prompt."
+  (or (and (buffer-live-p target) (t3-shell-buffer-session target) target)
+      (let* ((dir (expand-file-name default-directory))
+             (shells (t3-shell-buffers))
+             (matched (seq-find (lambda (b)
+                                  (string-prefix-p (expand-file-name (buffer-local-value 'default-directory b)) dir))
+                                shells)))
+        (cond (matched matched)
+              ((null shells) (user-error "No open T3 Shell buffer"))
+              ((null (cdr shells)) (car shells))
+              (t (get-buffer (completing-read "Target T3 Shell: " (mapcar #'buffer-name shells) nil t)))))))
+
+(defun t3-shell--language-from-mode ()
+  "Best-effort Markdown fence language name from the current `major-mode'."
+  (let ((name (symbol-name major-mode)))
+    (setq name (string-remove-suffix "-ts-mode" name))
+    (setq name (string-remove-suffix "-mode" name))
+    (pcase name ("emacs-lisp" "elisp") (_ name))))
+
+;;;###autoload
+(defun t3-shell-insert-context (&optional target)
+  "Insert the current buffer's location and active region into a T3 Shell."
   (interactive)
-  (describe-keymap 't3-shell-mode-map))
+  (let* ((src-dir default-directory)
+         (file (buffer-file-name))
+         (shell (t3-shell--target-shell target))
+         (shell-dir (buffer-local-value 'default-directory shell))
+         (path (cond ((and file shell-dir (string-prefix-p (expand-file-name shell-dir) (expand-file-name file)))
+                      (file-relative-name file shell-dir))
+                     (file (abbreviate-file-name file))
+                     (t (buffer-name))))
+         (has-region (use-region-p))
+         (beg (if has-region (region-beginning) (point)))
+         (end (if has-region (region-end) (point)))
+         (l1 (line-number-at-pos beg))
+         (l2 (line-number-at-pos end))
+         (loc (if (and has-region (/= l1 l2))
+                  (format "@%s:L%d-L%d" path l1 l2)
+                (format "@%s:L%d" path l1)))
+         (snippet (when has-region
+                    (format "\n```%s\n%s\n```"
+                            (t3-shell--language-from-mode)
+                            (string-trim-right (buffer-substring-no-properties beg end)))))
+         (payload (concat loc (or snippet ""))))
+    (ignore src-dir)
+    (with-current-buffer shell
+      (let ((inhibit-read-only t)
+            (cur (t3-shell--input)))
+        (goto-char (point-max))
+        (unless (string-blank-p cur) (insert "\n"))
+        (insert payload)))
+    (t3-shell--display-buffer shell)
+    shell))
+
+;;;###autoload
+(defun t3-shell-send-region (beg end &optional prompt)
+  "Send region BEG..END with optional PROMPT to a T3 Shell."
+  (interactive "r\nsPrompt (optional): ")
+  (let ((shell (save-excursion
+                 (save-restriction
+                   (push-mark beg t t)
+                   (goto-char end)
+                   (t3-shell-insert-context)))))
+    (with-current-buffer shell
+      (when (t3-shell-string prompt)
+        (let ((inhibit-read-only t))
+          (goto-char t3-shell--input-start)
+          (insert (string-trim prompt) "\n")))
+      (t3-shell-send-input))))
+
+(when (require 'transient nil t)
+  (transient-define-prefix t3-shell-help-menu ()
+    "T3 Shell keybindings."
+    [["Compose & Send"
+      ("RET" "Send prompt" t3-shell-return)
+      ("M-RET" "Queue prompt" t3-shell-queue-input)
+      ("C-c C-f" "Attach file" t3-shell-attach-file)
+      ("C-c C-y" "Paste image" t3-shell-paste-image)
+      ("C-c C-d" "Detach" t3-shell-detach)
+      ("C-c C-k" "Cancel edit" t3-shell-cancel-edit)]
+     ["Navigate & Search"
+      ("C-c C-n" "Next item" t3-shell-ui-next-item)
+      ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
+      ("C-c C-a" "Jump to request" t3-shell-jump-to-request)
+      ("C-c C-o" "Toggle viewport" t3-shell-viewport-toggle)
+      ("C-c /" "Find in thread" t3-shell-find)
+      ("C-c C-e" "Load earlier" t3-shell-load-earlier)]
+     ["Model, Requests & Tools"
+      ("C-c C-v" "Model" t3-shell-set-model)
+      ("C-c C-m" "Interaction mode" t3-shell-set-interaction-mode)
+      ("C-c C-r" "Runtime mode" t3-shell-set-runtime-mode)
+      ("C-c C-t" "Effort / option" t3-shell-set-effort)
+      ("C-c C-q" "Manage queue" t3-shell-queue)
+      ("C-c C-c" "Interrupt / reject" t3-shell-interrupt)]
+     ["Links & Workspace"
+      ("C-c C-w" "Links menu" t3-shell-links-menu)
+      ("C-c M-s" "Stash menu" t3-shell-stash)
+      ("C-c C-u" "Command output" t3-shell-command-output)
+      ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
+      ("C-c C-x" "Thread map" t3-shell-thread-map)
+      ("C-c C-l" "Rerender" t3-shell-rerender)]]))
+
+(defun t3-shell-help (&optional raw)
+  "Show T3 Shell's Transient menu, or full keymap with prefix RAW."
+  (interactive "P")
+  (if (and (not raw) (fboundp 't3-shell-help-menu))
+      (call-interactively #'t3-shell-help-menu)
+    (describe-keymap 't3-shell-mode-map)))
 
 (provide 't3-shell)
 ;;; t3-shell.el ends here

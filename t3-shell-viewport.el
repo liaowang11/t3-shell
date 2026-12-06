@@ -33,6 +33,8 @@
 (require 'subr-x)
 (require 't3-shell)
 
+(declare-function t3-shell-imenu-create-index "t3-shell")
+
 (defgroup t3-shell-viewport nil
   "View and compose pages for T3 Shell."
   :group 't3-shell)
@@ -51,14 +53,19 @@
   "The first loaded page's id while an earlier history page is being loaded.")
 (defvar-local t3-shell-viewport--fold-table nil "This viewport's fold states (key -> open/closed).")
 (defvar-local t3-shell-viewport--page-points nil "Alist of page id -> point last read there.")
+(defvar-local t3-shell-viewport--page-starts nil "Alist of page id -> window-start last read there.")
+(defvar-local t3-shell-viewport--tail-id nil "Last known prompt id of the newest page.")
+(defvar-local t3-shell-viewport--pages-cache nil "Cached (KEY . PAGES) for `t3-shell-viewport-pages'.")
+(defvar-local t3-shell-viewport--folds-version 0 "Counter bumped when folds are toggled.")
 (defvar-local t3-shell-viewport--compose-snapshot nil
   "A parked compose draft: plist (:string :files :point).")
 (defvar-local t3-shell-viewport--position nil "(INDEX . TOTAL) of the page shown, 1-based.")
 
 (dolist (var '(t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
                t3-shell-viewport--page t3-shell-viewport--pending-earlier t3-shell-viewport--fold-table
-               t3-shell-viewport--page-points t3-shell-viewport--compose-snapshot
-               t3-shell-compose--temp-dir))
+               t3-shell-viewport--page-points t3-shell-viewport--page-starts t3-shell-viewport--tail-id
+               t3-shell-viewport--pages-cache t3-shell-viewport--folds-version
+               t3-shell-viewport--compose-snapshot t3-shell-compose--temp-dir))
   (put var 'permanent-local t))
 
 ;;;; Buffers
@@ -122,12 +129,8 @@
   (when-let* ((pos (text-property-not-all 0 (length text) 't3-shell-row nil text)))
     (alist-get 'type (alist-get 'item (get-text-property pos 't3-shell-row text)))))
 
-(defun t3-shell-viewport-pages (session)
-  "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
-ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt and
-its response, rendered with the current buffer's folds.  Rows before the first
-loaded prompt join the first page.  The newest page also carries the prompt
-queue and, while the agent works, a working line."
+(defun t3-shell-viewport--compute-pages (session)
+  "Build SESSION's interaction pages as a list of (ID . BLOCKS), oldest first."
   (let* ((projection (t3-shell-session-projection session))
          (working (eq (t3-shell-session-status session) 'working))
          (blocks (and projection (t3-shell-ui-blocks projection (t3-shell-session-history session) working)))
@@ -148,6 +151,41 @@ queue and, while the agent works, a working line."
       (let ((last (car (last pages))))
         (setcdr last (append (cdr last) (list (cons "working" (propertize "  ◔ Working…\n" 'face 't3-shell-running)))))))
     pages))
+
+(defconst t3-shell-viewport--default-folded-fn (symbol-function 't3-shell-ui--folded-p)
+  "Original `t3-shell-ui--folded-p' implementation; bypassed when overridden.")
+
+(defun t3-shell-viewport--folds-sig ()
+  "Sorted alist snapshot of current buffer fold overrides."
+  (let (pairs)
+    (when (hash-table-p t3-shell-ui--folds)
+      (maphash (lambda (k v) (push (cons k v) pairs)) t3-shell-ui--folds))
+    (sort pairs (lambda (a b) (string< (format "%s" (car a)) (format "%s" (car b)))))))
+
+(defun t3-shell-viewport-pages (session)
+  "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
+ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt and
+its response, rendered with the current buffer's folds.  Rows before the first
+loaded prompt join the first page.  The newest page also carries the prompt
+queue and, while the agent works, a working line."
+  (if (and (derived-mode-p 't3-shell-viewport-view-mode)
+           (eq session t3-shell-viewport--session)
+           (eq (symbol-function 't3-shell-ui--folded-p) t3-shell-viewport--default-folded-fn))
+      (let* ((proj (t3-shell-session-projection session))
+             (hist (t3-shell-session-history session))
+             (status (t3-shell-session-status session))
+             (folds (t3-shell-viewport--folds-sig))
+             (cached-key (car t3-shell-viewport--pages-cache)))
+        (if (and t3-shell-viewport--pages-cache
+                 (eq (nth 0 cached-key) proj)
+                 (eq (nth 1 cached-key) hist)
+                 (eq (nth 2 cached-key) status)
+                 (equal (nth 3 cached-key) folds))
+            (cdr t3-shell-viewport--pages-cache)
+          (let ((pages (t3-shell-viewport--compute-pages session)))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds) pages))
+            pages)))
+    (t3-shell-viewport--compute-pages session)))
 
 (defun t3-shell-viewport--index (pages)
   "Index in PAGES of the page to show."
@@ -246,6 +284,8 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
     (let* ((index (t3-shell-viewport--index pages))
            (page (nth index pages)))
       (setq t3-shell-viewport--position (and pages (cons (1+ index) (length pages))))
+      (when (= index (max 0 (1- (length pages))))
+        (setq t3-shell-viewport--tail-id (car page)))
       (t3-shell-ui-update
        (if page
            (mapcar (lambda (block) (cons (car block) (t3-shell-viewport--adapt (cdr block) shell))) (cdr page))
@@ -253,16 +293,24 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
       (pcase goto
         ('top (goto-char (point-min)))
         ('remembered
-         (let ((pos (alist-get (car page) t3-shell-viewport--page-points nil nil #'equal)))
+         (let* ((key (or (car page) t3-shell-viewport--tail-id))
+                (pos (and key (alist-get key t3-shell-viewport--page-points nil nil #'equal))))
            (goto-char (if (and pos (<= (point-min) pos (point-max))) pos (point-min)))))
         (`(,key . ,offset)
          (goto-char (if-let* ((start (t3-shell-viewport--block-start key)))
                         (min (+ start offset) (max (point-min) (1- t3-shell-ui--end)))
                       (point-min)))))
       (when goto
-        (dolist (window (get-buffer-window-list nil nil t))
-          (set-window-point window (point))
-          (set-window-start window (save-excursion (goto-char (point-min)) (point)) t)))
+        (let* ((key (or (car page) t3-shell-viewport--tail-id))
+               (start (and (eq goto 'remembered) key
+                           (alist-get key t3-shell-viewport--page-starts nil nil #'equal))))
+          (dolist (window (get-buffer-window-list nil nil t))
+            (set-window-point window (point))
+            (set-window-start window
+                              (if (and start (<= (point-min) start (point-max)))
+                                  start
+                                (save-excursion (goto-char (point-min)) (point)))
+                              t))))
       (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
         (t3-shell-ui-sync-evil-overlay))
       (force-mode-line-update))))
@@ -316,6 +364,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   (setq-local word-wrap t)
   (setq-local font-lock-defaults '(nil t))
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
+  (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 (defun t3-shell-viewport--header-line ()
@@ -343,8 +392,13 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
 (defun t3-shell-viewport--remember-point ()
   (when (and (derived-mode-p 't3-shell-viewport-view-mode) t3-shell-viewport--position)
     (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
-           (page (nth (t3-shell-viewport--index pages) pages)))
-      (when page (setf (alist-get (car page) t3-shell-viewport--page-points nil nil #'equal) (point))))))
+           (page (nth (t3-shell-viewport--index pages) pages))
+           (key (or (car page) t3-shell-viewport--tail-id))
+           (win (get-buffer-window (current-buffer) t)))
+      (when key
+        (setf (alist-get key t3-shell-viewport--page-points nil nil #'equal) (point))
+        (when win
+          (setf (alist-get key t3-shell-viewport--page-starts nil nil #'equal) (window-start win)))))))
 
 (defun t3-shell-viewport--enter-view (&optional goto)
   "Switch this viewport to view mode and show its page, placing point by GOTO."
@@ -421,6 +475,7 @@ ask T3 for the previous page of history when it has one."
   "Redraw the page shown."
   (interactive)
   (t3-shell-viewport--ensure-view)
+  (setq t3-shell-viewport--pages-cache nil)
   (t3-shell-viewport--render))
 
 (defun t3-shell-viewport-toggle-fold (&optional event)
@@ -433,7 +488,9 @@ ask T3 for the previous page of history when it has one."
     (let* ((default (let ((pos (or (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key) (point))))
                       (get-text-property pos 't3-shell-fold-default)))
            (closed (t3-shell-ui--folded-p key default)))
-      (puthash key (if closed 'open 'closed) t3-shell-ui--folds))
+      (puthash key (if closed 'open 'closed) t3-shell-ui--folds)
+      (cl-incf t3-shell-viewport--folds-version)
+      (setq t3-shell-viewport--pages-cache nil))
     (t3-shell-viewport--render)
     (when-let* ((pos (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key)))
       (goto-char pos))))
@@ -610,6 +667,15 @@ MODE `queue' queues it behind the running turn."
               (block (aref t3-shell-ui--blocks i)))
     (cons (car block) (- pos (nth 2 block)))))
 
+(defun t3-shell-viewport--show (viewport)
+  "Show VIEWPORT, switching in place from a T3 buffer or routing elsewhere."
+  (if (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+      (progn
+        (when (functionp t3-shell-before-display-function)
+          (funcall t3-shell-before-display-function viewport))
+        (switch-to-buffer viewport))
+    (t3-shell--display-buffer viewport)))
+
 ;;;###autoload
 (defun t3-shell-viewport-view (&optional location)
   "Show this shell's viewport on its newest page; return the viewport buffer.
@@ -628,7 +694,7 @@ LOCATION (KEY . OFFSET) shows the page with that transcript block instead."
         (when (and location (not page)) (setq location nil))
         (unless location (setq t3-shell-viewport--page nil))
         (t3-shell-viewport--render (or location 'top))))
-    (switch-to-buffer viewport)
+    (t3-shell-viewport--show viewport)
     viewport))
 
 ;;;###autoload
@@ -639,7 +705,7 @@ Return the viewport."
   (let* ((shell (t3-shell-viewport--shell-of-current))
          (viewport (t3-shell-viewport-buffer shell)))
     (with-current-buffer viewport (t3-shell-viewport--enter-compose))
-    (switch-to-buffer viewport)
+    (t3-shell-viewport--show viewport)
     viewport))
 
 ;;;###autoload

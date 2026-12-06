@@ -778,9 +778,10 @@ A tree-sitter mode needs its grammar."
                 (clrhash t3-shell-markdown--fontify-cache))
               (puthash key result t3-shell-markdown--fontify-cache)))))))
 
-(defun t3-shell-markdown--code-block (language lines)
+(defun t3-shell-markdown--code-block (language lines &optional closed)
+  "Format code fence LINES for LANGUAGE; fontify only when CLOSED."
   (let* ((code (string-join lines "\n"))
-         (body (t3-shell-markdown-fontify code language))
+         (body (if closed (t3-shell-markdown-fontify code language) (copy-sequence code)))
          (label (if (t3-shell-string-p language)
                     (propertize (concat language "\n") 'face 't3-shell-markdown-code-language)
                   "")))
@@ -983,8 +984,9 @@ the whole result carries one `t3-shell-markdown-doc' value."
                 (let ((l (pop lines)))
                   (cl-incf index)
                   (push (if (and (> indent 0) (string-prefix-p (make-string indent ?\s) l)) (substring l indent) l) code)))
-              (when lines (pop lines) (cl-incf index))
-              (push (t3-shell-markdown--code-block language (nreverse code)) out)))
+              (let ((closed nil))
+                (when lines (pop lines) (cl-incf index) (setq closed t))
+                (push (t3-shell-markdown--code-block language (nreverse code) closed) out))))
            ;; Table: a header row followed by a separator row.
            ((and (string-match-p "|" line) lines (t3-shell-markdown--separator-p (car lines)))
             (flush)

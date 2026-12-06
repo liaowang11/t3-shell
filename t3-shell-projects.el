@@ -538,8 +538,7 @@ Its threads go too.  Files stay."
 
 (defun t3-shell-projects--local-env-p (env)
   "Non-nil when ENV connects to a local loopback T3 server."
-  (let ((host (downcase (or (url-host (url-generic-parse-url (t3-shell-env-url env))) ""))))
-    (member host '("127.0.0.1" "localhost" "::1" "[::1]"))))
+  (t3-shell-env-local-p env))
 
 (defun t3-shell-projects-add (env directory title)
   "Add DIRECTORY on server ENV as a T3 project named TITLE."
@@ -925,8 +924,13 @@ is not signed out is offered."
   "ENV's first checkout in the saved project order.
 The value is nil when no saved group is on ENV."
   (when t3-shell-project-order
-    (let ((projects (seq-remove (lambda (p) (or (t3-shell-truthy (alist-get 'archived p)) (t3-shell-truthy (alist-get 'scratch p))))
-                                (append (t3-shell-request-sync env "projects" (t3-shell-projects--grouping-params) 10) nil))))
+    (let* ((raw (if (and (t3-shell-projects-loaded-p env)
+                         (eq t3-shell-project-grouping-mode 'repository)
+                         (null t3-shell-project-grouping-overrides))
+                    (t3-shell-projects env)
+                  (t3-shell-request-sync env "projects" (t3-shell-projects--grouping-params) 10)))
+           (projects (seq-remove (lambda (p) (or (t3-shell-truthy (alist-get 'archived p)) (t3-shell-truthy (alist-get 'scratch p))))
+                                 (append raw nil))))
       (seq-some (lambda (key) (seq-find (lambda (p) (equal key (alist-get 'groupKey p))) projects))
                 t3-shell-project-order))))
 
