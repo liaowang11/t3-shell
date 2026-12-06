@@ -325,6 +325,14 @@ local or cached helper exists."
             "rejected the session credential\\|lacks the orchestration:read"
             message))))
 
+(defun t3-shell--stop-helper (env)
+  "Stop ENV's helper process and clear its reconnect timer."
+  (when (timerp (t3-shell-env-reconnect-timer env))
+    (cancel-timer (t3-shell-env-reconnect-timer env))
+    (setf (t3-shell-env-reconnect-timer env) nil))
+  (when (process-live-p (t3-shell-env-process env))
+    (delete-process (t3-shell-env-process env))))
+
 (defun t3-shell--set-state (env state &optional message code)
   (let ((changed (not (eq state (t3-shell-env-state env)))))
     (setf (t3-shell-env-state env) state
@@ -346,9 +354,7 @@ local or cached helper exists."
                     (t3-shell--schedule-reconnect env))
                 (setf (t3-shell-env-auth-failed env) t
                       (t3-shell-env-wanted env) nil)
-                (when (timerp (t3-shell-env-reconnect-timer env))
-                  (cancel-timer (t3-shell-env-reconnect-timer env))
-                  (setf (t3-shell-env-reconnect-timer env) nil))
+                (t3-shell--stop-helper env)
                 (message "T3 Shell: authentication failed for %s; update the token before reconnecting"
                          (t3-shell-env-label env)))))
         (t3-shell--schedule-reconnect env)))))
@@ -607,6 +613,28 @@ When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
                             (setf (t3-shell-env-helper-info env) info)
                             (funcall report info)))))))
 
+(defun t3-shell--probe-server (url &optional timeout)
+  "Return nil when URL answers as a T3 server, else an error string.
+Checks `/.well-known/t3/environment' with a short timeout so a bad URL
+fails before starting a helper or scheduling reconnects."
+  (unless (fboundp 'url-retrieve-synchronously) (require 'url))
+  (let* ((origin (string-trim-right (or url "") "/"))
+         (probe (concat origin "/.well-known/t3/environment"))
+         (buffer (condition-case nil
+                     (url-retrieve-synchronously probe t t (or timeout 3))
+                   (error nil))))
+    (cond
+     ((not (buffer-live-p buffer))
+      (format "Could not reach T3 server at %s" origin))
+     (t
+      (unwind-protect
+          (with-current-buffer buffer
+            (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
+              (cond ((eql status 200) nil)
+                    (status (format "T3 server at %s returned HTTP %s" origin status))
+                    (t (format "Could not reach T3 server at %s" origin)))))
+        (kill-buffer buffer))))))
+
 ;;;###autoload
 (defun t3-shell-connect (url token &optional name callback token-source)
   "Connect to the T3 server at URL with TOKEN, labelled NAME.
@@ -617,25 +645,30 @@ short-lived tokens on reconnect.  Returns ENV."
                      (read-passwd "T3 token: ") nil nil))
   (let ((trimmed (string-trim (or token ""))))
     (when (string-empty-p trimmed) (user-error "Enter a session token"))
-    (let* ((env (or (gethash url t3-shell--environments)
-                    (puthash url (t3-shell-env--make :url url) t3-shell--environments)))
-           (previous (t3-shell-env-token env)))
-      (puthash url trimmed t3-shell--tokens)
-      (setf (t3-shell-env-wanted env) t
-            (t3-shell-env-auth-failed env) nil)
-      (when token-source (setf (t3-shell-env-token-source env) token-source))
-      (when name (setf (t3-shell-env-name env) name))
-      (when (timerp (t3-shell-env-reconnect-timer env))
-        (cancel-timer (t3-shell-env-reconnect-timer env))
-        (setf (t3-shell-env-reconnect-timer env) nil))
-      (if (eq (t3-shell-env-state env) 'connected)
-          (if (not (equal trimmed previous))
-              (t3-shell-request env "set-token" `((token . ,trimmed))
-                                (lambda (_r failure)
-                                  (when callback (funcall callback (and (not failure) env) failure))))
-            (when callback (funcall callback env nil)))
-        (t3-shell--connect env callback))
-      env)))
+    (if-let* ((probe-error (t3-shell--probe-server url)))
+        (progn
+          (when callback (funcall callback nil probe-error))
+          (unless callback (user-error "%s" probe-error))
+          (gethash url t3-shell--environments))
+      (let* ((env (or (gethash url t3-shell--environments)
+                      (puthash url (t3-shell-env--make :url url) t3-shell--environments)))
+             (previous (t3-shell-env-token env)))
+        (puthash url trimmed t3-shell--tokens)
+        (setf (t3-shell-env-wanted env) t
+              (t3-shell-env-auth-failed env) nil)
+        (when token-source (setf (t3-shell-env-token-source env) token-source))
+        (when name (setf (t3-shell-env-name env) name))
+        (when (timerp (t3-shell-env-reconnect-timer env))
+          (cancel-timer (t3-shell-env-reconnect-timer env))
+          (setf (t3-shell-env-reconnect-timer env) nil))
+        (if (eq (t3-shell-env-state env) 'connected)
+            (if (not (equal trimmed previous))
+                (t3-shell-request env "set-token" `((token . ,trimmed))
+                                  (lambda (_r failure)
+                                    (when callback (funcall callback (and (not failure) env) failure))))
+              (when callback (funcall callback env nil)))
+          (t3-shell--connect env callback))
+        env))))
 
 (defun t3-shell-connect-configured (&optional callback)
   "Connect every server in `t3-shell-servers' that is not connected yet.
@@ -663,8 +696,7 @@ CALLBACK runs once with the list of connected environments."
   "Disconnect ENV and stop its helper."
   (interactive (list (t3-shell-read-environment "Disconnect: ")))
   (setf (t3-shell-env-wanted env) nil)
-  (when (timerp (t3-shell-env-reconnect-timer env)) (cancel-timer (t3-shell-env-reconnect-timer env)))
-  (when (process-live-p (t3-shell-env-process env)) (delete-process (t3-shell-env-process env))))
+  (t3-shell--stop-helper env))
 
 ;;;###autoload
 (defun t3-shell-reconnect-now (env)
