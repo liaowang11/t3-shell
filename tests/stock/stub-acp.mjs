@@ -23,7 +23,15 @@ const handlers = {
     agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {} } },
     authMethods: [],
   }),
-  "session/new": () => ({ sessionId: `stub-probe-${process.pid}-${++probeSessions}` }),
+  "session/new": () => {
+    const { models, modes, configOptions } = readState();
+    return {
+      sessionId: `stub-probe-${process.pid}-${++probeSessions}`,
+      ...(models ? { models } : {}),
+      ...(modes ? { modes } : {}),
+      ...(configOptions ? { configOptions } : {}),
+    };
+  },
   "session/list": ({ cwd }) => ({
     sessions: readState().sessions.map(({ sessionId, title, updatedAt }) =>
       ({ sessionId, cwd, title, updatedAt })),

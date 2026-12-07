@@ -63,13 +63,23 @@ import {
   ORCHESTRATION_V2_WS_METHODS as rpc,
   OrchestrationV2ThreadProjectionJson,
   ProviderApprovalDecision,
+  BooleanProviderOptionDescriptor,
+  ForwardCompatibleArray,
+  ModelCapabilities,
   ModelSelection,
   ProviderInstanceId,
+  SelectProviderOptionDescriptor,
   ServerConfig,
   ServerConfigStreamEvent,
   ServerConfigStreamKeybindingsUpdatedEvent,
+  ServerConfigStreamProviderStatusDeltasEvent,
+  ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
-  type ServerProvider,
+  ServerProvider,
+  ServerProviderDelta,
+  ServerProviderModel,
+  ServerProviderUpdatedPayload,
+  ServerProviderWorkspaceSnapshot,
   RuntimeRequestId,
   RunId,
   ThreadId,
@@ -160,9 +170,58 @@ function helperMeta() {
   };
 }
 
+// Pinned v0.1.11 contracts only accept `role: "reasoning"` on select options; newer
+// servers emit `role: "mode"` on select and boolean options and may add other role tags.
+const shellOptionRole = Schema.String.check(
+  Schema.isMaxLength(64),
+  Schema.isPattern(/^[a-z][a-zA-Z0-9_-]*$/),
+);
+const shellOptionDescriptor = Schema.Union([
+  SelectProviderOptionDescriptor.mapFields((fields) => ({
+    ...fields,
+    role: Schema.optional(shellOptionRole),
+  })),
+  BooleanProviderOptionDescriptor.mapFields((fields) => ({
+    ...fields,
+    role: Schema.optional(shellOptionRole),
+  })),
+]);
+const shellModelCapabilities = ModelCapabilities.mapFields((fields) => ({
+  ...fields,
+  optionDescriptors: Schema.optional(Schema.Array(shellOptionDescriptor)),
+}));
+const shellProviderModel = ServerProviderModel.mapFields((fields) => ({
+  ...fields,
+  capabilities: Schema.NullOr(shellModelCapabilities),
+}));
+const shellWorkspaceSnapshot = ServerProviderWorkspaceSnapshot.mapFields((fields) => ({
+  ...fields,
+  optionDescriptors: Schema.optional(Schema.Array(shellOptionDescriptor)),
+  models: Schema.optional(Schema.Array(shellProviderModel)),
+}));
+const shellServerProvider = ServerProvider.mapFields((fields) => ({
+  ...fields,
+  models: Schema.Array(shellProviderModel),
+  workspaceSnapshots: Schema.optionalKey(Schema.Array(shellWorkspaceSnapshot)),
+}));
+type ShellServerProvider = typeof shellServerProvider.Type;
+const shellServerProviderDelta = ServerProviderDelta.mapFields((fields) => ({
+  ...fields,
+  models: Schema.optionalKey(shellServerProvider.fields.models),
+  workspaceSnapshots: shellServerProvider.fields.workspaceSnapshots,
+}));
+const shellServerProviders = ForwardCompatibleArray(shellServerProvider);
+const shellProviderUpdatedPayload = ServerProviderUpdatedPayload.mapFields((fields) => ({
+  ...fields,
+  providers: shellServerProviders,
+}));
+
 // Emacs owns its keybindings. Ignore the server's command names so newly added
 // bindings cannot make the configuration or its provider status stream unreadable.
-const shellServerConfig = ServerConfig.mapFields(({ keybindings, ...fields }) => fields);
+const shellServerConfig = ServerConfig.mapFields(({ keybindings, ...fields }) => ({
+  ...fields,
+  providers: shellServerProviders,
+}));
 const shellServerConfigEvent = ServerConfigStreamEvent.mapMembers((members) => members.map((member) => {
   if (member === ServerConfigStreamSnapshotEvent) {
     return member.mapFields((fields) => ({ ...fields, config: shellServerConfig }));
@@ -173,22 +232,44 @@ const shellServerConfigEvent = ServerConfigStreamEvent.mapMembers((members) => m
       payload: payload.mapFields(({ keybindings, ...fields }) => fields),
     }));
   }
+  if (member === ServerConfigStreamProviderStatusesEvent) {
+    return member.mapFields(({ payload, ...fields }) => ({
+      ...fields,
+      payload: payload.mapFields((fields) => ({ ...fields, providers: shellServerProviders })),
+    }));
+  }
+  if (member === ServerConfigStreamProviderStatusDeltasEvent) {
+    return member.mapFields(({ payload, ...fields }) => ({
+      ...fields,
+      payload: payload.mapFields((fields) => ({
+        ...fields,
+        providers: ForwardCompatibleArray(shellServerProviderDelta),
+      })),
+    }));
+  }
   return member;
 }));
 
 const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
 const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
+const refreshProvidersRpc = WsRpcGroup.requests.get(WS_METHODS.serverRefreshProviders);
 if (getServerConfigRpc?._tag !== WS_METHODS.serverGetConfig ||
-    subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig) {
-  throw new Error("The T3 RPC group is missing server configuration methods.");
+    subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig ||
+    refreshProvidersRpc?._tag !== WS_METHODS.serverRefreshProviders) {
+  throw new Error("The T3 RPC group is missing server configuration or provider methods.");
 }
 const makeClient = RpcClient.make(WsRpcGroup
-  .omit(WS_METHODS.serverGetConfig, WS_METHODS.subscribeServerConfig)
+  .omit(
+    WS_METHODS.serverGetConfig,
+    WS_METHODS.subscribeServerConfig,
+    WS_METHODS.serverRefreshProviders,
+  )
   .add(
     getServerConfigRpc.setSuccess(shellServerConfig),
     subscribeServerConfigRpc.setSuccess(
       RpcSchema.Stream(shellServerConfigEvent, subscribeServerConfigRpc.successSchema.error),
     ),
+    refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
   ));
 type Client = Effect.Success<typeof makeClient>;
 const Request = Schema.Struct({
@@ -512,7 +593,7 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
   }
 }
 
-function providerBanner(provider: ServerProvider) {
+function providerBanner(provider: ShellServerProvider) {
   if (provider.status === "disabled") return null;
   const unauthenticated = provider.status === "error" && provider.auth.status === "unauthenticated";
   const advisory = provider.compatibilityAdvisory;
@@ -1035,7 +1116,8 @@ async function launchOptions(
     defaultSelection: settings.defaultModelSelection ?? usableCarry ??
       (fallbackModel && fallbackProvider ? { instanceId: fallbackProvider.instanceId, model: fallbackModel.slug } : null),
     fallbackSelection: config.settings.fallbackModelSelection,
-    providers: config.providers, settings: config.settings, projectId: id ?? null, now: Date.now(),
+    // The pinned usage-limit resolver reads provider availability and usage, never the option descriptors.
+    providers: config.providers as readonly ServerProvider[], settings: config.settings, projectId: id ?? null, now: Date.now(),
   }).selection;
   return {
     ...refs, models,

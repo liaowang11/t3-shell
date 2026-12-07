@@ -398,16 +398,24 @@ Fetch options once when missing."
 (defun t3-shell--option-value (selection id)
   (alist-get 'value (seq-find (lambda (o) (equal (alist-get 'id o) id)) (append (alist-get 'options selection) nil))))
 
+(defun t3-shell--reasoning-descriptor-p (descriptor &optional select-only)
+  "Non-nil when DESCRIPTOR controls model reasoning effort.
+An explicit non-reasoning `role' (such as `mode') never matches by id."
+  (and (or (not select-only) (equal (alist-get 'type descriptor) "select"))
+       (let ((role (alist-get 'role descriptor)))
+         (if role
+             (and (equal role "reasoning")
+                  (equal (alist-get 'type descriptor) "select"))
+           (string-match-p "effort\\|reasoning\\|think"
+                           (or (alist-get 'id descriptor) ""))))))
+
 (defun t3-shell--model-label (selection)
   "Stock's composer label for SELECTION: model short name, reasoning level, Fast."
   (let* ((entry (t3-shell--model-entry selection))
          (name (or (t3-shell-string (alist-get 'shortName entry)) (t3-shell-string (alist-get 'name entry))
                    (alist-get 'model selection) "default"))
          (descriptors (append (alist-get 'optionDescriptors (alist-get 'capabilities entry)) nil))
-         (reasoning (seq-find (lambda (d) (and (equal (alist-get 'type d) "select")
-                                               (or (equal (alist-get 'role d) "reasoning")
-                                                   (string-match-p "effort\\|reasoning\\|think" (alist-get 'id d)))))
-                              descriptors))
+         (reasoning (seq-find (lambda (d) (t3-shell--reasoning-descriptor-p d t)) descriptors))
          (value (and reasoning (or (t3-shell--option-value selection (alist-get 'id reasoning))
                                    (alist-get 'currentValue reasoning)
                                    (alist-get 'id (seq-find (lambda (o) (t3-shell-truthy (alist-get 'isDefault o)))
@@ -1098,9 +1106,7 @@ Plan agent stays hidden unless SELECTION already uses it."
   (t3-shell--options
    (lambda (options)
      (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
-       (let ((descriptor (seq-find (lambda (d) (or (equal (alist-get 'role d) "reasoning")
-                                                   (string-match-p "effort\\|reasoning\\|think" (alist-get 'id d))))
-                                   descriptors)))
+       (let ((descriptor (seq-find #'t3-shell--reasoning-descriptor-p descriptors)))
          (unless descriptor (user-error "This model has no reasoning setting"))
          (t3-shell--choose-option descriptor selection))))))
 

@@ -89,6 +89,50 @@
             (should-not (string-search "ready" header))))
       (kill-buffer buffer))))
 
+(ert-deftest t3-shell-option-roles-separate-mode-and-reasoning ()
+  (let* ((session (t3-shell-unit--session nil))
+         (buffer (t3-shell--session-buffer session)))
+    (setf (alist-get 'thread (t3-shell-session-projection session))
+          '((id . "t-role") (title . "Role") (runtimeMode . "approval-required")
+            (modelSelection . ((instanceId . "antigravity") (model . "gemini-4-carbon")))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (setq t3-shell--launch-options
+                '((models . [((instanceId . "antigravity") (model . "gemini-4-carbon")
+                              (providerName . "Antigravity") (name . "Gemini 4 Carbon")
+                              (shortName . "4 Carbon")
+                              (capabilities . ((optionDescriptors
+                                                . [((id . "thinking_mode") (label . "Mode") (type . "select")
+                                                    (role . "mode")
+                                                    (options . [((id . "code") (label . "Code") (isDefault . t))
+                                                                ((id . "architect") (label . "Architect"))]))
+                                                   ((id . "thought_level") (label . "Thinking") (type . "select")
+                                                    (role . "reasoning")
+                                                    (options . [((id . "low") (label . "Low"))
+                                                                ((id . "high") (label . "High") (isDefault . t))]))
+                                                   ((id . "think_auto") (label . "Auto approve") (type . "boolean")
+                                                    (role . "mode"))]))))])))
+          (let ((header (substring-no-properties (t3-shell--header-line))))
+            (should (string-match-p "Antigravity ➤ 4 Carbon High ➤ Default ➤ Supervised" header))
+            (should-not (string-search "Code" header)))
+          (let (applied)
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (prompt _choices &rest _)
+                         (pcase prompt
+                           ("Thinking: " "Low")
+                           ("Option: " "Mode")
+                           ("Mode: " "Architect")
+                           (_ (error "Unexpected prompt %s" prompt)))))
+                      ((symbol-function 't3-shell--apply-setting)
+                       (lambda (_property selection _method _params) (setq applied selection))))
+              (t3-shell-set-effort)
+              (should (equal "low" (t3-shell--option-value applied "thought_level")))
+              (t3-shell-set-option)
+              (should (equal "architect" (t3-shell--option-value applied "thinking_mode")))))
+          (should (t3-shell--reasoning-descriptor-p '((id . "reasoningEffort") (type . "select")) t))
+          (should-not (t3-shell--reasoning-descriptor-p '((id . "think_auto") (type . "boolean") (role . "mode")))))
+      (kill-buffer buffer))))
+
 ;; Stock's timeline labels each finished turn with its time: "Worked for 5.2s" (an older turn
 ;; runs from its first entry to the end of its last), or "You stopped after 12s" when the latest
 ;; run was interrupted (timed by the run itself); a running turn counts up.
