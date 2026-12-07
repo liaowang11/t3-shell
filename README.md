@@ -106,6 +106,15 @@ In `config.el`:
 
 `:token` may be a function that returns a token instead of `:token-file`. T3 Shell refreshes the token from its configured source when reconnecting.
 
+Remote servers require HTTPS by default. For a direct Tailscale connection, add `:allow-http t` to the individual entry for the verified Tailnet address:
+
+```elisp
+(:url "http://100.64.0.10:3773" :name "tailnet-server"
+ :token-file "~/.config/t3/tailnet-server.token" :allow-http t)
+```
+
+HTTP carries the session credential without TLS. Use the opt-in only over a trusted encrypted route. T3 Shell checks it against the exact configured URL on every connection attempt.
+
 ### 2 · Get the Node helper
 
 By default, T3 Shell looks for the helper in this order:
@@ -153,7 +162,7 @@ In another terminal on the same host, issue a short-lived client token (pass `--
 ```
 
 > [!WARNING]
-> Treat the token like a password. It can operate every thread on that server, not only one project. Use HTTPS for any non-loopback server.
+> Treat the token like a password. It can operate every thread on that server, not only one project. Keep HTTPS for remote servers unless you have explicitly opted in over a trusted encrypted route.
 
 Optional integrations (opt-in):
 
@@ -225,6 +234,8 @@ Scenarios under `tests/stock/` drive a real, disposable stock server. Each one b
 tests/stock/run.sh shell-two-threads   # one scenario
 tests/stock/run-all.sh [LOG_DIR]       # every scenario, one PASS/FAIL line each
 ```
+
+To check the HTTP opt-in with a running disposable loopback server and its fixture token, run `node tests/http-opt-in.mjs http://127.0.0.1:PORT < TOKEN_FILE`.
 
 No provider account is needed. Scenarios that need agent turns run stock's Claude driver with the real `claude` CLI pointed at `tests/stock/fake-anthropic.mjs`, a scripted Messages API on loopback; GitHub, Codex and ACP have local fakes too (`fake-gh`, `fake-codex.mjs`, `stub-acp.mjs`). `run.sh` unsets inherited `CLAUDE*` and `ANTHROPIC*` variables and hides real Git-host CLIs. `T3_TEST_BACKTRACE=1` prints a backtrace before a FAIL line.
 

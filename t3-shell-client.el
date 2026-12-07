@@ -61,9 +61,11 @@ Never put credentials here."
   "T3 servers to connect to, as a list of plists.
 Each entry has :url (an HTTP(S) origin) and one of :token-file (a file
 holding a session token) or :token (a function returning one).  Optional
-:name labels the environment in lists."
+:name labels the environment in lists.  Set :allow-http to t to allow
+HTTP for that origin over a trusted encrypted route, such as Tailscale.
+Remote origins require HTTPS by default."
   :type '(repeat (plist :options ((:url string) (:name string) (:token-file file)
-                                  (:token function)))))
+                                  (:token function) (:allow-http boolean)))))
 
 (defcustom t3-shell-request-timeout 60
   "Seconds to wait for a helper reply before giving up on the request.
@@ -506,6 +508,11 @@ PARAMS is an alist (or nil).  Returns the request id."
                 (t3-shell--auth-source-token (plist-get server :url))))
           (t (read-passwd (format "T3 token for %s: " (plist-get server :url)))))))
 
+(defun t3-shell--configured-server (url)
+  "Return the configured server entry for the exact URL."
+  (seq-find (lambda (server) (equal (plist-get server :url) url))
+            t3-shell-servers))
+
 (defun t3-shell--schedule-reconnect (env)
   (unless (timerp (t3-shell-env-reconnect-timer env))
     (let* ((attempt (t3-shell-env-attempt env))
@@ -523,8 +530,7 @@ PARAMS is an alist (or nil).  Returns the request id."
   "Refresh ENV's cached token from its configured source when available."
   (let* ((url (t3-shell-env-url env))
          (source (or (t3-shell-env-token-source env)
-                     (seq-find (lambda (server) (equal (plist-get server :url) url))
-                               t3-shell-servers)
+                     (t3-shell--configured-server url)
                      (list :url url))))
     (when (or (plist-get source :token) (plist-get source :token-file)
               t3-shell-use-auth-source (plist-get source :auth-source))
@@ -548,7 +554,11 @@ PARAMS is an alist (or nil).  Returns the request id."
         (t3-shell-env-auth-failed env) nil)
   (t3-shell--set-state env 'connecting)
   (t3-shell-request
-   env "connect" `((url . ,(t3-shell-env-url env)) (token . ,(t3-shell-env-token env)))
+   env "connect"
+   (let ((url (t3-shell-env-url env)))
+     `((url . ,url) (token . ,(t3-shell-env-token env))
+       ,@(when (eq t (plist-get (t3-shell--configured-server url) :allow-http))
+           '((allowHttp . t)))))
    (lambda (result failure)
      (setf (t3-shell-env-handshake-in-flight env) nil)
      (if failure
