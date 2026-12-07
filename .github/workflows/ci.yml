@@ -69,3 +69,4 @@ jobs:
             if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
             if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
           ' "$reply"
+          node tests/model-option-role.mjs

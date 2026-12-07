@@ -1,0 +1,578 @@
+// Deterministic regression test for model option descriptor roles across
+// server.getConfig, subscribeServerConfig, and server.refreshProviders.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import http from "node:http";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+
+const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const ENVIRONMENT_ID = "env-role-fixture";
+const PROJECT_ID = "proj-role-fixture";
+const WORKSPACE_ROOT = "/tmp/t3-role-fixture";
+const TOKEN = "fixture-role-token";
+const TICKET = "fixture-ws-ticket";
+const NOW = "2026-12-08T00:00:00.000Z";
+
+function wsSend(socket, value) {
+  const payload = Buffer.from(JSON.stringify(value), "utf8");
+  let header;
+  if (payload.length < 126) {
+    header = Buffer.from([0x81, payload.length]);
+  } else if (payload.length < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x81;
+    header[1] = 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
+  socket.write(Buffer.concat([header, payload]));
+}
+
+function attachWsReader(socket, onMessage) {
+  let buffer = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    while (buffer.length >= 2) {
+      const first = buffer[0];
+      const second = buffer[1];
+      const opcode = first & 0x0f;
+      const masked = (second & 0x80) !== 0;
+      let length = second & 0x7f;
+      let offset = 2;
+      if (length === 126) {
+        if (buffer.length < 4) return;
+        length = buffer.readUInt16BE(2);
+        offset = 4;
+      } else if (length === 127) {
+        if (buffer.length < 10) return;
+        length = Number(buffer.readBigUInt64BE(2));
+        offset = 10;
+      }
+      const maskOffset = offset;
+      if (masked) offset += 4;
+      if (buffer.length < offset + length) return;
+      const data = Buffer.from(buffer.subarray(offset, offset + length));
+      if (masked) {
+        for (let i = 0; i < length; i++) data[i] ^= buffer[maskOffset + (i & 3)];
+      }
+      buffer = buffer.subarray(offset + length);
+      if (opcode === 0x08) {
+        socket.end();
+        return;
+      }
+      if (opcode === 0x09) {
+        socket.write(Buffer.concat([Buffer.from([0x8a, data.length]), data]));
+        continue;
+      }
+      if (opcode === 0x01) onMessage(JSON.parse(data.toString("utf8")));
+    }
+  });
+}
+
+const environment = {
+  environmentId: ENVIRONMENT_ID,
+  label: "Role Fixture",
+  platform: { os: "darwin", arch: "arm64" },
+  serverVersion: "0.1.14",
+  orchestrationProtocolVersion: 2,
+  capabilities: { repositoryIdentity: false },
+};
+
+function baseProvider(index, driver, overrides = {}) {
+  return {
+    instanceId: driver,
+    driver,
+    displayName: `Provider ${index}`,
+    enabled: false,
+    installed: false,
+    version: null,
+    status: "disabled",
+    auth: { status: "unknown" },
+    checkedAt: NOW,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
+
+let activeSelectRole = "mode";
+let legacyRolesOnly = true;
+let extraBannerEnabled = false;
+
+function buildProviders(legacy = legacyRolesOnly) {
+  const stubs = [
+    baseProvider(0, "codex", {
+      displayName: "Codex",
+      enabled: true,
+      installed: false,
+      status: "error",
+      auth: { status: "unauthenticated" },
+      message: "Codex binary missing in fixture.",
+    }),
+    baseProvider(1, "claudeAgent", {
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: [{
+        slug: "claude-opus-5-5",
+        name: "Claude Opus 5.5",
+        isCustom: false,
+        isDefault: true,
+        capabilities: {
+          optionDescriptors: [{
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            options: [{ id: "medium", label: "Medium", isDefault: true }],
+          }],
+        },
+      }],
+    }),
+    baseProvider(2, "cursor", extraBannerEnabled ? {
+      displayName: "Cursor",
+      enabled: true,
+      installed: false,
+      status: "error",
+      auth: { status: "unauthenticated" },
+      message: "Cursor unauthenticated in fixture.",
+    } : {}),
+    baseProvider(3, "opencode"),
+    baseProvider(4, "grok"),
+    baseProvider(5, "fx"),
+    baseProvider(6, "kiro"),
+    // Index 7 reproduces value.providers[7].models[0].capabilities.optionDescriptors[0].role.
+    baseProvider(7, "antigravity", {
+      displayName: "Antigravity",
+      enabled: true,
+      installed: true,
+      status: "ready",
+      auth: { status: "authenticated" },
+      models: [{
+        slug: "gemini-4-carbon",
+        name: "Gemini 4 Carbon",
+        isCustom: false,
+        isDefault: true,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "_t3/session-mode",
+              label: "Mode",
+              type: "select",
+              ...(legacy ? {} : { role: activeSelectRole }),
+              currentValue: "code",
+              options: [
+                { id: "code", label: "Code", isDefault: true },
+                { id: "architect", label: "Architect" },
+              ],
+            },
+            {
+              id: "thought_level",
+              label: "Thinking",
+              type: "select",
+              role: "reasoning",
+              currentValue: "high",
+              options: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High", isDefault: true },
+              ],
+            },
+            {
+              id: "auto_approve_mode",
+              label: "Auto approve",
+              type: "boolean",
+              ...(legacy ? {} : { role: "mode" }),
+              currentValue: false,
+            },
+            {
+              id: "sandbox_policy",
+              label: "Sandbox",
+              type: "select",
+              ...(legacy ? {} : { role: "sandbox" }),
+              options: [{ id: "strict", label: "Strict", isDefault: true }],
+            },
+            {
+              id: "fastMode",
+              label: "Fast",
+              type: "boolean",
+            },
+          ],
+        },
+      }],
+      workspaceSnapshots: [{
+        cwd: WORKSPACE_ROOT,
+        checkedAt: NOW,
+        slashCommands: [{ name: "review", description: "Review code" }],
+        skills: [{
+          name: "audit",
+          description: "Audit helper",
+          path: `${WORKSPACE_ROOT}/SKILL.md`,
+          enabled: true,
+        }],
+        optionDescriptors: [{
+          id: "_t3/session-mode",
+          label: "Mode",
+          type: "select",
+          ...(legacy ? {} : { role: activeSelectRole }),
+          options: [{ id: "code", label: "Code", isDefault: true }],
+        }],
+      }],
+    }),
+  ];
+  return stubs;
+}
+
+function buildServerConfig(legacy = legacyRolesOnly) {
+  return {
+    environment,
+    auth: {
+      policy: "loopback-browser",
+      bootstrapMethods: ["one-time-token"],
+      sessionMethods: ["bearer-access-token"],
+      sessionCookieName: "t3_session",
+    },
+    cwd: WORKSPACE_ROOT,
+    keybindingsConfigPath: `${WORKSPACE_ROOT}/keybindings.json`,
+    keybindings: [{ key: "mod+k", command: "future.unknownCommand" }],
+    issues: [],
+    providers: buildProviders(legacy),
+    availableEditors: [],
+    observability: {
+      logsDirectoryPath: `${WORKSPACE_ROOT}/logs`,
+      localTracingEnabled: false,
+      otlpTracesEnabled: false,
+      otlpMetricsEnabled: false,
+      otlpLogsEnabled: false,
+    },
+    settings: {
+      defaultRuntimeMode: "approval-required",
+      defaultThreadEnvMode: "worktree",
+      newWorktreesStartFromOrigin: false,
+      providerInstances: {
+        antigravity: { driver: "antigravity", enabled: true },
+      },
+    },
+  };
+}
+
+let configStreamSocket;
+let configStreamRequestId;
+const sockets = new Set();
+
+const server = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/.well-known/t3/environment") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(environment));
+    return;
+  }
+  if (req.method === "POST" && req.url === "/api/auth/websocket-ticket/rpc") {
+    if (req.headers.authorization !== `Bearer ${TOKEN}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ticket: TICKET, expiresAt: "2026-12-08T01:00:00.000Z" }));
+    return;
+  }
+  res.writeHead(404).end();
+});
+
+server.on("connection", (socket) => {
+  sockets.add(socket);
+  socket.on("close", () => sockets.delete(socket));
+});
+
+server.on("upgrade", (req, socket) => {
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (url.pathname !== "/ws" || url.searchParams.get("wsTicket") !== TICKET) {
+    socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+    socket.destroy();
+    return;
+  }
+  const accept = createHash("sha1")
+    .update(`${req.headers["sec-websocket-key"]}${WS_GUID}`)
+    .digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\r\n" +
+    "Upgrade: websocket\r\n" +
+    "Connection: Upgrade\r\n" +
+    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+  );
+  sockets.add(socket);
+  socket.on("close", () => sockets.delete(socket));
+
+  attachWsReader(socket, (frame) => {
+    if (frame._tag === "Ping") {
+      wsSend(socket, { _tag: "Pong" });
+      return;
+    }
+    if (frame._tag !== "Request") return;
+    switch (frame.tag) {
+      case "orchestration.subscribeShell":
+        wsSend(socket, {
+          _tag: "Chunk",
+          requestId: frame.id,
+          values: [{
+            kind: "snapshot",
+            snapshot: {
+              schemaVersion: 1,
+              snapshotSequence: 1,
+              threads: [],
+              archivedThreads: [],
+              projects: [{
+                id: PROJECT_ID,
+                title: "Role Fixture Repo",
+                workspaceRoot: WORKSPACE_ROOT,
+                defaultModelSelection: null,
+                scripts: [],
+                createdAt: NOW,
+                updatedAt: NOW,
+              }],
+            },
+          }],
+        });
+        break;
+      case "subscribeServerConfig":
+        configStreamSocket = socket;
+        configStreamRequestId = frame.id;
+        // The newer server sends the role even before the helper asks for launch options.
+        wsSend(socket, {
+          _tag: "Chunk",
+          requestId: frame.id,
+          values: [{ version: 1, type: "snapshot", config: buildServerConfig(false) }],
+        });
+        break;
+      case "server.getConfig":
+        wsSend(socket, {
+          _tag: "Exit",
+          requestId: frame.id,
+          exit: { _tag: "Success", value: buildServerConfig() },
+        });
+        break;
+      case "projects.readFile":
+        wsSend(socket, {
+          _tag: "Exit",
+          requestId: frame.id,
+          exit: {
+            _tag: "Success",
+            value: {
+              relativePath: frame.payload.relativePath,
+              contents: "",
+              byteLength: 0,
+              truncated: false,
+              exists: false,
+            },
+          },
+        });
+        break;
+      case "vcs.listRefs":
+        wsSend(socket, {
+          _tag: "Exit",
+          requestId: frame.id,
+          exit: {
+            _tag: "Success",
+            value: {
+              refs: [{ name: "main", current: true, isDefault: true, worktreePath: null }],
+              isRepo: true,
+              hasPrimaryRemote: false,
+              nextCursor: null,
+              totalCount: 1,
+            },
+          },
+        });
+        break;
+      case "server.refreshProviders":
+        wsSend(socket, {
+          _tag: "Exit",
+          requestId: frame.id,
+          exit: { _tag: "Success", value: { providers: buildProviders() } },
+        });
+        break;
+    }
+  });
+});
+
+await new Promise((resolve, reject) => {
+  server.once("error", reject);
+  server.listen(0, "127.0.0.1", resolve);
+});
+const origin = `http://127.0.0.1:${server.address().port}`;
+
+const helper = spawn(
+  process.execPath,
+  [fileURLToPath(new URL("../dist/helper.mjs", import.meta.url))],
+  { stdio: ["pipe", "pipe", "inherit"] },
+);
+const pending = new Map();
+const waiters = new Set();
+let latestBanners = [];
+let sequence = 0;
+
+createInterface({ input: helper.stdout }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.event === "provider-banners") {
+    latestBanners = message.banners;
+    for (const check of waiters) check();
+  }
+  const complete = pending.get(message.id);
+  if (complete) {
+    pending.delete(message.id);
+    complete(message);
+  }
+});
+
+function request(method, params = {}) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`Timed out waiting for ${method}`));
+    }, 10_000);
+    pending.set(id, (reply) => {
+      clearTimeout(timer);
+      resolve(reply);
+    });
+    helper.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+  });
+}
+
+function waitForBanners(predicate, label) {
+  if (predicate(latestBanners)) return Promise.resolve(latestBanners);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      waiters.delete(check);
+      reject(new Error(`Timed out waiting for ${label}; got ${JSON.stringify(latestBanners)}`));
+    }, 5_000);
+    function check() {
+      if (predicate(latestBanners)) {
+        clearTimeout(timer);
+        waiters.delete(check);
+        resolve(latestBanners);
+      }
+    }
+    waiters.add(check);
+  });
+}
+
+try {
+  const connected = await request("connect", { url: origin, token: TOKEN });
+  assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
+
+  const legacyOptions = await request("launch-options", { projectId: PROJECT_ID });
+  assert.equal(legacyOptions.error, undefined, "Legacy descriptors must still decode");
+  const legacyDescriptors = legacyOptions.result.models.find((entry) => entry.instanceId === "antigravity")
+    .capabilities.optionDescriptors;
+  assert.equal(legacyDescriptors[0].role, undefined);
+  assert.equal(legacyDescriptors[1].role, "reasoning");
+  legacyRolesOnly = false;
+
+  const projects = await request("projects");
+  assert.equal(projects.error, undefined, `projects failed: ${projects.error}`);
+  assert.equal(projects.result?.length, 1);
+  assert.equal(projects.result[0].id, PROJECT_ID);
+
+  const options = await request("launch-options", { projectId: PROJECT_ID });
+  assert.equal(options.error, undefined, `launch-options failed: ${options.error}`);
+  assert.equal(options.result.defaults.runtimeMode, "approval-required");
+  assert.equal(options.result.defaults.workspaceMode, "worktree");
+  assert.equal(options.result.defaults.startFromOrigin, false);
+  const antigravityModel = options.result.models.find(
+    (entry) => entry.instanceId === "antigravity" && entry.model === "gemini-4-carbon",
+  );
+  assert.ok(antigravityModel, "Antigravity model with mode option must remain in catalog");
+  const descriptors = antigravityModel.capabilities.optionDescriptors;
+  assert.equal(descriptors[0].role, "mode");
+  assert.equal(descriptors[1].role, "reasoning");
+  assert.equal(descriptors[2].role, "mode");
+  assert.equal(descriptors[3].role, "sandbox");
+  assert.equal(descriptors[4].role, undefined);
+
+  await waitForBanners(
+    (banners) => banners.some((banner) => banner.instanceId === "codex"),
+    "initial provider-banners from subscribeServerConfig snapshot",
+  );
+
+  // Verify live providerStatuses and providerStatusDeltas stream updates carrying role: "mode".
+  wsSend(configStreamSocket, {
+    _tag: "Chunk",
+    requestId: configStreamRequestId,
+    values: [{
+      version: 1,
+      type: "providerStatusDeltas",
+      payload: {
+        providers: buildProviders().map(({ slashCommands: _c, skills: _s, ...delta }) => delta),
+      },
+    }],
+  });
+  extraBannerEnabled = true;
+  wsSend(configStreamSocket, {
+    _tag: "Chunk",
+    requestId: configStreamRequestId,
+    values: [{ version: 1, type: "providerStatuses", payload: { providers: buildProviders() } }],
+  });
+  await waitForBanners(
+    (banners) => banners.some((banner) => banner.instanceId === "cursor"),
+    "updated provider-banners from subscribeServerConfig providerStatuses",
+  );
+
+  // Verify server.refreshProviders consumers (composer-commands and refresh-provider-status).
+  const commands = await request("composer-commands", {
+    projectId: PROJECT_ID,
+    instanceId: "antigravity",
+  });
+  assert.equal(commands.error, undefined, `composer-commands failed: ${commands.error}`);
+  assert.deepEqual(
+    commands.result.slashCommands.map((entry) => entry.name),
+    ["review"],
+  );
+  assert.deepEqual(
+    commands.result.skills.map((entry) => entry.name),
+    ["audit"],
+  );
+
+  const refreshed = await request("refresh-provider-status", { instanceId: "antigravity" });
+  assert.equal(refreshed.error, undefined, `refresh-provider-status failed: ${refreshed.error}`);
+
+  // Effect Schema.optional decodes JSON null to undefined, matching stock optional fields.
+  activeSelectRole = null;
+  const nullRoleOptions = await request("launch-options", { projectId: PROJECT_ID });
+  assert.equal(nullRoleOptions.error, undefined, nullRoleOptions.error);
+  assert.equal(
+    nullRoleOptions.result.models.find((entry) => entry.instanceId === "antigravity")
+      .capabilities.optionDescriptors[0].role,
+    undefined,
+  );
+
+  // Meaningful validation: malformed role values must still be rejected.
+  for (const invalidRole of ["", "   ", "bad role", "Mode", "123", "__proto__", "a".repeat(65), 123, true, {}, []]) {
+    activeSelectRole = invalidRole;
+    const badProjects = await request("projects");
+    assert.equal(
+      badProjects.error,
+      "Could not read the T3 environment configuration.",
+      `Expected projects to reject invalid role ${JSON.stringify(invalidRole)}`,
+    );
+    const badRefresh = await request("refresh-provider-status", { instanceId: "antigravity" });
+    assert.equal(
+      badRefresh.error,
+      "T3 could not refresh the selected provider.",
+      `Expected refresh-provider-status to reject invalid role ${JSON.stringify(invalidRole)}`,
+    );
+  }
+
+  console.log("Model option roles (mode, reasoning, forward-compatible tokens) decode across config and provider RPCs while invalid roles are rejected.");
+} finally {
+  helper.stdin.end();
+  helper.kill();
+  for (const socket of sockets) socket.destroy();
+  server.close();
+}
