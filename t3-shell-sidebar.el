@@ -1400,7 +1400,8 @@ While it works or waits, the prompt steers it."
 ;;;; Jumps
 
 (defcustom t3-shell-sidebar-jump-keys '(?1 ?2 ?3 ?4 ?5 ?6 ?7 ?8 ?9 ?a ?s ?d ?f ?g ?h ?j ?k ?l)
-  "Keys `t3-shell-sidebar-jump-by-key' draws on the rows, top row first."
+  "Keys `t3-shell-sidebar-jump-by-key' draws on the rows, top row first.
+More rows than keys get two-key labels, so N keys reach N*N rows."
   :type '(repeat character))
 
 (defun t3-shell-sidebar--display-order ()
@@ -1435,24 +1436,45 @@ folded sections still count their threads."
 ;;;###autoload
 (defun t3-shell-sidebar-jump-by-key (&optional other-window)
   "Show a thread by the key drawn on its row, `ace-window' style.
-OTHER-WINDOW shows it in another."
+OTHER-WINDOW shows it in another.  When there are more rows than
+`t3-shell-sidebar-jump-keys', every row gets two keys instead, avy
+style: the first key narrows the labels to the rows it starts."
   (interactive "P")
   (let* ((buffer (if (derived-mode-p 't3-shell-sidebar-mode) (current-buffer) (t3-shell-sidebar)))
+         (keys t3-shell-sidebar-jump-keys)
+         (n (length keys))
          (keyed nil) (overlays nil))
     (with-current-buffer buffer
       (unwind-protect
-          (progn
-            (cl-loop for pos in (t3-shell-sidebar--row-starts) for key in t3-shell-sidebar-jump-keys
-                     do (let* ((entry (get-text-property pos 't3-shell-sidebar-row))
+          (let* ((starts (t3-shell-sidebar--row-starts))
+                 (two (> (length starts) n)))
+            (cl-loop for pos in starts for i from 0
+                     while (< i (if two (* n n) n))
+                     do (let* ((label (if two
+                                          (string (nth (/ i n) keys) (nth (% i n) keys))
+                                        (char-to-string (nth i keys))))
+                               (entry (get-text-property pos 't3-shell-sidebar-row))
                                (indent (save-excursion (goto-char pos) (skip-chars-forward " ") (point)))
                                (overlay (make-overlay indent (1+ indent))))
-                          (overlay-put overlay 'display (propertize (char-to-string key) 'face '(bold warning)))
+                          (overlay-put overlay 't3-shell-sidebar-jump-key label)
+                          (overlay-put overlay 'display (propertize label 'face '(bold warning)))
                           (push overlay overlays)
-                          (push (cons key entry) keyed)))
+                          (push (cons label entry) keyed)))
             (unless keyed (user-error "No threads"))
-            (let ((entry (cdr (assq (read-key "Jump to thread (key): ") keyed))))
-              (unless entry (user-error "No thread on that key"))
-              (setq keyed entry)))
+            (let* ((first (read-key "Jump to thread (key): "))
+                   (label (and (characterp first) (char-to-string first))))
+              (when (and two (characterp first)
+                         (seq-some (lambda (k) (eq (aref (car k) 0) first)) keyed))
+                (dolist (overlay overlays)
+                  (let ((key (overlay-get overlay 't3-shell-sidebar-jump-key)))
+                    (overlay-put overlay 'display
+                                 (and (eq (aref key 0) first)
+                                      (propertize (substring key 1) 'face '(bold warning))))))
+                (let ((second (read-key (concat "Jump to thread (key): " label))))
+                  (setq label (and (characterp second) (string first second)))))
+              (let ((entry (cdr (assoc label keyed))))
+                (unless entry (user-error "No thread on that key"))
+                (setq keyed entry))))
         (mapc #'delete-overlay overlays)))
     (t3-shell-sidebar--open-entry keyed other-window)))
 

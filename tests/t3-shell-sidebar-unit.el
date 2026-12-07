@@ -433,6 +433,46 @@
         (should (equal '("b" "c") opened))
         (should-not (overlays-in (point-min) (point-max)))))))
 
+(defun t3-shell-sidebar-unit--label-displays ()
+  "(DISPLAY . ROW-TEXT) for each drawn jump label, top first."
+  (mapcar (lambda (o)
+            (cons (and (overlay-get o 'display)
+                       (substring-no-properties (overlay-get o 'display)))
+                  (string-trim (buffer-substring-no-properties
+                                (overlay-end o)
+                                (save-excursion (goto-char (overlay-start o)) (line-end-position))))))
+          (sort (seq-filter (lambda (o) (overlay-get o 't3-shell-sidebar-jump-key))
+                            (overlays-in (point-min) (point-max)))
+                (lambda (a b) (< (overlay-start a) (overlay-start b))))))
+
+(ert-deftest t3-shell-sidebar-jump-by-key-two-key-labels-past-the-keys ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Done")
+            (t3-shell-sidebar-unit--row "c" "Parked" 'shelf "settled"))
+    (t3-shell-sidebar-render)
+    (let ((t3-shell-sidebar-jump-keys '(?1 ?2))
+          opened seen prompts keys)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+                 (lambda (entry &rest _) (push (alist-get 'id (cdr entry)) opened)))
+                ((symbol-function 'read-key)
+                 (lambda (prompt &rest _)
+                   (push prompt prompts)
+                   (push (mapcar #'car (t3-shell-sidebar-unit--label-displays)) seen)
+                   (pop keys))))
+        ;; Three rows over two keys: every row takes two keys, and the
+        ;; first key narrows the labels to the rows it starts.
+        (setq keys (list ?2 ?1))
+        (t3-shell-sidebar-jump-by-key)
+        (should (equal '("c") opened))
+        (should (equal (nreverse seen) '(("11" "12" "21") (nil nil "1"))))
+        (should (equal (nreverse prompts) '("Jump to thread (key): " "Jump to thread (key): 2")))
+        (should-not (overlays-in (point-min) (point-max)))
+        ;; A second key that completes no label signals and cleans up.
+        (setq keys (list ?1 ?9))
+        (should-error (t3-shell-sidebar-jump-by-key) :type 'user-error)
+        (should-not (overlays-in (point-min) (point-max)))))))
+
 (ert-deftest t3-shell-sidebar-dispatch-launches-without-a-buffer ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Here" 'projectId "p1"))
