@@ -357,7 +357,7 @@ function disconnect(session: Session, reason: string, code?: string): void {
   connection("disconnected", reason, code);
 }
 
-function endpoint(text: string): string {
+function endpoint(text: string, allowHttp: boolean): string {
   let url: URL;
   try {
     url = new URL(text);
@@ -368,7 +368,7 @@ function endpoint(text: string): string {
     url.pathname !== "/" || url.search || url.hash) {
     throw new HelperError("The T3 server URL must be an HTTP(S) origin without credentials or a path.");
   }
-  if (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+  if (url.protocol === "http:" && !allowHttp && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
     throw new HelperError("Use HTTPS for a non-loopback T3 server; the session credential must not travel over HTTP.");
   }
   return url.origin;
@@ -1970,7 +1970,7 @@ async function rewindPrompt(session: Session & { client: Client }, params: Param
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect":
-      return connect(endpoint(stringParam(params, "url")), stringParam(params, "token").trim());
+      return connect(endpoint(stringParam(params, "url"), params.allowHttp === true), stringParam(params, "token").trim());
     case "set-token": {
       const session = attached();
       const token = stringParam(params, "token").trim();
