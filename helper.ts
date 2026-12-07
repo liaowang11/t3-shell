@@ -65,6 +65,10 @@ import {
   ProviderApprovalDecision,
   ModelSelection,
   ProviderInstanceId,
+  ServerConfig,
+  ServerConfigStreamEvent,
+  ServerConfigStreamKeybindingsUpdatedEvent,
+  ServerConfigStreamSnapshotEvent,
   type ServerProvider,
   RuntimeRequestId,
   RunId,
@@ -122,6 +126,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 import {
@@ -155,7 +160,36 @@ function helperMeta() {
   };
 }
 
-const makeClient = RpcClient.make(WsRpcGroup);
+// Emacs owns its keybindings. Ignore the server's command names so newly added
+// bindings cannot make the configuration or its provider status stream unreadable.
+const shellServerConfig = ServerConfig.mapFields(({ keybindings, ...fields }) => fields);
+const shellServerConfigEvent = ServerConfigStreamEvent.mapMembers((members) => members.map((member) => {
+  if (member === ServerConfigStreamSnapshotEvent) {
+    return member.mapFields((fields) => ({ ...fields, config: shellServerConfig }));
+  }
+  if (member === ServerConfigStreamKeybindingsUpdatedEvent) {
+    return member.mapFields(({ payload, ...fields }) => ({
+      ...fields,
+      payload: payload.mapFields(({ keybindings, ...fields }) => fields),
+    }));
+  }
+  return member;
+}));
+
+const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
+const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
+if (getServerConfigRpc?._tag !== WS_METHODS.serverGetConfig ||
+    subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig) {
+  throw new Error("The T3 RPC group is missing server configuration methods.");
+}
+const makeClient = RpcClient.make(WsRpcGroup
+  .omit(WS_METHODS.serverGetConfig, WS_METHODS.subscribeServerConfig)
+  .add(
+    getServerConfigRpc.setSuccess(shellServerConfig),
+    subscribeServerConfigRpc.setSuccess(
+      RpcSchema.Stream(shellServerConfigEvent, subscribeServerConfigRpc.successSchema.error),
+    ),
+  ));
 type Client = Effect.Success<typeof makeClient>;
 const Request = Schema.Struct({
   id: Schema.Int,
