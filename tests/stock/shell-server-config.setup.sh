@@ -60,6 +60,9 @@ console.log(JSON.stringify({
   defaultRuntimeMode: 'approval-required',
   defaultThreadEnvMode: 'worktree',
   newWorktreesStartFromOrigin: false,
+  ...(process.env.T3_TEST_HTTP_USAGE_SOURCE === '1' && { usageLimitSources: {
+    fixture: { kind: 'http', label: 'Fixture', url: 'http://127.0.0.1:9/usage', enabled: false },
+  } }),
   providerInstances,
 }));
 JS

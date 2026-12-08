@@ -53,6 +53,8 @@ jobs:
           npm install -g pnpm@12.14.0
           cd /tmp/t3code
           pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
+      - name: Typecheck helper
+        run: npm run typecheck -- /tmp/t3code
       - name: Build and smoke-test helper
         run: |
           npm run build -- /tmp/t3code

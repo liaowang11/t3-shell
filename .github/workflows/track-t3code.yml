@@ -70,7 +70,7 @@ jobs:
           ' "$repo" "$tag" "$rev"
 
           set +e
-          {
+          (
             git init /tmp/t3code &&
             git -C /tmp/t3code remote add origin "https://github.com/${repo}.git" &&
             git -C /tmp/t3code fetch --depth 1 origin "$rev" &&
@@ -78,6 +78,7 @@ jobs:
             npm install -g pnpm@12.14.0 &&
             (cd /tmp/t3code && pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts) &&
             npm ci &&
+            npm run typecheck -- /tmp/t3code &&
             npm run build -- /tmp/t3code &&
             reply=$(printf '{"id":1,"method":"helper-info","params":{}}\n' | node dist/helper.mjs) &&
             node -e '
@@ -86,12 +87,13 @@ jobs:
               if (msg.id !== 1 || msg.error) process.exit(1);
               if (msg.result.t3CodeTag !== lock.tag || msg.result.t3CodeRev !== lock.rev) process.exit(1);
             ' "$reply" &&
+            node tests/model-option-role.mjs &&
             emacs -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile t3-shell*.el &&
             rm -f *.elc &&
             for f in tests/t3-shell*-unit.el; do
               emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit || exit 1
             done
-          } > /tmp/track.log 2>&1
+          ) > /tmp/track.log 2>&1
           rc=$?
           set -e
           cat /tmp/track.log
@@ -115,7 +117,7 @@ jobs:
           if [[ -z "$existing" ]]; then
             gh pr create \
               --title "chore(t3code): bump to ${tag}" \
-              --body "Automated bump of \`t3code.lock.json\` to \`${tag}\` (\`${{ steps.upstream.outputs.rev }}\`). Typecheck, helper build, Elisp byte-compile, and unit tests all passed." \
+              --body "Automated bump of \`t3code.lock.json\` to \`${tag}\` (\`${{ steps.upstream.outputs.rev }}\`). Typecheck, helper build, wire regression, Elisp byte-compile, and unit tests all passed." \
               --base main --head "$branch"
           fi
 
@@ -134,3 +136,7 @@ jobs:
           else
             gh issue create --title "$title" --body "$body"
           fi
+
+      - name: Fail the workflow if verification failed
+        if: always() && steps.verify.outputs.ok == 'false'
+        run: exit 1
