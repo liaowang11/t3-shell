@@ -90,7 +90,7 @@ const tsconfig = {
       path.join(upstream, 'node_modules/@types'),
     ],
   },
-  files: ['helper.ts', 'thread-history.ts'],
+  files: ['helper.ts', 'dpop-auth.ts', 'thread-history.ts'],
 };
 
 writeFileSync(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`);

@@ -106,14 +106,27 @@ In `config.el`:
 
 `:token` may be a function that returns a token instead of `:token-file`. T3 Shell refreshes the token from its configured source when reconnecting.
 
-Remote servers require HTTPS by default. For a direct Tailscale connection, add `:allow-http t` to the individual entry for the verified Tailnet address:
+Alternatively, set `:auth pairing` to authenticate with a renewable one-time pairing link (supported on T3 Code `v0.1.11` and newer):
+
+```elisp
+(:url "http://my-box.tailnet.ts.net:3773" :name "box"
+ :auth pairing
+ :allow-http t
+ ;; Optional label shown in `t3 auth session list' and Desktop Sharing & access:
+ ;; :client-label "Emacs"
+ )
+```
+
+Then run `M-x t3-shell-pair` once and paste a pairing link (direct, hosted, or `t3code://pair?...`) or enter the server and one-time code. T3 Shell stores a persisted per-environment P-256 proof key and renewable credential under `t3-shell-auth-directory` (default `auth/` inside `t3-shell-helper-directory`), renews short-lived 1-hour access tokens automatically across the server's 30-day sliding window without dropping the connection, and prompts you to re-pair if the session is revoked or expires after 30 days offline. Use `M-x t3-shell-unpair` to disconnect and delete the stored key and session for a server.
+
+Remote servers require HTTPS by default. For a direct Tailscale IP or MagicDNS connection (`:auth bearer` or `:auth pairing`), add `:allow-http t` to the individual entry for the verified Tailnet address:
 
 ```elisp
 (:url "http://100.64.0.10:3773" :name "tailnet-server"
  :token-file "~/.config/t3/tailnet-server.token" :allow-http t)
 ```
 
-HTTP carries the session credential without TLS. Use the opt-in only over a trusted encrypted route. T3 Shell checks it against the exact configured URL on every connection attempt.
+Plain HTTP carries credentials or WebSocket tickets without TLS server identity checks. Use `:allow-http t` only over a trusted encrypted route (such as Tailscale WireGuard). T3 Shell checks `:allow-http t` against the exact configured URL before every pairing or connection attempt, and pins the server's `environmentId` when paired.
 
 ### 2 · Get the Node helper
 
@@ -144,7 +157,7 @@ npm run build -- /path/to/t3code      # writes dist/helper.mjs
 
 The build refuses any other T3 Code revision (pass `--allow-mismatch` to test a different checkout). The helper runs under plain Node; it does not load Electron, React or a DOM.
 
-### 3 · Start a server and issue a token
+### 3 · Start a server and pair or issue a token
 
 Start the stock T3 server on its own (not from the desktop app). With a provider already signed in on that machine:
 
@@ -153,7 +166,9 @@ npx --yes t3@0.1.11 --no-browser --host 127.0.0.1 --port 3773 \
   --auto-bootstrap-project-from-cwd /path/to/project
 ```
 
-In another terminal on the same host, issue a short-lived client token (pass `--base-dir` too if the server uses one):
+For renewable pairing (`:auth pairing`), create a one-time pairing link (`t3 pair`, `t3 auth pairing create --base-dir ... --base-url ...`, or Desktop **Settings → Sharing & access** — startup administrative links do not renew past 1 hour), then run `M-x t3-shell-pair` in Emacs.
+
+Or for bearer auth, issue a short-lived client token in another terminal on the same host (pass `--base-dir` too if the server uses one):
 
 ```sh
 (umask 077 && mkdir -p ~/.config/t3 &&
@@ -179,6 +194,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. |
 | `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
 | `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
+| `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials. |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. |
 
 <table>

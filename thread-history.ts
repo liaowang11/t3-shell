@@ -61,7 +61,17 @@ export type HistoryPageResult =
 
 export interface LoadHistoryPageInput {
   readonly origin: string;
-  readonly token: string;
+  readonly token?: string | undefined;
+  readonly fetchAuthenticated?:
+    | ((
+        url: URL,
+        init: {
+          readonly method: "GET";
+          readonly headers: Record<string, string>;
+          readonly signal: AbortSignal;
+        },
+      ) => Promise<Response>)
+    | undefined;
   readonly threadId: string;
   /** Opaque server cursor; never parsed or rewritten. */
   readonly cursor: string;
@@ -155,7 +165,7 @@ async function fetchHistoryJson(
   params: URLSearchParams,
 ): Promise<unknown> {
   rethrowIfAborted(input.signal);
-  if (input.token.trim() === "") {
+  if (input.fetchAuthenticated === undefined && (input.token === undefined || input.token.trim() === "")) {
     throw new TypeError("The T3 session token is empty.");
   }
   const base = parseOrigin(input.origin);
@@ -175,19 +185,29 @@ async function fetchHistoryJson(
   try {
     let response: Response;
     try {
-      response = await fetch(url, {
-        method: "GET",
-        headers: {
-          Authorization: `Bearer ${input.token}`,
-          [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-          Accept: "application/json",
-        },
-        redirect: "error",
-        signal,
-      });
-    } catch {
+      response = input.fetchAuthenticated
+        ? await input.fetchAuthenticated(url, {
+            method: "GET",
+            headers: {
+              [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+              Accept: "application/json",
+            },
+            signal,
+          })
+        : await fetch(url, {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${input.token!}`,
+              [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+              Accept: "application/json",
+            },
+            redirect: "error",
+            signal,
+          });
+    } catch (error) {
       rethrowIfAborted(input.signal);
       if (timeout.signal.aborted) throw new HistoryHttpError(HISTORY_TIMEOUT_MESSAGE);
+      if (error instanceof Error && error.name === "DpopAuthError") throw error;
       throw new HistoryHttpError(HISTORY_NETWORK_MESSAGE);
     }
     if (!response.ok) await httpFailure(response);

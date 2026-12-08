@@ -1,6 +1,6 @@
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
-import { randomUUID } from "node:crypto";
+import { createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, posix, win32 } from "node:path";
@@ -153,6 +153,25 @@ import {
   loadHistoryPage,
   type ThreadHistoryMeta,
 } from "./thread-history.ts";
+import {
+  DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS,
+  DPOP_PROACTIVE_FLOOR_EXPIRED_MS,
+  DPOP_PROACTIVE_FLOOR_LIVE_MS,
+  DpopAuthError,
+  type PairedAuthRecord,
+  assertAllowedOrigin,
+  classifyDpopAuthError,
+  createWsUpgradeDpopProof,
+  deleteAuthRecord,
+  exchangePairingCredential,
+  generateDpopKeyPair,
+  parsePairingInput,
+  readAuthRecord,
+  readDpopErrorDetails,
+  renewDpopAccessToken,
+  signDpopProof,
+  writeAuthRecord,
+} from "./dpop-auth.ts";
 
 class HelperError extends Error {
   readonly code?: string;
@@ -327,9 +346,20 @@ const THREAD_UNDO_WINDOW_MS = 5_000;
 type UndoAction = "archive" | "settle" | "snooze" | "unpin";
 interface UndoEntry { action: UndoAction; threadId: ThreadId; plan?: ThreadUndoPlan; at: number }
 
+type SessionAuth =
+  | { kind: "bearer"; token: string }
+  | {
+      kind: "dpop";
+      authDir: string;
+      record: PairedAuthRecord;
+      privateKey: KeyObject;
+      renewing?: Promise<string>;
+      renewTimer?: ReturnType<typeof setTimeout>;
+    };
+
 interface Session {
   readonly origin: string;
-  token: string;
+  readonly auth: SessionAuth;
   readonly lifetime: AbortController;
   readonly shellReady: PromiseWithResolvers<void>;
   environmentId?: EnvironmentId;
@@ -388,7 +418,11 @@ function connection(state: "connecting" | "connected" | "disconnected", message?
 
 function message(error: unknown, fallback: string): string {
   // Never emit raw fetch/RPC/codec errors: they can contain a ticket URL or payload.
-  return error instanceof HelperError ? error.message : fallback;
+  return error instanceof HelperError || error instanceof DpopAuthError ? error.message : fallback;
+}
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof HelperError || error instanceof DpopAuthError ? error.code : undefined;
 }
 
 function tag(error: unknown): unknown {
@@ -406,7 +440,7 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
   }
 }
 
-function closeSession(session: Session, reason: string): void {
+function closeSession(session: Session, reason: string, code?: string): void {
   // Only synchronized details are eligible. The reducer replaces rather than mutates
   // projections, so replay can work on a new detail without changing these saved pairs.
   const saved: ThreadCursor[] = [];
@@ -424,7 +458,11 @@ function closeSession(session: Session, reason: string): void {
     });
   }
   if (saved.length) savedThreads = saved;
-  const error = new HelperError(reason);
+  if (session.auth.kind === "dpop" && session.auth.renewTimer !== undefined) {
+    clearTimeout(session.auth.renewTimer);
+    session.auth.renewTimer = undefined;
+  }
+  const error = new HelperError(reason, code);
   session.shellReady.reject(error);
   for (const detail of [...session.openings.values(), ...session.details.values()]) {
     detail.initial.reject(error);
@@ -437,69 +475,240 @@ function closeSession(session: Session, reason: string): void {
 function disconnect(session: Session, reason: string, code?: string): void {
   if (active !== session) return;
   active = undefined;
-  closeSession(session, reason);
+  closeSession(session, reason, code);
   connection("disconnected", reason, code);
 }
 
-function endpoint(text: string, allowHttp: boolean): string {
-  let url: URL;
-  try {
-    url = new URL(text);
-  } catch {
-    throw new HelperError("Enter a T3 server origin such as http://127.0.0.1:3773.");
-  }
-  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password ||
-    url.pathname !== "/" || url.search || url.hash) {
-    throw new HelperError("The T3 server URL must be an HTTP(S) origin without credentials or a path.");
-  }
-  if (url.protocol === "http:" && !allowHttp && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
-    throw new HelperError("Use HTTPS for a non-loopback T3 server; the session credential must not travel over HTTP.");
-  }
-  return url.origin;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+async function clearStoredAccessToken(authDir: string, record: PairedAuthRecord): Promise<void> {
+  await writeAuthRecord(authDir, { ...record, accessToken: null }).catch(() => {});
 }
 
-async function fetchJson(session: Session, path: string, token?: string): Promise<unknown> {
-  const isTicket = token !== undefined;
-  const action = isTicket ? "obtain a T3 WebSocket ticket" : "read the T3 environment descriptor";
-  const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
+function scheduleProactiveRenewal(session: Session, overrideDelayMs?: number): void {
+  if (session.auth.kind !== "dpop" || active !== session || session.lifetime.signal.aborted) return;
+  const auth = session.auth;
+  if (auth.renewTimer !== undefined) {
+    clearTimeout(auth.renewTimer);
+    auth.renewTimer = undefined;
+  }
+  const waitMs = (() => {
+    if (overrideDelayMs !== undefined) return Math.min(MAX_TIMEOUT_MS, Math.max(0, overrideDelayMs));
+    const now = Date.now();
+    const remaining = auth.record.expiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS - now;
+    const floor = now < auth.record.expiresAtEpochMs
+      ? DPOP_PROACTIVE_FLOOR_LIVE_MS
+      : DPOP_PROACTIVE_FLOOR_EXPIRED_MS;
+    return Math.min(MAX_TIMEOUT_MS, Math.max(floor, remaining));
+  })();
+  auth.renewTimer = setTimeout(() => {
+    auth.renewTimer = undefined;
+    if (active !== session || session.lifetime.signal.aborted) return;
+    void ensureDpopToken(session, { force: true }).catch((error: unknown) => {
+      if (active !== session || session.lifetime.signal.aborted) return;
+      if (errorCode(error) === "re-pair") {
+        disconnect(session, message(error, "The paired T3 session expired or was revoked. Re-pair with M-x t3-shell-pair."), "re-pair");
+        return;
+      }
+      // Transient or clock-skew failure keeps the live socket up and retries later.
+      scheduleProactiveRenewal(session, DPOP_PROACTIVE_FLOOR_EXPIRED_MS);
+    });
+  }, waitMs);
+}
+
+async function ensureDpopToken(
+  session: Session,
+  options?: { readonly failedToken?: string; readonly force?: boolean; readonly signal?: AbortSignal },
+): Promise<string> {
+  if (session.auth.kind !== "dpop") {
+    throw new HelperError("DPoP renewal requested on a non-pairing session.");
+  }
+  const auth = session.auth;
+  if (options?.signal?.aborted) {
+    throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+  }
+  const current = auth.record.accessToken;
+  if (current === null) {
+    throw new DpopAuthError(
+      "The paired T3 session expired or was revoked. Re-pair with M-x t3-shell-pair.",
+      "re-pair",
+    );
+  }
+  if (options?.failedToken !== undefined && current !== options.failedToken) {
+    return current;
+  }
+  if (auth.renewing === undefined) {
+    const needsRenewal =
+      options?.force === true ||
+      Date.now() >= auth.record.expiresAtEpochMs - DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS;
+    if (!needsRenewal) return current;
+
+    auth.renewing = (async () => {
+      const renewalSignal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
+      try {
+        const renewed = await renewDpopAccessToken({
+          origin: session.origin,
+          accessToken: current,
+          privateKey: auth.privateKey,
+          publicJwk: auth.record.publicJwk,
+          signal: renewalSignal,
+        });
+        const nextRecord: PairedAuthRecord = {
+          ...auth.record,
+          accessToken: renewed.accessToken,
+          expiresAtEpochMs: renewed.expiresAtEpochMs,
+          lastRenewedAt: new Date().toISOString(),
+        };
+        auth.record = nextRecord;
+        await writeAuthRecord(auth.authDir, nextRecord);
+        if (session.connected && active === session) scheduleProactiveRenewal(session);
+        return renewed.accessToken;
+      } catch (error) {
+        if (error instanceof DpopAuthError && error.code === "re-pair") {
+          auth.record = { ...auth.record, accessToken: null };
+          await clearStoredAccessToken(auth.authDir, auth.record);
+          if (session.connected && active === session) {
+            disconnect(session, error.message, "re-pair");
+          }
+        }
+        throw error;
+      } finally {
+        auth.renewing = undefined;
+      }
+    })();
+  }
+  if (options?.signal === undefined) return auth.renewing;
+  return new Promise<string>((resolve, reject) => {
+    const signal = options.signal!;
+    const onAbort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) { onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    auth.renewing!.then(
+      (token) => { signal.removeEventListener("abort", onAbort); resolve(token); },
+      (err) => { signal.removeEventListener("abort", onAbort); reject(err); },
+    );
+  });
+}
+
+function endpoint(text: string, allowHttp: boolean): string {
+  return assertAllowedOrigin(text, allowHttp);
+}
+
+async function fetchDescriptor(origin: string, signal: AbortSignal): Promise<ExecutionEnvironmentDescriptor> {
   let response: Response;
   try {
-    response = await fetch(new URL(path, session.origin), {
-      method: isTicket ? "POST" : "GET",
-      ...(isTicket ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+    response = await fetch(new URL("/.well-known/t3/environment", origin), {
+      method: "GET",
       redirect: "error",
       signal,
     });
   } catch {
-    throw new HelperError(`Could not ${action}. Check the server URL and connectivity.`);
+    throw new HelperError("Could not read the T3 environment descriptor. Check the server URL and connectivity.");
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
-    if (isTicket && (response.status === 401 || response.status === 403)) {
-      throw new HelperError("T3 rejected the session credential. Check that it is valid and unexpired.", "auth");
-    }
-    throw new HelperError(`Could not ${action} (HTTP ${response.status}).`);
+    throw new HelperError(`Could not read the T3 environment descriptor (HTTP ${response.status}).`);
   }
+  let raw: unknown;
   try {
-    return await response.json();
+    raw = await response.json();
   } catch {
-    throw new HelperError(`T3 returned invalid JSON when attempting to ${action}.`);
+    throw new HelperError("T3 returned invalid JSON when attempting to read the T3 environment descriptor.");
   }
-}
-
-async function prepareSocket(session: Session, token: string): Promise<string> {
-  const rawDescriptor = await fetchJson(session, "/.well-known/t3/environment");
   let descriptor: ExecutionEnvironmentDescriptor;
   try {
-    descriptor = decodeDescriptor(rawDescriptor);
+    descriptor = decodeDescriptor(raw);
   } catch {
     throw new HelperError("The server did not return a valid T3 environment descriptor.");
   }
   if (descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
     throw new HelperError(`This helper requires T3 orchestration protocol ${ORCHESTRATION_PROTOCOL_VERSION}.`);
   }
+  return descriptor;
+}
+
+async function authedFetch(session: Session, target: string | URL, init?: RequestInit): Promise<Response> {
+  const url = target instanceof URL ? target : new URL(target, session.origin);
+  if (url.origin !== session.origin) {
+    throw new HelperError("Refused to send T3 credentials to a different origin.");
+  }
+  const method = (init?.method ?? "GET").toUpperCase();
+  const signal = init?.signal ?? rpcSignal(session);
+
+  if (session.auth.kind === "bearer") {
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Bearer ${session.auth.token}`);
+    return fetch(url, { ...init, method, headers, redirect: "error", signal });
+  }
+
+  const sendSigned = (token: string) => {
+    if (session.auth.kind !== "dpop") throw new HelperError("Unexpected auth mode.");
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `DPoP ${token}`);
+    headers.set("DPoP", signDpopProof({
+      privateKey: session.auth.privateKey,
+      publicJwk: session.auth.record.publicJwk,
+      method,
+      url: url.toString(),
+      accessToken: token,
+    }));
+    return fetch(url, { ...init, method, headers, redirect: "error", signal });
+  };
+
+  const token = await ensureDpopToken(session, { signal });
+  const response = await sendSigned(token);
+  if (response.status !== 401) return response;
+
+  const details = await readDpopErrorDetails(response);
+  if (details.dpopFailureReason === "time_window") {
+    throw classifyDpopAuthError(response.status, details, "resource");
+  }
+  const renewed = await ensureDpopToken(session, { failedToken: token, force: true, signal });
+  return sendSigned(renewed);
+}
+
+async function fetchTicket(session: Session): Promise<AuthWebSocketTicketResult> {
+  const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
+  let response: Response;
+  try {
+    response = await authedFetch(session, "/api/auth/websocket-ticket/rpc", { method: "POST", signal });
+  } catch (error) {
+    if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
+    throw new HelperError("Could not obtain a T3 WebSocket ticket. Check the server URL and connectivity.");
+  }
+  if (!response.ok) {
+    if (response.status === 401 || response.status === 403) {
+      if (session.auth.kind === "dpop") {
+        const details = await readDpopErrorDetails(response);
+        throw classifyDpopAuthError(response.status, details, "resource");
+      }
+      void response.body?.cancel().catch(() => {});
+      throw new HelperError("T3 rejected the session credential. Check that it is valid and unexpired.", "auth");
+    }
+    void response.body?.cancel().catch(() => {});
+    throw new HelperError(`Could not obtain a T3 WebSocket ticket (HTTP ${response.status}).`);
+  }
+  let raw: unknown;
+  try {
+    raw = await response.json();
+  } catch {
+    throw new HelperError("T3 returned invalid JSON when attempting to obtain a T3 WebSocket ticket.");
+  }
+  try {
+    return decodeTicket(raw);
+  } catch {
+    throw new HelperError("The server did not return a valid T3 WebSocket ticket.");
+  }
+}
+
+async function prepareSocket(session: Session): Promise<string> {
+  const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
+  const descriptor = await fetchDescriptor(session.origin, signal);
   if (savedThreads.some((cursor) => cursor.origin === session.origin && cursor.environmentId !== descriptor.environmentId)) {
     throw new HelperError("The T3 environment at this origin has changed. Restart the helper to attach to it.");
+  }
+  if (session.auth.kind === "dpop" && session.auth.record.environmentId !== descriptor.environmentId) {
+    throw new HelperError("The T3 environment at this origin has changed. Re-pair with M-x t3-shell-pair.", "env_mismatch");
   }
   session.environmentId = descriptor.environmentId;
   session.threadStop = descriptor.capabilities.threadStop === true;
@@ -508,17 +717,20 @@ async function prepareSocket(session: Session, token: string): Promise<string> {
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
 
-  const rawTicket = await fetchJson(session, "/api/auth/websocket-ticket/rpc", token);
-  let result: AuthWebSocketTicketResult;
-  try {
-    result = decodeTicket(rawTicket);
-  } catch {
-    throw new HelperError("The server did not return a valid T3 WebSocket ticket.");
-  }
+  const result = await fetchTicket(session);
+  const wsTicket = Redacted.value(result.ticket);
   const url = new URL("/ws", session.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
-  url.searchParams.set("wsTicket", Redacted.value(result.ticket));
+  url.searchParams.set("wsTicket", wsTicket);
+  if (session.auth.kind === "dpop") {
+    url.searchParams.set("dpop", createWsUpgradeDpopProof({
+      privateKey: session.auth.privateKey,
+      publicJwk: session.auth.record.publicJwk,
+      wsUrl: url,
+      wsTicket,
+    }));
+  }
   return url.toString();
 }
 
@@ -911,11 +1123,11 @@ async function subscribeThread(
   }
 }
 
-async function connect(origin: string, token: string) {
+async function connect(origin: string, auth: SessionAuth) {
   if (active !== undefined) closeSession(active, "The connection attempt was superseded.");
   const session: Session = {
     origin,
-    token,
+    auth,
     connected: false,
     lifetime: new AbortController(),
     shellReady: Promise.withResolvers(),
@@ -928,10 +1140,10 @@ async function connect(origin: string, token: string) {
   active = session;
   connection("connecting");
   const timeout = setTimeout(() => disconnect(session, "Timed out connecting to T3."), INITIAL_TIMEOUT_MS);
-  void prepareSocket(session, token).then((url) =>
+  void prepareSocket(session).then((url) =>
     Effect.runPromise(runSocket(session, url), { signal: session.lifetime.signal }),
   ).catch((error: unknown) =>
-    disconnect(session, message(error, "Could not connect to the T3 WebSocket."), error instanceof HelperError ? error.code : undefined));
+    disconnect(session, message(error, "Could not connect to the T3 WebSocket."), errorCode(error)));
 
   try {
     await session.shellReady.promise;
@@ -956,6 +1168,7 @@ async function connect(origin: string, token: string) {
     if (active !== session) throw new HelperError("The connection attempt was cancelled.");
     const detail = session.focus === undefined ? undefined : session.details.get(session.focus);
     session.connected = true;
+    scheduleProactiveRenewal(session);
     connection("connected", resumeError);
     for (const other of session.details.values()) {
       if (other !== detail) await Effect.runPromise(publishDetail(session, other));
@@ -968,8 +1181,9 @@ async function connect(origin: string, token: string) {
     return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext }, ...helperMeta() };
   } catch (error) {
     const reason = message(error, "Could not synchronize with T3.");
-    disconnect(session, reason);
-    throw new HelperError(reason);
+    const code = errorCode(error);
+    disconnect(session, reason, code);
+    throw new HelperError(reason, code);
   } finally {
     clearTimeout(timeout);
   }
@@ -1529,9 +1743,15 @@ async function loadEarlier(session: Session & { client: Client }, params: Params
     for (;;) {
       let nextCursor: string | null = null;
       for (const view of request.views) {
-        const result = await loadHistoryPage({ origin: session.origin, token: session.token,
-          threadId: detail.id, cursor: request.cursor, throughEntryId: workAnchorId ?? throughEntryId,
-          view, signal: detail.lifetime.signal });
+        const result = await loadHistoryPage({
+          origin: session.origin,
+          fetchAuthenticated: (url, init) => authedFetch(session, url, init),
+          threadId: detail.id,
+          cursor: request.cursor,
+          throughEntryId: workAnchorId ?? throughEntryId,
+          view,
+          signal: detail.lifetime.signal,
+        });
         if (active !== session || session.details.get(detail.id) !== detail || detail.lifetime.signal.aborted || !detail.projection) {
           throw new HelperError("The selected thread changed; no older history was added.");
         }
@@ -1561,7 +1781,7 @@ async function loadEarlier(session: Session & { client: Client }, params: Params
         epoch: detail.historyEpoch, request, message: reason });
       await Effect.runPromise(publishDetail(session, detail));
     }
-    throw new HelperError(reason);
+    throw new HelperError(reason, errorCode(error));
   }
 }
 
@@ -1747,8 +1967,9 @@ async function worktreeHasOtherThreads(session: Session & { client: Client }, pa
 }
 
 async function readAuthSession(session: Session) {
-  const response = await fetch(new URL("/api/auth/session", session.origin), {
-    headers: { Authorization: `Bearer ${session.token}` }, redirect: "error", signal: rpcSignal(session),
+  const response = await authedFetch(session, "/api/auth/session", {
+    method: "GET",
+    signal: rpcSignal(session),
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -1957,12 +2178,17 @@ async function rewindTarget(session: Session & { client: Client }, detail: Detai
   if (!run || (run.ordinal > 1 && (!prior || !rewindSettled(prior))) || !checkpointFor(run.ordinal - 1)) {
     try {
       const url = new URL(`/api/orchestration/threads/${encodeURIComponent(detail.id)}`, session.origin);
-      const response = await fetch(url, { redirect: "error", signal: rpcSignal(session), headers: {
-        Authorization: `Bearer ${session.token}`, [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-      } });
+      const response = await authedFetch(session, url, {
+        method: "GET",
+        signal: rpcSignal(session),
+        headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
+      });
       if (!response.ok) { await response.body?.cancel(); throw new Error(); }
       projection = decodeProjection((await response.json()).projection);
-    } catch { throw new HelperError("T3 could not read the run and checkpoint for this prompt."); }
+    } catch (error) {
+      if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
+      throw new HelperError("T3 could not read the run and checkpoint for this prompt.");
+    }
     if (projection.thread.id !== detail.id || session.details.get(detail.id) !== detail || detail.sequence !== sequence) {
       throw new HelperError(stale);
     }
@@ -2078,13 +2304,103 @@ async function rewindPrompt(session: Session & { client: Client }, params: Param
 
 async function handle(method: unknown, params: Params) {
   switch (method) {
-    case "connect":
-      return connect(endpoint(stringParam(params, "url"), params.allowHttp === true), stringParam(params, "token").trim());
+    case "connect": {
+      const origin = endpoint(stringParam(params, "url"), params.allowHttp === true);
+      const authMode = params.authMode === "pairing" ? "pairing" : "bearer";
+      if (authMode === "pairing") {
+        const authDir = stringParam(params, "authDir").trim();
+        if (!authDir) throw new HelperError("Enter an auth storage directory.");
+        const record = await readAuthRecord(authDir, origin);
+        if (record === null) {
+          throw new HelperError("This T3 server is not paired yet. Run M-x t3-shell-pair.", "unpaired");
+        }
+        if (record.accessToken === null) {
+          throw new HelperError("The paired T3 session expired or was revoked. Re-pair with M-x t3-shell-pair.", "re-pair");
+        }
+        return connect(origin, {
+          kind: "dpop",
+          authDir,
+          record,
+          privateKey: createPrivateKey(record.privateKeyPem),
+        });
+      }
+      return connect(origin, { kind: "bearer", token: stringParam(params, "token").trim() });
+    }
+    case "pair": {
+      const pairingUrl = typeof params.pairingUrl === "string" ? params.pairingUrl : undefined;
+      const rawUrl = typeof params.url === "string" ? params.url : undefined;
+      const code = typeof params.code === "string" ? params.code : undefined;
+      const { origin: parsedOrigin, credential } = parsePairingInput({ pairingUrl, url: rawUrl, code });
+      const safeOrigin = endpoint(parsedOrigin, params.allowHttp === true);
+      const authDir = stringParam(params, "authDir").trim();
+      if (!authDir) throw new HelperError("Enter an auth storage directory.");
+      const clientLabel = typeof params.clientLabel === "string" ? params.clientLabel.trim() : undefined;
+
+      const descriptor = await fetchDescriptor(safeOrigin, AbortSignal.timeout(15_000));
+      if (descriptor.capabilities.accessTokenRenewal !== true) {
+        throw new DpopAuthError(
+          "This T3 server does not support renewable pairing (requires T3 Code v0.1.11+). Use :auth bearer instead.",
+          "unsupported_server",
+        );
+      }
+      const keyPair = generateDpopKeyPair();
+      const issued = await exchangePairingCredential({
+        origin: safeOrigin,
+        credential,
+        privateKey: keyPair.privateKey,
+        publicJwk: keyPair.publicJwk,
+        ...(clientLabel ? { clientLabel } : {}),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const nowIso = new Date().toISOString();
+      await writeAuthRecord(authDir, {
+        version: 1,
+        origin: safeOrigin,
+        environmentId: descriptor.environmentId,
+        thumbprint: keyPair.thumbprint,
+        privateKeyPem: keyPair.privateKeyPem,
+        publicJwk: keyPair.publicJwk,
+        accessToken: issued.accessToken,
+        expiresAtEpochMs: issued.expiresAtEpochMs,
+        pairedAt: nowIso,
+        lastRenewedAt: nowIso,
+      });
+      return {
+        origin: safeOrigin,
+        environmentId: descriptor.environmentId,
+        expiresAtEpochMs: issued.expiresAtEpochMs,
+        thumbprint: keyPair.thumbprint,
+      };
+    }
+    case "unpair": {
+      const origin = endpoint(stringParam(params, "url"), true);
+      const authDir = stringParam(params, "authDir").trim();
+      if (!authDir) throw new HelperError("Enter an auth storage directory.");
+      if (active !== undefined && active.origin === origin) {
+        disconnect(active, "Unpaired from T3.", "unpaired");
+      }
+      const removed = await deleteAuthRecord(authDir, origin);
+      return { origin, removed };
+    }
+    case "renew-auth": {
+      const session = attached();
+      if (session.auth.kind !== "dpop") {
+        throw new HelperError("Only paired DPoP sessions support access token renewal.");
+      }
+      await ensureDpopToken(session, { force: true, signal: rpcSignal(session) });
+      return {
+        expiresAtEpochMs: session.auth.record.expiresAtEpochMs,
+        thumbprint: session.auth.record.thumbprint,
+      };
+    }
     case "set-token": {
       const session = attached();
+      if (session.auth.kind !== "bearer") {
+        throw new HelperError("This T3 server uses pairing authentication. Run M-x t3-shell-pair to re-pair.");
+      }
       const token = stringParam(params, "token").trim();
       if (!token) throw new HelperError("Enter a session token.");
-      session.token = token;
+      session.auth.token = token;
       return { updated: true };
     }
     case "helper-info":
@@ -2773,10 +3089,14 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const threadId = stringParam(params, "threadId");
       const url = new URL(`/api/orchestration/threads/${encodeURIComponent(threadId)}/transcript`, session.origin);
-      const response = await fetch(url, { redirect: "error", signal: rpcSignal(session, 55_000), headers: {
-        Authorization: `Bearer ${session.token}`, [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-        Accept: "application/json",
-      } }).catch(() => { throw new HelperError("Could not reach T3 to read the transcript."); });
+      const response = await authedFetch(session, url, {
+        method: "GET",
+        signal: rpcSignal(session, 55_000),
+        headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT, Accept: "application/json" },
+      }).catch((error) => {
+        if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
+        throw new HelperError("Could not reach T3 to read the transcript.");
+      });
       if (!response.ok) {
         await response.body?.cancel();
         throw new HelperError(`T3 could not read this transcript (HTTP ${response.status}).`);
@@ -2860,9 +3180,10 @@ async function handle(method: unknown, params: Params) {
       const access = params.access;
       if (!Schema.is(AuthMcpClientAccess)(access)) throw new HelperError("Choose a T3 peer access level.");
       try {
-        const response = await fetch(new URL("/api/auth/pairing-token", session.origin), {
-          method: "POST", redirect: "error", signal: rpcSignal(session, 8_000),
-          headers: { Authorization: `Bearer ${session.token}`, "Content-Type": "application/json" },
+        const response = await authedFetch(session, "/api/auth/pairing-token", {
+          method: "POST",
+          signal: rpcSignal(session, 8_000),
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ label: "T3 Code link", purpose: "peer-link", access }),
         });
         if (!response.ok) {
@@ -2872,7 +3193,8 @@ async function handle(method: unknown, params: Params) {
         const issued = Schema.decodeUnknownSync(Schema.toCodecJson(AuthPairingCredentialResult))(await response.json());
         if (issued.purpose !== "peer-link" || issued.access !== access || active !== session) throw new Error("Pairing code mismatch");
         return { url: session.origin, code: issued.credential };
-      } catch {
+      } catch (error) {
+        if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
         throw new HelperError("The target could not mint a pairing code. Check its access permissions or use a code from that environment.");
       }
     }
@@ -3486,7 +3808,7 @@ input.on("line", (line) => {
     (error: unknown) => emit({
       id,
       error: message(error, "The T3 helper could not complete the request."),
-      ...(error instanceof HelperError && error.code !== undefined ? { errorCode: error.code } : {}),
+      ...(errorCode(error) !== undefined ? { errorCode: errorCode(error) } : {}),
     }),
   );
 });
