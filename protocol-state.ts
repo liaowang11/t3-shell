@@ -43,3 +43,69 @@ export async function finishQueuedEdit<P, R>(prepared: P | Promise<P>, current: 
   if (!current()) throw changed();
   return dispatch(value);
 }
+
+// One thread-local lease from preparation through commit. Never persisted on reconnect.
+// A timer releases abandoned preparations; the deadline check also handles delayed timers.
+type RewindState =
+  | { phase: "working"; owner: symbol }
+  | { phase: "prepared"; nonce: string; expiresAt: number; timer: NodeJS.Timeout; commit: (owner: symbol) => Promise<void> };
+
+export class RewindLease {
+  #state: RewindState | undefined;
+  readonly #lifetime: AbortSignal;
+
+  constructor(lifetime: AbortSignal) {
+    this.#lifetime = lifetime;
+    lifetime.addEventListener("abort", () => this.#clear(), { once: true });
+  }
+
+  #clear() {
+    if (this.#state?.phase === "prepared") clearTimeout(this.#state.timer);
+    this.#state = undefined;
+  }
+
+  get busy(): boolean {
+    if (this.#state?.phase === "prepared" && Date.now() >= this.#state.expiresAt) this.#clear();
+    return this.#state !== undefined;
+  }
+
+  begin(): symbol | undefined {
+    if (this.busy || this.#lifetime.aborted) return undefined;
+    const owner = Symbol("rewind");
+    this.#state = { phase: "working", owner };
+    return owner;
+  }
+
+  finish(owner: symbol) {
+    if (this.#state?.phase === "working" && this.#state.owner === owner) this.#clear();
+  }
+
+  prepare(owner: symbol, nonce: string, commit: (owner: symbol) => Promise<void>, ttl = 120_000): boolean {
+    if (this.#state?.phase !== "working" || this.#state.owner !== owner) return false;
+    const timer = setTimeout(() => this.cancel(nonce), ttl);
+    timer.unref();
+    this.#state = { phase: "prepared", nonce, commit, timer, expiresAt: Date.now() + ttl };
+    return true;
+  }
+
+  cancel(nonce: unknown): boolean {
+    if (this.#state?.phase !== "prepared" || this.#state.nonce !== nonce) return false;
+    this.#clear();
+    return true;
+  }
+
+  take(nonce: unknown) {
+    if (!this.busy || this.#state?.phase !== "prepared" || this.#state.nonce !== nonce) return undefined;
+    const { commit } = this.#state;
+    this.#clear();
+    const owner = Symbol("commit rewind");
+    this.#state = { phase: "working", owner };
+    return { owner, commit };
+  }
+
+  // Called at dispatch, not just before potentially asynchronous attachment preparation.
+  allows(command: string, owner?: symbol): boolean {
+    return !this.busy || command === "thread.stop" || command === "run.interrupt" ||
+      (command === "checkpoint.rollback" && this.#state?.phase === "working" && this.#state.owner === owner);
+  }
+}

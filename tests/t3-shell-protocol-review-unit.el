@@ -65,4 +65,18 @@
         (t3-shell-lifecycle--rewind session nil nil t)
         (should (equal '("rewind-prepare") calls))
         (should (equal "" (buffer-string)))))))
+(ert-deftest t3-shell-protocol-rewind-abandons-own-nonce-if-composer-busy ()
+  (with-temp-buffer
+    (let ((session (t3-shell-make-session (t3-shell-env--make :url "fixture") "th")) prepare calls)
+      (setf (t3-shell-session-buffer session) (current-buffer))
+      (cl-letf (((symbol-function 't3-shell-compose--temp-dir-for) (lambda (&rest _) "/fixture"))
+                ((symbol-function 't3-shell-session-call)
+                 (lambda (_s method params cb)
+                   (push (cons method (alist-get 'nonce params)) calls)
+                   (when (equal method "rewind-prepare") (setq prepare cb)))))
+        (t3-shell-lifecycle--rewind session nil nil nil)
+        (setq-local t3-shell-compose--editing t)
+        (should-error (funcall prepare '((nonce . "owned")) nil) :type 'user-error)
+        (should (equal calls '(("rewind-cancel" . "owned") ("rewind-prepare"))))))))
+
 ;;; t3-shell-protocol-review-unit.el ends here

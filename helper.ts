@@ -1,4 +1,4 @@
-import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity } from "./protocol-state.ts";
+import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
@@ -332,8 +332,7 @@ interface Detail {
   sequence: number;
   history: ThreadHistoryMeta;
   historyEpoch: number;
-  rewinding?: boolean;
-  preparedRewind?: { nonce: string; expiresAt: number; commit: () => Promise<void> };
+  readonly rewind: RewindLease;
   // Kept details stay open beside others (T3 Shell); an unkept open replaces every other detail.
   keep: boolean;
 }
@@ -1079,9 +1078,11 @@ async function subscribeThread(
     return;
   }
 
+  const lifetime = new AbortController();
   const detail: Detail = {
     id,
-    lifetime: new AbortController(),
+    lifetime,
+    rewind: new RewindLease(lifetime.signal),
     initial: Promise.withResolvers(),
     sync: cursor === undefined ? "snapshot" : "replay",
     projection: cursor?.projection,
@@ -1221,7 +1222,13 @@ function selectedThread(session: Session, threadId?: unknown): Detail & { projec
   return detail as Detail & { projection: OrchestrationV2ThreadProjection };
 }
 
-async function dispatch(session: Session & { client: Client }, command: OrchestrationV2Command) {
+async function dispatch(session: Session & { client: Client }, command: OrchestrationV2Command, rewindOwner?: symbol) {
+  const targets = "threadId" in command ? [command.threadId] :
+    "sourceThreadId" in command && "targetThreadId" in command ? [command.sourceThreadId, command.targetThreadId] : [];
+  for (const id of targets) {
+    const lease = id && session.details.get(id)?.rewind;
+    if (lease && !lease.allows(command.type, rewindOwner)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+  }
   const ambiguous = "No acknowledgement from T3. Check the thread before trying again; the command may have committed.";
   try {
     return await Effect.runPromise(session.client[rpc.dispatchCommand](command).pipe(
@@ -2263,19 +2270,18 @@ async function recallRewindFiles(session: Session & { client: Client }, attachme
 
 async function rewindPrompt(session: Session & { client: Client }, params: Params, method: string) {
   const detail = selectedThread(session, params.threadId);
-  if (detail.rewinding) throw new HelperError("A rewind is already in progress for this thread.");
-  if (method === "rewind-plan") return (await rewindTarget(session, detail, params)).plan;
+  const lease = detail.rewind;
+  if (method === "rewind-cancel") return { cancelled: lease.cancel(params.nonce) };
   if (method === "rewind-commit") {
-    const prepared = detail.preparedRewind;
-    if (!prepared || prepared.nonce !== params.nonce) throw new HelperError("No matching prepared rewind. Check the thread before trying again.");
-    delete detail.preparedRewind; // A lost acknowledgement must never replay the rollback.
-    if (Date.now() >= prepared.expiresAt) throw new HelperError("The rewind preparation expired. Nothing was rewound.");
-    detail.rewinding = true;
-    try { await prepared.commit(); return { confirmed: true }; }
-    finally { detail.rewinding = false; }
+    const prepared = lease.take(params.nonce);
+    if (!prepared) throw new HelperError("No matching unexpired prepared rewind. Check the thread before trying again.");
+    try { await prepared.commit(prepared.owner); return { confirmed: true }; }
+    finally { lease.finish(prepared.owner); }
   }
-  delete detail.preparedRewind;
-  detail.rewinding = true;
+  if (lease.busy) throw new HelperError("A rewind is already in progress for this thread.");
+  if (method === "rewind-plan") return (await rewindTarget(session, detail, params)).plan;
+  const owner = lease.begin();
+  if (!owner) throw new HelperError("The selected T3 thread is no longer available.");
   try {
     const target = await rewindTarget(session, detail, params);
     const restoreFiles = params.restoreFiles === true;
@@ -2315,12 +2321,12 @@ async function rewindPrompt(session: Session & { client: Client }, params: Param
       }
     };
     assertCurrent();
-    const commit = async () => {
+    const commit = async (commitOwner: symbol) => {
       assertCurrent();
       const commandId = CommandId.make(randomUUID());
       const providerIds = new Set(detail.projection.providerThreads.map(({ id }) => id));
       await dispatch(session, { type: "checkpoint.rollback", commandId, threadId: detail.id,
-        checkpointId: target.checkpoint.id, scopeId: target.checkpoint.scopeId, restoreFiles });
+        checkpointId: target.checkpoint.id, scopeId: target.checkpoint.scopeId, restoreFiles }, commitOwner);
       const deadline = Date.now() + 120_000;
       while (!detail.lifetime.signal.aborted && Date.now() < deadline) {
         const current = detail.projection;
@@ -2339,15 +2345,15 @@ async function rewindPrompt(session: Session & { client: Client }, params: Param
     };
     if (method === "rewind-prepare") {
       const nonce = randomUUID();
-      detail.preparedRewind = { nonce, expiresAt: Date.now() + 120_000, commit };
+      if (!lease.prepare(owner, nonce, commit)) throw new HelperError("The selected T3 thread is no longer available.");
       return { ...draft, nonce };
     }
     // Backward-compatible wire method used by older Elisp, never by the new UI.
     if (mentions.length) throw new HelperError("Update T3 Shell before rewinding a prompt with file mentions. Nothing was rewound.");
-    await commit();
+    await commit(owner);
     return draft;
   } finally {
-    detail.rewinding = false;
+    lease.finish(owner);
   }
 }
 
@@ -3293,9 +3299,9 @@ async function handle(method: unknown, params: Params) {
     }
     case "set-interaction-mode": {
       const session = attached();
-      const { id, rewinding } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
-      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       const interactionMode = params.interactionMode;
       if (interactionMode !== "default" && interactionMode !== "plan") throw new HelperError("Unknown T3 interaction mode.");
       return dispatch(session, { type: "thread.interaction-mode.set", commandId: CommandId.make(randomUUID()),
@@ -3304,8 +3310,8 @@ async function handle(method: unknown, params: Params) {
     case "set-runtime-mode":
     case "set-model-selection": {
       const session = attached();
-      const { id, rewinding } = selectedThread(session, params.threadId);
-      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const { id, rewind } = selectedThread(session, params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       if (method === "set-runtime-mode") {
         const runtimeMode = params.runtimeMode;
         if (runtimeMode !== "approval-required" && runtimeMode !== "auto-accept-edits" && runtimeMode !== "auto" &&
@@ -3534,14 +3540,15 @@ async function handle(method: unknown, params: Params) {
       return undoThreads(attached());
     case "rewind-plan":
     case "rewind-prepare":
+    case "rewind-cancel":
     case "rewind-commit":
     case "rewind-prompt":
       return rewindPrompt(attached(), params, method);
     case "open": {
       const session = attached();
       const id = ThreadId.make(stringParam(params, "threadId").trim());
-      if (session.details.get(id)?.rewinding || (params.keep !== true && session.focus !== undefined &&
-          session.details.get(session.focus)?.rewinding)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (session.details.get(id)?.rewind.busy || (params.keep !== true && session.focus !== undefined &&
+          session.details.get(session.focus)?.rewind.busy)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       await subscribeThread(session, id, undefined, params.keep === true, params.focus !== false);
       return { threadId: id };
     }
@@ -3569,8 +3576,8 @@ async function handle(method: unknown, params: Params) {
       return pastedThreadContext(attached(), params);
     case "send": {
       const session = attached();
-      const { id, rewinding } = selectedThread(session, params.openThreadId ?? params.threadId);
-      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       const fresh = params.freshContext === true;
       if (fresh && session.freshContext !== true) throw new HelperError("This T3 server cannot start a fresh session.");
       // Stock ChatView.logic: a fresh session neither steers nor restarts; it queues.
@@ -3619,7 +3626,7 @@ async function handle(method: unknown, params: Params) {
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
       const context = [...records.values(), ...attachmentContextRecords(attachments)];
-      if (selectedThread(session, id).rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       return dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
@@ -3638,9 +3645,9 @@ async function handle(method: unknown, params: Params) {
     case "queued-prompt-edit":
     case "save-queued-prompt": {
       const session = attached();
-      const { id, projection, rewinding } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
-      if (rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       const runId = RunId.make(stringParam(params, "runId"));
       const run = getUserQueuedThreadRuns(projection).find((entry) => entry.id === runId);
       const message = run && projection.messages.find(({ id }) => id === run.userMessageId);
@@ -3677,7 +3684,7 @@ async function handle(method: unknown, params: Params) {
         const latest = selectedThread(session, id);
         const latestRun = getUserQueuedThreadRuns(latest.projection).find((entry) => entry.id === runId);
         const latestMessage = latestRun && latest.projection.messages.find((entry) => entry.id === latestRun.userMessageId);
-        return !latest.rewinding && !!latestMessage && latestMessage.id === message.id && latestMessage.context?.guest === undefined &&
+        return !latest.rewind.busy && !!latestMessage && latestMessage.id === message.id && latestMessage.context?.guest === undefined &&
           DateTime.formatIso(latestMessage.updatedAt) === updatedAt;
       }, () => new HelperError("The queued prompt changed on T3. Your edit was not sent."), (uploads) => dispatch(session, {
         type: "queued-run.edit", commandId: CommandId.make(randomUUID()), threadId: id, runId,
@@ -3695,7 +3702,7 @@ async function handle(method: unknown, params: Params) {
       const detail = selectedThread(session, params.openThreadId ?? params.threadId);
       const { id, projection } = detail;
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
-      if (method !== "queued-prompts" && detail.rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (method !== "queued-prompts" && detail.rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       if (method === "start-queued-prompt" || method === "resume-queue") {
         if (resolveActiveThreadRun(projection) !== null || projection.thread.archivedAt !== null) {
           throw new HelperError("Queued prompts can only be started here while the thread is idle and not archived.");
@@ -3709,7 +3716,7 @@ async function handle(method: unknown, params: Params) {
       }
       if (method === "promote-queued-prompt" || (method === "queued-prompts" && params.forPromotion === true)) {
         const { activeRun, canPromoteToSteer, promoteSkipsCompaction, queuedRuns } = deriveThreadQueueWorkflowState(projection);
-        if (detail.rewinding || projection.thread.archivedAt !== null || projection.thread.deletedAt !== null ||
+        if (detail.rewind.busy || projection.thread.archivedAt !== null || projection.thread.deletedAt !== null ||
             activeRun === null || !canPromoteToSteer) {
           throw new HelperError("This T3 run cannot accept a queued prompt now.");
         }

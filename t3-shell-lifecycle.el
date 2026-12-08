@@ -310,37 +310,47 @@ restore the recorded checkpoint."
                           (if (string-match-p "[Uu]nknown helper method" failure)
                               " Update or rebuild the T3 Shell helper." "")))
         ((not (stringp (alist-get 'nonce result))) (message "T3: no prepared rewind; nothing was changed"))
-        ((buffer-live-p buffer)
-         (with-current-buffer buffer
-           (when (or t3-shell-compose--editing t3-shell-lifecycle--rewind-pending)
-             (user-error "The composer is busy. Nothing was rewound"))
-           (let* ((records (alist-get 'records result))
-                  (text (t3-shell-lifecycle-recalled-text (or (alist-get 'text result) "") records
-                                                          (alist-get 'mentionWorkspace result)))
-                  (inhibit-read-only t))
-             ;; Only request the destructive operation once its source is back
-             ;; in the composer. Append to anything typed while preparing.
-             (when records (require 't3-shell-links))
-             (dolist (file (alist-get 'files result))
-               (t3-shell-compose--stage (alist-get 'path file) t))
-             (unless (string-empty-p text)
-               (goto-char (point-max))
-               (unless (string-empty-p (t3-shell--input)) (insert "\n\n"))
-               (insert text))
-             (t3-shell-rerender)
-             ;; The helper may wait for a 30s dispatch acknowledgement, then
-             ;; up to 120s for both the thread and provider projection.
-             (let* ((t3-shell-request-timeout (max 165 t3-shell-request-timeout))
-                    (done (lambda (_result error)
-                            (when (buffer-live-p buffer)
-                              (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil)))
-                            (if error
-                                (message "T3: %s. Prompt recovered. Inspect the thread before retrying." (string-remove-suffix "." error))
-                              (message "Rewound; the recovered prompt is unsent")))))
-               (setq t3-shell-lifecycle--rewind-pending t)
-               (condition-case err
-                   (t3-shell-session-call session "rewind-commit" `((nonce . ,(alist-get 'nonce result))) done)
-                 (error (funcall done nil (error-message-string err)))))))))))))
+        (t
+         (let ((nonce (alist-get 'nonce result)) sent)
+           (unwind-protect
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (when (or t3-shell-compose--editing t3-shell-lifecycle--rewind-pending)
+                     (user-error "The composer is busy. Nothing was rewound"))
+                   (let* ((records (alist-get 'records result))
+                          (text (t3-shell-lifecycle-recalled-text (or (alist-get 'text result) "") records
+                                                                  (alist-get 'mentionWorkspace result)))
+                          (inhibit-read-only t))
+                     ;; Only request the destructive operation once its source is back
+                     ;; in the composer. Append to anything typed while preparing.
+                     (when records (require 't3-shell-links))
+                     (dolist (file (alist-get 'files result))
+                       (t3-shell-compose--stage (alist-get 'path file) t))
+                     (unless (string-empty-p text)
+                       (goto-char (point-max))
+                       (unless (string-empty-p (t3-shell--input)) (insert "\n\n"))
+                       (insert text))
+                     (t3-shell-rerender)
+                     ;; The helper may wait for a 30s dispatch acknowledgement, then
+                     ;; up to 120s for both the thread and provider projection.
+                     (let* ((t3-shell-request-timeout (max 165 t3-shell-request-timeout))
+                            (done (lambda (_result error)
+                                    (when (buffer-live-p buffer)
+                                      (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil)))
+                                    (if error
+                                        (message "T3: %s. Prompt recovered. Inspect the thread before retrying." (string-remove-suffix "." error))
+                                      (message "Rewound; the recovered prompt is unsent")))))
+                       (setq t3-shell-lifecycle--rewind-pending t)
+                       (condition-case err
+                           (progn (t3-shell-session-call session "rewind-commit" `((nonce . ,nonce)) done)
+                                  (setq sent t))
+                         (error (funcall done nil (error-message-string err)) nil))))))
+             ;; Staging may signal, the composer may be busy, or this shell may
+             ;; have closed. Only abandon our nonce, never a newer prepare/commit.
+             (unless sent
+               (ignore-errors
+                 (t3-shell-session-call session "rewind-cancel" `((nonce . ,nonce)) #'ignore)))))))))))
+
 
 ;;;; Links
 

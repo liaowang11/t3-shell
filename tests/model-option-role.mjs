@@ -1,6 +1,8 @@
 // Deterministic regression test for model option descriptor roles across
 // server.getConfig, subscribeServerConfig, and server.refreshProviders.
 import assert from "node:assert/strict";
+import { rewindFixture } from "./rewind-protocol-fixture.mjs";
+const rewind = rewindFixture();
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import http from "node:http";
@@ -320,6 +322,7 @@ server.on("upgrade", (req, socket) => {
       return;
     }
     if (frame._tag !== "Request") return;
+    if (rewind.respond(frame, (value) => wsSend(socket, value))) return;
     switch (frame.tag) {
       case "orchestration.subscribeShell":
         wsSend(socket, {
@@ -472,6 +475,8 @@ function waitForEvent(predicate, label) {
 try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
+
+  await rewind.verify(request);
 
   const legacyOptions = await request("launch-options", { projectId: PROJECT_ID });
   assert.equal(legacyOptions.error, undefined, "Legacy descriptors must still decode");
