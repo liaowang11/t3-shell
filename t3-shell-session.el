@@ -60,6 +60,8 @@
   "Environment URL -> connect-generation already queued for initial refresh.")
 (defvar t3-shell--rows-version 0
   "Monotonic counter incremented whenever row tables change.")
+(defvar t3-shell--child-index-cache nil
+  "Cached (ROW-TABLE ROWS-VERSION CHILDREN) for all connected environments.")
 (defvar t3-shell--provider-banners (make-hash-table :test #'equal)
   "Environment URL -> list of active provider banners.")
 
@@ -193,6 +195,7 @@ Stock's sidebar setting does the same."
     (clrhash table)
     (dolist (row rows) (puthash (alist-get 'id row) row table))
     (puthash (t3-shell-env-url env) (mapcar (lambda (row) (alist-get 'id row)) rows) t3-shell--row-order)
+    (setq t3-shell--child-index-cache nil)
     (dolist (session t3-shell--sessions)
       (when (and (eq (t3-shell-session-env session) env) (t3-shell-session-thread-id session))
         (let* ((id (t3-shell-session-thread-id session))
@@ -200,8 +203,8 @@ Stock's sidebar setting does the same."
                (after (gethash id table)))
           (when after (t3-shell--row-changed session before after)))))
     (t3-shell--roll-up-delegated)
-    (t3-shell--sync-child-details)
     (cl-incf t3-shell--rows-version)
+    (t3-shell--sync-child-details)
     (run-hooks 't3-shell-rows-changed-hook)))
 
 ;;;; Children that need you (subagents, side chats, delegated tasks)
@@ -265,26 +268,50 @@ Claude's native subagents, which ask on their parent, never count."
                 (t3-shell--child-run-live-p row))
            request))))
 
+(defun t3-shell--children-by-parent ()
+  "Index connected child rows by (ENVIRONMENT-URL . PARENT-ID)."
+  (if (and (eq (nth 0 t3-shell--child-index-cache) t3-shell--rows)
+           (eql (nth 1 t3-shell--child-index-cache) t3-shell--rows-version))
+      (nth 2 t3-shell--child-index-cache)
+    (let ((children (make-hash-table :test #'equal)))
+      (dolist (entry (t3-shell-all-rows))
+        (when-let* ((parent (t3-shell-row-parent (car entry) (cdr entry))))
+          (push entry (gethash (cons (t3-shell-env-url (car parent)) (cdr parent)) children))))
+      (maphash (lambda (key rows) (puthash key (nreverse rows) children)) children)
+      (setq t3-shell--child-index-cache (list t3-shell--rows t3-shell--rows-version children))
+      children)))
+
 (defun t3-shell-child-inputs (env thread-id)
   "Descendants of THREAD-ID on ENV that wait for the user.
 The value is a list of (ENV . ROW) entries: its subagents and side chats, and
 tasks it delegated to connected environments, at any depth (stock
 childThreadInputsAtom)."
-  (let ((children (make-hash-table :test #'equal))
-        (seen (list (cons (t3-shell-env-url env) thread-id)))
-        (pending (list (cons (t3-shell-env-url env) thread-id)))
-        out)
-    (dolist (entry (t3-shell-all-rows))
-      (when-let* ((parent (t3-shell-row-parent (car entry) (cdr entry))))
-        (push entry (gethash (cons (t3-shell-env-url (car parent)) (cdr parent)) children))))
+  (let* ((children (t3-shell--children-by-parent))
+         (root (cons (t3-shell-env-url env) thread-id))
+         (seen (make-hash-table :test #'equal))
+         (pending (list root)) (tail pending) out)
+    (puthash root t seen)
     (while pending
-      (dolist (child (reverse (gethash (pop pending) children)))
-        (let ((key (cons (t3-shell-env-url (car child)) (alist-get 'id (cdr child)))))
-          (unless (member key seen)
-            (push key seen)
-            (setq pending (append pending (list key)))
-            (when (t3-shell-child-request (cdr child)) (push child out))))))
+      (let ((key (car pending)))
+        (dolist (child (gethash key children))
+          (let ((child-key (cons (t3-shell-env-url (car child)) (alist-get 'id (cdr child)))))
+            (unless (gethash child-key seen)
+              (puthash child-key t seen)
+              (setcdr tail (list child-key))
+              (setq tail (cdr tail))
+              (when (t3-shell-child-request (cdr child)) (push child out))))))
+      (setq pending (cdr pending)))
     (nreverse out)))
+
+(defun t3-shell--ancestors (env thread-id)
+  "Index ancestors of ENV's THREAD-ID, including linked-machine parents."
+  (let ((seen (make-hash-table :test #'equal)) parent key)
+    (while (and (setq parent (t3-shell-row-parent env (t3-shell-row env thread-id)))
+                (setq key (cons (t3-shell-env-url (car parent)) (cdr parent)))
+                (not (gethash key seen)))
+      (puthash key t seen)
+      (setq env (car parent) thread-id (cdr parent)))
+    seen))
 
 (defun t3-shell-child-inputs-title (children)
   "Stock's childThreadInputsTitle for CHILDREN.
@@ -448,11 +475,17 @@ its card in the parent."
 
 (defvar t3-shell--notifying nil)
 
-(defun t3-shell--notify-parents (&rest _)
-  "Redraw each shown parent whose child approvals changed."
+(defun t3-shell--notify-parents (&optional child-env child-id)
+  "Redraw parents whose approvals changed.
+A projection of CHILD-ID on CHILD-ENV affects only its ancestors."
   (unless t3-shell--notifying
-    (let ((t3-shell--notifying t))
-      (dolist (parent (t3-shell--parent-sessions))
+    (let ((t3-shell--notifying t)
+          (ancestors (and child-env child-id (t3-shell--ancestors child-env child-id))))
+      (dolist (parent (if ancestors
+                          (seq-filter (lambda (s) (gethash (cons (t3-shell-env-url (t3-shell-session-env s))
+                                                                (t3-shell-session-thread-id s)) ancestors))
+                                      (t3-shell--parent-sessions))
+                        (t3-shell--parent-sessions)))
         (let* ((approvals (t3-shell-child-approvals (t3-shell-session-env parent) (t3-shell-session-thread-id parent)))
                (keys (mapcar (lambda (a) (list (t3-shell-env-url (nth 0 a)) (alist-get 'id (nth 1 a))
                                                (alist-get 'id (nth 2 a)) (nth 3 a)))
@@ -664,6 +697,8 @@ a message."
        (t3-shell--emit "provider-banners" nil (list :env env :banners banners))))))
 
 (defun t3-shell--on-state (env)
+  ;; Link resolution and connected membership may change before the row refresh.
+  (setq t3-shell--child-index-cache nil)
   (let* ((connected (eq (t3-shell-env-state env) 'connected))
          (url (t3-shell-env-url env))
          (gen (t3-shell-env-connect-generation env))

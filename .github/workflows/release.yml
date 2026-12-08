@@ -72,7 +72,7 @@ jobs:
             if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
             if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
           ' "$reply"
-          node tests/model-option-role.mjs
+          npm run test:helper
           cp t3code.lock.json dist/t3code.lock.json
           (cd dist && sha256sum helper.mjs T3-LICENSE t3code.lock.json > SHA256SUMS)
           cat dist/SHA256SUMS

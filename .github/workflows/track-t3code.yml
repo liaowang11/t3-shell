@@ -87,7 +87,7 @@ jobs:
               if (msg.id !== 1 || msg.error) process.exit(1);
               if (msg.result.t3CodeTag !== lock.tag || msg.result.t3CodeRev !== lock.rev) process.exit(1);
             ' "$reply" &&
-            node tests/model-option-role.mjs &&
+            npm run test:helper &&
             emacs -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile t3-shell*.el &&
             rm -f *.elc &&
             for f in tests/t3-shell*-unit.el; do

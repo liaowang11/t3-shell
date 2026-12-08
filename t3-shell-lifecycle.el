@@ -228,13 +228,37 @@ For a delegated task, open the thread on another server that delegated it."
 
 ;;;; Rewind
 
-(defun t3-shell-lifecycle-recalled-text (text records)
-  "TEXT of a rewound prompt carrying its thread reference RECORDS.
-The records ride on the text as `t3-shell-links-records', so a resend passes
-them back as threadReferences, as the old UI and stock's draft restore do."
-  (if records
-      (propertize text 't3-shell-links-records records 'rear-nonsticky '(t3-shell-links-records))
-    text))
+(defvar-local t3-shell-lifecycle--rewind-pending nil
+  "Non-nil while the helper is committing a rewind in this shell.")
+
+(defun t3-shell-lifecycle-check-rewind ()
+  "Refuse submissions while a rewind is awaiting confirmation."
+  (when t3-shell-lifecycle--rewind-pending
+    (user-error "Rewind in progress. Your prompt is unsent; wait for confirmation")))
+
+(defun t3-shell-lifecycle-recalled-text (text records &optional workspace)
+  "Restore reference properties in rewound TEXT using RECORDS and WORKSPACE.
+Mentions become editable @path tokens, as if chosen by completion.  Thread
+and response chips retain the original references for permission checks on send."
+  (let* ((links (seq-filter (lambda (r) (member (alist-get 'kind r) '("thread" "response"))) records))
+         (result (if links (propertize text 't3-shell-links-records links
+                                       'rear-nonsticky '(t3-shell-links-records)) text)))
+    (if (not workspace) result
+      (with-temp-buffer
+        (insert result)
+        (goto-char (point-min))
+        (while (re-search-forward "\\[[^][\n]*\\](t3-context://v1/mention/\\([a-zA-Z0-9_-]+\\))" nil t)
+          (let* ((id (match-string-no-properties 1))
+                 (start (match-beginning 0))
+                 (end (match-end 0))
+                 (record (seq-find (lambda (r) (and (equal "mention" (alist-get 'kind r))
+                                                    (equal id (alist-get 'contextId r)))) records))
+                 (path (alist-get 'path record)))
+            (when (stringp path)
+              (delete-region start end)
+              (insert (propertize (concat "@" path) 't3-shell-mention path 't3-shell-mention-cwd workspace
+                                  'face 't3-shell-mention 'rear-nonsticky t)))))
+        (buffer-string)))))
 
 (defun t3-shell-rewind-at-point ()
   "Rewind the thread to before the prompt at point.
@@ -271,28 +295,62 @@ restore the recorded checkpoint."
 (defun t3-shell-lifecycle--rewind (session params plan restore)
   (let* ((buffer (t3-shell-session-buffer session))
          (directory (t3-shell-compose--temp-dir-for "rewind-")))
-    (message "Rewinding…")
+    (t3-shell-lifecycle-check-rewind)
+    (when t3-shell-compose--editing (user-error "Finish editing the queued prompt before rewinding"))
+    (message "Preparing the original prompt before rewinding…")
+    ;; A distinct method is intentional. An older helper must refuse before
+    ;; performing any rollback; never fall back to its single-phase operation.
     (t3-shell-session-call
-     session "rewind-prompt"
+     session "rewind-prepare"
      (append params `((plan . ,plan) (restoreFiles . ,(if restore t :false))
                       (attachmentCount . ,(length t3-shell-compose--files)) (directory . ,directory)))
      (lambda (result failure)
-       (if failure (message "T3: %s" failure)
-         (when (buffer-live-p buffer)
-           (with-current-buffer buffer
-             (dolist (file (append (alist-get 'files result) nil))
-               (t3-shell-compose--stage (alist-get 'path file) t))
-             (let ((text (or (alist-get 'text result) ""))
-                   (records (alist-get 'records result))
-                   (inhibit-read-only t))
-               ;; The send hook that turns records into threadReferences lives in t3-shell-links.
-               (when records (require 't3-shell-links))
-               (unless (string-empty-p text)
-                 (goto-char (point-max))
-                 (unless (string-empty-p (t3-shell--input)) (insert "\n\n"))
-                 (insert (t3-shell-lifecycle-recalled-text text records))))
-             (t3-shell-rerender)))
-         (message "Rewound; the prompt is back in the input, unsent"))))))
+       (cond
+        (failure (message "T3: %s. Nothing was rewound.%s" (string-remove-suffix "." failure)
+                          (if (string-match-p "[Uu]nknown helper method" failure)
+                              " Update or rebuild the T3 Shell helper." "")))
+        ((not (stringp (alist-get 'nonce result))) (message "T3: no prepared rewind; nothing was changed"))
+        (t
+         (let ((nonce (alist-get 'nonce result)) sent)
+           (unwind-protect
+               (when (buffer-live-p buffer)
+                 (with-current-buffer buffer
+                   (when (or t3-shell-compose--editing t3-shell-lifecycle--rewind-pending)
+                     (user-error "The composer is busy. Nothing was rewound"))
+                   (let* ((records (alist-get 'records result))
+                          (text (t3-shell-lifecycle-recalled-text (or (alist-get 'text result) "") records
+                                                                  (alist-get 'mentionWorkspace result)))
+                          (inhibit-read-only t))
+                     ;; Only request the destructive operation once its source is back
+                     ;; in the composer. Append to anything typed while preparing.
+                     (when records (require 't3-shell-links))
+                     (dolist (file (alist-get 'files result))
+                       (t3-shell-compose--stage (alist-get 'path file) t))
+                     (unless (string-empty-p text)
+                       (goto-char (point-max))
+                       (unless (string-empty-p (t3-shell--input)) (insert "\n\n"))
+                       (insert text))
+                     (t3-shell-rerender)
+                     ;; The helper may wait for a 30s dispatch acknowledgement, then
+                     ;; up to 120s for both the thread and provider projection.
+                     (let* ((t3-shell-request-timeout (max 165 t3-shell-request-timeout))
+                            (done (lambda (_result error)
+                                    (when (buffer-live-p buffer)
+                                      (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil)))
+                                    (if error
+                                        (message "T3: %s. Prompt recovered. Inspect the thread before retrying." (string-remove-suffix "." error))
+                                      (message "Rewound; the recovered prompt is unsent")))))
+                       (setq t3-shell-lifecycle--rewind-pending t)
+                       (condition-case err
+                           (progn (t3-shell-session-call session "rewind-commit" `((nonce . ,nonce)) done)
+                                  (setq sent t))
+                         (error (funcall done nil (error-message-string err)) nil))))))
+             ;; Staging may signal, the composer may be busy, or this shell may
+             ;; have closed. Only abandon our nonce, never a newer prepare/commit.
+             (unless sent
+               (ignore-errors
+                 (t3-shell-session-call session "rewind-cancel" `((nonce . ,nonce)) #'ignore)))))))))))
+
 
 ;;;; Links
 

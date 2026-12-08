@@ -667,6 +667,7 @@ A launched thread that never ran shows its shelf, as stock does."
 A lone built-in command such as /model runs here instead; while editing a queued
 prompt, this saves the edit."
   (interactive)
+  (t3-shell-lifecycle-check-rewind)
   (let* ((session t3-shell--session)
          (buffer (current-buffer))
          (raw (string-trim-right (t3-shell--input)))
@@ -681,6 +682,11 @@ prompt, this saves the edit."
       (when (and (not builtin) (not (t3-shell-session-thread-id session)) bound now (not (equal bound now)))
         (user-error "This draft belongs to a different T3 environment than the one now at %s; not launched"
                     (t3-shell-env-url (t3-shell-session-env session)))))
+    ;; The draft has no thread id until launch replies.  Do not consume a
+    ;; second composition (or its attachments) and launch a different thread.
+    (when (and (null (t3-shell-session-thread-id session))
+               (> t3-shell-compose--sending 0))
+      (user-error "Thread is starting; your next prompt has not been sent"))
     ;; Stock: /side where side chats are unavailable is refused, not sent as text.
     (unless t3-shell-compose--editing (t3-shell-lifecycle-check-side-command session raw))
     (cond
@@ -1006,6 +1012,7 @@ in a sandbox)."
 
 (defun t3-shell-queue-action (action run-id)
   "Apply ACTION (promote, cancel, start, resume) to queued RUN-ID."
+  (t3-shell-lifecycle-check-rewind)
   (let* ((session t3-shell--session)
          (method (pcase action ("promote" "promote-queued-prompt") ("cancel" "cancel-queued-prompt")
                         ("start" "start-queued-prompt") ("resume" "resume-queue"))))
@@ -1180,8 +1187,34 @@ MODE is all, failures only, none, or Zen (final answers)."
 
 ;;;; Links
 
+(defcustom t3-shell-remote-file-name-function nil
+  "Optional function mapping a remote transcript file link to an Emacs file.
+Called with ENV, the thread's WORKSPACE directory (possibly nil), and PATH
+decoded once, relative to WORKSPACE and without any parent components.
+Return an absolute Emacs file name (such as a TRAMP name or a file in an
+explicitly shared checkout) or nil if no mapping exists.  The function
+chooses the trusted checkout; do not URL-decode PATH again.
+Without a mapping, remote file links never open a same-named local file."
+  :type '(choice (const :tag "No remote file mapping" nil) function)
+  :group 't3-shell)
+
 (defun t3-shell--follow-link (dest)
-  (t3-shell-markdown-open-destination dest (t3-shell--directory t3-shell--session)))
+  (let* ((session t3-shell--session)
+         (env (t3-shell-session-env session)))
+    (if (t3-shell-env-local-p env)
+        (t3-shell-markdown-open-destination dest (t3-shell--directory session))
+      (t3-shell-markdown-open-destination
+       dest nil
+       (lambda (path)
+         (let* ((workspace (or (alist-get 'worktreePath (t3-shell-session-thread session))
+                               (alist-get 'workspaceRoot
+                                          (t3-shell-project env (t3-shell-session-project-id session)))))
+                (file (and t3-shell-remote-file-name-function
+                           (funcall t3-shell-remote-file-name-function env workspace path))))
+           (unless (and (stringp file) (file-name-absolute-p file))
+             (user-error "No file mapping for %s on %s (see t3-shell-remote-file-name-function)"
+                         path (t3-shell-env-label env)))
+           file))))))
 
 ;;;; Entry points
 

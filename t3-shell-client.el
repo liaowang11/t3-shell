@@ -110,7 +110,8 @@ structures (backtraces, inspectors) never show a token.")
 
 (cl-defstruct (t3-shell-env (:constructor t3-shell-env--make) (:copier nil))
   url name process (pending (make-hash-table :test #'eql)) (next-id 0)
-  (fragment "") (state 'disconnected) message id
+  ;; Fragments of a not-yet-complete NDJSON line, newest first.
+  fragments (state 'disconnected) message id
   ;; Whether the user wants this environment connected (drives reconnect).
   wanted (attempt 0) reconnect-timer stderr (stderr-tail "")
   ;; Connect handshake coordination and auth-failure suppression.
@@ -420,11 +421,12 @@ local or cached helper exists."
     ("env_mismatch" 'env-mismatch)
     ("clock_skew" 'clock-skew)
     ("unsupported_server" 'unsupported-server)
+    ("unsupported_helper" 'unsupported-helper)
     (_ t)))
 
 (defun t3-shell--auth-failure-p (message &optional code)
   "Non-nil when disconnect MESSAGE or CODE indicates an authentication failure."
-  (or (member code '("auth" "re-pair" "unpaired" "env_mismatch" "clock_skew" "unsupported_server"))
+  (or (member code '("auth" "re-pair" "unpaired" "env_mismatch" "clock_skew" "unsupported_server" "unsupported_helper"))
       (and (stringp message)
            (string-match-p
             "rejected the session credential\\|lacks the orchestration:read"
@@ -451,7 +453,7 @@ local or cached helper exists."
     (when (and (eq state 'disconnected) (t3-shell-env-wanted env))
       (if (t3-shell--auth-failure-p message code)
           (if (or (eq (t3-shell-env-auth-mode env) 'pairing)
-                  (member code '("re-pair" "unpaired" "env_mismatch" "clock_skew" "unsupported_server")))
+                  (member code '("re-pair" "unpaired" "env_mismatch" "clock_skew" "unsupported_server" "unsupported_helper")))
               (let ((reason-sym (t3-shell--auth-failure-symbol code)))
                 (setf (t3-shell-env-auth-failed env) reason-sym
                       (t3-shell-env-wanted env) nil
@@ -460,6 +462,7 @@ local or cached helper exists."
                                    ('unpaired (format "T3 Shell: %s is not paired yet; run M-x t3-shell-pair" (t3-shell-env-label env)))
                                    ('env-mismatch (format "T3 Shell: %s identity changed; re-pair with M-x t3-shell-pair" (t3-shell-env-label env)))
                                    ('clock-skew (format "T3 Shell: DPoP clock skew on %s; check local and server clocks" (t3-shell-env-label env)))
+                                   ('unsupported-helper message)
                                    ('unsupported-server (format "T3 Shell: %s does not support renewable pairing; use :auth bearer" (t3-shell-env-label env)))
                                    (_ (format "T3 Shell: pairing expired or revoked for %s; re-pair with M-x t3-shell-pair" (t3-shell-env-label env))))))
             (let ((old (t3-shell-env-token env)))
@@ -515,30 +518,31 @@ local or cached helper exists."
           (t3-shell--finish env entry (alist-get 'result frame) (alist-get 'error frame))))))))
 
 (defun t3-shell--filter (process chunk)
+  "Decode newline-delimited helper output without rescanning partial lines.
+PROCESS's utf-8-unix decoder handles multibyte characters across CHUNKs."
   (when-let* ((env (process-get process 't3-shell-env)))
-    (let* ((input (concat (t3-shell-env-fragment env) chunk))
-           (start 0)
-           (end (cl-position ?\n input :from-end t)))
-      (if (not end)
-          (setf (t3-shell-env-fragment env) input)
-        (setf (t3-shell-env-fragment env) (substring input (1+ end)))
-        (while (<= start end)
-          (let* ((newline (cl-position ?\n input :start start))
-                 (frame (condition-case nil
-                            (json-parse-string (substring input start newline)
-                                               :object-type 'alist :array-type 'list
-                                               :null-object nil :false-object :false)
-                          (json-error nil))))
-            (setq start (1+ newline))
-            (if (consp frame)
-                (t3-shell--dispatch env frame)
-              (message "T3 Shell: ignored an invalid helper frame"))))))))
+    (let ((parts (t3-shell-env-fragments env)) (start 0) newline lines)
+      (while (setq newline (string-search "\n" chunk start))
+        (let ((tail (substring chunk start newline)))
+          (push (if parts (mapconcat #'identity (nreverse (cons tail parts)) "") tail) lines))
+        (setq parts nil start (1+ newline)))
+      (when (< start (length chunk)) (push (substring chunk start) parts))
+      ;; Save the trailing partial line before calling potentially reentrant handlers.
+      (setf (t3-shell-env-fragments env) parts)
+      (dolist (line (nreverse lines))
+        (let ((frame (condition-case nil
+                         (json-parse-string line :object-type 'alist :array-type 'list
+                                            :null-object nil :false-object :false)
+                       (json-error nil))))
+          (if (consp frame)
+              (t3-shell--dispatch env frame)
+            (message "T3 Shell: ignored an invalid helper frame")))))))
 
 (defun t3-shell--sentinel (process _event)
   (unless (process-live-p process)
     (when-let* ((env (process-get process 't3-shell-env)))
       (when (eq (t3-shell-env-process env) process)
-        (setf (t3-shell-env-process env) nil (t3-shell-env-fragment env) "")
+        (setf (t3-shell-env-process env) nil (t3-shell-env-fragments env) nil)
         (when (process-live-p (t3-shell-env-stderr env)) (delete-process (t3-shell-env-stderr env)))
         (let* ((tail (t3-shell--format-stderr-tail env))
                (suffix (if tail (format ": %s" tail) ""))
@@ -571,7 +575,7 @@ local or cached helper exists."
                         (error (delete-process stderr) (signal (car err) (cdr err))))))
         (process-put process 't3-shell-env env)
         (setf (t3-shell-env-process env) process (t3-shell-env-stderr env) stderr
-              (t3-shell-env-fragment env) "")
+              (t3-shell-env-fragments env) nil)
         process)))
 
 (defun t3-shell-request (env method params &optional callback timeout)
@@ -638,10 +642,23 @@ PARAMS is an alist (or nil).  Returns the request id."
                 (t3-shell--auth-source-token (plist-get server :url))))
           (t (read-passwd (format "T3 token for %s: " (plist-get server :url)))))))
 
+(defun t3-shell--bare-origin (url)
+  "Normalize a bare HTTP(S) URL, never a path, credential or pairing link."
+  (let ((case-fold-search t))
+    (when (and (stringp url)
+               (string-match-p (rx bos "http" (? "s") "://"
+                                   (or (seq "[" (+ (any "0-9a-fA-F:.")) "]")
+                                       (+ (or alnum (any "._-"))))
+                                   (? (seq ":" (+ digit))) (? "/") eos)
+                               url))
+      (t3-shell--url-origin url))))
+
 (defun t3-shell--configured-server (url)
-  "Return the configured server entry for the exact URL."
-  (seq-find (lambda (server) (equal (plist-get server :url) url))
-            t3-shell-servers))
+  "Find URL's configured server, accepting equivalent spellings of a bare origin."
+  (let ((origin (t3-shell--bare-origin url)))
+    (or (seq-find (lambda (server) (equal (plist-get server :url) url)) t3-shell-servers)
+        (and origin (seq-find (lambda (server) (equal (t3-shell--bare-origin (plist-get server :url)) origin))
+                              t3-shell-servers)))))
 
 (defun t3-shell--server-auth-mode (server)
   "Validate and return SERVER's authentication mode symbol (`bearer' or `pairing')."
@@ -702,6 +719,23 @@ PARAMS is an alist (or nil).  Returns the request id."
                   ((t3-shell-string fresh)))
         (puthash url fresh t3-shell--tokens)))))
 
+(defun t3-shell--pairing-request (env method params callback)
+  "Check the running helper before passing pairing METHOD and PARAMS to it.
+Old release bundles may report the same version as development Elisp."
+  (let ((process (t3-shell-env-process env)))
+    (t3-shell-request
+     env "helper-info" nil
+     (lambda (info failure)
+       (cond
+        (failure (funcall callback nil failure))
+        ((not (eq process (t3-shell-env-process env)))
+         (funcall callback nil "T3 helper changed during pairing. Retry the operation."))
+        ((not (eq t (alist-get 'renewablePairing (alist-get 'helperCapabilities info))))
+         (setf (t3-shell-env-last-error-code env) "unsupported_helper")
+         (funcall callback nil
+                  "This T3 helper lacks renewable pairing. Build the helper from the same checkout as the Emacs package and select it with t3-shell-helper-command."))
+        (t (t3-shell-request env method params callback)))))))
+
 (defun t3-shell--connect (env callback)
   (when (eq (t3-shell-env-auth-mode env) 'bearer)
     (t3-shell--refresh-token env))
@@ -711,7 +745,7 @@ PARAMS is an alist (or nil).  Returns the request id."
         (t3-shell-env-auth-failed env) nil
         (t3-shell-env-last-error-code env) nil)
   (t3-shell--set-state env 'connecting)
-  (t3-shell-request
+  (funcall (if (eq (t3-shell-env-auth-mode env) 'pairing) #'t3-shell--pairing-request #'t3-shell-request)
    env "connect"
    (let* ((url (t3-shell-env-url env))
           (pairing (eq (t3-shell-env-auth-mode env) 'pairing))
@@ -731,7 +765,7 @@ PARAMS is an alist (or nil).  Returns the request id."
        (setf (t3-shell-env-id env) (alist-get 'environmentId result))
        (setf (t3-shell-env-capabilities env) (alist-get 'capabilities result))
        (setf (t3-shell-env-peer-address env) (t3-shell-string (alist-get 'peerPairingAddress result)))
-       (let ((info (cl-loop for k in '(helperVersion t3CodeTag t3CodeRev)
+       (let ((info (cl-loop for k in '(helperVersion t3CodeTag t3CodeRev helperCapabilities)
                             when (assq k result) collect (cons k (alist-get k result)))))
          (when info (setf (t3-shell-env-helper-info env) info))
          (when-let* ((hv (alist-get 'helperVersion result))
@@ -904,7 +938,7 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
                  (rpc-env (or existing (t3-shell-env--make :url (or guessed-origin effective-input))))
                  (ephemeral (null existing)))
             (t3-shell--start-helper rpc-env)
-            (t3-shell-request
+            (t3-shell--pairing-request
              rpc-env "pair"
              `(,@(if is-link `((pairingUrl . ,effective-input))
                    `((url . ,effective-input) (code . ,trimmed-code)))
@@ -951,11 +985,11 @@ CALLBACK gets (REMOVED ERROR)."
       (cancel-timer (t3-shell-env-reconnect-timer env))
       (setf (t3-shell-env-reconnect-timer env) nil))
     (t3-shell--start-helper env)
-    (t3-shell-request
+    (t3-shell--pairing-request
      env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
      (lambda (result failure)
        (t3-shell--stop-helper env)
-       (when (eq (t3-shell-env-auth-mode env) 'pairing)
+       (when (and (not failure) (eq (t3-shell-env-auth-mode env) 'pairing))
          (setf (t3-shell-env-auth-failed env) 'unpaired))
        (let ((removed (t3-shell-truthy (alist-get 'removed result))))
          (if callback

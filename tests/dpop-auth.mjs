@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ let activeThumbprint = null;
 let ticketCount = 0;
 let tokenExchangeCount = 0;
 let tokenRenewCount = 0;
+let renewalBarrier;
 let failTranscriptUnauthorizedOnce = false;
 let rejectTokenUntilRenewed = null;
 let transcriptErrorMode = null; // null | "time_window"
@@ -184,6 +185,12 @@ const server = http.createServer(async (req, res) => {
       }
       activeToken = `dpop-access-renewed-${tokenRenewCount}`;
       rejectTokenUntilRenewed = null;
+      if (renewalBarrier) {
+        const gate = renewalBarrier;
+        renewalBarrier = undefined;
+        gate.seen.resolve();
+        await gate.release.promise;
+      }
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
         access_token: activeToken,
@@ -299,6 +306,21 @@ server.on("upgrade", (req, socket) => {
           },
         }],
       });
+    } else if (frame.tag === "orchestration.subscribeThread") {
+      const empty = Object.fromEntries(["runs", "attempts", "nodes", "subagents", "providerSessions", "providerThreads",
+        "providerTurns", "runtimeRequests", "messages", "plans", "turnItems", "checkpointScopes", "checkpoints",
+        "contextHandoffs", "contextTransfers", "visibleTurnItems"].map((key) => [key, []]));
+      const thread = {
+        id: THREAD_ID, projectId: "proj-fixture", createdBy: "user", creationSource: "web", title: "Fixture",
+        providerInstanceId: "fixture", modelSelection: { instanceId: "fixture", model: "fixture" },
+        runtimeMode: "approval-required", interactionMode: "default", branch: null, worktreePath: null,
+        activeProviderThreadId: null, forkedFrom: null, createdAt: NOW, updatedAt: NOW, archivedAt: null,
+        deletedAt: null, lineage: { rootThreadId: THREAD_ID, parentThreadId: null, relationshipToParent: null },
+      };
+      wsSend(socket, { _tag: "Chunk", requestId: frame.id, values: [
+        { kind: "snapshot", snapshotSequence: 1, projection: { thread, ...empty, updatedAt: NOW } },
+        { kind: "synchronized" },
+      ] });
     } else if (frame.tag === "subscribeServerConfig") {
       wsSend(socket, {
         _tag: "Chunk",
@@ -461,7 +483,9 @@ try {
   client.close();
   const realBackup = readFileSync(recordPath, "utf8");
   rmSync(recordPath);
-  symlinkSync("/etc/passwd", recordPath);
+  const unrelated = join(workDir, "unrelated-fixture.txt");
+  writeFileSync(unrelated, "not an auth file");
+  symlinkSync(unrelated, recordPath);
   client = spawnHelper();
   const symReply = await client.request("connect", { url: origin, authMode: "pairing", authDir });
   assert.equal(symReply.errorCode, "re-pair");
@@ -496,7 +520,58 @@ try {
   const setTokReply = await client.request("set-token", { token: "should-fail" });
   assert.match(setTokReply.error, /pairing authentication/);
 
+  assert.equal((await client.request("helper-info")).result.helperCapabilities.renewablePairing, true);
+
+  // Two independently connected helpers share the local auth directory. Neither a
+  // failed renewal nor a stale explicit unpair may overwrite/delete a newer key.
+  const peer = spawnHelper();
+  try {
+    assert.equal((await peer.request("pair", { url: origin, code: "PAIR88-GGGGGG", authDir })).error, undefined);
+    const replacement = readFileSync(recordPath, "utf8");
+    const staleDelete = await client.request("unpair", { url: origin, authDir });
+    assert.equal(staleDelete.errorCode, "re-pair");
+    const staleRenew = await client.request("renew-auth");
+    assert.equal(staleRenew.errorCode, "re-pair");
+    assert.equal(readFileSync(recordPath, "utf8"), replacement);
+    assert.equal((await client.request("connect", { url: origin, authMode: "pairing", authDir })).error, undefined);
+    assert.equal((await peer.request("connect", { url: origin, authMode: "pairing", authDir })).error, undefined);
+    // A same-key stale process must adopt an already refreshed token instead
+    // of clearing it on receipt of a rejection for the previous token.
+    assert.equal((await peer.request("renew-auth")).error, undefined);
+    const renewed = readFileSync(recordPath, "utf8");
+    assert.equal((await client.request("renew-auth")).error, undefined);
+    assert.equal(readFileSync(recordPath, "utf8"), renewed);
+    // Local unpair need not revoke a still-valid test server session. Its next
+    // successful network renewal must not recreate the deleted local JSON.
+    const gate = { seen: Promise.withResolvers(), release: Promise.withResolvers() };
+    renewalBarrier = gate;
+    const pendingRenewal = client.request("renew-auth");
+    try {
+      await Promise.race([gate.seen.promise, pendingRenewal.then(() => { throw new Error("Missing renewal barrier"); })]);
+      assert.equal((await peer.request("unpair", { url: origin, authDir })).result.removed, true);
+    } finally {
+      gate.release.resolve();
+    }
+    assert.equal((await pendingRenewal).errorCode, "unpaired");
+    assert.equal(existsSync(recordPath), false);
+  } finally {
+    peer.close();
+  }
+
   // 10. unpair removes persisted auth file.
+  assert.equal((await client.request("pair", { url: origin, code: "PAIR99-HHHHHH", authDir })).error, undefined);
+  const connectParams = { url: origin, authMode: "pairing", authDir };
+  assert.equal((await client.request("connect", connectParams)).error, undefined);
+  assert.equal((await client.request("open", { threadId: THREAD_ID })).error, undefined);
+  await client.request("detach"); // saves the cursor for the previously open thread
+  currentEnvironmentId = "fixture-replacement";
+  assert.equal((await client.request("connect", connectParams)).errorCode, "env_mismatch");
+  assert.equal((await client.request("pair", { url: origin, code: "FIXTURE-NEW-ENV", authDir })).error, undefined);
+  const fresh = await client.request("connect", connectParams);
+  assert.equal(fresh.error, undefined, fresh.error);
+  assert.equal(fresh.result.environmentId, currentEnvironmentId);
+  assert.equal(fresh.result.sync, undefined, "Never replay an old authorization's cursors on re-pair");
+
   const unpairReply = await client.request("unpair", { url: origin, authDir });
   assert.equal(unpairReply.result.removed, true);
   assert.equal((await client.request("connect", { url: origin, authMode: "pairing", authDir })).errorCode, "unpaired");

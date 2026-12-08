@@ -262,6 +262,49 @@
           (should (= saved-point (point)))
           (should (= saved-start (alist-get "u1" t3-shell-viewport--page-starts nil nil #'equal))))))))
 
+(ert-deftest t3-shell-viewport-can-request-another-chunk-without-a-new-prompt ()
+  (let ((items (t3-viewport-unit--items '(5 "loaded five" "r5"))))
+    (t3-viewport-unit--with-shell (session shell items '((hasMoreHistory . t) (historyCursor . "c1")))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (with-current-buffer viewport
+          (t3-shell-viewport-previous-page)
+          (t3-shell-viewport-previous-page)
+          (should (= 1 (length t3-viewport-unit--requests)))
+          ;; An unrelated rerender before the first response must not clear the wait.
+          (t3-shell-viewport-refresh)
+          (should t3-shell-viewport--pending-earlier)
+          (t3-viewport-unit--project
+           session (cons '((id . "old-a") (type . "assistant_message")
+                           (text . "End of the older turn") (status . "completed")) items)
+           '((hasMoreHistory . t) (historyCursor . "c2")))
+          (should-not t3-shell-viewport--pending-earlier)
+          (t3-shell-viewport-previous-page)
+          (should (= 2 (length t3-viewport-unit--requests)))
+          (t3-viewport-unit--project session (t3-viewport-unit--items '(4 "older prompt" "r4")
+                                                                      '(5 "loaded five" "r5"))
+                                     '((hasMoreHistory . :false)))
+          (should (t3-viewport-unit--shows viewport "older prompt"))
+          (should-not t3-shell-viewport--pending-earlier))))))
+
+(ert-deftest t3-shell-viewport-toggle-preserves-active-draft-and-attachments ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "p" "r")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose)))
+          (file (make-temp-file "t3-viewport-file-" nil ".txt")))
+      (unwind-protect
+          (progn
+            (with-current-buffer viewport
+              (insert "look at this")
+              (t3-shell-attach-file file)
+              (t3-shell-viewport-toggle))
+            (with-current-buffer shell (t3-shell-viewport-toggle))
+            (with-current-buffer viewport
+              (should (equal "look at this" (buffer-string)))
+              (should (equal (list file) (mapcar (lambda (f) (plist-get f :path)) t3-shell-compose--files)))
+              (t3-shell-viewport-compose-send)
+              (let ((params (cdr (assoc "send" t3-viewport-unit--requests))))
+                (should (equal "look at this" (alist-get 'text params)))
+                (should (equal file (alist-get 'path (aref (alist-get 'files params) 0)))))))
+        (delete-file file)))))
 (ert-deftest t3-shell-viewport-omits-shell-prompt-prefix ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "hello viewport" "hi back")))
     (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))

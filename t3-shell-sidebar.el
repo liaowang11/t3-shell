@@ -805,9 +805,20 @@ the shell itself sends a visit only for unseen output."
 Ask when there are several."
   (let* ((checkouts (delq nil (mapcar (lambda (key) (when-let* ((env (t3-shell-env-by-url (car key)))) (cons env (cdr key))))
                                       t3-shell-sidebar--scope)))
-         (label (lambda (c) (format "%s — %s" (t3-shell-project-name (car c) (cdr c))
-                                    (or (alist-get 'workspaceRoot (t3-shell-project (car c) (cdr c))) (t3-shell-env-label (car c))))))
-         (choices (mapcar (lambda (c) (cons (funcall label c) c)) checkouts)))
+         (labels (mapcar (lambda (c)
+                           (format "%s — %s @ %s" (t3-shell-project-name (car c) (cdr c))
+                                   (or (alist-get 'workspaceRoot (t3-shell-project (car c) (cdr c))) "")
+                                   (t3-shell-env-label (car c))))
+                         checkouts))
+         ;; Nicknames need not be unique either.  Bind the choice to its actual
+         ;; environment and project, never look them back up by display name.
+         (choices (cl-mapcar
+                   (lambda (label c)
+                     (cons (if (> (cl-count label labels :test #'equal) 1)
+                               (format "%s [%s, %s]" label (t3-shell-env-url (car c)) (cdr c))
+                             label)
+                           c))
+                   labels checkouts)))
     (cond ((null checkouts) (user-error "None of these checkouts is connected"))
           ((null (cdr checkouts)) (car checkouts))
           (t (cdr (assoc (completing-read "Checkout: " choices nil t) choices))))))

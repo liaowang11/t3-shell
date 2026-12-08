@@ -58,14 +58,16 @@ This is like the stock composer's default."
   "Staged attachments: a list of plists (:path :mime :temp).")
 (defvar-local t3-shell-compose--temp-dir nil "Directory holding this buffer's clipboard files.")
 (defvar-local t3-shell-compose--sending 0 "Sends in flight that may still read staged files.")
-(defvar-local t3-shell-compose--file-cache nil "Hash of file search results keyed by query.")
+(defvar-local t3-shell-compose--file-cache nil "Current checkout's file search results keyed by query.")
+(defvar-local t3-shell-compose--cache-checkout nil
+  "Identity of the checkout owning this buffer's file and command caches.")
 (defvar-local t3-shell-compose--commands nil "(INSTANCE . RESULT) of the last command listing.")
 (defvar-local t3-shell-compose--fresh nil
   "Non-nil when /clear armed a fresh session for the next message.")
 (defvar-local t3-shell-compose--editing nil
   "Plist describing the queued prompt being edited, or nil.
 While editing a queued prompt: plist (:run-id :updated-at :stored :stash
-:stash-files).")
+:stash-files :saving).")
 (defvar t3-shell-compose--pending-temp-dirs (make-hash-table :test #'equal)
   "Dead-buffer temp directories retained while sends are in flight.")
 
@@ -100,7 +102,20 @@ That is its thread, a side chat draft's parent, or its draft project."
     (cond ((t3-shell-session-thread-id session) `((threadId . ,(t3-shell-session-thread-id session))))
           ;; A side chat runs in its parent's workspace.
           ((plist-get draft :side-parent) `((threadId . ,(plist-get draft :side-parent))))
-          ((plist-get draft :project-id) `((projectId . ,(plist-get draft :project-id)))))))
+          ((plist-get draft :project-id)
+           `((projectId . ,(plist-get draft :project-id))
+             ,@(when-let* ((strategy (plist-get draft :workspace-strategy)))
+                 `((workspaceStrategy . ,strategy))))))))
+
+(defun t3-shell-compose--sync-cache-checkout (session)
+  "Discard cached paths and commands when SESSION changes checkout."
+  (let* ((thread (t3-shell-session-thread session))
+         (scope (list (t3-shell-compose--scope session)
+                      (alist-get 'worktreePath thread) (alist-get 'branch thread))))
+    (when (and t3-shell-compose--cache-checkout
+               (not (equal scope t3-shell-compose--cache-checkout)))
+      (setq t3-shell-compose--file-cache nil t3-shell-compose--commands nil))
+    (setq t3-shell-compose--cache-checkout scope)))
 
 (defun t3-shell-compose--call (session method params)
   "Call METHOD for SESSION and wait briefly; nil when that is not possible now."
@@ -118,6 +133,7 @@ That is its thread, a side chat draft's parent, or its draft project."
 
 (defun t3-shell-compose--search-files (session query)
   "T3's file matches for QUERY as (CWD PATHS TRUNCATED), cached per query."
+  (t3-shell-compose--sync-cache-checkout session)
   (unless t3-shell-compose--file-cache
     (setq t3-shell-compose--file-cache (make-hash-table :test #'equal)))
   (or (gethash query t3-shell-compose--file-cache)
@@ -132,7 +148,8 @@ That is its thread, a side chat draft's parent, or its draft project."
 
 (defun t3-shell-compose--provider-commands (session)
   "The provider's slash commands and skills for SESSION's workspace.
-They are cached per provider."
+They are cached per provider and checkout."
+  (t3-shell-compose--sync-cache-checkout session)
   (let ((instance (t3-shell-compose--instance session)))
     (when instance
       (if (equal instance (car t3-shell-compose--commands))
@@ -206,6 +223,7 @@ They are cached per provider."
 
 (defun t3-shell-compose--mark-mention (session start path)
   "Turn the `@PATH' token at START into a mention of PATH."
+  (t3-shell-compose--sync-cache-checkout session)
   (let* ((end (+ start 1 (length path)))
          (cwd (car (seq-some (lambda (entry) (and (member path (nth 1 entry)) entry))
                              (and t3-shell-compose--file-cache
@@ -214,7 +232,6 @@ They are cached per provider."
       (add-text-properties start end `(t3-shell-mention ,path t3-shell-mention-cwd ,cwd
                                        face t3-shell-mention font-lock-face t3-shell-mention
                                        help-echo ,(format "Mention of %s" path)))
-      (ignore session)
       (when (or (= end (point-max)) (not (memq (char-after end) '(?\s ?\n))))
         (save-excursion (goto-char end) (insert " ")))
       (when (= (point) end) (forward-char 1)))))
@@ -565,7 +582,7 @@ The additions come from `t3-shell-compose-params-functions'."
          (when (buffer-live-p buffer)
            (with-current-buffer buffer
              (setq t3-shell-compose--editing
-                   (list :run-id run-id :updated-at (alist-get 'updatedAt result)
+                   (list :run-id run-id :saving nil :updated-at (alist-get 'updatedAt result)
                          :stored (append (alist-get 'attachments result) nil)
                          :stash (buffer-substring t3-shell--input-start (point-max))
                          :stash-files t3-shell-compose--files))
@@ -587,40 +604,86 @@ The additions come from `t3-shell-compose-params-functions'."
     (t3-shell-rerender)
     (force-mode-line-update)))
 
+(defun t3-shell-compose--stash-parked-draft (editing in-use)
+  "Stash the pre-EDITING draft and leave edit mode without replacing the input.
+Do not remove temporary files still IN-USE.  Return nil and keep the parked
+draft in EDITING for cancel to restore if writing the stash failed."
+  (let ((original (plist-get editing :stash))
+        (files (plist-get editing :stash-files)))
+    (condition-case err
+        (progn
+          (when (or files (not (string-blank-p original)))
+            (require 't3-shell-stash)
+            (t3-shell-stash-save-composition (list :string original :files files))
+            (dolist (file files)
+              (unless (seq-some (lambda (other) (equal (plist-get file :path) (plist-get other :path))) in-use)
+                (t3-shell-compose--cleanup-temp-file file in-use))))
+          (t3-shell-compose--end-edit nil)
+          t)
+      (error
+       (message "T3: previous draft could not be stashed (%s); cancel edit to restore it"
+                (error-message-string err))
+       nil))))
+
 (defun t3-shell-cancel-edit ()
   "Stop editing the queued prompt and restore the prompt that was there before.
 Otherwise drop a fresh session armed by /clear and keep the current one."
   (interactive)
-  (cond (t3-shell-compose--editing (t3-shell-compose--end-edit t))
+  (cond ((plist-get t3-shell-compose--editing :saving) (user-error "The queue edit is still saving"))
+        (t3-shell-compose--editing (t3-shell-compose--end-edit t))
         (t3-shell-compose--fresh (setq t3-shell-compose--fresh nil) (t3-shell-rerender))
         (t (user-error "Not editing a queued prompt"))))
 
+(defun t3-shell-compose--finish-save (buffer editing composition failure)
+  "Finish saving EDITING’s COMPOSITION in BUFFER; handle a reported FAILURE."
+  (if (not (buffer-live-p buffer))
+      (t3-shell-compose-settle buffer composition failure)
+    (with-current-buffer buffer
+      (setf (plist-get editing :saving) nil)
+      (cond
+       (failure
+        (message "T3: %s" failure)
+        ;; Preserve the original draft *before* replacing the edit with
+        ;; an ordinary draft.  A stale edit is never resent automatically.
+        (when (and (eq t3-shell-compose--editing editing)
+                   (t3-shell-compose--stash-parked-draft
+                    editing (append t3-shell-compose--files (plist-get composition :files)))
+                   (or (plist-get editing :stash-files) (not (string-blank-p (plist-get editing :stash)))))
+          (message "T3: %s; previous draft saved to stash" failure))
+        (t3-shell-compose-settle buffer composition failure))
+       (t
+        (t3-shell-compose-settle buffer composition nil)
+        (message "Saved the queued prompt")
+        (when (eq t3-shell-compose--editing editing)
+          (if (or t3-shell-compose--files (not (string-empty-p (t3-shell--input))))
+              ;; Don't overwrite a new draft typed while the reply was pending.
+              (t3-shell-compose--stash-parked-draft editing t3-shell-compose--files)
+            (t3-shell-compose--end-edit t))))))))
+
 (defun t3-shell-compose-save-edit ()
-  "Save the edited queued prompt."
+  "Save the edited queued prompt.
+On conflict, keep the edit as an unsent prompt and stash the pre-edit draft."
+  (when (plist-get t3-shell-compose--editing :saving) (user-error "The queue edit is still saving"))
   (let* ((session t3-shell--session)
          (buffer (current-buffer))
          (editing t3-shell-compose--editing)
          (composition (t3-shell-compose-take)))
-    (t3-shell-session-call
-     session "save-queued-prompt"
-     `((runId . ,(plist-get editing :run-id)) (updatedAt . ,(plist-get editing :updated-at))
-       (text . ,(plist-get composition :text))
-       (keptAttachments . ,(vconcat (mapcar (lambda (a) (alist-get 'id a)) (plist-get editing :stored))))
-       ,@(t3-shell-compose-params composition))
-     (lambda (_result failure)
-       (if (not (buffer-live-p buffer))
-           (t3-shell-compose-settle buffer composition failure)
-         (with-current-buffer buffer
-           (if failure
-               (progn
-                 (message "T3: %s  The text stays in the prompt." failure)
-                 ;; The prompt may have started; keep the words as an ordinary draft.
-                 (setq t3-shell-compose--editing nil)
-                 (t3-shell-compose-settle buffer composition failure))
-             (t3-shell-compose-settle buffer composition nil)
-             (when (eq t3-shell-compose--editing editing)
-               (t3-shell-compose--end-edit t))
-             (message "Saved the queued prompt"))))))))
+    (setf (plist-get editing :saving) t)
+    (condition-case err
+        (t3-shell-session-call
+         session "save-queued-prompt"
+         `((runId . ,(plist-get editing :run-id)) (updatedAt . ,(plist-get editing :updated-at))
+           (text . ,(plist-get composition :text))
+           (keptAttachments . ,(vconcat (mapcar (lambda (a) (alist-get 'id a)) (plist-get editing :stored))))
+           ,@(t3-shell-compose-params composition))
+         (lambda (_result failure)
+           (t3-shell-compose--finish-save buffer editing composition failure)))
+      ;; Preflight errors (e.g. the connected environment changed) do not
+      ;; deliver a callback.  Keep the edit cancellable in that case too.
+      (user-error
+       (when (plist-get editing :saving)
+         (t3-shell-compose--finish-save buffer editing composition (error-message-string err)))
+       (signal (car err) (cdr err))))))
 
 (provide 't3-shell-compose)
 ;;; t3-shell-compose.el ends here

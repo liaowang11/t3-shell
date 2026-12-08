@@ -51,7 +51,7 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 ## Status
 
-T3 Shell tracks **T3 Code v0.1.11** (`59651c1`); other releases are untested. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
+T3 Shell targets **T3 Code v0.1.11** (`59651c1`). CI also checks that the helper builds against v0.1.14 source and passes synthetic tests; this is not an end-to-end support claim for the v0.1.14 server. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
 
 T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper binaries for each release tag.
 
@@ -106,7 +106,9 @@ In `config.el`:
 
 `:token` may be a function that returns a token instead of `:token-file`. T3 Shell refreshes the token from its configured source when reconnecting.
 
-Alternatively, set `:auth pairing` to authenticate with a renewable one-time pairing link (supported on T3 Code `v0.1.11` and newer):
+Alternatively, use renewable pairing with a server that advertises access-token renewal. **If you installed T3 Shell from `main`, build the helper from the same checkout** ([instructions below](#2--get-the-node-helper)). The published T3 Shell v0.1.0 helper predates the `pair` command even though it reports the same package version. Re-downloading that release won't add pairing. Bearer-token authentication remains available.
+
+Use a one-time pairing link to establish the renewable credential:
 
 ```elisp
 (:url "http://my-box.tailnet.ts.net:3773" :name "box"
@@ -126,7 +128,7 @@ Remote servers require HTTPS by default. For a direct Tailscale IP or MagicDNS c
  :token-file "~/.config/t3/tailnet-server.token" :allow-http t)
 ```
 
-Plain HTTP carries credentials or WebSocket tickets without TLS server identity checks. Use `:allow-http t` only over a trusted encrypted route (such as Tailscale WireGuard). T3 Shell checks `:allow-http t` against the exact configured URL before every pairing or connection attempt, and pins the server's `environmentId` when paired.
+Plain HTTP carries credentials or WebSocket tickets without TLS server identity checks. Use `:allow-http t` only over a trusted encrypted route (such as Tailscale WireGuard). T3 Shell checks `:allow-http t` against the configured origin (scheme, host and port) before every pairing or connection attempt, and pins the server's `environmentId` when paired.
 
 ### 2 · Get the Node helper
 
@@ -137,7 +139,7 @@ By default, T3 Shell looks for the helper in this order:
 3. A locally built `dist/helper.mjs` beside `t3-shell-client.el`
 4. A cached helper downloaded by `M-x t3-shell-install-helper` (SHA-256 verified against the matching GitHub Release)
 
-To download the prebuilt helper for the installed version:
+When installing **a release tag**, download the matching prebuilt helper:
 
 ```elisp
 M-x t3-shell-install-helper
@@ -155,7 +157,13 @@ npm run typecheck -- /path/to/t3code
 npm run build -- /path/to/t3code      # writes dist/helper.mjs
 ```
 
-The build refuses any other T3 Code revision (pass `--allow-mismatch` to test a different checkout). The helper runs under plain Node; it does not load Electron, React or a DOM.
+If a different `t3-shell-helper` on `PATH` would take precedence, select your just-built helper explicitly and reconnect:
+
+```elisp
+(setq t3-shell-helper-command '("node" "/absolute/path/to/t3-shell/dist/helper.mjs"))
+```
+
+The build refuses any other T3 Code revision (pass `--allow-mismatch` only in a disposable checkout when testing another revision). The helper runs under plain Node; it does not load Electron, React or a DOM.
 
 ### 3 · Start a server and pair or issue a token
 
@@ -208,6 +216,15 @@ Optional integrations (opt-in):
 </tr>
 </table>
 
+File links from a remote T3 server do not fall back to files on the Emacs machine.
+To open them, set `t3-shell-remote-file-name-function` to a function of
+`(env workspace path)` that returns the corresponding absolute local or TRAMP
+file name, or nil for an unmapped checkout. The mapper receives only a decoded
+workspace-relative path, with no `..` components in either slash style.
+Absolute paths, file URLs and home-relative paths are not mapped. Choose the
+trusted checkout in the mapper; do not URL-decode the path again. Web links
+need no mapping.
+
 ## Keys
 
 In a shell buffer (`C-c ?` lists every key):
@@ -238,10 +255,26 @@ With Consult installed, `(require 't3-shell-consult)` and `t3-shell-consult-setu
 
 ## Development
 
-Unit tests run in a clean Emacs:
+The shipped helper uses the upstream checkout pinned in `t3code.lock.json`. The checks below do not launch T3 or contact a model provider.
+
+| CI target | What it checks |
+|---|---|
+| Emacs 30.1 | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
+| Node 24 + pinned v0.1.11 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
+| Node 24 + v0.1.14 source (`c0eed73`) | The same checks against the candidate contracts in an isolated job. This does not change the release pin. |
+
+After building `dist/helper.mjs` as above, run the helper checks with:
 
 ```sh
-emacs -Q --batch -L . -l tests/t3-shell-unit.el -f ert-run-tests-batch-and-exit   # and tests/t3-shell-*-unit.el
+npm run test:helper
+```
+
+Run each Elisp suite in a clean Emacs:
+
+```sh
+for f in tests/t3-shell*-unit.el; do
+  emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit || exit 1
+done
 ```
 
 Scenarios under `tests/stock/` drive a real, disposable stock server. Each one builds its own Git fixture, starts T3 v0.1.11 on a loopback port with its own data directory, issues a scoped one-hour token to a private file, runs `NAME.el` in `emacs -Q --batch`, and stops the server. The fixture is deleted on success and kept on failure (or with `T3_KEEP_FIXTURE=1`). Build `dist/helper.mjs` first; set `T3_BIN` to a local `t3` 0.1.11 to skip `npx`.
