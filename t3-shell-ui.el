@@ -88,31 +88,60 @@
        (memq (bound-and-true-p evil-state) '(normal visual motion operator))
        (bound-and-true-p evil-state)))
 
+(defun t3-shell-ui--evil-state-binding (state vec)
+  "Evil STATE's command for key VEC, or nil.
+Check active maps in `evil-mode-map-alist' first so major-mode Evil bindings
+\(like `:n \"r\"' or `:n \"!\"') and minor-mode Evil maps win, then fall back to
+the global state maps (including `evil-motion-state-map' under normal, visual
+and operator states, which holds `v', `n', `e' and the digits)."
+  (or (when (boundp 'evil-mode-map-alist)
+        (cl-some (lambda (entry)
+                   (when (and (consp entry) (boundp (car entry)) (symbol-value (car entry)))
+                     (let* ((map (cdr entry))
+                            (binding (and (keymapp map) (lookup-key map vec))))
+                       (and binding (not (numberp binding)) binding))))
+                 evil-mode-map-alist))
+      (let ((maps (pcase state
+                    ('normal '(evil-normal-state-map evil-motion-state-map))
+                    ('visual '(evil-visual-state-map evil-motion-state-map))
+                    ('operator '(evil-operator-state-map evil-motion-state-map))
+                    ('motion '(evil-motion-state-map)))))
+        (cl-some (lambda (sym)
+                   (let* ((map (and (boundp sym) (symbol-value sym)))
+                          (binding (and (keymapp map) (lookup-key map vec))))
+                     (and binding (not (numberp binding)) binding)))
+                 maps))))
+
 (defun t3-shell-ui--evil-shield-map (state)
   "Keymap shielding card keys in Evil STATE while keeping RET and C-c active."
-  (let ((state-map (symbol-value (pcase state
-                                   ('normal 'evil-normal-state-map)
-                                   ('visual 'evil-visual-state-map)
-                                   ('motion 'evil-motion-state-map)
-                                   ('operator 'evil-operator-state-map))))
-        (map (make-sparse-keymap)))
+  (let ((map (make-sparse-keymap)))
     (dolist (key t3-shell-ui--card-keys)
-      (let* ((vec (kbd key))
-             (binding (and (keymapp state-map) (lookup-key state-map vec))))
-        (define-key map vec (if (and binding (not (numberp binding))) binding #'ignore))))
+      (let ((vec (kbd key)))
+        (define-key map vec (or (t3-shell-ui--evil-state-binding state vec) #'ignore))))
     map))
+
+(defun t3-shell-ui--delete-evil-overlay ()
+  "Delete this buffer's Evil card shield.
+Also runs from `change-major-mode-hook': the overlay outlives
+`kill-all-local-variables', which forgets `t3-shell-ui--evil-overlay', so a
+viewport page that becomes a compose page would keep shielding every card key
+\(`a', `y', `d', ...) with Evil's normal-state commands while typing in insert
+state."
+  (when (overlayp t3-shell-ui--evil-overlay)
+    (delete-overlay t3-shell-ui--evil-overlay))
+  (setq t3-shell-ui--evil-overlay nil)
+  (remove-hook 'change-major-mode-hook #'t3-shell-ui--delete-evil-overlay t))
 
 (defun t3-shell-ui-sync-evil-overlay ()
   "Shield inline card keys when Evil is active in a modal state."
   (let ((state (t3-shell-ui--evil-modal-state)))
     (if (not state)
-        (when (overlayp t3-shell-ui--evil-overlay)
-          (delete-overlay t3-shell-ui--evil-overlay)
-          (setq t3-shell-ui--evil-overlay nil))
+        (t3-shell-ui--delete-evil-overlay)
       (if (overlayp t3-shell-ui--evil-overlay)
           (move-overlay t3-shell-ui--evil-overlay (point-min) (point-max))
         (setq t3-shell-ui--evil-overlay (make-overlay (point-min) (point-max) nil nil t))
-        (overlay-put t3-shell-ui--evil-overlay 'priority 100))
+        (overlay-put t3-shell-ui--evil-overlay 'priority 100)
+        (add-hook 'change-major-mode-hook #'t3-shell-ui--delete-evil-overlay nil t))
       (overlay-put t3-shell-ui--evil-overlay 'keymap (t3-shell-ui--evil-shield-map state)))))
 
 (defvar t3-shell-ui-fragment-map
@@ -211,7 +240,7 @@ KEY identifies its fold state; ICON, LABEL and TITLE build the header,
 RIGHT is a right-hand annotation and BODY the expandable text."
   (let* ((has-body (and body (not (string-empty-p body))))
          (closed (and has-body (t3-shell-ui--folded-p key default-closed)))
-         (arrow (cond ((not has-body) "  ") (closed "▸ ") (t "▾ ")))
+         (arrow (cond ((not has-body) "  ") (closed "▶ ") (t "▼ ")))
          (header (concat (propertize arrow 'face 't3-shell-dim)
                          icon " " (propertize label 'face 't3-shell-fragment-label)
                          (if (t3-shell-string title) (concat "  " (propertize title 'face 't3-shell-fragment-title)) "")
@@ -729,6 +758,11 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
         (string-trim-right (substring text 0 (- (length text) (length t3-shell-ui-attachment-only-prompt))))
       text)))
 
+(defvar t3-shell-ui-show-prompt-prefix t
+  "Non-nil to prefix echoed user prompts with `T3> '.
+`t3-shell-viewport' binds this to nil on view pages so prompts appear without
+a shell prefix, matching `agent-shell' viewports.")
+
 (defun t3-shell-ui--user-block (item)
   (let* ((text (t3-shell-ui-strip-bootstrap (or (alist-get 'text item) "")))
          (records (append (alist-get 'records (alist-get 'context item)) nil))
@@ -742,7 +776,10 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
                                             'help-echo "Open this attachment")
                               (alist-get 'name a))))
                         (alist-get 'attachments item)))
-         (prompt (propertize "T3> " 'face 't3-shell-prompt))
+         (prompt (if t3-shell-ui-show-prompt-prefix
+                     (propertize "T3> " 'face 't3-shell-prompt 't3-shell-prompt-prefix t)
+                   ""))
+         (meta-pad (if t3-shell-ui-show-prompt-prefix "     " "  "))
          (body (funcall t3-shell-ui-prompt-chips-function
                 (propertize (string-trim-right text) 'face 't3-shell-user-input) records)))
     (concat (if (t3-shell-truthy (alist-get 'freshContext item))
@@ -750,12 +787,12 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
                 (propertize "  ── New session ──\n" 'face 't3-shell-dim)
               "")
             (propertize (concat prompt body "\n") 't3-shell-turn t)
-            (if files (concat (propertize "     ◈ " 'face 't3-shell-dim) (string-join files ", ") "\n") "")
+            (if files (concat (propertize (concat meta-pad "◈ ") 'face 't3-shell-dim) (string-join files ", ") "\n") "")
             ;; Stock UserMessageIntentMarker.
             (if (member (alist-get 'inputIntent item) '("steer" "promoted_queued_to_steer"))
                 (propertize (if (equal (alist-get 'status item) "pending")
-                                "     ↪ Steer · waiting to be read\n"
-                              "     ↪ Steer\n")
+                                (concat meta-pad "↪ Steer · waiting to be read\n")
+                              (concat meta-pad "↪ Steer\n"))
                             'face 't3-shell-dim
                             'help-echo (if (equal (alist-get 'status item) "pending")
                                            "Waiting for the agent to read this. It reads steers between steps, after a running command finishes."

@@ -186,6 +186,14 @@
         (t3-shell-viewport-toggle))
       (should (eq (window-buffer) shell))
       (with-current-buffer shell
+        (should (looking-back "first prompt" (line-beginning-position)))
+        ;; And from a shell prompt back to the viewport at the same place.
+        (goto-char (point-min))
+        (search-forward "first prompt")
+        (t3-shell-viewport-toggle))
+      (should (eq (window-buffer) viewport))
+      (with-current-buffer viewport
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
         (should (looking-back "first prompt" (line-beginning-position)))))))
 
 (ert-deftest t3-shell-viewport-dies-with-its-shell ()
@@ -253,6 +261,13 @@
           (should (equal '(1 . 2) (t3-shell-viewport-position)))
           (should (= saved-point (point)))
           (should (= saved-start (alist-get "u1" t3-shell-viewport--page-starts nil nil #'equal))))))))
+
+(ert-deftest t3-shell-viewport-omits-shell-prompt-prefix ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "hello viewport" "hi back")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (should (t3-viewport-unit--shows shell "T3> hello viewport"))
+      (should (t3-viewport-unit--shows viewport "hello viewport"))
+      (should-not (t3-viewport-unit--shows viewport "T3> ")))))
 
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here

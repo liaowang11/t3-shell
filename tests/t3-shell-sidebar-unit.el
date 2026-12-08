@@ -181,7 +181,9 @@
       (should (string-match-p "Parked +[0-9]+m$" text))
       ;; The live row's project line names its branch, as stock's row does.
       (should (string-search "alpha · feature/x" text))
-      (should (string-match-p "^Settled 1$" (replace-regexp-in-string "^[▾▸] " "" (car (seq-filter (lambda (l) (string-search "Settled" l)) (t3-shell-sidebar-unit--lines)))))))))
+      (should (string-match-p "^Settled · 1$" (car (seq-filter (lambda (l) (string-search "Settled" l)) (t3-shell-sidebar-unit--lines)))))
+      ;; Like agent-shell's, a header has no fold triangle.
+      (should-not (string-match-p "[▾▸]" text)))))
 
 ;; Like stock, a snoozed row shows how long until it wakes, with the wake time below.
 (ert-deftest t3-shell-sidebar-snoozed-row-shows-time-to-wake ()
@@ -343,7 +345,14 @@
                t3-shell--projects))
     (setq t3-shell-sidebar--view 'projects)
     (t3-shell-sidebar-render)
-    (let ((headings (seq-filter (lambda (line) (string-prefix-p "▾" line)) (t3-shell-sidebar-unit--lines))))
+    (let ((headings (let (lines)
+                      (save-excursion
+                        (goto-char (point-min))
+                        (while (not (eobp))
+                          (when (get-text-property (point) 't3-shell-sidebar-group)
+                            (push (buffer-substring-no-properties (line-beginning-position) (line-end-position)) lines))
+                          (forward-line)))
+                      lines)))
       (should (= 2 (length headings)))
       (should (= 1 (seq-count (lambda (line) (string-search "octocat/Spoon-Knife" line)) headings))))))
 
@@ -976,3 +985,28 @@
         (t3-shell--apply-rows main (list (t3-shell-sidebar-unit--row "t1" "Done")))
         (should (equal "" (t3-shell-sidebar--mode-line-text)))
         (should (= 2 count-calls))))))
+
+;; j/k used to hop between thread rows only, so a folded section (a header with no
+;; rows) was unreachable and, with one other row, the cursor looked stuck.
+(ert-deftest t3-shell-sidebar-row-motion-reaches-folded-section-headers ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned one" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Done b")
+            (t3-shell-sidebar-unit--row "c" "Done c"))
+    (setq t3-shell-sidebar--folded '(idle))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (let (stops)
+      (dotimes (_ 2)
+        (t3-shell-sidebar-next-row)
+        (push (buffer-substring-no-properties (line-beginning-position) (line-end-position)) stops))
+      (should (string-search "Pinned one" (nth 1 stops)))
+      (should (string-match-p "\\`Completed · 2 ⋯" (nth 0 stops)))
+      ;; Backwards reaches them too, and TAB unfolds the section from its header.
+      (t3-shell-sidebar-previous-row)
+      (should (string-search "Pinned one" (buffer-substring (line-beginning-position) (line-end-position))))
+      (t3-shell-sidebar-previous-row)
+      (should (string-prefix-p "Pinned · 1" (buffer-substring (line-beginning-position) (line-end-position))))
+      (t3-shell-sidebar-next-row 2)
+      (t3-shell-sidebar-toggle-group)
+      (should (string-search "Done b" (buffer-string))))))

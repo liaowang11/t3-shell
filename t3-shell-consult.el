@@ -289,7 +289,7 @@ In a viewport, the page shown; with ALL-PAGES (\\[universal-argument]), every lo
                               (format "%s  %s%s"
                                       (pcase (plist-get record :kind)
                                         ('prompt "Prompt  ") ('response "Response") (_ "Activity"))
-                                      (string-trim (replace-regexp-in-string "\\`[▸▾ ]+" "" (plist-get record :line)))
+                                      (string-trim (replace-regexp-in-string "\\`[▶▼▸▾ ]+" "" (plist-get record :line)))
                                       (propertize (format " %d" n) 'invisible t)))
                             t 't3-shell-consult-imenu-history
                             (lambda (record)

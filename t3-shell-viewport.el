@@ -133,6 +133,7 @@
   "Build SESSION's interaction pages as a list of (ID . BLOCKS), oldest first."
   (let* ((projection (t3-shell-session-projection session))
          (working (eq (t3-shell-session-status session) 'working))
+         (t3-shell-ui-show-prompt-prefix nil)
          (blocks (and projection (t3-shell-ui-blocks projection (t3-shell-session-history session) working)))
          (pages '()) (current nil) (id nil) (leading '()))
     (dolist (block blocks)
@@ -266,6 +267,45 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   (seq-some (lambda (block) (and (equal (car block) key) (marker-position (nth 2 block))))
             (append t3-shell-ui--blocks nil)))
 
+(defun t3-shell-viewport--block-bounds (key)
+  "Return (START . END) for shown block KEY in the current buffer, or nil."
+  (when t3-shell-ui--blocks
+    (let ((n (length t3-shell-ui--blocks))
+          (i 0)
+          found)
+      (while (and (not found) (< i n))
+        (let ((block (aref t3-shell-ui--blocks i)))
+          (when (equal (car block) key)
+            (let ((start (marker-position (nth 2 block)))
+                  (end (if (< (1+ i) n)
+                           (marker-position (nth 2 (aref t3-shell-ui--blocks (1+ i))))
+                         (marker-position t3-shell-ui--end))))
+              (when (and start end)
+                (setq found (cons start end))))))
+        (cl-incf i))
+      found)))
+
+(defun t3-shell-viewport--prompt-prefix-range (start end)
+  "Return (P0 . P1) of a `t3-shell-prompt-prefix' run in [START, END), or nil."
+  (when (< start end)
+    (when-let* ((p0 (if (get-text-property start 't3-shell-prompt-prefix)
+                        start
+                      (next-single-property-change start 't3-shell-prompt-prefix nil end)))
+                ((and (< p0 end) (get-text-property p0 't3-shell-prompt-prefix))))
+      (cons p0 (next-single-property-change p0 't3-shell-prompt-prefix nil end)))))
+
+(defun t3-shell-viewport--block-pos (key offset)
+  "Buffer position for (KEY . OFFSET) in the current buffer, or nil."
+  (when-let* ((bounds (t3-shell-viewport--block-bounds key)))
+    (pcase-let ((`(,start . ,end) bounds))
+      (let ((pos (+ start offset)))
+        (when-let* ((range (t3-shell-viewport--prompt-prefix-range start end)))
+          (pcase-let* ((`(,p0 . ,p1) range)
+                       (pre (- p0 start)))
+            (when (>= offset pre)
+              (setq pos (+ p1 (- offset pre))))))
+        (min pos (max (point-min) (1- t3-shell-ui--end)))))))
+
 (defun t3-shell-viewport--render (&optional goto)
   "Show the current page.  GOTO is `top', `remembered' or (KEY . OFFSET)."
   (let* ((session t3-shell-viewport--session)
@@ -297,9 +337,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
                 (pos (and key (alist-get key t3-shell-viewport--page-points nil nil #'equal))))
            (goto-char (if (and pos (<= (point-min) pos (point-max))) pos (point-min)))))
         (`(,key . ,offset)
-         (goto-char (if-let* ((start (t3-shell-viewport--block-start key)))
-                        (min (+ start offset) (max (point-min) (1- t3-shell-ui--end)))
-                      (point-min)))))
+         (goto-char (or (t3-shell-viewport--block-pos key offset) (point-min)))))
       (when goto
         (let* ((key (or (car page) t3-shell-viewport--tail-id))
                (start (and (eq goto 'remembered) key
@@ -662,10 +700,21 @@ MODE `queue' queues it behind the running turn."
   (seq-find (lambda (page) (assoc key (cdr page))) pages))
 
 (defun t3-shell-viewport--block-key-at (pos)
-  "(KEY . OFFSET) of the transcript block holding POS in the current buffer."
+  "(KEY . OFFSET) of the transcript block holding POS in the current buffer.
+OFFSET excludes any shell `T3> ' prompt prefix so shell <-> viewport toggles
+land on the same character of a prompt."
   (when-let* ((i (t3-shell-ui--block-at pos))
-              (block (aref t3-shell-ui--blocks i)))
-    (cons (car block) (- pos (nth 2 block)))))
+              (block (aref t3-shell-ui--blocks i))
+              (start (marker-position (nth 2 block)))
+              (end (if (< (1+ i) (length t3-shell-ui--blocks))
+                       (marker-position (nth 2 (aref t3-shell-ui--blocks (1+ i))))
+                     (marker-position t3-shell-ui--end))))
+    (let ((offset (- pos start)))
+      (when-let* ((range (t3-shell-viewport--prompt-prefix-range start end)))
+        (pcase-let ((`(,p0 . ,p1) range))
+          (cond ((>= pos p1) (setq offset (- offset (- p1 p0))))
+                ((> pos p0) (setq offset (- p0 start))))))
+      (cons (car block) offset))))
 
 (defun t3-shell-viewport--show (viewport)
   "Show VIEWPORT, switching in place from a T3 buffer or routing elsewhere."
@@ -733,9 +782,7 @@ same place; from the compose page, return to the shell's prompt."
     (let ((location (t3-shell-viewport--block-key-at (point)))
           (shell (t3-shell-viewport--live-shell)))
       (switch-to-buffer shell)
-      (goto-char (or (and location
-                          (when-let* ((start (t3-shell-viewport--block-start (car location))))
-                            (min (+ start (cdr location)) (max (point-min) (1- t3-shell-ui--end)))))
+      (goto-char (or (and location (t3-shell-viewport--block-pos (car location) (cdr location)))
                      (point-max)))))
    ((derived-mode-p 't3-shell-viewport-compose-mode)
     (switch-to-buffer (t3-shell-viewport--live-shell))
