@@ -158,8 +158,9 @@ thread.  `unlisted' is the switcher's status for a draft."
 (defun t3-shell-time (value)
   "VALUE, an ISO 8601 time, as a Lisp time keeping its milliseconds, or nil.
 `date-to-time' drops them; it is only the fallback."
-  (and (stringp value)
-       (or (ignore-errors (encode-time (iso8601-parse value t))) (ignore-errors (date-to-time value)))))
+  (when-let* (((stringp value)) (decoded (ignore-errors (iso8601-parse value t))))
+    ;; Never feed malformed input to the permissive, timezone-dependent fallback.
+    (or (ignore-errors (encode-time decoded)) (ignore-errors (date-to-time value)))))
 
 (defun t3-shell-age (timestamp &optional now)
   "Compact age of ISO 8601 TIMESTAMP at NOW, such as now, 5m, 3h or 2d, or nil."
@@ -265,7 +266,7 @@ An alist TOOL -> [action running completed detail].")
   (when (stringp name)
     (let* ((case-fold-search t)
            (label (string-trim (replace-regexp-in-string "[ \t\n]+complete\\(?:d\\)?[ \t\n]*\\'" "" name)))
-           (known (lambda (tool) (and tool (assq (intern tool) t3-shell-ui-t3-tool-labels) tool))))
+           (known (lambda (tool) (and tool (assoc-string tool t3-shell-ui-t3-tool-labels) tool))))
       (cond
        ((string-match "\\`mcp__\\(.+?\\)__\\(.+\\)\\'" label)
         (and (member (downcase (match-string 1 label)) '("t3-code" "t3_code" "t3code" "t3-code-direct" "t3_code_direct"))
@@ -278,7 +279,7 @@ An alist TOOL -> [action running completed detail].")
 
 (defun t3-shell-ui--t3-tool-sentence (tool status)
   "Stock's work-log sentence for T3 TOOL in STATUS, e.g. \"Asking for a secret\"."
-  (let* ((labels (append (alist-get (intern tool) t3-shell-ui-t3-tool-labels) nil))
+  (let* ((labels (append (cdr (assoc-string tool t3-shell-ui-t3-tool-labels)) nil))
          (action (nth 0 labels)) (running (nth 1 labels)) (completed (nth 2 labels)) (detail (nth 3 labels)))
     (when (and action running completed detail)
       (concat (pcase status
@@ -1002,10 +1003,46 @@ Like stock, workspace preparation is hidden unless it deferred work."
                (_ t))))
          rows)))))
 
+(defvar-local t3-shell-ui--markdown-cache nil
+  "Last render's visible Markdown entries, keyed by item id, in this buffer.")
+(defvar-local t3-shell-ui--markdown-style nil
+  "Rendering settings used for the buffer's Markdown cache.")
+
+(defun t3-shell-ui--cached-markdown (id text previous next)
+  "Render TEXT under ID, reusing its entry in PREVIOUS and retaining it in NEXT.
+Cache only the Markdown, not the row metadata, folds, approvals, or buttons.
+Link labels can depend on live thread titles: recheck what was actually used."
+  (let* ((cached (and previous (gethash id previous)))
+         (labeler t3-shell-markdown-link-label-function)
+         (entry
+          (if (and cached (equal text (car cached))
+                   (cl-every (lambda (dep)
+                               (equal-including-properties
+                                (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
+                             (nth 2 cached)))
+              cached
+            (let* (dependencies
+                   (t3-shell-markdown-link-label-function
+                    (and labeler (lambda (dest label)
+                                   (let ((result (funcall labeler dest label)))
+                                     (push (list dest label result) dependencies)
+                                     result))))
+                   (rendered (t3-shell-markdown-render text)))
+              (list text rendered dependencies)))))
+    (puthash id entry next)
+    (nth 1 entry)))
+
 (defun t3-shell-ui-blocks (projection history &optional working)
   "Turn PROJECTION into a list of (KEY . STRING) blocks.
 HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
-  (let* ((rows (t3-shell-ui--visible-rows (alist-get 'visibleTurnItems projection) projection))
+  (let* ((style (list t3-shell-markdown-fontify-limit t3-shell-markdown-languages
+                      t3-shell-markdown-link-label-function t3-shell-markdown-link-map
+                      custom-enabled-themes))
+         (previous-markdown (and (equal style t3-shell-ui--markdown-style)
+                                 t3-shell-ui--markdown-cache))
+         ;; One generation, so unloaded/replaced history does not retain old strings.
+         (next-markdown (make-hash-table :test #'equal))
+         (rows (t3-shell-ui--visible-rows (alist-get 'visibleTurnItems projection) projection))
          (sent (alist-get 'sentMessages projection))
          (pages (alist-get 'htmlRenders projection))
          (runs (alist-get 'runs projection))
@@ -1030,7 +1067,7 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
                                              ;; Pages and send_to_user messages are not tool work.
                                              (let ((source (alist-get 'sourceItemId row)))
                                                (not (and (stringp source)
-                                                         (or (alist-get (intern source) pages) (alist-get (intern source) sent)))))
+                                                         (or (cdr (assoc-string source pages)) (cdr (assoc-string source sent))))))
                                              (alist-get 'runId item))))
                                     rows))))
          (timed '())
@@ -1084,19 +1121,19 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
             (flush)
             (push (cons (concat "t:" run-id) (t3-shell-ui--notice line)) blocks))
           (cond
-           ((and (equal type "dynamic_tool") source (alist-get (intern source) pages))
+           ((and (equal type "dynamic_tool") source (cdr (assoc-string source pages)))
             ;; Stock frames an html_render result as its page; Emacs opens a local copy.
             (flush)
-            (let ((page (alist-get (intern source) pages)))
+            (let ((page (cdr (assoc-string source pages))))
               (push (cons id (concat (propertize (format "  ▣ HTML page: %s  " (or (t3-shell-string (alist-get 'title page)) "HTML"))
                                                  'face 't3-shell-fragment-label)
                                      (t3-shell-ui-button "Open rendered page" (lambda () (t3-shell-open-html-render source))
                                                          "Download the page and open the local copy in a browser")
                                      "\n\n"))
                     blocks)))
-           ((and (equal type "dynamic_tool") source (alist-get (intern source) sent))
+           ((and (equal type "dynamic_tool") source (cdr (assoc-string source sent)))
             (flush)
-            (push (cons id (concat (t3-shell-markdown-render (alist-get (intern source) sent)) "\n")) blocks))
+            (push (cons id (concat (t3-shell-ui--cached-markdown id (cdr (assoc-string source sent)) previous-markdown next-markdown) "\n")) blocks))
            ((and (equal type "command_execution") (string-match-p "workspace-preparation" (or id "")))
             (flush)
             (push (cons id (t3-shell-ui--notice (concat (t3-shell-ui--icon (alist-get 'status item)) " "
@@ -1110,7 +1147,7 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
                            ("user_message" (t3-shell-ui--user-block item))
                            ("assistant_message"
                             (let ((text (alist-get 'text item)))
-                              (and (t3-shell-string text) (concat (t3-shell-markdown-render text) "\n"))))
+                              (and (t3-shell-string text) (concat (t3-shell-ui--cached-markdown id text previous-markdown next-markdown) "\n"))))
                            ("proposed_plan"
                             (concat (propertize "  ☰ Proposed plan" 'face 't3-shell-fragment-label)
                                     "  "
@@ -1120,7 +1157,7 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
                                     (t3-shell-ui-button "Copy plan" (lambda () (t3-shell-export-plan "Copy to clipboard"))
                                                         "Copy this plan's Markdown")
                                     "\n\n"
-                                    (t3-shell-markdown-render (alist-get 'markdown item)) "\n"))
+                                    (t3-shell-ui--cached-markdown id (alist-get 'markdown item) previous-markdown next-markdown) "\n"))
                            ("todo_list" (t3-shell-ui--plan-block item))
                            ("approval_request"
                             (t3-shell-ui-approval-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item))))
@@ -1155,6 +1192,7 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
     (when-let* ((queue (t3-shell-ui--queue-block projection)))
       (push (cons "queue" (concat queue "\n")) blocks))
     (dolist (card (t3-shell-ui--child-approval-blocks projection)) (push card blocks))
+    (setq t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown)
     (t3-shell-ui--space-notices (t3-shell-ui--drop-repeated-notices (nreverse blocks)))))
 
 (defun t3-shell-ui--drop-repeated-notices (blocks)

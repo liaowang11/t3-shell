@@ -70,6 +70,7 @@ Return the choices offered."
          (unless (and (= 1 (length files)) (equal (t3-lc-read-file attachment) (t3-lc-read-file (plist-get (car files) :path))))
            (error "The recalled attachment differs: %S" files))))
      (t3-shell-test-wait "the rewound transcript" (lambda () (not (t3-lc-item shell "user_message" prompt))) 60)
+     (t3-shell-test-wait "the confirmed rewind" (lambda () (with-current-buffer shell (not t3-shell-lifecycle--rewind-pending))) 155)
      (unless (equal "manual edit\n" (t3-lc-read-file worktree)) (error "Keep files changed the worktree"))
      (t3-lc-snap "01-rewound" :path (t3-shell-test-web-path shell))
      (princ "Keep files rewound the turn, kept the worktree edit, and put the prompt back after the unsent text with its attachment bytes and reference.\n")
@@ -92,7 +93,9 @@ Return the choices offered."
      (t3-lc-rewind shell "Rewind and restore files")
      (t3-shell-test-wait "the restored file" (lambda () (equal "recorded\n" (t3-lc-read-file worktree))) 90)
      (t3-shell-test-wait "the recalled prompt" (lambda () (string-prefix-p prompt (t3-lc-input shell))) 60)
-     (when (t3-lc-item shell "user_message" prompt) (error "Restore files kept the rewound turn"))
+     (t3-shell-test-wait "the confirmed restore"
+                         (lambda () (and (not (t3-lc-item shell "user_message" prompt))
+                                         (with-current-buffer shell (not t3-shell-lifecycle--rewind-pending)))) 155)
      (princ "Restore files rewound the turn and put the worktree back to the recorded checkpoint.\n")
      ;; paged-rewind: a prompt outside the first history window.
      (with-current-buffer shell (t3-shell--set-input "") (setq t3-shell-compose--files nil) (t3-shell-rerender))

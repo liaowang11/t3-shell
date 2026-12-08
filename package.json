@@ -6,7 +6,8 @@
   "engines": { "node": ">=24.10.0" },
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "node typecheck.mjs"
+    "typecheck": "node typecheck.mjs",
+    "test:helper": "node --test tests/protocol-review.test.mjs && node tests/model-option-role.mjs && node tests/dpop-auth.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

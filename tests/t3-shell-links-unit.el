@@ -706,4 +706,30 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
                 (should (equal "t3-shell:t1?env=e1&message=m1" (plist-get stored :link))))))
         (when (buffer-live-p viewport) (kill-buffer viewport))))))
 
+(ert-deftest t3-shell-remote-file-links-require-an-explicit-mapping ()
+  (t3-shell-links-unit--with-envs
+    (let* ((projection '((thread . ((id . "t1") (title . "Remote") (projectId . "p1")
+                                    (worktreePath . "/server/feature")))))
+           (shell (t3-shell-links-unit--shell env "t1" projection))
+           (t3-shell-remote-file-name-function nil)
+           (local-file (locate-library "t3-shell"))
+           opened browsed mapping)
+      (with-current-buffer shell
+        (cl-letf (((symbol-function 'find-file-other-window)
+                   (lambda (file &rest _) (setq opened file)))
+                  ((symbol-function 'browse-url)
+                   (lambda (url &rest _) (setq browsed url))))
+          (should (file-exists-p local-file))
+          (should-error (t3-shell--follow-link "README.md") :type 'user-error)
+          (should-error (t3-shell--follow-link local-file) :type 'user-error)
+          (should-not opened)
+          (t3-shell--follow-link "https://example.org/doc")
+          (should (equal browsed "https://example.org/doc"))
+          ;; An explicit checkout mapping is allowed. Retain line/col handling.
+          (let ((t3-shell-remote-file-name-function
+                 (lambda (origin root path) (setq mapping (list origin root path)) local-file)))
+            (t3-shell--follow-link "README.md:1"))
+          (should (equal mapping (list env "/server/feature" "README.md")))
+          (should (equal opened local-file)))))))
+
 ;;; t3-shell-links-unit.el ends here

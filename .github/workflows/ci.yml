@@ -23,6 +23,12 @@ jobs:
         run: |
           emacs -Q --batch -L . \
             --eval '(progn (loaddefs-generate "." "/tmp/t3-shell-autoloads.el") (load "/tmp/t3-shell-autoloads.el" nil t))'
+      - name: Check time parsing outside UTC
+        env:
+          TZ: America/Los_Angeles
+        run: |
+          emacs -Q --batch -L . -l tests/t3-shell-switch-unit.el \
+            --eval "(ert-run-tests-batch-and-exit 't3-shell-switch-ages-match-across-modules)"
       - name: Run ERT unit tests
         run: |
           for f in tests/t3-shell*-unit.el; do
@@ -31,6 +37,16 @@ jobs:
           done
 
   helper:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Keep the pinned job name for existing branch protection rules.
+          - label: helper
+          - label: helper (v0.1.14 source)
+            tag: v0.1.14
+            rev: c0eed7328db2609e5a535be704e90638aef1c111
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +56,22 @@ jobs:
           cache: npm
       - name: Install t3-shell devDependencies
         run: npm ci
-      - name: Checkout pinned t3code
+      # Exercise the candidate exactly like the pinned build, in this runner's
+      # disposable checkout. No release or repository pin is changed.
+      - name: Select candidate revision
+        if: matrix.rev
+        env:
+          T3_CANDIDATE_TAG: ${{ matrix.tag }}
+          T3_CANDIDATE_REV: ${{ matrix.rev }}
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const lock = JSON.parse(readFileSync("t3code.lock.json", "utf8"));
+          lock.tag = process.env.T3_CANDIDATE_TAG;
+          lock.rev = process.env.T3_CANDIDATE_REV;
+          writeFileSync("t3code.lock.json", JSON.stringify(lock, null, 2) + "\n");
+          JS
+      - name: Checkout selected t3code
         run: |
           repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
           rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')
@@ -71,4 +102,5 @@ jobs:
             if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
             if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
           ' "$reply"
-          node tests/model-option-role.mjs
+      - name: Run loopback helper regression tests
+        run: npm run test:helper

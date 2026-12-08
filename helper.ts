@@ -1,3 +1,4 @@
+import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity } from "./protocol-state.ts";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
@@ -66,6 +67,7 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS as rpc,
   OrchestrationV2ThreadProjectionJson,
+  OrchestrationV2CheckpointScopeJson,
   ProviderApprovalDecision,
   BooleanProviderOptionDescriptor,
   ModelCapabilities,
@@ -170,6 +172,7 @@ import {
   readDpopErrorDetails,
   renewDpopAccessToken,
   signDpopProof,
+  updateAuthRecord,
   writeAuthRecord,
 } from "./dpop-auth.ts";
 
@@ -187,6 +190,7 @@ declare const __T3_CODE_REV__: string | undefined;
 
 function helperMeta() {
   return {
+    helperCapabilities: { renewablePairing: true, preparedRewind: true },
     helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
     t3CodeTag: typeof __T3_CODE_TAG__ === "string" ? __T3_CODE_TAG__ : null,
     t3CodeRev: typeof __T3_CODE_REV__ === "string" ? __T3_CODE_REV__ : null,
@@ -329,6 +333,7 @@ interface Detail {
   history: ThreadHistoryMeta;
   historyEpoch: number;
   rewinding?: boolean;
+  preparedRewind?: { nonce: string; expiresAt: number; commit: () => Promise<void> };
   // Kept details stay open beside others (T3 Shell); an unkept open replaces every other detail.
   keep: boolean;
 }
@@ -469,7 +474,7 @@ function closeSession(session: Session, reason: string, code?: string): void {
     detail.lifetime.abort();
   }
   if (session.rowsTimer !== undefined) clearTimeout(session.rowsTimer);
-  session.lifetime.abort();
+  session.lifetime.abort(error);
 }
 
 function disconnect(session: Session, reason: string, code?: string): void {
@@ -480,10 +485,6 @@ function disconnect(session: Session, reason: string, code?: string): void {
 }
 
 const MAX_TIMEOUT_MS = 2_147_483_647;
-
-async function clearStoredAccessToken(authDir: string, record: PairedAuthRecord): Promise<void> {
-  await writeAuthRecord(authDir, { ...record, accessToken: null }).catch(() => {});
-}
 
 function scheduleProactiveRenewal(session: Session, overrideDelayMs?: number): void {
   if (session.auth.kind !== "dpop" || active !== session || session.lifetime.signal.aborted) return;
@@ -545,31 +546,33 @@ async function ensureDpopToken(
 
     auth.renewing = (async () => {
       const renewalSignal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
+      const snapshot = auth.record;
       try {
-        const renewed = await renewDpopAccessToken({
-          origin: session.origin,
-          accessToken: current,
-          privateKey: auth.privateKey,
-          publicJwk: auth.record.publicJwk,
-          signal: renewalSignal,
-        });
-        const nextRecord: PairedAuthRecord = {
-          ...auth.record,
-          accessToken: renewed.accessToken,
-          expiresAtEpochMs: renewed.expiresAtEpochMs,
-          lastRenewedAt: new Date().toISOString(),
-        };
-        auth.record = nextRecord;
-        await writeAuthRecord(auth.authDir, nextRecord);
+        let next: PairedAuthRecord;
+        let rejection: DpopAuthError | undefined;
+        try {
+          const renewed = await renewDpopAccessToken({
+            origin: session.origin, accessToken: current, privateKey: auth.privateKey,
+            publicJwk: snapshot.publicJwk, signal: renewalSignal,
+          });
+          next = { ...snapshot, accessToken: renewed.accessToken, expiresAtEpochMs: renewed.expiresAtEpochMs,
+            lastRenewedAt: new Date().toISOString() };
+        } catch (error) {
+          if (!(error instanceof DpopAuthError) || error.code !== "re-pair") throw error;
+          rejection = error;
+          next = { ...snapshot, accessToken: null };
+        }
+        const saved = await updateAuthRecord(auth.authDir, snapshot, next);
+        auth.record = saved;
+        if (saved.accessToken === null) {
+          throw rejection ?? new DpopAuthError("This T3 pairing is no longer valid. Re-pair to connect.", "re-pair");
+        }
         if (session.connected && active === session) scheduleProactiveRenewal(session);
-        return renewed.accessToken;
+        return saved.accessToken;
       } catch (error) {
-        if (error instanceof DpopAuthError && error.code === "re-pair") {
-          auth.record = { ...auth.record, accessToken: null };
-          await clearStoredAccessToken(auth.authDir, auth.record);
-          if (session.connected && active === session) {
-            disconnect(session, error.message, "re-pair");
-          }
+        if (error instanceof DpopAuthError && (error.code === "re-pair" || error.code === "unpaired") &&
+            session.connected && active === session) {
+          disconnect(session, error.message, error.code);
         }
         throw error;
       } finally {
@@ -704,11 +707,11 @@ async function fetchTicket(session: Session): Promise<AuthWebSocketTicketResult>
 async function prepareSocket(session: Session): Promise<string> {
   const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
   const descriptor = await fetchDescriptor(session.origin, signal);
-  if (savedThreads.some((cursor) => cursor.origin === session.origin && cursor.environmentId !== descriptor.environmentId)) {
-    throw new HelperError("The T3 environment at this origin has changed. Restart the helper to attach to it.");
-  }
   if (session.auth.kind === "dpop" && session.auth.record.environmentId !== descriptor.environmentId) {
     throw new HelperError("The T3 environment at this origin has changed. Re-pair with M-x t3-shell-pair.", "env_mismatch");
+  }
+  if (savedThreads.some((cursor) => cursor.origin === session.origin && cursor.environmentId !== descriptor.environmentId)) {
+    throw new HelperError("The T3 environment at this origin has changed. Restart the helper to attach to it.");
   }
   session.environmentId = descriptor.environmentId;
   session.threadStop = descriptor.capabilities.threadStop === true;
@@ -753,11 +756,13 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
     // Enrichment snapshots after bootstrap don't replace the thread list.
     if (session.shellSequence >= 0 && item.resolvedRepositoryIdentityRoots !== undefined) {
       let changed = false;
+      const resolved = new Set(item.resolvedRepositoryIdentityRoots);
       for (const project of item.snapshot.projects) {
         const previous = session.projects.get(project.id);
-        if (previous !== undefined && project.repositoryIdentity !== undefined &&
-            !isDeepStrictEqual(previous.repositoryIdentity, project.repositoryIdentity)) {
-          session.projects.set(project.id, { ...previous, repositoryIdentity: project.repositoryIdentity });
+        if (previous === undefined) continue;
+        const next = enrichedProject(previous, project, resolved);
+        if (!isDeepStrictEqual(previous.repositoryIdentity, next.repositoryIdentity)) {
+          session.projects.set(project.id, next);
           changed = true;
         }
       }
@@ -766,8 +771,9 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
     }
     session.rows.clear();
     session.olderSettled = item.snapshot.olderSettled;
+    const previousProjects = new Map(session.projects);
     session.projects.clear();
-    for (const project of item.snapshot.projects) session.projects.set(project.id, project);
+    for (const project of item.snapshot.projects) session.projects.set(project.id, retainProjectIdentity(previousProjects.get(project.id), project));
     for (const row of item.snapshot.threads) putRow(session, "active", row);
     for (const row of item.snapshot.archivedThreads) putRow(session, "archive", row);
     session.shellSequence = item.snapshot.snapshotSequence;
@@ -775,7 +781,7 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
   } else if ("sequence" in item && item.sequence > session.shellSequence) {
     session.shellSequence = item.sequence;
     if (item.kind === "project.updated" || item.kind === "project.removed") {
-      if (item.kind === "project.updated") session.projects.set(item.project.id, item.project);
+      if (item.kind === "project.updated") session.projects.set(item.project.id, retainProjectIdentity(session.projects.get(item.project.id), item.project));
       else session.projects.delete(item.projectId);
       if (session.connected) emit({ event: "project-navigation-changed" });
     }
@@ -1581,12 +1587,16 @@ function attachmentContextRecords(attachments: readonly (ChatFileAttachment | Ch
   });
 }
 
+function checkMentionPath(path: unknown): asserts path is string {
+  if (typeof path !== "string" || !path.trim() || path.length > 2048 || /^[~\\/]|^[a-z]:/i.test(path) || path.split(/[\\/]+/).includes("..")) {
+    throw new HelperError("A file mention must be relative to the T3 workspace.");
+  }
+}
+
 function fileMentionRecords(paths: readonly unknown[]): MentionContextRecord[] {
   if (paths.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 file mentions.");
   return paths.map((path): MentionContextRecord => {
-    if (typeof path !== "string" || !path.trim() || path.length > 2048 || /^[~\\/]|^[a-z]:/i.test(path) || path.split(/[\\/]+/).includes("..")) {
-      throw new HelperError("A file mention must be relative to the T3 workspace.");
-    }
+    checkMentionPath(path);
     return { kind: "mention", version: 1, contextId: ComposerContextId.make(randomUUID()),
       label: sanitizeComposerContextLabel(posix.basename(path.replaceAll("\\", "/")), "mention"), path };
   });
@@ -2052,7 +2062,7 @@ function undoCommand(threadId: ThreadId, step: ThreadUndoStep): OrchestrationV2C
     case "unsettle": return { ...target, type: "thread.unsettle", reason: "user",
       ...(step.restoreUnsettledAt !== undefined ? { restoreUnsettledAt: step.restoreUnsettledAt } : {}) };
     case "unsnooze": return { ...target, type: "thread.unsnooze", reason: "user" };
-    case "pin": return { ...target, type: "thread.pin", ...(step.orderKey !== undefined ? { orderKey: step.orderKey } : {}) };
+    case "pin": return { ...target, type: "thread.pin", ...(step.orderKey != null ? { orderKey: step.orderKey } : {}) };
     case "reorderActive": return { ...target, type: "thread.active.reorder", orderKey: step.orderKey };
     case "snooze": return { ...target, type: "thread.snooze", snoozedUntil: step.snoozedUntil };
   }
@@ -2146,7 +2156,16 @@ async function waitForProjectClone(session: Session & { client: Client }, id: Pr
   return requireProject(session, id);
 }
 
-const decodeProjection = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
+// v0.1.14 adds repositoryPath to manual checkpoint scopes. A pinned .11 socket
+// decoder drops that unknown field. Refresh ambiguous projections over HTTP with
+// a forward-compatible codec before choosing a destructive rewind target.
+const decodeRewindProjection = Schema.decodeUnknownSync(Schema.toCodecJson(
+  OrchestrationV2ThreadProjectionJson.mapFields((fields) => ({
+    ...fields, checkpointScopes: Schema.Array(OrchestrationV2CheckpointScopeJson.mapFields((scope) => ({
+      ...scope, repositoryPath: Schema.optionalKey(Schema.String),
+    }))),
+  })),
+));
 function rewindSettled(run: OrchestrationV2ThreadProjection["runs"][number]) {
   return !run.delegatedTaskId && (run.status === "completed" || run.status === "failed" ||
     run.status === "interrupted" || (run.status === "cancelled" && run.startedAt !== null));
@@ -2168,14 +2187,10 @@ async function rewindTarget(session: Session & { client: Client }, detail: Detai
   let run = projection.runs.find(({ id }) => id === item.runId);
   const runOrdinal = run?.ordinal;
   const prior = runOrdinal === undefined ? undefined : projection.runs.find(({ ordinal }) => ordinal === runOrdinal - 1);
-  const rewindable = (checkpoint: OrchestrationV2ThreadProjection["checkpoints"][number]) =>
-    checkpoint.status === "ready" || checkpoint.status === "missing";
-  const checkpointFor = (ordinal: number) => projection.checkpoints.findLast((checkpoint) =>
-    rewindable(checkpoint) && (ordinal === 0
-      ? checkpoint.ordinalWithinScope === 0 && checkpoint.appRunOrdinal === null
-      : checkpoint.appRunOrdinal === ordinal));
+  const checkpointFor = (ordinal: number) => checkpointBefore(projection.checkpoints, projection.checkpointScopes, ordinal);
   // Timeline pages carry rows, not the runs and checkpoints to which they refer.
-  if (!run || (run.ordinal > 1 && (!prior || !rewindSettled(prior))) || !checkpointFor(run.ordinal - 1)) {
+  if (!run || (run.ordinal > 1 && (!prior || !rewindSettled(prior))) || !checkpointFor(run.ordinal - 1) ||
+      projection.checkpointScopes.some((scope) => scope.kind === "manual" && !("repositoryPath" in scope))) {
     try {
       const url = new URL(`/api/orchestration/threads/${encodeURIComponent(detail.id)}`, session.origin);
       const response = await authedFetch(session, url, {
@@ -2184,7 +2199,7 @@ async function rewindTarget(session: Session & { client: Client }, detail: Detai
         headers: { [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT },
       });
       if (!response.ok) { await response.body?.cancel(); throw new Error(); }
-      projection = decodeProjection((await response.json()).projection);
+      projection = decodeRewindProjection((await response.json()).projection);
     } catch (error) {
       if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
       throw new HelperError("T3 could not read the run and checkpoint for this prompt.");
@@ -2246,10 +2261,20 @@ async function recallRewindFiles(session: Session & { client: Client }, attachme
   return files;
 }
 
-async function rewindPrompt(session: Session & { client: Client }, params: Params, confirm: boolean) {
+async function rewindPrompt(session: Session & { client: Client }, params: Params, method: string) {
   const detail = selectedThread(session, params.threadId);
   if (detail.rewinding) throw new HelperError("A rewind is already in progress for this thread.");
-  if (!confirm) return (await rewindTarget(session, detail, params)).plan;
+  if (method === "rewind-plan") return (await rewindTarget(session, detail, params)).plan;
+  if (method === "rewind-commit") {
+    const prepared = detail.preparedRewind;
+    if (!prepared || prepared.nonce !== params.nonce) throw new HelperError("No matching prepared rewind. Check the thread before trying again.");
+    delete detail.preparedRewind; // A lost acknowledgement must never replay the rollback.
+    if (Date.now() >= prepared.expiresAt) throw new HelperError("The rewind preparation expired. Nothing was rewound.");
+    detail.rewinding = true;
+    try { await prepared.commit(); return { confirmed: true }; }
+    finally { detail.rewinding = false; }
+  }
+  delete detail.preparedRewind;
   detail.rewinding = true;
   try {
     const target = await rewindTarget(session, detail, params);
@@ -2271,32 +2296,56 @@ async function rewindPrompt(session: Session & { client: Client }, params: Param
     if (!isAbsolute(directory)) throw new HelperError("T3 needs a local directory for recalled attachments.");
     const files = await recallRewindFiles(session, item.attachments, directory, signal);
     const resolved = item.context ? { text: item.text, records: item.context.records } : upgradeLegacyContextMessage(item.text);
-    const records = resolved.records.filter((record) => record.kind === "thread" && "threadId" in record);
-    const byId = new Set(records.map(({ contextId }) => contextId));
+    const records = resolved.records.filter((record) => (record.kind === "thread" && "threadId" in record) ||
+      (record.kind === "response" && "citation" in record) || (record.kind === "mention" && "path" in record));
+    const mentions = records.filter((record) => record.kind === "mention" && "path" in record);
+    const mentionWorkspace = mentions.length ? selectedThreadWorkspace(session, detail.id) : null;
+    for (const mention of mentions) checkMentionPath(mention.path);
+    const supported = new Set(records.map((r) => r.kind + ":" + r.contextId));
     const text = isAttachmentOnlyBootstrapPrompt(resolved.text) ? "" : replaceComposerContextReferences(resolved.text,
-      (reference) => reference.kind === "thread" && byId.has(reference.contextId) ? reference.source : "").trim();
-    if (session.details.get(detail.id) !== detail || detail.sequence !== target.sequence) {
-      throw new HelperError("The T3 thread changed while preparing the draft. Nothing was rewound.");
-    }
-    const commandId = CommandId.make(randomUUID());
-    const providerIds = new Set(detail.projection.providerThreads.map(({ id }) => id));
-    await dispatch(session, { type: "checkpoint.rollback", commandId, threadId: detail.id,
-      checkpointId: target.checkpoint.id, scopeId: target.checkpoint.scopeId, restoreFiles });
-    const deadline = Date.now() + 120_000;
-    while (!detail.lifetime.signal.aborted && Date.now() < deadline) {
-      const current = detail.projection;
-      const failure = current?.thread.rollbackFailure;
-      if (failure?.requestId === commandId) throw new HelperError(failure.message);
-      if (current?.runs.some(({ id, status }) => id === target.witness.id && status === "rolled_back") &&
-          current.providerThreads.some((provider) => provider.lastRunOrdinal === (target.before || null) &&
-            (provider.id === target.provider.id || (target.before === 0 && provider.ownerNodeId === null &&
-              provider.appThreadId === detail.id && provider.providerInstanceId === target.provider.providerInstanceId &&
-              !providerIds.has(provider.id))))) {
-        return { text, files, records };
+      (ref) => {
+        if (supported.has(ref.kind + ":" + ref.contextId)) return ref.source;
+        if (ref.kind === "image" || ref.kind === "file") return ""; // restored as staged attachments
+        throw new HelperError("This prompt contains context T3 Shell cannot restore. Nothing was rewound.");
+      }).trim();
+    const draft = { text, files, records, mentionWorkspace };
+    const assertCurrent = () => {
+      if (session.details.get(detail.id) !== detail || detail.sequence !== target.sequence) {
+        throw new HelperError("The T3 thread changed while preparing the draft. Nothing was rewound.");
       }
-      await delay(100);
+    };
+    assertCurrent();
+    const commit = async () => {
+      assertCurrent();
+      const commandId = CommandId.make(randomUUID());
+      const providerIds = new Set(detail.projection.providerThreads.map(({ id }) => id));
+      await dispatch(session, { type: "checkpoint.rollback", commandId, threadId: detail.id,
+        checkpointId: target.checkpoint.id, scopeId: target.checkpoint.scopeId, restoreFiles });
+      const deadline = Date.now() + 120_000;
+      while (!detail.lifetime.signal.aborted && Date.now() < deadline) {
+        const current = detail.projection;
+        const failure = current?.thread.rollbackFailure;
+        if (failure?.requestId === commandId) throw new HelperError(failure.message);
+        if (current?.runs.some(({ id, status }) => id === target.witness.id && status === "rolled_back") &&
+            current.providerThreads.some((provider) => provider.lastRunOrdinal === (target.before || null) &&
+              (provider.id === target.provider.id || (target.before === 0 && provider.ownerNodeId === null &&
+                provider.appThreadId === detail.id && provider.providerInstanceId === target.provider.providerInstanceId &&
+                !providerIds.has(provider.id))))) {
+          return;
+        }
+        await delay(100);
+      }
+      throw new HelperError("T3 accepted the rewind but completion was not confirmed. Inspect the thread and files; do not repeat the rewind without checking.");
+    };
+    if (method === "rewind-prepare") {
+      const nonce = randomUUID();
+      detail.preparedRewind = { nonce, expiresAt: Date.now() + 120_000, commit };
+      return { ...draft, nonce };
     }
-    throw new HelperError("T3 accepted the rewind but completion was not confirmed. Check the thread before trying again.");
+    // Backward-compatible wire method used by older Elisp, never by the new UI.
+    if (mentions.length) throw new HelperError("Update T3 Shell before rewinding a prompt with file mentions. Nothing was rewound.");
+    await commit();
+    return draft;
   } finally {
     detail.rewinding = false;
   }
@@ -2365,6 +2414,10 @@ async function handle(method: unknown, params: Params) {
         pairedAt: nowIso,
         lastRenewedAt: nowIso,
       });
+      // New authorization need not grant access to the old threads, even on
+      // the same environment. Do not restore old projection/replay cursors.
+      if (active?.origin === safeOrigin) disconnect(active, "T3 pairing replaced.");
+      savedThreads = savedThreads.filter((cursor) => cursor.origin !== safeOrigin);
       return {
         origin: safeOrigin,
         environmentId: descriptor.environmentId,
@@ -2376,10 +2429,11 @@ async function handle(method: unknown, params: Params) {
       const origin = endpoint(stringParam(params, "url"), true);
       const authDir = stringParam(params, "authDir").trim();
       if (!authDir) throw new HelperError("Enter an auth storage directory.");
-      if (active !== undefined && active.origin === origin) {
-        disconnect(active, "Unpaired from T3.", "unpaired");
-      }
-      const removed = await deleteAuthRecord(authDir, origin);
+      const session = active?.origin === origin ? active : undefined;
+      const thumbprint = session?.auth.kind === "dpop" ? session.auth.record.thumbprint : undefined;
+      const removed = await deleteAuthRecord(authDir, origin, thumbprint);
+      if (session) disconnect(session, "Unpaired from T3.", "unpaired");
+      savedThreads = savedThreads.filter((cursor) => cursor.origin !== origin);
       return { origin, removed };
     }
     case "renew-auth": {
@@ -3479,8 +3533,10 @@ async function handle(method: unknown, params: Params) {
     case "thread-undo":
       return undoThreads(attached());
     case "rewind-plan":
+    case "rewind-prepare":
+    case "rewind-commit":
     case "rewind-prompt":
-      return rewindPrompt(attached(), params, method === "rewind-prompt");
+      return rewindPrompt(attached(), params, method);
     case "open": {
       const session = attached();
       const id = ThreadId.make(stringParam(params, "threadId").trim());
@@ -3563,6 +3619,7 @@ async function handle(method: unknown, params: Params) {
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
       const context = [...records.values(), ...attachmentContextRecords(attachments)];
+      if (selectedThread(session, id).rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       return dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
@@ -3616,12 +3673,18 @@ async function handle(method: unknown, params: Params) {
       }
       if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
       if (!text && !kept.length && !files.length) throw new HelperError("The queued draft is empty.");
-      const uploads = files.length ? await uploadDraftFiles(session, files) : [];
-      return dispatch(session, { type: "queued-run.edit", commandId: CommandId.make(randomUUID()), threadId: id, runId,
+      return finishQueuedEdit(files.length ? uploadDraftFiles(session, files) : [], () => {
+        const latest = selectedThread(session, id);
+        const latestRun = getUserQueuedThreadRuns(latest.projection).find((entry) => entry.id === runId);
+        const latestMessage = latestRun && latest.projection.messages.find((entry) => entry.id === latestRun.userMessageId);
+        return !latest.rewinding && !!latestMessage && latestMessage.id === message.id && latestMessage.context?.guest === undefined &&
+          DateTime.formatIso(latestMessage.updatedAt) === updatedAt;
+      }, () => new HelperError("The queued prompt changed on T3. Your edit was not sent."), (uploads) => dispatch(session, {
+        type: "queued-run.edit", commandId: CommandId.make(randomUUID()), threadId: id, runId,
         text: text || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
         ...(uploads.length || kept.length !== message.attachments.length ? { attachments: [...kept, ...uploads] } : {}),
         ...(records.size || message.context ? { context: { version: 1, records: [...records.values()] } } : {}),
-      });
+      }));
     }
     case "queued-prompts":
     case "start-queued-prompt":
@@ -3632,8 +3695,9 @@ async function handle(method: unknown, params: Params) {
       const detail = selectedThread(session, params.openThreadId ?? params.threadId);
       const { id, projection } = detail;
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      if (method !== "queued-prompts" && detail.rewinding) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       if (method === "start-queued-prompt" || method === "resume-queue") {
-        if (detail.rewinding || resolveActiveThreadRun(projection) !== null || projection.thread.archivedAt !== null) {
+        if (resolveActiveThreadRun(projection) !== null || projection.thread.archivedAt !== null) {
           throw new HelperError("Queued prompts can only be started here while the thread is idle and not archived.");
         }
         if (method === "resume-queue") {

@@ -10,13 +10,13 @@ import {
 import {
   EMPTY_THREAD_HISTORY_META,
   applyHistoryPageMeta,
-  isActiveHistoryRequestCursor,
   mergeOlderHistoryIntoProjection,
   mergeOlderSubagentsIntoProjection,
   type ThreadHistoryMeta,
 } from "@t3tools/client-runtime/state/thread-history-merge";
 import { boundedSnapshotProjection } from "@t3tools/shared/orchestrationV2BoundedSnapshot";
 import * as Schema from "effect/Schema";
+import { sameTopCursor } from "./protocol-state.ts";
 
 /**
  * HTTP and pure state support for the Node helper's thread history.
@@ -390,7 +390,7 @@ function isHistoryLoadCurrent(input: HistoryLoadCheckInput): boolean {
       deferredWorkCursor(input.projection, input.request.workAnchorId) === input.request.cursor
     );
   }
-  return isActiveHistoryRequestCursor(input.request.cursor, input.history);
+  return sameTopCursor(input.request.cursor, input.history);
 }
 
 export interface ApplyHistoryPageInput extends HistoryLoadCheckInput {

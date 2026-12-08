@@ -19,6 +19,7 @@ import { constants as fsConstants } from "node:fs";
 import { chmod, lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import * as Schema from "effect/Schema";
 
 export const DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS = 60_000;
@@ -369,8 +370,41 @@ export async function readAuthRecord(
   return parseStoredAuthRecord(parsed, origin);
 }
 
-export async function writeAuthRecord(authDir: string, record: PairedAuthRecord): Promise<void> {
+// Atomic rename prevents partial reads, but cannot serialize a read/compare/write
+// across Emacs processes. Use SQLite only for its crash-released OS file lock.
+// The empty sidecar contains no credentials; never unlink it while another
+// process could still hold the old inode. No network request runs under this lock.
+async function withOriginLock<T>(authDir: string, origin: string, action: () => Promise<T>): Promise<T> {
   await ensureAuthDir(authDir);
+  const path = authRecordPath(authDir, origin) + ".lock";
+  const handle = await open(path, fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600);
+  try {
+    if (!(await handle.stat()).isFile()) throw new Error("Invalid pairing lock file.");
+  } finally {
+    await handle.close();
+  }
+  // Keep sqlite lazy so bearer-only clients do not initialize it.
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(path);
+  try {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        break;
+      } catch (e) {
+        if (typeof e !== "object" || e === null || !("errcode" in e) || e.errcode !== 5) throw e;
+        if (Date.now() >= deadline) throw new DpopAuthError("T3 pairing storage is busy. Try again.");
+        await sleep(25);
+      }
+    }
+    return await action();
+  } finally {
+    db.close(); // rolls back the empty transaction and releases the file lock
+  }
+}
+
+async function replaceAuthRecord(authDir: string, record: PairedAuthRecord): Promise<void> {
   const targetPath = authRecordPath(authDir, record.origin);
   const tmpPath = join(authDir, `.env-${randomUUID()}.tmp`);
   const payload = `${JSON.stringify(record, null, 2)}\n`;
@@ -390,7 +424,29 @@ export async function writeAuthRecord(authDir: string, record: PairedAuthRecord)
   }
 }
 
-export async function deleteAuthRecord(authDir: string, origin: string): Promise<boolean> {
+export function writeAuthRecord(authDir: string, record: PairedAuthRecord): Promise<void> {
+  return withOriginLock(authDir, record.origin, () => replaceAuthRecord(authDir, record));
+}
+
+/** Only commit a renewal to the pairing generation and token snapshot it used. */
+export function updateAuthRecord(
+  authDir: string, expected: PairedAuthRecord, next: PairedAuthRecord,
+): Promise<PairedAuthRecord> {
+  return withOriginLock(authDir, expected.origin, async () => {
+    const current = await readAuthRecord(authDir, expected.origin);
+    if (!current) throw new DpopAuthError("This T3 pairing was removed. Pair again to connect.", "unpaired");
+    if (current.thumbprint !== expected.thumbprint || current.environmentId !== expected.environmentId) {
+      throw new DpopAuthError("The saved T3 pairing changed. Reconnect to use the current pairing.", "re-pair");
+    }
+    // An overlapping refresh (success or rejection) must not overwrite a peer's newer token.
+    if (current.accessToken !== expected.accessToken || current.lastRenewedAt !== expected.lastRenewedAt ||
+        current.expiresAtEpochMs !== expected.expiresAtEpochMs) return current;
+    await replaceAuthRecord(authDir, next);
+    return next;
+  });
+}
+
+export async function deleteAuthRecord(authDir: string, origin: string, expectedThumbprint?: string): Promise<boolean> {
   let dirStat;
   try {
     dirStat = await lstat(authDir);
@@ -399,13 +455,22 @@ export async function deleteAuthRecord(authDir: string, origin: string): Promise
     throw error;
   }
   if (!dirStat.isDirectory()) return false;
-  try {
-    await unlink(authRecordPath(authDir, origin));
-    return true;
-  } catch (error) {
-    if (isEnoent(error)) return false;
-    throw error;
-  }
+  return withOriginLock(authDir, origin, async () => {
+    if (expectedThumbprint !== undefined) {
+      const current = await readAuthRecord(authDir, origin);
+      if (!current) return false;
+      if (current.thumbprint !== expectedThumbprint) {
+        throw new DpopAuthError("The saved T3 pairing changed. Reconnect before unpairing it.", "re-pair");
+      }
+    }
+    try {
+      await unlink(authRecordPath(authDir, origin));
+      return true;
+    } catch (error) {
+      if (isEnoent(error)) return false;
+      throw error;
+    }
+  });
 }
 
 export async function readDpopErrorDetails(response: Response): Promise<DpopServerErrorDetails> {

@@ -50,7 +50,7 @@
 (defvar-local t3-shell-viewport--page nil
   "The shown page's prompt item id, or nil to follow the newest page.")
 (defvar-local t3-shell-viewport--pending-earlier nil
-  "The first loaded page's id while an earlier history page is being loaded.")
+  "Pending history request as (FIRST-PAGE-ID . ORIGINAL-CURSOR), or nil.")
 (defvar-local t3-shell-viewport--fold-table nil "This viewport's fold states (key -> open/closed).")
 (defvar-local t3-shell-viewport--page-points nil "Alist of page id -> point last read there.")
 (defvar-local t3-shell-viewport--page-starts nil "Alist of page id -> window-start last read there.")
@@ -273,14 +273,20 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
          (pages (t3-shell-viewport-pages session)))
     ;; An earlier history page arrived: show the interaction before the one shown.
     (when t3-shell-viewport--pending-earlier
-      (let ((at (seq-position pages t3-shell-viewport--pending-earlier (lambda (p id) (equal (car p) id)))))
+      (let* ((pending t3-shell-viewport--pending-earlier)
+             (history (t3-shell-session-history session))
+             (at (seq-position pages (car pending) (lambda (p id) (equal (car p) id)))))
         (cond ((and at (> at 0))
                (setq t3-shell-viewport--page (car (nth (1- at) pages))
                      t3-shell-viewport--pending-earlier nil
                      goto 'top)
                (message nil))
-              ((not (t3-shell-truthy (alist-get 'loading (t3-shell-session-history session))))
-               (unless (t3-shell-viewport--more-history-p) (setq t3-shell-viewport--pending-earlier nil))))))
+              ;; History is paged by item/byte count, not by interaction.
+              ;; A completed chunk may contain only tool/assistant items.
+              ((and (not (t3-shell-truthy (alist-get 'loading history)))
+                    (or (not (t3-shell-viewport--more-history-p))
+                        (not (equal (cdr pending) (alist-get 'historyCursor history)))))
+               (setq t3-shell-viewport--pending-earlier nil)))))
     (let* ((index (t3-shell-viewport--index pages))
            (page (nth index pages)))
       (setq t3-shell-viewport--position (and pages (cons (1+ index) (length pages))))
@@ -443,8 +449,9 @@ ask T3 for the previous page of history when it has one."
          ((> index 0) (t3-shell-viewport--go (max 0 (- index n)) pages))
          (t3-shell-viewport--pending-earlier (message "Loading earlier messages…"))
          ((t3-shell-viewport--more-history-p)
-          (let ((viewport (current-buffer)))
-            (setq t3-shell-viewport--pending-earlier (car (car pages)))
+          (let ((viewport (current-buffer))
+                (pending (cons (caar pages) (alist-get 'historyCursor (t3-shell-session-history session)))))
+            (setq t3-shell-viewport--pending-earlier pending)
             (force-mode-line-update)
             (message "Loading earlier messages…")
             (t3-shell-session-call session "history" nil
@@ -453,8 +460,9 @@ ask T3 for the previous page of history when it has one."
                                        (message "T3: %s" failure)
                                        (when (buffer-live-p viewport)
                                          (with-current-buffer viewport
-                                           (setq t3-shell-viewport--pending-earlier nil)
-                                           (force-mode-line-update))))))))
+                                           (when (eq t3-shell-viewport--pending-earlier pending)
+                                             (setq t3-shell-viewport--pending-earlier nil)
+                                             (force-mode-line-update)))))))))
          (t (user-error "First page"))))))))
 
 (defun t3-shell-viewport-first-page ()
@@ -574,16 +582,23 @@ With mouse EVENT, run the button at the click."
 (defun t3-shell-viewport--enter-compose (&optional draft files quote)
   "Show the compose page with the parked draft, then DRAFT, FILES and QUOTE."
   (t3-shell-viewport--remember-point)
-  (let ((snapshot t3-shell-viewport--compose-snapshot))
-    (unless (derived-mode-p 't3-shell-viewport-compose-mode) (t3-shell-viewport-compose-mode))
+  (let ((snapshot t3-shell-viewport--compose-snapshot)
+        (active (derived-mode-p 't3-shell-viewport-compose-mode)))
+    (unless active (t3-shell-viewport-compose-mode))
     (setq t3-shell-viewport--compose-snapshot nil)
-    (let ((parts (seq-remove #'string-empty-p
-                             (list (or (plist-get snapshot :string) "") (or draft "")
-                                   (if quote (concat (t3-shell-viewport--block-quote quote) "\n\n") "")))))
-      (setq t3-shell-compose--files (append (plist-get snapshot :files) files))
-      (goto-char (point-max))
-      (insert (string-join parts "\n\n"))
-      (goto-char (if (and snapshot (not draft) (not quote)) (min (plist-get snapshot :point) (point-max)) (point-max))))
+    (let* ((parts (seq-remove #'string-empty-p
+                              (list (or (plist-get snapshot :string) "") (or draft "")
+                                    (if quote (concat (t3-shell-viewport--block-quote quote) "\n\n") ""))))
+           (text (string-join parts "\n\n")))
+      ;; Reopening an already-active compose buffer must not overwrite what is
+      ;; there.  Shell and viewport can both acquire drafts while toggling.
+      (setq t3-shell-compose--files (append t3-shell-compose--files (plist-get snapshot :files) files))
+      (unless (string-empty-p text)
+        (goto-char (point-max))
+        (unless (= (point-min) (point-max)) (insert "\n\n"))
+        (insert text))
+      (when (and snapshot (not draft) (not quote))
+        (goto-char (min (plist-get snapshot :point) (point-max)))))
     (force-mode-line-update)))
 
 (defun t3-shell-viewport--block-quote (text)

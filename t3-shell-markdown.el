@@ -1096,15 +1096,17 @@ editor URLs (vscode://file/...) give their path; percent escapes are decoded."
              (path (match-string 1 dest)))
         (cons (decode-coding-string (url-unhex-string path) 'utf-8) numbers)))))
 
-(defun t3-shell-markdown-open-destination (dest directory)
-  "Open link DEST; relative file paths resolve against DIRECTORY."
+(defun t3-shell-markdown-open-destination (dest directory &optional resolve-file)
+  "Open link DEST; relative file paths resolve against DIRECTORY.
+If RESOLVE-FILE is non-nil, use it instead to map the decoded path to an
+Emacs file name.  Web links do not invoke RESOLVE-FILE."
   (cond
    ((string-match-p "\\`\\(https?\\|mailto\\):" dest) (browse-url dest))
    ((or (t3-shell-markdown--editor-file-path dest)
         (not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*:[^0-9]" dest))
         (string-prefix-p "file:" dest))
     (pcase-let* ((`(,path ,line ,column ,end) (t3-shell-markdown-file-position dest))
-                 (file (expand-file-name path directory)))
+                 (file (if resolve-file (funcall resolve-file path) (expand-file-name path directory))))
       (unless (file-exists-p file) (user-error "No such file: %s" file))
       (find-file-other-window file)
       (when line
