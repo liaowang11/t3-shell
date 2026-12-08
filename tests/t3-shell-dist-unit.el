@@ -23,8 +23,7 @@
           (with-temp-file cached (insert "// cached\n"))
           (cl-letf (((symbol-function 't3-shell--source-directory) (lambda () src-dir)))
             (let ((t3-shell-helper-directory cache-dir)
-                  (t3-shell-directory-save t3-shell--directory))
-              (ignore t3-shell-directory-save)
+                  (t3-shell--directory src-dir))
               ;; 1. Explicit `t3-shell-helper-command' wins over everything.
               (let ((t3-shell-helper-command '("custom-node" "custom.mjs"))
                     (exec-path (list bin-dir)))
@@ -151,7 +150,8 @@
     (unwind-protect
         (progn
           (with-temp-file token-file (insert "token-v1\n"))
-          (cl-letf (((symbol-function 't3-shell--start-helper) #'ignore)
+          (cl-letf (((symbol-function 't3-shell--probe-server) #'ignore)
+                    ((symbol-function 't3-shell--start-helper) #'ignore)
                     ((symbol-function 't3-shell-request)
                      (lambda (_env method params &optional callback _timeout)
                        (when (equal method "connect")

@@ -56,9 +56,11 @@ if (effectDir) {
   const effectPkg = JSON.parse(readFileSync(path.join(effectDir, 'package.json'), 'utf8'));
   const effectExports = effectPkg.exports ?? {};
   for (const [key, entry] of Object.entries(effectExports)) {
-    const target = typeof entry === 'string'
-      ? entry
-      : (entry?.types ?? entry?.default ?? entry?.import);
+    if (key !== '.' && !key.startsWith('./')) continue;
+    const runtimeTarget = typeof entry === 'string' ? entry : (entry?.import ?? entry?.default);
+    // Effect 4's string exports point to JS with adjacent declarations, including
+    // the wildcard subpaths. Explicit path aliases need the declaration extension.
+    const target = entry?.types ?? runtimeTarget?.replace(/\.js$/, '.d.ts');
     if (typeof target !== 'string') continue;
     const alias = key === '.' ? 'effect' : `effect${key.slice(1)}`;
     paths[alias] = [path.resolve(effectDir, target)];
@@ -81,8 +83,8 @@ const tsconfig = {
     noEmit: true,
     strict: true,
     skipLibCheck: true,
-    baseUrl: here,
     paths,
+    types: ['node'],
     typeRoots: [
       path.join(here, 'node_modules/@types'),
       path.join(upstream, 'node_modules/@types'),

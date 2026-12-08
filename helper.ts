@@ -30,10 +30,14 @@ import {
   requiredScopesForServerSettingsPatch,
   AuthSourceControlWriteScope,
   AuthWebSocketTicketResult,
-  ChatAttachment,
+  type ChatAttachment,
+  ChatFileAttachment,
+  ChatImageAttachment,
   ClientServerSettingsPatch,
   DEFAULT_CLIENT_SETTINGS,
   ComposerContextId,
+  type FileContextRecord,
+  type ImageContextRecord,
   SourceControlRepositoryLookupInput,
   SidebarProjectGroupingMode,
   MentionContextRecord,
@@ -70,7 +74,6 @@ import {
   RuntimeMode,
   SelectProviderOptionDescriptor,
   ServerConfig,
-  ServerConfigStreamEvent,
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
@@ -230,27 +233,21 @@ const shellServerConfig = ServerConfig.mapFields((fields) => ({
   settings: shellServerSettings,
   providers: shellServerProviders,
 }));
-const shellServerConfigEvent = ServerConfigStreamEvent.mapMembers((members) => members.map((member) => {
-  if (member === ServerConfigStreamSnapshotEvent) {
-    return member.mapFields((fields) => ({ ...fields, config: shellServerConfig }));
-  }
-  if (member === ServerConfigStreamProviderStatusesEvent) {
-    return member.mapFields(({ payload, ...fields }) => ({
-      ...fields,
-      payload: payload.mapFields((fields) => ({ ...fields, providers: shellServerProviders })),
-    }));
-  }
-  if (member === ServerConfigStreamProviderStatusDeltasEvent) {
-    return member.mapFields(({ payload, ...fields }) => ({
-      ...fields,
-      payload: payload.mapFields((fields) => ({
-        ...fields,
-        providers: Schema.Array(shellServerProviderDelta),
-      })),
-    }));
-  }
-  return member.mapFields(({ version, type }) => ({ version, type }));
-}));
+const shellServerConfigEvent = Schema.Union([
+  ServerConfigStreamSnapshotEvent.mapFields((fields) => ({ ...fields, config: shellServerConfig })),
+  ServerConfigStreamProviderStatusesEvent.mapFields(({ payload, ...fields }) => ({
+    ...fields,
+    payload: payload.mapFields((fields) => ({ ...fields, providers: shellServerProviders })),
+  })),
+  ServerConfigStreamProviderStatusDeltasEvent.mapFields(({ payload, ...fields }) => ({
+    ...fields,
+    payload: payload.mapFields((fields) => ({ ...fields, providers: Schema.Array(shellServerProviderDelta) })),
+  })),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    type: Schema.Literals(["keybindingsUpdated", "settingsUpdated", "environmentThemesUpdated", "usageLimitSourcesUpdated"]),
+  }),
+]);
 
 const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
 const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
@@ -640,7 +637,7 @@ function runSocket(session: Session, url: string) {
         pingTimeout: SOCKET_TIMEOUT,
         retryTransientErrors: false,
         retryPolicy: Schedule.recurs(0),
-      }).pipe(Effect.map((client) => ({
+      }).pipe(Effect.map((client): RpcClient.Protocol["Service"] => ({
         ...client,
         // A closed socket cannot carry stream interrupts. Don't delay teardown on them.
         send: (id, request, transferables) =>
@@ -712,7 +709,8 @@ function projectedToolDisplay(projection: OrchestrationV2ThreadProjection) {
       display = item.type === "dynamic_tool" &&
           (htmlRenderFromToolItem(item) !== undefined || sentMessageFromToolItem(item) !== undefined)
         ? "result"
-        : workEntryHiddenByToolCallVisibility({ label: item.title ?? "", itemType: item.type, tone: "tool",
+        : workEntryHiddenByToolCallVisibility({ id: item.id, createdAt: DateTime.formatIso(item.startedAt ?? item.updatedAt),
+            label: item.title ?? "", itemType: item.type, tone: "tool",
             toolLifecycleStatus: "completed", structuredPayload: item, ...(detail ? { detail } : {}) },
           "hideSuccessful") ? "normal" : "failure";
       toolDisplayCache.set(item, display);
@@ -726,6 +724,13 @@ function projectedToolDisplay(projection: OrchestrationV2ThreadProjection) {
     ...(Object.keys(htmlRenders).length ? { htmlRenders } : {}) };
 }
 
+function jsonObject(value: Schema.Json) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new HelperError("T3 did not encode a JSON object.");
+  }
+  return value;
+}
+
 function publishDetail(session: Session, detail: Detail): Effect.Effect<void> {
   return Effect.promise(() => {
     const projection = detail.projection;
@@ -734,7 +739,7 @@ function publishDetail(session: Session, detail: Detail): Effect.Effect<void> {
     }
     // Read the current projection at publication time so reconnect cannot publish behind the live tail.
     const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
-      projection: { ...encodeProjection(projection), ...projectedToolDisplay(projection) }, history: detail.history });
+      projection: { ...jsonObject(encodeProjection(projection)), ...projectedToolDisplay(projection) }, history: detail.history });
     // Respect pipe backpressure before accepting more RPC stream items.
     const { promise, resolve } = Promise.withResolvers<void>();
     stdout.write(`${line}\n`, () => resolve());
@@ -1061,7 +1066,8 @@ function groupingPreferences(params: Params) {
 function projectGroupKey(project: OrchestrationProjectShell, environmentId: EnvironmentId, isScratch: boolean,
   grouping: ReturnType<typeof groupingPreferences>) {
   const { id, workspaceRoot, repositoryIdentity } = project;
-  return deriveLogicalProjectKeyFromSettings({ id, workspaceRoot, repositoryIdentity, environmentId, isScratch }, grouping,
+  return deriveLogicalProjectKeyFromSettings({ id, workspaceRoot, repositoryIdentity, environmentId,
+    ...(isScratch ? { isScratch: true as const } : {}) }, grouping,
     { groupScratchProjects: true });
 }
 
@@ -1157,7 +1163,8 @@ async function launchOptions(
 }
 
 const decodeUpload = Schema.decodeUnknownSync(AttachmentCreateUploadUrlInput);
-const decodeAttachment = Schema.decodeUnknownSync(ChatAttachment);
+const decodeImageAttachment = Schema.decodeUnknownSync(ChatImageAttachment);
+const decodeFileAttachment = Schema.decodeUnknownSync(ChatFileAttachment);
 
 async function uploadDraftFiles(session: Session & { client: Client }, files: readonly unknown[]) {
   if (files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
@@ -1182,6 +1189,7 @@ async function uploadDraftFiles(session: Session & { client: Client }, files: re
       });
       await response.body?.cancel();
       if (!response.ok) throw new HelperError(`T3 attachment upload failed (HTTP ${response.status}).`);
+      const decodeAttachment = type === "image" ? decodeImageAttachment : decodeFileAttachment;
       attachments.push(decodeAttachment({ ...metadata, id: attachmentId }));
     }
     return attachments;
@@ -1347,13 +1355,16 @@ function buildResponseRecord(session: Session, params: Params) {
 }
 
 // Like the stock composer, every attachment is also a context record the provider can cite.
-function attachmentContextRecords(attachments: readonly ChatAttachment[]) {
-  return attachments.map((attachment) => ({
-    version: 1 as const, kind: attachment.type,
-    contextId: toKindScopedComposerContextId(attachment.type, attachment.id),
-    label: sanitizeComposerContextLabel(attachment.name, attachment.type),
-    attachmentId: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
-  }));
+function attachmentContextRecords(attachments: readonly (ChatFileAttachment | ChatImageAttachment)[]) {
+  return attachments.map((attachment): FileContextRecord | ImageContextRecord => {
+    const fields = {
+      version: 1 as const,
+      contextId: toKindScopedComposerContextId(attachment.type, attachment.id),
+      label: sanitizeComposerContextLabel(attachment.name, attachment.type),
+      attachmentId: attachment.id, name: attachment.name, mimeType: attachment.mimeType, sizeBytes: attachment.sizeBytes,
+    };
+    return attachment.type === "image" ? { ...fields, kind: "image" } : { ...fields, kind: "file" };
+  });
 }
 
 function fileMentionRecords(paths: readonly unknown[]): MentionContextRecord[] {
@@ -1447,7 +1458,7 @@ async function launchThread(session: Session & { client: Client }, params: Param
   const checkout = typeof params.pullRequestUrl === "string"
     ? parseNewThreadLink(new URLSearchParams({ pr: params.pullRequestUrl }).toString()) : null;
   const pullRequest = checkout?.ok && checkout.value.kind === "pull-request" ? checkout.value.pullRequest : null;
-  let input;
+  let input: OrchestrationV2ThreadLaunchInput;
   try {
     input = decodeLaunch({
       commandId: CommandId.make(randomUUID()),
@@ -1805,7 +1816,8 @@ async function deleteThread(session: Session & { client: Client }, threadId: Thr
 async function undoable<Result>(session: Session & { client: Client }, action: UndoAction, threadId: ThreadId,
   run: () => Promise<Result>): Promise<Result> {
   const row = session.rows.get(threadId)?.row;
-  const plan = action === "archive" ? undefined : planThreadUndo(action, row);
+  const plan = action === "archive" ? undefined
+    : planThreadUndo(action, row && presentThreadShell(session.environmentId!, row));
   const result = await run();
   const now = Date.now();
   session.undos = [...(session.undos ?? []).filter(({ at }) => now - at < THREAD_UNDO_WINDOW_MS),
@@ -2104,7 +2116,7 @@ async function handle(method: unknown, params: Params) {
           !params.projectIds.every((id) => typeof id === "string")) {
         throw new HelperError("Select at least one T3 checkout.");
       }
-      const ids = Array.from(new Set<string>(params.projectIds)).sort().map(ProjectId.make);
+      const ids = Array.from(new Set<string>(params.projectIds)).sort().map((id) => ProjectId.make(id));
       for (const id of ids) requireProject(session, id);
       const { settings } = await readServerConfig(session);
       const snapshot = (all: typeof settings.projectSettingsOverrides) => {
@@ -2382,12 +2394,11 @@ async function handle(method: unknown, params: Params) {
         const local = requestAttention(row);
         const child = childAttention.get(row.id);
         const shelf = threadShelf(row, environmentId, clock);
-        return { ...encodeThreadRow(row),
+        return { ...jsonObject(encodeThreadRow(row)),
           ...(session.threadAutoSettleOptOut ? { canSetAutoSettle: true } : {}),
           location: seen.has(row.id) ? "archive" : "active", shelf,
           // Stock hides bulk Snooze unless every selected thread passes canSnooze.
-          canSnooze: canSnooze({ ...row, ...(child ? { pendingSubagentRequest: child } : {}) } as Parameters<typeof canSnooze>[0],
-            { now: new Date().toISOString() }),
+          canSnooze: canSnooze(presentThreadShell(environmentId, row, child), clock),
           projectActivity: (shelf === "active" || shelf === "working") && isListedThreadLineage(row.lineage) ? projectActivity(row, child) : ProjectActivity.None,
           wokeAt: threadWakeAt(row, environmentId, clock), unread: hasUnseenCompletion(row),
           attention: local === "approval" || child === "approval" ? "approval" : local ?? child ?? null };
@@ -2447,7 +2458,7 @@ async function handle(method: unknown, params: Params) {
       const snapshot = provider?.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
       const skills = dedupeProviderSkillsByName((snapshot?.skills ?? provider?.skills ?? []).filter(isProviderSkillUserInvocable));
       const slashCommands = getProviderSlashCommandsForSlashMenu(snapshot?.slashCommands ?? provider?.slashCommands ?? [], skills);
-      return { cwd, pending: snapshot?.slashCommandsPending === true || provider?.slashCommandsPending === true,
+      return { cwd, pending: snapshot?.slashCommandsPending === true,
         slashCommands: slashCommands.map(({ name, description, input }) => ({ name, description: description ?? null,
           hint: input?.hint ?? null })),
         skills: skills.map(({ name, description, shortDescription, displayName }) => ({ name,
@@ -2633,7 +2644,7 @@ async function handle(method: unknown, params: Params) {
         if (pr !== null) {
           const visible = findPromptLinkPullRequestThread(
             Array.from(session.rows.values()).filter(({ location }) => location === "active")
-              .map(({ row }) => encodeThreadRow(row)), pr);
+              .map(({ row }) => ({ ...row, updatedAt: DateTime.formatIso(row.updatedAt) })), pr);
           if (visible) return { threadId: visible.id, prompt: link.prompt };
         }
         const candidates = findPromptLinkProjects([...session.projects.values()], repository)

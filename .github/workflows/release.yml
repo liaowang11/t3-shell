@@ -56,6 +56,8 @@ jobs:
           npm install -g pnpm@12.14.0
           cd /tmp/t3code
           pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
+      - name: Typecheck helper
+        run: npm run typecheck -- /tmp/t3code
       - name: Build, smoke-test, and checksum helper assets
         run: |
           npm run build -- /tmp/t3code
@@ -70,6 +72,7 @@ jobs:
             if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
             if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
           ' "$reply"
+          node tests/model-option-role.mjs
           cp t3code.lock.json dist/t3code.lock.json
           (cd dist && sha256sum helper.mjs T3-LICENSE t3code.lock.json > SHA256SUMS)
           cat dist/SHA256SUMS
