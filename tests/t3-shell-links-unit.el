@@ -732,4 +732,38 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
           (should (equal mapping (list env "/server/feature" "README.md")))
           (should (equal opened local-file)))))))
 
+(ert-deftest t3-shell-remote-file-link-workspace-bounds ()
+  ;; Pure lexical checks: the helper's size limit is in UTF-16 units.
+  (dolist (path (list "README.md" "./docs/a file" "src\\main.el" "src/a..b"
+                      (make-string 2048 ?a) (make-string 1024 ?🔧)))
+    (should (t3-shell-markdown--workspace-file-link-p path path)))
+  (dolist (path (list "" "   " (make-string 2049 ?a) (make-string 1025 ?🔧)))
+    (should-not (t3-shell-markdown--workspace-file-link-p path path))))
+
+(ert-deftest t3-shell-remote-file-links-validate-before-calling-mapper ()
+  (t3-shell-links-unit--with-envs
+    (let* ((shell (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+           mapped opened browsed
+           (t3-shell-remote-file-name-function
+            (lambda (_env _workspace path) (push path mapped) "/mapped/document")))
+      (with-current-buffer shell
+        (cl-letf (((symbol-function 'file-exists-p) (lambda (file) (equal file "/mapped/document")))
+                  ((symbol-function 'find-file-other-window) (lambda (file &rest _) (push file opened)))
+                  ((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed))))
+          ;; Exercise the same link dispatch as a click, without touching a file.
+          (dolist (dest '("/docs/note" "C:/docs/note" "C:12" "\\\\server\\docs"
+                          "~/docs/note" "/ssh:build:/docs/note" "file://host/docs/note"
+                          "vscode://file/docs/note" "file:note" "custom:note"
+                          "../docs/note" "docs\\..\\note" "docs/%2e%2e/note" "%2Fdocs/note"))
+            (should-error (funcall t3-shell-markdown-link-function dest) :type 'user-error))
+          (should-not mapped)
+          (should-not opened)
+          (should-not browsed)
+          (funcall t3-shell-markdown-link-function "docs/a%20note.md#L1")
+          (should (equal mapped '("docs/a note.md")))
+          (should (equal opened '("/mapped/document")))
+          (funcall t3-shell-markdown-link-function "https://example.org/docs")
+          (should (equal browsed '("https://example.org/docs")))
+          (should (equal mapped '("docs/a note.md"))))))))
+
 ;;; t3-shell-links-unit.el ends here

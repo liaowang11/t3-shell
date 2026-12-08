@@ -1190,8 +1190,10 @@ MODE is all, failures only, none, or Zen (final answers)."
 (defcustom t3-shell-remote-file-name-function nil
   "Optional function mapping a remote transcript file link to an Emacs file.
 Called with ENV, the thread's WORKSPACE directory (possibly nil), and PATH
-as written on that host.  Return an absolute Emacs file name (such as a
-TRAMP name or an explicitly shared checkout) or nil if no mapping exists.
+decoded once, relative to WORKSPACE and without any parent components.
+Return an absolute Emacs file name (such as a TRAMP name or a file in an
+explicitly shared checkout) or nil if no mapping exists.  The function
+chooses the trusted checkout; do not URL-decode PATH again.
 Without a mapping, remote file links never open a same-named local file."
   :type '(choice (const :tag "No remote file mapping" nil) function)
   :group 't3-shell)

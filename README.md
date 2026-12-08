@@ -219,7 +219,11 @@ Optional integrations (opt-in):
 File links from a remote T3 server do not fall back to files on the Emacs machine.
 To open them, set `t3-shell-remote-file-name-function` to a function of
 `(env workspace path)` that returns the corresponding absolute local or TRAMP
-file name, or nil for an unmapped checkout. Web links need no mapping.
+file name, or nil for an unmapped checkout. The mapper receives only a decoded
+workspace-relative path, with no `..` components in either slash style.
+Absolute paths, file URLs and home-relative paths are not mapped. Choose the
+trusted checkout in the mapper; do not URL-decode the path again. Web links
+need no mapping.
 
 ## Keys
 

@@ -1096,17 +1096,38 @@ editor URLs (vscode://file/...) give their path; percent escapes are decoded."
              (path (match-string 1 dest)))
         (cons (decode-coding-string (url-unhex-string path) 'utf-8) numbers)))))
 
+(defun t3-shell-markdown--workspace-file-link-p (dest path)
+  "Non-nil if file link DEST names a decoded workspace-relative PATH.
+Match the helper's mention bounds using both hosts' path syntax, without
+consulting the Emacs host's file system."
+  (let ((case-fold-search t))
+    (and (stringp path)
+         (<= (length path) 2048)
+         ;; The helper counts JavaScript string length in UTF-16 code units.
+         (<= (length (encode-coding-string path 'utf-16le)) (* 2 2048))
+         (string-match-p "[^[:space:]]" path)
+         (not (string-match-p "[[:cntrl:]]" path))
+         ;; The file parser strips file:// authorities and numeric :line
+         ;; suffixes, so a file URI or drive prefix must also be tested raw.
+         (not (string-match-p "\\`\\(?:file:\\|[a-z]:\\)" dest))
+         (not (string-match-p "\\`\\(?:[~/\\\\]\\|[a-z][a-z0-9+.-]*:\\)" path))
+         (not (member ".." (split-string path "[/\\\\]+"))))))
+
 (defun t3-shell-markdown-open-destination (dest directory &optional resolve-file)
   "Open link DEST; relative file paths resolve against DIRECTORY.
-If RESOLVE-FILE is non-nil, use it instead to map the decoded path to an
-Emacs file name.  Web links do not invoke RESOLVE-FILE."
+If RESOLVE-FILE is non-nil, use it only for decoded, workspace-relative
+file names.  Reject other file targets instead of opening them elsewhere.
+Web links do not invoke RESOLVE-FILE."
   (cond
    ((string-match-p "\\`\\(https?\\|mailto\\):" dest) (browse-url dest))
-   ((or (t3-shell-markdown--editor-file-path dest)
+   ((or resolve-file (t3-shell-markdown--editor-file-path dest)
         (not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*:[^0-9]" dest))
         (string-prefix-p "file:" dest))
     (pcase-let* ((`(,path ,line ,column ,end) (t3-shell-markdown-file-position dest))
-                 (file (if resolve-file (funcall resolve-file path) (expand-file-name path directory))))
+                 (file (if (not resolve-file) (expand-file-name path directory)
+                         (unless (t3-shell-markdown--workspace-file-link-p dest path)
+                           (user-error "Remote file links must be relative to the T3 workspace"))
+                         (funcall resolve-file path))))
       (unless (file-exists-p file) (user-error "No such file: %s" file))
       (find-file-other-window file)
       (when line
