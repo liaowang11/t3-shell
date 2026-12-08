@@ -381,6 +381,8 @@ local or cached helper exists."
       (let ((state (pcase (alist-get 'state frame)
                      ("connected" 'connected) ("connecting" 'connecting) (_ 'disconnected))))
         (t3-shell--set-state env state (alist-get 'message frame) (alist-get 'code frame))))
+     ((equal event "provider-status-error")
+      (message "T3 Shell (%s): %s" (t3-shell-env-label env) (alist-get 'message frame)))
      (event (run-hook-with-args 't3-shell-client-event-functions env frame))
      (t
       (let* ((id (alist-get 'id frame))

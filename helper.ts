@@ -64,14 +64,13 @@ import {
   OrchestrationV2ThreadProjectionJson,
   ProviderApprovalDecision,
   BooleanProviderOptionDescriptor,
-  ForwardCompatibleArray,
   ModelCapabilities,
   ModelSelection,
   ProviderInstanceId,
+  RuntimeMode,
   SelectProviderOptionDescriptor,
   ServerConfig,
   ServerConfigStreamEvent,
-  ServerConfigStreamKeybindingsUpdatedEvent,
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
@@ -80,6 +79,7 @@ import {
   ServerProviderModel,
   ServerProviderUpdatedPayload,
   ServerProviderWorkspaceSnapshot,
+  ServerSettings,
   RuntimeRequestId,
   RunId,
   ThreadId,
@@ -134,6 +134,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Cause from "effect/Cause";
 import * as Stream from "effect/Stream";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSchema from "effect/rpc/RpcSchema";
@@ -201,6 +202,7 @@ const shellWorkspaceSnapshot = ServerProviderWorkspaceSnapshot.mapFields((fields
 }));
 const shellServerProvider = ServerProvider.mapFields((fields) => ({
   ...fields,
+  supportedRuntimeModes: Schema.optional(Schema.Array(Schema.String)),
   models: Schema.Array(shellProviderModel),
   workspaceSnapshots: Schema.optionalKey(Schema.Array(shellWorkspaceSnapshot)),
 }));
@@ -208,29 +210,29 @@ type ShellServerProvider = typeof shellServerProvider.Type;
 const shellServerProviderDelta = ServerProviderDelta.mapFields((fields) => ({
   ...fields,
   models: Schema.optionalKey(shellServerProvider.fields.models),
+  supportedRuntimeModes: shellServerProvider.fields.supportedRuntimeModes,
   workspaceSnapshots: shellServerProvider.fields.workspaceSnapshots,
 }));
-const shellServerProviders = ForwardCompatibleArray(shellServerProvider);
+const shellServerProviders = Schema.Array(shellServerProvider);
 const shellProviderUpdatedPayload = ServerProviderUpdatedPayload.mapFields((fields) => ({
   ...fields,
   providers: shellServerProviders,
 }));
 
-// Emacs owns its keybindings. Ignore the server's command names so newly added
-// bindings cannot make the configuration or its provider status stream unreadable.
-const shellServerConfig = ServerConfig.mapFields(({ keybindings, ...fields }) => ({
-  ...fields,
+// Effect RPC validates the wire shape before its decoding fallback runs. Project
+// out server-only configuration here, before newer variants reach that codec.
+const shellServerSettings = ServerSettings.mapFields(({ usageLimitSources, ...fields }) => fields);
+const shellServerConfig = ServerConfig.mapFields((fields) => ({
+  environment: fields.environment,
+  scratchWorkspaceRoot: fields.scratchWorkspaceRoot,
+  newProjectsRoot: fields.newProjectsRoot,
+  secretRequestReferences: fields.secretRequestReferences,
+  settings: shellServerSettings,
   providers: shellServerProviders,
 }));
 const shellServerConfigEvent = ServerConfigStreamEvent.mapMembers((members) => members.map((member) => {
   if (member === ServerConfigStreamSnapshotEvent) {
     return member.mapFields((fields) => ({ ...fields, config: shellServerConfig }));
-  }
-  if (member === ServerConfigStreamKeybindingsUpdatedEvent) {
-    return member.mapFields(({ payload, ...fields }) => ({
-      ...fields,
-      payload: payload.mapFields(({ keybindings, ...fields }) => fields),
-    }));
   }
   if (member === ServerConfigStreamProviderStatusesEvent) {
     return member.mapFields(({ payload, ...fields }) => ({
@@ -243,19 +245,21 @@ const shellServerConfigEvent = ServerConfigStreamEvent.mapMembers((members) => m
       ...fields,
       payload: payload.mapFields((fields) => ({
         ...fields,
-        providers: ForwardCompatibleArray(shellServerProviderDelta),
+        providers: Schema.Array(shellServerProviderDelta),
       })),
     }));
   }
-  return member;
+  return member.mapFields(({ version, type }) => ({ version, type }));
 }));
 
 const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
 const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
 const refreshProvidersRpc = WsRpcGroup.requests.get(WS_METHODS.serverRefreshProviders);
+const updateSettingsRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateSettings);
 if (getServerConfigRpc?._tag !== WS_METHODS.serverGetConfig ||
     subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig ||
-    refreshProvidersRpc?._tag !== WS_METHODS.serverRefreshProviders) {
+    refreshProvidersRpc?._tag !== WS_METHODS.serverRefreshProviders ||
+    updateSettingsRpc?._tag !== WS_METHODS.serverUpdateSettings) {
   throw new Error("The T3 RPC group is missing server configuration or provider methods.");
 }
 const makeClient = RpcClient.make(WsRpcGroup
@@ -263,6 +267,7 @@ const makeClient = RpcClient.make(WsRpcGroup
     WS_METHODS.serverGetConfig,
     WS_METHODS.subscribeServerConfig,
     WS_METHODS.serverRefreshProviders,
+    WS_METHODS.serverUpdateSettings,
   )
   .add(
     getServerConfigRpc.setSuccess(shellServerConfig),
@@ -270,6 +275,7 @@ const makeClient = RpcClient.make(WsRpcGroup
       RpcSchema.Stream(shellServerConfigEvent, subscribeServerConfigRpc.successSchema.error),
     ),
     refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
+    updateSettingsRpc.setSuccess(ServerSettings.mapFields(({ projectSettingsOverrides }) => ({ projectSettingsOverrides }))),
   ));
 type Client = Effect.Success<typeof makeClient>;
 const Request = Schema.Struct({
@@ -661,7 +667,14 @@ function runSocket(session: Session, url: string) {
         banners = next;
         if (active === session) emit({ event: "provider-banners", banners });
       })),
-      Effect.ignore,
+      Effect.andThen(Effect.fail(new HelperError("The provider status stream ended."))),
+      Effect.catchCause((cause) => Effect.sync(() => {
+        if (active === session && !session.lifetime.signal.aborted &&
+            !Deferred.isDoneUnsafe(disconnected) && !Cause.hasInterruptsOnly(cause)) {
+          emit({ event: "provider-status-error",
+            message: "Provider status updates stopped. Reconnect to resume them." });
+        }
+      })),
       Effect.forkScoped,
     );
     yield* client[rpc.subscribeShell](session.shellOlderSettled ? { omitOlderSettled: true } : {}).pipe(
@@ -1030,8 +1043,10 @@ function rpcSignal(session: Session, timeout = INITIAL_TIMEOUT_MS): AbortSignal 
 }
 
 async function readServerConfig(session: Session & { client: Client }) {
-  return Effect.runPromise(session.client[WS_METHODS.serverGetConfig]({}), { signal: rpcSignal(session) })
+  const config = await Effect.runPromise(session.client[WS_METHODS.serverGetConfig]({}), { signal: rpcSignal(session) })
     .catch(() => { throw new HelperError("Could not read the T3 environment configuration."); });
+  // The pinned project/model settings functions accept full ServerSettings.
+  return { ...config, settings: { ...config.settings, usageLimitSources: {} } };
 }
 
 function scratchProject(project: OrchestrationProjectShell, root: string | undefined): boolean {
@@ -1102,7 +1117,7 @@ async function launchOptions(
     isDefault: model.isDefault === true,
     aliases: model.aliases ?? [],
     driver: provider.driver,
-    supportedRuntimeModes: provider.supportedRuntimeModes,
+    supportedRuntimeModes: provider.supportedRuntimeModes?.filter(Schema.is(RuntimeMode)),
     showInteractionModeToggle: provider.showInteractionModeToggle,
   })));
   const current = session.focus === undefined ? undefined : session.details.get(session.focus)?.projection?.thread;

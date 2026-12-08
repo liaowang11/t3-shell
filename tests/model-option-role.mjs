@@ -225,6 +225,7 @@ function buildProviders(legacy = legacyRolesOnly) {
           options: [{ id: "code", label: "Code", isDefault: true }],
         }],
       }],
+      ...(!legacy && { supportedRuntimeModes: ["approval-required", "future-runtime"] }),
     }),
   ];
   return stubs;
@@ -244,7 +245,7 @@ function buildServerConfig(legacy = legacyRolesOnly) {
     keybindings: [{ key: "mod+k", command: "future.unknownCommand" }],
     issues: [],
     providers: buildProviders(legacy),
-    availableEditors: [],
+    availableEditors: legacy ? [] : ["future-editor"],
     observability: {
       logsDirectoryPath: `${WORKSPACE_ROOT}/logs`,
       localTracingEnabled: false,
@@ -253,6 +254,9 @@ function buildServerConfig(legacy = legacyRolesOnly) {
       otlpLogsEnabled: false,
     },
     settings: {
+      ...(!legacy && { usageLimitSources: {
+        fixture: { kind: "http", label: "Fixture", url: "http://127.0.0.1:9/usage", enabled: false },
+      } }),
       defaultRuntimeMode: "approval-required",
       defaultThreadEnvMode: "worktree",
       newWorktreesStartFromOrigin: false,
@@ -415,14 +419,16 @@ const helper = spawn(
 const pending = new Map();
 const waiters = new Set();
 let latestBanners = [];
+let statusError;
 let sequence = 0;
 
 createInterface({ input: helper.stdout }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.event === "provider-banners") {
     latestBanners = message.banners;
-    for (const check of waiters) check();
   }
+  if (message.event === "provider-status-error") statusError = message.message;
+  if (message.event) for (const check of waiters) check();
   const complete = pending.get(message.id);
   if (complete) {
     pending.delete(message.id);
@@ -445,18 +451,18 @@ function request(method, params = {}) {
   });
 }
 
-function waitForBanners(predicate, label) {
-  if (predicate(latestBanners)) return Promise.resolve(latestBanners);
+function waitForEvent(predicate, label) {
+  if (predicate()) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       waiters.delete(check);
       reject(new Error(`Timed out waiting for ${label}; got ${JSON.stringify(latestBanners)}`));
     }, 5_000);
     function check() {
-      if (predicate(latestBanners)) {
+      if (predicate()) {
         clearTimeout(timer);
         waiters.delete(check);
-        resolve(latestBanners);
+        resolve();
       }
     }
     waiters.add(check);
@@ -489,6 +495,7 @@ try {
     (entry) => entry.instanceId === "antigravity" && entry.model === "gemini-4-carbon",
   );
   assert.ok(antigravityModel, "Antigravity model with mode option must remain in catalog");
+  assert.deepEqual(antigravityModel.supportedRuntimeModes, ["approval-required"]);
   const descriptors = antigravityModel.capabilities.optionDescriptors;
   assert.equal(descriptors[0].role, "mode");
   assert.equal(descriptors[1].role, "reasoning");
@@ -496,10 +503,15 @@ try {
   assert.equal(descriptors[3].role, "sandbox");
   assert.equal(descriptors[4].role, undefined);
 
-  await waitForBanners(
-    (banners) => banners.some((banner) => banner.instanceId === "codex"),
+  await waitForEvent(
+    () => latestBanners.some((banner) => banner.instanceId === "codex"),
     "initial provider-banners from subscribeServerConfig snapshot",
   );
+  wsSend(configStreamSocket, {
+    _tag: "Chunk",
+    requestId: configStreamRequestId,
+    values: [{ version: 1, type: "settingsUpdated", payload: { settings: buildServerConfig().settings } }],
+  });
 
   // Verify live providerStatuses and providerStatusDeltas stream updates carrying role: "mode".
   wsSend(configStreamSocket, {
@@ -519,10 +531,11 @@ try {
     requestId: configStreamRequestId,
     values: [{ version: 1, type: "providerStatuses", payload: { providers: buildProviders() } }],
   });
-  await waitForBanners(
-    (banners) => banners.some((banner) => banner.instanceId === "cursor"),
+  await waitForEvent(
+    () => latestBanners.some((banner) => banner.instanceId === "cursor"),
     "updated provider-banners from subscribeServerConfig providerStatuses",
   );
+  assert.equal(statusError, undefined, "Forward-compatible data must not stop the stream");
 
   // Verify server.refreshProviders consumers (composer-commands and refresh-provider-status).
   const commands = await request("composer-commands", {
@@ -569,7 +582,19 @@ try {
     );
   }
 
-  console.log("Model option roles (mode, reasoning, forward-compatible tokens) decode across config and provider RPCs while invalid roles are rejected.");
+  activeSelectRole = "mode";
+  const invalidProviders = buildProviders();
+  invalidProviders[0].status = "invalid-status";
+  wsSend(configStreamSocket, {
+    _tag: "Chunk",
+    requestId: configStreamRequestId,
+    values: [{ version: 1, type: "providerStatuses", payload: { providers: invalidProviders } }],
+  });
+  await waitForEvent(() => statusError, "provider status error");
+  assert.match(statusError, /Provider status updates stopped/);
+  assert.equal((await request("projects")).result?.[0]?.id, PROJECT_ID,
+    "A failed provider status stream must leave configuration requests available");
+  console.log("Configuration and provider RPCs accept newer fields, reject malformed roles, and report stream failure.");
 } finally {
   helper.stdin.end();
   helper.kill();
