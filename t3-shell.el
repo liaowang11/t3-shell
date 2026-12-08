@@ -293,17 +293,25 @@
                           'face 't3-shell-dim)
               (propertize "  Type a prompt and press RET to start it.\n\n" 'face 't3-shell-dim))))))
 
+(defun t3-shell--provider-instance-id (session)
+  "Provider instance id of SESSION's active model selection, or nil."
+  (t3-shell-string (alist-get 'instanceId (car (t3-shell--settings session)))))
+
 (defun t3-shell--status-blocks (session)
   (let ((env (t3-shell-session-env session)) (blocks '()))
-    (let ((idx 0))
+    (let ((idx 0)
+          (active-instance (t3-shell--provider-instance-id session)))
       (dolist (banner (t3-shell-provider-banners env))
-        (let* ((title (or (t3-shell-string (alist-get 'title banner)) "Provider notice"))
-               (detail (or (t3-shell-string (alist-get 'detail banner))
-                           (t3-shell-string (alist-get 'message banner))))
-               (msg (if detail (format "⚠ %s — %s" title detail) (format "⚠ %s" title))))
-          (push (cons (format "banner:%d" (cl-incf idx))
-                      (concat (t3-shell-ui--notice msg 'warning) "\n"))
-                blocks))))
+        (let ((banner-instance (t3-shell-string (alist-get 'instanceId banner))))
+          (when (or (null banner-instance)
+                    (and active-instance (equal banner-instance active-instance)))
+            (let* ((title (or (t3-shell-string (alist-get 'title banner)) "Provider notice"))
+                   (detail (or (t3-shell-string (alist-get 'detail banner))
+                               (t3-shell-string (alist-get 'message banner))))
+                   (msg (if detail (format "⚠ %s — %s" title detail) (format "⚠ %s" title))))
+              (push (cons (format "banner:%d" (cl-incf idx))
+                          (concat (t3-shell-ui--notice msg 'warning) "\n"))
+                    blocks))))))
     (unless (eq (t3-shell-env-state env) 'connected)
       (push (cons "connection"
                   ;; Stock's banner: "ENV is reconnecting" with Retry now.
@@ -1063,6 +1071,7 @@ in a sandbox)."
         (t3-shell-session-call session method params
                                (lambda (_r failure) (when failure (message "T3: %s" failure))))
       (setf (t3-shell-session-draft session) (plist-put (t3-shell-session-draft session) key value))
+      (when (eq key :model-selection) (t3-shell-rerender))
       (force-mode-line-update))))
 
 (defun t3-shell-set-model ()

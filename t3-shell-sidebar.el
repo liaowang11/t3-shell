@@ -437,15 +437,58 @@ SECTION-OF maps row keys of the listed entries to their own sections."
                         (and members (list (car section) (cdr section) members))))
                     t3-shell-sidebar--sections)))))
 
+(defface t3-shell-sidebar-header-count '((t :inherit shadow :weight normal))
+  "Face for the counts that follow a section's or project's label.")
+(defface t3-shell-sidebar-header-rule '((t :inherit shadow))
+  "Face whose foreground colours the rule under a section or project header.")
+(defface t3-shell-sidebar-header-unread '((t :inherit link :underline nil :weight normal))
+  "Face for the unread count in a header.")
+(defface t3-shell-sidebar-section-attention '((t :inherit (bold warning)))
+  "Face for the Needs input header.")
+(defface t3-shell-sidebar-section-working '((t :inherit (bold ansi-color-blue) :background unspecified))
+  "Face for the Working header.")
+(defface t3-shell-sidebar-section-idle '((t :inherit (bold success)))
+  "Face for the Completed header.")
+(defface t3-shell-sidebar-section-snoozed '((t :inherit (bold link-visited) :underline nil))
+  "Face for the Snoozed header.")
+(defface t3-shell-sidebar-section-settled '((t :inherit (bold shadow)))
+  "Face for the Settled header.")
+
+(defun t3-shell-sidebar--section-face (key)
+  "The face of header KEY: the colour of the state its section holds."
+  (pcase key
+    ('attention 't3-shell-sidebar-section-attention)
+    ('working 't3-shell-sidebar-section-working)
+    ('idle 't3-shell-sidebar-section-idle)
+    ('snoozed 't3-shell-sidebar-section-snoozed)
+    ('settled 't3-shell-sidebar-section-settled)
+    (_ 't3-shell-sidebar-section)))
+
 (defun t3-shell-sidebar--header (key label entries)
+  "The header line for KEY, as agent-shell-vertico's sidebar draws one.
+There is no fold triangle: the label is in its state's colour, the rule under it
+sets it off, and a folded header ends in \" ⋯\"."
   (let* ((unread (seq-count (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
                                              (t3-shell-truthy (alist-get 'unread (cdr e)))))
                             entries))
-         (folded (member key t3-shell-sidebar--folded)))
-    (propertize (concat (if folded "▸ " "▾ ") (propertize label 'face 't3-shell-sidebar-section)
-                        (propertize (format " %d%s" (length entries) (if (> unread 0) (format " · %d unread" unread) ""))
-                                    'face 't3-shell-dim))
-                't3-shell-sidebar-group key)))
+         (folded (member key t3-shell-sidebar--folded))
+         (count-face 't3-shell-sidebar-header-count)
+         (text (concat (propertize label 'face (t3-shell-sidebar--section-face key))
+                       (propertize (format " · %d" (length entries)) 'face count-face)
+                       (when (> unread 0)
+                         (concat (propertize " · " 'face count-face)
+                                 (propertize (format "• %d" unread) 'face 't3-shell-sidebar-header-unread)))
+                       (when folded (propertize " ⋯" 'face count-face))
+                       "\n")))
+    ;; The rule is an underline, which a font draws without the gaps of `─', and the
+    ;; newline carries it too, `:extend'ed to the window's edge.
+    (add-face-text-property 0 (length text)
+                            `(:underline (:color ,(or (face-foreground 't3-shell-sidebar-header-rule nil t)
+                                                      'foreground-color)
+                                          :position t)
+                              :extend t)
+                            nil text)
+    (propertize text 't3-shell-sidebar-group key)))
 
 (defun t3-shell-sidebar--header-line ()
   (let* ((entries (t3-shell-sidebar--entries))
@@ -489,7 +532,7 @@ SECTION-OF maps row keys of the listed entries to their own sections."
                             'face 't3-shell-dim)))
       (dolist (group (t3-shell-sidebar--groups entries))
         (pcase-let ((`(,key ,label ,members) group))
-          (insert (t3-shell-sidebar--header key label members) "\n")
+          (insert (t3-shell-sidebar--header key label members))
           (unless (member key t3-shell-sidebar--folded)
             (dolist (item (t3-shell-sidebar--nest members))
               (dolist (text (t3-shell-sidebar--row-lines (caar item) (cdar item) width (cdr item)
@@ -633,20 +676,32 @@ SECTION-OF maps row keys of the listed entries to their own sections."
            (not (eq (get-text-property pos 't3-shell-sidebar-row)
                     (get-text-property (1- pos) 't3-shell-sidebar-row))))))
 
+(defun t3-shell-sidebar--item-start-p (pos)
+  "Whether POS starts a section or project header, or a thread row."
+  (or (t3-shell-sidebar--row-start-p pos)
+      (and (get-text-property pos 't3-shell-sidebar-group)
+           (or (= pos (point-min))
+               (not (equal (get-text-property pos 't3-shell-sidebar-group)
+                           (get-text-property (1- pos) 't3-shell-sidebar-group)))))))
+
+(defun t3-shell-sidebar--step (n)
+  "Move N items down (up when negative) to a header or thread row."
+  (let ((dir (if (> n 0) 1 -1)))
+    (dotimes (_ (abs n))
+      (let (found)
+        (save-excursion
+          (while (and (not found) (zerop (forward-line dir)))
+            (when (t3-shell-sidebar--item-start-p (point)) (setq found (point)))))
+        (when found (goto-char found))))))
+
 (defun t3-shell-sidebar-next-row (&optional n)
-  "Move to the next thread row; with N, that many."
+  "Move to the next section header or thread row; with N, that many.
+Headers are stops too, so a folded section can be reached and unfolded."
   (interactive "p")
-  (dotimes (_ (abs (or n 1)))
-    (let ((pos (point)) found)
-      (while (and (not found)
-                  (setq pos (if (> (or n 1) 0)
-                                (next-single-property-change pos 't3-shell-sidebar-row)
-                              (previous-single-property-change pos 't3-shell-sidebar-row))))
-        (when (t3-shell-sidebar--row-start-p pos) (setq found pos)))
-      (when found (goto-char found)))))
+  (t3-shell-sidebar--step (or n 1)))
 
 (defun t3-shell-sidebar-previous-row (&optional n)
-  "Move to the previous thread row."
+  "Move to the previous section header or thread row."
   (interactive "p")
   (t3-shell-sidebar-next-row (- (or n 1))))
 
