@@ -1039,7 +1039,9 @@ in a sandbox)."
                  0 nil
                  (lambda ()
                    (with-current-buffer (t3-shell-session-buffer session)
-                     (let* ((choices (mapcar (lambda (e) (cons (alist-get 'preview e) (alist-get 'runId e))) result))
+                     (let* ((choices (cl-loop for e in result for n from 1
+                                              collect (cons (format "%d. %s" n (alist-get 'preview e))
+                                                            (alist-get 'runId e))))
                             (choice (completing-read "Queued prompt: " choices nil t))
                             (action (completing-read "Action: " '("edit" "promote" "cancel" "start") nil t)))
                        (if (equal action "edit")
