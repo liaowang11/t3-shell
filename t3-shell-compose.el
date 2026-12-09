@@ -64,6 +64,8 @@ This is like the stock composer's default."
 (defvar-local t3-shell-compose--commands nil "(INSTANCE . RESULT) of the last command listing.")
 (defvar-local t3-shell-compose--fresh nil
   "Non-nil when /clear armed a fresh session for the next message.")
+(defvar-local t3-shell-compose--opening-edit nil
+  "Identity of the pending queued-edit request for this buffer.")
 (defvar-local t3-shell-compose--editing nil
   "Plist describing the queued prompt being edited, or nil.
 While editing a queued prompt: plist (:run-id :updated-at :stored :stash
@@ -623,22 +625,31 @@ After a write error, the recovery entries live in this Emacs session."
 (defun t3-shell-queue-edit (run-id)
   "Edit queued prompt RUN-ID in the prompt; RET saves it, \\[t3-shell-cancel-edit] cancels."
   (let ((session t3-shell--session) (buffer (current-buffer)))
-    (when t3-shell-compose--editing (user-error "Finish the current edit first"))
-    (t3-shell-session-call
-     session "queued-prompt-edit" `((runId . ,run-id))
-     (lambda (result failure)
-       (if failure (message "T3: %s" failure)
-         (when (buffer-live-p buffer)
-           (with-current-buffer buffer
-             (setq t3-shell-compose--editing
-                   (list :run-id run-id :saving nil :updated-at (alist-get 'updatedAt result)
-                         :stored (append (alist-get 'attachments result) nil)
-                         :stash (buffer-substring t3-shell--input-start (point-max))
-                         :stash-files t3-shell-compose--files))
-             (setq t3-shell-compose--files nil)
-             (t3-shell--set-input (or (alist-get 'text result) ""))
-             (t3-shell-rerender)
-             (force-mode-line-update))))))))
+    (when (or t3-shell-compose--editing t3-shell-compose--opening-edit)
+      (user-error "Finish the current edit first"))
+    (let ((token (list run-id)))
+      (setq t3-shell-compose--opening-edit token)
+      (condition-case err
+          (t3-shell-session-call
+           session "queued-prompt-edit" `((runId . ,run-id))
+           (lambda (result failure)
+             (when (buffer-live-p buffer)
+               (with-current-buffer buffer
+                 (when (eq token t3-shell-compose--opening-edit)
+                   (setq t3-shell-compose--opening-edit nil)
+                   (cond (failure (message "T3: %s" failure))
+                         ((eq session t3-shell--session)
+                          (setq t3-shell-compose--editing
+                                (list :run-id run-id :saving nil :updated-at (alist-get 'updatedAt result)
+                                      :stored (append (alist-get 'attachments result) nil)
+                                      :stash (buffer-substring t3-shell--input-start (point-max))
+                                      :stash-files t3-shell-compose--files))
+                          (setq t3-shell-compose--files nil)
+                          (t3-shell--set-input (or (alist-get 'text result) ""))
+                          (t3-shell-rerender)
+                          (force-mode-line-update))))))))
+        (error (setq t3-shell-compose--opening-edit nil)
+               (signal (car err) (cdr err)))))))
 
 (defun t3-shell-compose--end-edit (restore)
   "Leave edit mode; with RESTORE put back the prompt that was there before."
@@ -678,7 +689,10 @@ draft in EDITING for cancel to restore if writing the stash failed."
   "Stop editing the queued prompt and restore the prompt that was there before.
 Otherwise drop a fresh session armed by /clear and keep the current one."
   (interactive)
-  (cond ((plist-get t3-shell-compose--editing :saving) (user-error "The queue edit is still saving"))
+  (cond (t3-shell-compose--opening-edit
+         (setq t3-shell-compose--opening-edit nil)
+         (message "Canceled opening the queued edit"))
+        ((plist-get t3-shell-compose--editing :saving) (user-error "The queue edit is still saving"))
         (t3-shell-compose--editing (t3-shell-compose--end-edit t))
         (t3-shell-compose--fresh (setq t3-shell-compose--fresh nil) (t3-shell-rerender))
         (t (user-error "Not editing a queued prompt"))))
