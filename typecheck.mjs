@@ -1,3 +1,4 @@
+import { promptLinkAdapter } from './prompt-link-source.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -26,6 +27,7 @@ for (const [key, entry] of Object.entries(runtimeExports)) {
     paths[`@t3tools/client-runtime${key.slice(1)}`] = [path.resolve(runtime, target)];
   }
 }
+paths['@t3-shell/prompt-links'] = [promptLinkAdapter(here, upstream)];
 paths['@t3tools/client-runtime/state/threadInbox'] = [path.resolve(runtime, 'src/state/threadInbox.ts')];
 paths['@t3tools/provider-core/modelShortName'] = [path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts')];
 

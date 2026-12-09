@@ -1,3 +1,4 @@
+import { promptLinkAdapter } from './prompt-link-source.mjs';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import path from 'node:path';
@@ -38,6 +39,7 @@ const alias = Object.fromEntries([
   const entry = exports[key];
   return [`@t3tools/client-runtime${key.slice(1)}`, path.resolve(runtime, typeof entry === 'string' ? entry : entry.default)];
 }));
+alias['@t3-shell/prompt-links'] = promptLinkAdapter(here, upstream);
 // Stock modules the package does not export, bundled from the same pinned checkout.
 for (const file of ['state/threadInbox']) {
   alias[`@t3tools/client-runtime/${file}`] = path.resolve(runtime, `src/${file}.ts`);
