@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# CI, releases and upstream verification must exercise the same Lisp sources.
+set -euo pipefail
+emacs=${EMACS:-emacs}
+"$emacs" -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile t3-shell*.el
+rm -f t3-shell*.elc
+autoloaddir=$(mktemp -d)
+trap 'rm -f "$autoloaddir/t3-shell-autoloads.el"; rmdir "$autoloaddir"' EXIT
+T3_AUTOLOAD_FILE="$autoloaddir/t3-shell-autoloads.el" "$emacs" -Q --batch -L . \
+  --eval '(let ((file (getenv "T3_AUTOLOAD_FILE"))) (loaddefs-generate "." file) (load file nil t))'
+TZ=America/Los_Angeles "$emacs" -Q --batch -L . -l tests/t3-shell-switch-unit.el \
+  --eval "(ert-run-tests-batch-and-exit 't3-shell-switch-ages-match-across-modules)"
+for test in tests/t3-shell*-unit.el; do
+  "$emacs" -Q --batch -L . -l "$test" -f ert-run-tests-batch-and-exit
+done

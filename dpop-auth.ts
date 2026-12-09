@@ -544,63 +544,51 @@ function defaultClientLabel(): string {
   return host ? `T3 Shell (${host})` : "T3 Shell";
 }
 
-export async function exchangePairingCredential(input: {
+interface TokenExchange {
   readonly origin: string;
-  readonly credential: string;
   readonly privateKey: KeyObject;
   readonly publicJwk: DpopPublicJwk;
-  readonly clientLabel?: string;
   readonly signal?: AbortSignal;
-}): Promise<{ readonly accessToken: string; readonly expiresAtEpochMs: number; readonly scope: string }> {
-  const tokenUrl = new URL("/oauth/token", input.origin).toString();
-  const body = new URLSearchParams({
-    grant_type: AuthTokenExchangeGrantType,
-    subject_token: input.credential,
-    subject_token_type: AuthEnvironmentBootstrapTokenType,
-    requested_token_type: AuthAccessTokenType,
-    client_label: input.clientLabel?.trim() || defaultClientLabel(),
-    client_device_type: "desktop",
-    client_os: resolveClientOs(),
-  });
-  const dpop = signDpopProof({
-    privateKey: input.privateKey,
-    publicJwk: input.publicJwk,
-    method: "POST",
-    url: tokenUrl,
-  });
+}
+
+async function exchangeToken(input: TokenExchange, credential: string, client: URLSearchParams | undefined) {
+  const context = client ? "pair" : "renew";
+  const url = new URL("/oauth/token", input.origin).toString();
+  // Renewals must not include scope or pair-only client metadata.
+  const body = client ?? new URLSearchParams();
+  body.set("grant_type", AuthTokenExchangeGrantType);
+  body.set("subject_token", credential);
+  body.set("subject_token_type", client ? AuthEnvironmentBootstrapTokenType : AuthAccessTokenType);
+  body.set("requested_token_type", AuthAccessTokenType);
+  const dpop = signDpopProof({ privateKey: input.privateKey, publicJwk: input.publicJwk, method: "POST", url });
 
   let response: Response;
   try {
-    response = await fetch(tokenUrl, {
+    response = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        DPoP: dpop,
-      },
+      headers: { "Content-Type": "application/x-www-form-urlencoded", DPoP: dpop },
       body: body.toString(),
       redirect: "error",
       ...(input.signal ? { signal: input.signal } : {}),
     });
   } catch {
-    throw new DpopAuthError("Could not reach the T3 server to complete pairing. Check connectivity.");
+    throw new DpopAuthError(client
+      ? "Could not reach the T3 server to complete pairing. Check connectivity."
+      : "Could not reach the T3 server to renew the paired session.");
   }
-
   if (!response.ok) {
-    const details = await readDpopErrorDetails(response);
-    throw classifyDpopAuthError(response.status, details, "pair");
+    throw classifyDpopAuthError(response.status, await readDpopErrorDetails(response), context);
   }
-
   let result;
   try {
     result = decodeAccessTokenResult(await response.json());
   } catch {
-    throw new DpopAuthError("T3 returned an invalid pairing token response.");
+    throw new DpopAuthError(`T3 returned an invalid ${client ? "pairing" : "renewal"} token response.`);
   }
   if (result.token_type !== "DPoP") {
-    throw new DpopAuthError(
-      "T3 did not issue a DPoP-bound pairing session. Check that the server supports renewable pairing.",
-      "unsupported_server",
-    );
+    throw client
+      ? new DpopAuthError("T3 did not issue a DPoP-bound pairing session. Check that the server supports renewable pairing.", "unsupported_server")
+      : new DpopAuthError("The paired T3 session returned an unexpected credential type. Re-pair with M-x t3-shell-pair.", "re-pair");
   }
   return {
     accessToken: result.access_token,
@@ -609,63 +597,18 @@ export async function exchangePairingCredential(input: {
   };
 }
 
-export async function renewDpopAccessToken(input: {
-  readonly origin: string;
-  readonly accessToken: string;
-  readonly privateKey: KeyObject;
-  readonly publicJwk: DpopPublicJwk;
-  readonly signal?: AbortSignal;
-}): Promise<{ readonly accessToken: string; readonly expiresAtEpochMs: number }> {
-  const tokenUrl = new URL("/oauth/token", input.origin).toString();
-  // Never include `scope` when renewing at /oauth/token: the server rejects it with 400 invalid_scope.
-  const body = new URLSearchParams({
-    grant_type: AuthTokenExchangeGrantType,
-    subject_token: input.accessToken,
-    subject_token_type: AuthAccessTokenType,
-    requested_token_type: AuthAccessTokenType,
-  });
-  const dpop = signDpopProof({
-    privateKey: input.privateKey,
-    publicJwk: input.publicJwk,
-    method: "POST",
-    url: tokenUrl,
-  });
+export function exchangePairingCredential(input: TokenExchange & {
+  readonly credential: string;
+  readonly clientLabel?: string;
+}) {
+  return exchangeToken(input, input.credential, new URLSearchParams({
+    client_label: input.clientLabel?.trim() || defaultClientLabel(),
+    client_device_type: "desktop",
+    client_os: resolveClientOs(),
+  }));
+}
 
-  let response: Response;
-  try {
-    response = await fetch(tokenUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        DPoP: dpop,
-      },
-      body: body.toString(),
-      redirect: "error",
-      ...(input.signal ? { signal: input.signal } : {}),
-    });
-  } catch {
-    throw new DpopAuthError("Could not reach the T3 server to renew the paired session.");
-  }
-
-  if (!response.ok) {
-    const details = await readDpopErrorDetails(response);
-    throw classifyDpopAuthError(response.status, details, "renew");
-  }
-
-  let result;
-  try {
-    result = decodeAccessTokenResult(await response.json());
-  } catch {
-    throw new DpopAuthError("T3 returned an invalid renewal token response.");
-  }
-  if (result.token_type !== "DPoP") {
-    throw new DpopAuthError(
-      "The paired T3 session returned an unexpected credential type. Re-pair with M-x t3-shell-pair.",
-      "re-pair",
-    );
-  }
-  return {
-    accessToken: result.access_token,
-    expiresAtEpochMs: Date.now() + result.expires_in * 1_000,
-  };
+export async function renewDpopAccessToken(input: TokenExchange & { readonly accessToken: string }) {
+  const { accessToken, expiresAtEpochMs } = await exchangeToken(input, input.accessToken, undefined);
+  return { accessToken, expiresAtEpochMs };
 }

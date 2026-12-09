@@ -71,13 +71,11 @@
 Buffers set it locally; nil means `browse-url' for URLs and `find-file' for
 paths.")
 
-(defvar t3-shell-markdown-link-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'t3-shell-markdown-follow-link)
-    (define-key map [mouse-1] #'t3-shell-markdown-follow-link)
-    (define-key map [mouse-2] #'t3-shell-markdown-follow-link)
-    map)
-  "Keymap on rendered links.")
+(defvar-keymap t3-shell-markdown-link-map
+  :doc "Keymap on rendered links."
+  "RET" #'t3-shell-markdown-follow-link
+  "<mouse-1>" #'t3-shell-markdown-follow-link
+  "<mouse-2>" #'t3-shell-markdown-follow-link)
 
 ;;;; Inline
 

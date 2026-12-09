@@ -274,6 +274,11 @@ let configStreamRequestId;
 const sockets = new Set();
 
 const server = http.createServer((req, res) => {
+  if (req.method === "POST" && req.url === "/api/attachments/upload/note") {
+    req.resume();
+    req.on("end", () => res.writeHead(204).end());
+    return;
+  }
   if (req.method === "GET" && req.url === "/.well-known/t3/environment") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(environment));

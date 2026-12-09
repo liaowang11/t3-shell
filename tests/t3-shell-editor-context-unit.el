@@ -75,7 +75,9 @@
             (insert "one two")
             ;; Identical shell default directories are not a workspace match.
             (with-current-buffer main (setq default-directory (file-name-as-directory wt)))
-            (cl-letf (((symbol-function 'completing-read)
+            ;; These synthetic checkout directories may live inside a host Git repo.
+            (cl-letf (((symbol-function 'project-current) (lambda (&rest _) nil))
+                      ((symbol-function 'completing-read)
                        (lambda (&rest _) (ert-fail "Unique exact checkout should not prompt"))))
               (should (eq feature (t3-shell-stage-region 5 8))))
             (should (string-suffix-p "two\n```" (with-current-buffer feature (t3-shell--input))))

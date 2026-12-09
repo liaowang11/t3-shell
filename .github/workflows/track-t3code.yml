@@ -24,18 +24,21 @@ jobs:
         id: upstream
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
           current_rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')
-          if [[ -n "${{ inputs.tag }}" ]]; then
-            tag="${{ inputs.tag }}"
+          if [[ -n "$REQUESTED_TAG" ]]; then
+            tag="$REQUESTED_TAG"
           else
             tag=$(gh api "repos/${repo}/releases/latest" --jq '.tag_name')
           fi
+          git check-ref-format "refs/tags/$tag"
           rev=$(git ls-remote "https://github.com/${repo}.git" "refs/tags/${tag}^{}" | awk '{print $1}')
           if [[ -z "$rev" ]]; then
             rev=$(git ls-remote "https://github.com/${repo}.git" "refs/tags/${tag}" | awk '{print $1}')
           fi
+          [[ "$rev" =~ ^[[:xdigit:]]{40}$ ]] || { echo "No upstream revision for $tag" >&2; exit 1; }
           echo "repo=$repo" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
@@ -59,10 +62,11 @@ jobs:
       - name: Test candidate t3code release
         id: verify
         if: steps.upstream.outputs.changed == 'true'
+        env:
+          repo: ${{ steps.upstream.outputs.repo }}
+          tag: ${{ steps.upstream.outputs.tag }}
+          rev: ${{ steps.upstream.outputs.rev }}
         run: |
-          repo="${{ steps.upstream.outputs.repo }}"
-          tag="${{ steps.upstream.outputs.tag }}"
-          rev="${{ steps.upstream.outputs.rev }}"
           node -e '
             const fs = require("fs");
             const data = { repo: process.argv[1], tag: process.argv[2], rev: process.argv[3] };
@@ -78,21 +82,8 @@ jobs:
             npm install -g pnpm@12.14.0 &&
             (cd /tmp/t3code && pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts) &&
             npm ci &&
-            npm run typecheck -- /tmp/t3code &&
-            npm run build -- /tmp/t3code &&
-            reply=$(printf '{"id":1,"method":"helper-info","params":{}}\n' | node dist/helper.mjs) &&
-            node -e '
-              const msg = JSON.parse(process.argv[1]);
-              const lock = JSON.parse(require("fs").readFileSync("t3code.lock.json", "utf8"));
-              if (msg.id !== 1 || msg.error) process.exit(1);
-              if (msg.result.t3CodeTag !== lock.tag || msg.result.t3CodeRev !== lock.rev) process.exit(1);
-            ' "$reply" &&
-            npm run test:helper &&
-            emacs -Q --batch -L . --eval '(setq byte-compile-error-on-warn t)' -f batch-byte-compile t3-shell*.el &&
-            rm -f *.elc &&
-            for f in tests/t3-shell*-unit.el; do
-              emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit || exit 1
-            done
+            scripts/check-helper /tmp/t3code &&
+            scripts/check-elisp
           ) > /tmp/track.log 2>&1
           rc=$?
           set -e
@@ -103,8 +94,9 @@ jobs:
         if: steps.upstream.outputs.changed == 'true' && steps.verify.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ steps.upstream.outputs.tag }}
+          rev: ${{ steps.upstream.outputs.rev }}
         run: |
-          tag="${{ steps.upstream.outputs.tag }}"
           branch="chore/t3code-${tag}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -117,7 +109,7 @@ jobs:
           if [[ -z "$existing" ]]; then
             gh pr create \
               --title "chore(t3code): bump to ${tag}" \
-              --body "Automated bump of \`t3code.lock.json\` to \`${tag}\` (\`${{ steps.upstream.outputs.rev }}\`). Typecheck, helper build, wire regression, Elisp byte-compile, and unit tests all passed." \
+              --body "Automated bump of \`t3code.lock.json\` to \`${tag}\` (\`${rev}\`). Typecheck, helper build, wire regression, Elisp byte-compile, and unit tests all passed." \
               --base main --head "$branch"
           fi
 
@@ -125,11 +117,12 @@ jobs:
         if: steps.upstream.outputs.changed == 'true' && steps.verify.outputs.ok == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          tag: ${{ steps.upstream.outputs.tag }}
+          rev: ${{ steps.upstream.outputs.rev }}
         run: |
-          tag="${{ steps.upstream.outputs.tag }}"
           title="Upstream t3code ${tag} breaks t3-shell"
           tail_log=$(tail -n 80 /tmp/track.log)
-          body=$(printf "Tracking check against \`%s\` (\`%s\`) failed.\n\n<details>\n<summary>Log tail</summary>\n\n\`\`\`\n%s\n\`\`\`\n</details>\n" "$tag" "${{ steps.upstream.outputs.rev }}" "$tail_log")
+          body=$(printf "Tracking check against \`%s\` (\`%s\`) failed.\n\n<details>\n<summary>Log tail</summary>\n\n\`\`\`\n%s\n\`\`\`\n</details>\n" "$tag" "$rev" "$tail_log")
           existing=$(gh issue list --state open --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')
           if [[ -n "$existing" ]]; then
             gh issue comment "$existing" --body "$body"

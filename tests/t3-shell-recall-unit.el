@@ -197,6 +197,19 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         (setq pos next)))
     out))
 
+(ert-deftest t3-shell-recall-reader-late-reply-cannot-replace-refreshed-transcript ()
+  (t3-shell-recall-unit--with-envs '("a")
+    (let (callbacks reader)
+      (unwind-protect
+          (cl-letf (((symbol-function 't3-shell-thread-call)
+                     (lambda (_env _thread _method _params callback) (push callback callbacks))))
+            (setq reader (t3-shell-recall-read-thread (car envs) "t1"))
+            (should (eq reader (t3-shell-recall-read-thread (car envs) "t1")))
+            (funcall (car callbacks) "{\"title\":\"newer\"}" nil)
+            (funcall (cadr callbacks) "{\"title\":\"stale\"}" nil)
+            (with-current-buffer reader (should (equal "newer" (nth 2 t3-shell-recall-reader--source)))))
+        (when (buffer-live-p reader) (kill-buffer reader))))))
+
 (ert-deftest t3-shell-recall-reader-renders-the-server-transcript ()
   (t3-shell-recall-unit--with-reader
     (should (eq major-mode 't3-shell-recall-reader-mode))

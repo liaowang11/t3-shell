@@ -282,6 +282,46 @@
             (should (equal answered '("r1" "acceptForSession")))))
       (kill-buffer buffer))))
 
+(ert-deftest t3-shell-settled-question-displays-multiselect-wire-answers ()
+  (let ((item (json-parse-string
+               "{\"questionAnswer\":{\"answers\":{\"q\":{\"answers\":[\"one\",\"two\"]}}}}"
+               :object-type 'alist :array-type 'list)))
+    (should (string-match-p "one, two" (t3-shell-ui--settled-question item)))
+    (should (equal "" (t3-shell-ui--answer-text '((other . "ignored")))))))
+
+(ert-deftest t3-shell-queue-card-follows-queue-position-not-arrival ()
+  (let* ((projection '((runs . (((id . "late") (userMessageId . "m1") (status . "queued") (queuePosition . 4))
+                                ((id . "first") (userMessageId . "m2") (status . "queued") (queuePosition . 2))))
+                       (messages . (((id . "m1") (text . "late"))
+                                    ((id . "m2") (text . "first"))))))
+         (card (substring-no-properties (t3-shell-ui--queue-block projection))))
+    (should (string-match-p "1\\. first" card))
+    (should (string-match-p "2\\. late" card))))
+
+(ert-deftest t3-shell-child-card-anchors-distinguish-connected-machines ()
+  (let* ((env (t3-shell-env--make :url "host-A"))
+         (peer (t3-shell-env--make :url "host-B"))
+         (projection '((thread (id . "parent"))))
+         (parent (t3-shell-session--make :env env :thread-id "parent" :projection projection))
+         (t3-shell--sessions (list parent))
+         (row '((id . "same-child")))
+         (request '((id . "same-request"))))
+    (cl-letf (((symbol-function 't3-shell-child-approvals)
+               (lambda (&rest _) (list (list env row request nil) (list peer row request nil)))))
+      (let ((keys (mapcar #'car (t3-shell-ui--child-approval-blocks projection))))
+        (should (= 2 (length (delete-dups keys))))))))
+
+(ert-deftest t3-shell-queue-omits-automatic-completions-and-notifications ()
+  (let* ((projection '((runs ((id . "manual") (status . "queued") (userMessageId . "m"))
+                             ((id . "automatic") (status . "queued") (userMessageId . "a"))
+                             ((id . "notice") (status . "queued") (userMessageId . "n")))
+                       (messages ((id . "m") (text . "edit me"))
+                                 ((id . "a") (delegatedCompletion (generation . 1)))
+                                 ((id . "n") (notification (source . "subagent"))))))
+         (session (t3-shell-session--make :projection projection))
+         (entries (progn (require 't3-shell-queue) (t3-shell-queue--runs session))))
+    (should (equal '("manual") (mapcar (lambda (entry) (alist-get 'id (car entry))) entries)))))
+
 (provide 't3-shell-unit)
 
 (ert-deftest t3-shell-markdown-file-references-link ()

@@ -38,18 +38,7 @@
 
 (defun t3-shell-queue--runs (session)
   "SESSION's queued runs in T3's queue order: ((RUN . MESSAGE) ...)."
-  (let* ((projection (t3-shell-session-projection session))
-         (messages (alist-get 'messages projection))
-         (runs (seq-filter (lambda (run) (and (equal (alist-get 'status run) "queued")
-                                              (not (alist-get 'delegatedTaskId run))))
-                           (alist-get 'runs projection))))
-    (mapcar (lambda (run)
-              (cons run (seq-find (lambda (m) (equal (alist-get 'id m) (alist-get 'userMessageId run))) messages)))
-            (sort (copy-sequence runs)
-                  (lambda (a b)
-                    (let ((pa (or (alist-get 'queuePosition a) (alist-get 'ordinal a) 0))
-                          (pb (or (alist-get 'queuePosition b) (alist-get 'ordinal b) 0)))
-                      (if (= pa pb) (< (or (alist-get 'ordinal a) 0) (or (alist-get 'ordinal b) 0)) (< pa pb))))))))
+  (t3-shell--queued-entries (t3-shell-session-projection session)))
 
 (defun t3-shell-queue--first-line (text)
   (truncate-string-to-width (car (split-string (string-trim (or text "")) "\n")) t3-shell-queue--width nil nil "…"))
@@ -108,13 +97,7 @@
             (and entries (list (propertize "[Remove all]" 'face 'bold))))))
 
 (defun t3-shell-queue--table (candidates)
-  (lambda (string predicate action)
-    (if (eq action 'metadata)
-        '(metadata (category . t3-shell-queued-prompt)
-                   (annotation-function . t3-shell-queue--annotate)
-                   (display-sort-function . identity)
-                   (cycle-sort-function . identity))
-      (complete-with-action action candidates string predicate))))
+  (t3-shell--completion-table candidates 't3-shell-queued-prompt #'t3-shell-queue--annotate))
 
 (defun t3-shell-queue--shell ()
   "The shell to act on: the current one, or one with a queue picked by the user."
@@ -211,15 +194,13 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
 (defalias 't3-shell-queue-embark-view (t3-shell-queue--embark 'view) "Show the queued prompt in full.")
 (defalias 't3-shell-queue-embark-remove (t3-shell-queue--embark 'remove) "Remove the queued prompt.")
 
-(defvar t3-shell-queue-embark-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "e") #'t3-shell-queue-embark-edit)
-    (define-key map (kbd "s") #'t3-shell-queue-embark-steer)
-    (define-key map (kbd "x") #'t3-shell-queue-embark-start)
-    (define-key map (kbd "v") #'t3-shell-queue-embark-view)
-    (define-key map (kbd "d") #'t3-shell-queue-embark-remove)
-    map)
-  "Embark actions on a `t3-shell-queued-prompt' candidate.")
+(defvar-keymap t3-shell-queue-embark-map
+  :doc "Embark actions on a `t3-shell-queued-prompt' candidate."
+  "e" #'t3-shell-queue-embark-edit
+  "s" #'t3-shell-queue-embark-steer
+  "x" #'t3-shell-queue-embark-start
+  "v" #'t3-shell-queue-embark-view
+  "d" #'t3-shell-queue-embark-remove)
 
 (with-eval-after-load 'embark
   (add-to-list 'embark-keymap-alist '(t3-shell-queued-prompt . t3-shell-queue-embark-map)))

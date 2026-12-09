@@ -53,7 +53,7 @@ Answers that arrive later are kept for the next read."
 (defconst t3-shell-resume--message-width 50)
 
 (defvar t3-shell-resume--first-messages (make-hash-table :test #'equal)
-  "(URL . THREAD-ID) -> the thread's first prompt, or `none'.")
+  "(URL . THREAD-ID) -> the thread's first prompt, or (empty . UPDATED-AT).")
 
 (defvar t3-shell-resume--choices nil
   "Vector of the values the picker being read offers; a candidate's key indexes it.")
@@ -82,16 +82,9 @@ Answers that arrive later are kept for the next read."
 
 (defun t3-shell-resume--archive (env project-id)
   "ENV's archived threads in PROJECT-ID, read from T3 now."
-  (let ((result (t3-shell-request-sync env "threads" `(,@(and project-id `((projectId . ,project-id)))
-                                                       (olderPages . 0))
-                                       30)))
-    (seq-filter #'t3-shell-resume--archived-p
-                (append (if (and (consp result) (assq 'threads result)) (alist-get 'threads result) result) nil))))
+  (seq-filter #'t3-shell-resume--archived-p (t3-shell--archived-snapshot env project-id)))
 
 ;;;; First messages
-
-(defun t3-shell-resume--one-line (text)
-  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (or text ""))))
 
 (defun t3-shell-resume--first-in-items (rows)
   "The text of the first user message among transcript ROWS."
@@ -113,13 +106,14 @@ Answers that arrive later are kept for the next read."
          (key (cons (t3-shell-env-url env) id))
          (cached (gethash key t3-shell-resume--first-messages)))
     (cond
-     ((eq cached 'none) nil)
-     (cached cached)
-     (t (when-let* ((session (t3-shell-find-session env id))
+     ((stringp cached) cached)
+     ((equal cached (cons 'empty (alist-get 'updatedAt row))) nil)
+     (t (remhash key t3-shell-resume--first-messages)
+        (when-let* ((session (t3-shell-find-session env id))
                     (projection (t3-shell-session-projection session))
                     ((not (t3-shell-truthy (alist-get 'hasMoreHistory (t3-shell-session-history session)))))
                     (text (t3-shell-resume--first-in-items (alist-get 'visibleTurnItems projection))))
-          (puthash key (t3-shell-resume--one-line text) t3-shell-resume--first-messages))))))
+          (puthash key (t3-shell--one-line text) t3-shell-resume--first-messages))))))
 
 (defun t3-shell-resume--fetch-first-messages (env rows)
   "Fetch the first prompts ROWS lack, waiting at most `t3-shell-resume-fetch-wait'."
@@ -131,16 +125,17 @@ Answers that arrive later are kept for the next read."
          (pending (length missing))
          (deadline (+ (float-time) t3-shell-resume-fetch-wait)))
     (dolist (row missing)
-      (let ((key (cons (t3-shell-env-url env) (alist-get 'id row))))
+      (let ((key (cons (t3-shell-env-url env) (alist-get 'id row)))
+            (empty (cons 'empty (alist-get 'updatedAt row))))
         (t3-shell-thread-call env (alist-get 'id row) "thread-transcript" nil
                               (lambda (result failure)
                                 (cl-decf pending)
-                                (puthash key (or (and (not failure) (stringp result)
-                                                      (when-let* ((text (t3-shell-resume--first-in-items
-                                                                         (t3-shell-resume--parse-transcript result))))
-                                                        (t3-shell-resume--one-line text)))
-                                                 'none)
-                                         t3-shell-resume--first-messages)))))
+                                (when (and (not failure) (stringp result))
+                                  (let ((first (t3-shell-resume--first-in-items
+                                                (t3-shell-resume--parse-transcript result))))
+                                    (unless (stringp (gethash key t3-shell-resume--first-messages))
+                                      (puthash key (if first (t3-shell--one-line first) empty)
+                                               t3-shell-resume--first-messages))))))))
     (while (and (> pending 0) (< (float-time) deadline))
       (accept-process-output nil 0.05))))
 
@@ -164,7 +159,7 @@ means the archive was read and is empty.  Sets the choice table."
          (labels (append (mapcar (lambda (entry) (propertize (car entry) 'face 'bold)) head)
                          (mapcar (lambda (row)
                                    (truncate-string-to-width
-                                    (t3-shell-resume--one-line (or (t3-shell-string (alist-get 'title row)) "Untitled"))
+                                    (t3-shell--one-line (or (t3-shell-string (alist-get 'title row)) "Untitled"))
                                     t3-shell-resume--title-width nil nil "…"))
                                  rows)
                          (unless archived (list (propertize "Show archived threads…" 'face 'bold))))))
@@ -208,13 +203,7 @@ Live/Resumable · provider · model · first message · archived · age."
              (?a (and (t3-shell-resume--archived-p row) t)))))))
 
 (defun t3-shell-resume--table (candidates)
-  (lambda (string predicate action)
-    (if (eq action 'metadata)
-        '(metadata (category . t3-shell-resume)
-                   (annotation-function . t3-shell-resume--annotate)
-                   (display-sort-function . identity)
-                   (cycle-sort-function . identity))
-      (complete-with-action action candidates string predicate))))
+  (t3-shell--completion-table candidates 't3-shell-resume #'t3-shell-resume--annotate))
 
 (defun t3-shell-resume--read-candidate (prompt candidates)
   (let ((table (t3-shell-resume--table candidates)))

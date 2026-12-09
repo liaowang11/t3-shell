@@ -378,30 +378,28 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
                      (lambda (d) (t3-shell-markdown-open-destination d default-directory)))
                  dest)))))
 
-(defvar t3-shell-viewport-view-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map [remap t3-shell-ui-toggle] #'t3-shell-viewport-toggle-fold)
-    (define-key map [remap t3-shell-ui-press] #'t3-shell-viewport-press)
-    (define-key map (kbd "RET") #'t3-shell-viewport-return)
-    (define-key map (kbd "TAB") #'t3-shell-ui-next-item)
-    (define-key map (kbd "<tab>") #'t3-shell-ui-next-item)
-    (define-key map (kbd "<backtab>") #'t3-shell-ui-previous-item)
-    (define-key map (kbd "S-TAB") #'t3-shell-ui-previous-item)
-    (define-key map (kbd "n") #'t3-shell-ui-next-item)
-    (define-key map (kbd "p") #'t3-shell-ui-previous-item)
-    (define-key map (kbd "f") #'t3-shell-viewport-next-page)
-    (define-key map (kbd "b") #'t3-shell-viewport-previous-page)
-    (define-key map (kbd "<") #'t3-shell-viewport-first-page)
-    (define-key map (kbd ">") #'t3-shell-viewport-last-page)
-    (define-key map (kbd "r") #'t3-shell-viewport-reply)
-    (define-key map (kbd "R") #'t3-shell-viewport-quote-reply)
-    (define-key map (kbd "g") #'t3-shell-viewport-refresh)
-    (define-key map (kbd "q") #'bury-buffer)
-    (define-key map (kbd "C-c C-c") #'t3-shell-viewport-interrupt)
-    (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
-    (define-key map (kbd "?") #'t3-shell-viewport-help)
-    map)
-  "Keymap for `t3-shell-viewport-view-mode'.")
+(defvar-keymap t3-shell-viewport-view-mode-map
+  :doc "Keymap for `t3-shell-viewport-view-mode'."
+  "<remap> <t3-shell-ui-toggle>" #'t3-shell-viewport-toggle-fold
+  "<remap> <t3-shell-ui-press>" #'t3-shell-viewport-press
+  "RET" #'t3-shell-viewport-return
+  "TAB" #'t3-shell-ui-next-item
+  "<tab>" #'t3-shell-ui-next-item
+  "<backtab>" #'t3-shell-ui-previous-item
+  "S-TAB" #'t3-shell-ui-previous-item
+  "n" #'t3-shell-ui-next-item
+  "p" #'t3-shell-ui-previous-item
+  "f" #'t3-shell-viewport-next-page
+  "b" #'t3-shell-viewport-previous-page
+  "<" #'t3-shell-viewport-first-page
+  ">" #'t3-shell-viewport-last-page
+  "r" #'t3-shell-viewport-reply
+  "R" #'t3-shell-viewport-quote-reply
+  "g" #'t3-shell-viewport-refresh
+  "q" #'bury-buffer
+  "C-c C-c" #'t3-shell-viewport-interrupt
+  "C-c C-o" #'t3-shell-viewport-toggle
+  "?" #'t3-shell-viewport-help)
 
 (define-derived-mode t3-shell-viewport-view-mode special-mode "T3 Viewport"
   "Read a T3 Shell conversation one interaction per page.

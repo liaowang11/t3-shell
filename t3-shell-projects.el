@@ -133,46 +133,20 @@ order, whichever server answered first."
           (file-name-nondirectory (directory-file-name (or (alist-get 'workspaceRoot project) "")))
           "project"))))
 
-(defun t3-shell-projects--display-name (identity)
-  "The repository display name of IDENTITY.
-This is stock's `repositoryGroupingDisplayNameOf'."
-  (if-let* ((origin (alist-get 'origin identity)))
-      (or (t3-shell-string (alist-get 'displayName origin)) (t3-shell-string (alist-get 'canonicalKey origin)))
-    (t3-shell-string (alist-get 'displayName identity))))
-
 (defun t3-shell-projects--group-title (key entries)
-  "The name of group KEY with checkouts ENTRIES.
-This is stock's `deriveProjectGroupLabel'. One checkout keeps its title;
-several share a title they all have, unless it is just the repository's name,
-else take the repository's display name."
-  (if (null (cdr entries)) (t3-shell-projects--title (car entries))
-    (let* ((projects (mapcar #'cdr entries))
-           (unique (lambda (values) (delete-dups (delq nil (mapcar (lambda (v) (and (stringp v) (t3-shell-string (string-trim v)))) values)))))
-           (titles (funcall unique (mapcar (lambda (p) (alist-get 'title p)) projects)))
-           (identities (mapcar (lambda (p) (alist-get 'repositoryIdentity p)) projects))
-           (names (funcall unique (mapcar #'t3-shell-projects--display-name identities)))
-           (repository-names (funcall unique (mapcar (lambda (i) (alist-get 'name i)) identities)))
-           (first (car identities)))
-      (cond ((and (= 1 (length titles))
-                  (or (seq-some (lambda (p) (t3-shell-truthy (alist-get 'hasCustomTitle p))) projects)
-                      (not (or (member (car titles) names) (member (car titles) repository-names)))))
-             (car titles))
-            ((= 1 (length names)) (car names))
-            ((= 1 (length repository-names)) (car repository-names))
-            ((and first (equal key (or (t3-shell-string (alist-get 'canonicalKey (alist-get 'origin first)))
-                                       (alist-get 'canonicalKey first))))
-             (or (t3-shell-projects--display-name first) (t3-shell-string (alist-get 'name first))
-                 (t3-shell-projects--title (car entries))))
-            (t (t3-shell-projects--title (car entries)))))))
+  "Label for grouped checkout ENTRIES under KEY; single checkouts keep their title."
+  (let* ((first (cdar entries))
+         (identity (alist-get 'repositoryIdentity first)))
+    (or (and (cdr entries)
+             (or (t3-shell--group-title (mapcar #'cdr entries))
+                 (and identity (equal key (or (t3-shell-string (t3-shell-get identity 'origin 'canonicalKey))
+                                              (alist-get 'canonicalKey identity)))
+                      (or (t3-shell--repository-display-name identity) (t3-shell-string (alist-get 'name identity))))))
+        (t3-shell-projects--title (car entries)))))
 
 (defun t3-shell-projects--groups ()
   "Visible checkouts grouped: a list of (KEY . ENTRIES) in display order."
-  (let (groups)
-    (dolist (entry (t3-shell-projects--visible))
-      (let* ((key (t3-shell-projects--key entry))
-             (cell (assoc key groups)))
-        (if cell (setcdr cell (append (cdr cell) (list entry))) (push (list key entry) groups))))
-    (t3-shell-projects--sort (nreverse groups))))
+  (t3-shell-projects--sort (seq-group-by #'t3-shell-projects--key (t3-shell-projects--visible))))
 
 (defun t3-shell-projects--sort (groups)
   "GROUPS ordered for display.
@@ -183,15 +157,7 @@ Saved manual order first, then pinned, then by name, scratch last."
                         (if (seq-some (lambda (e) (t3-shell-projects--pinned-p (cdr e))) (cdr group)) 0 1)
                         (if (string-prefix-p "scratch:" (car group)) 1 0)
                         (downcase (t3-shell-projects--group-title (car group) (cdr group))))))))
-    (sort groups (lambda (a b)
-                   (let ((ra (funcall rank a)) (rb (funcall rank b)))
-                     (catch 'done
-                       (cl-loop for x in ra for y in rb
-                                do (cond ((and (numberp x) (< x y)) (throw 'done t))
-                                         ((and (numberp x) (> x y)) (throw 'done nil))
-                                         ((and (stringp x) (string< x y)) (throw 'done t))
-                                         ((and (stringp x) (string< y x)) (throw 'done nil))))
-                       nil))))))
+    (sort groups :key rank)))
 
 (defun t3-shell-projects--scope (entries)
   (mapcar (lambda (e) (cons (t3-shell-env-url (car e)) (alist-get 'id (cdr e)))) entries))
@@ -268,36 +234,34 @@ a space."
 
 (autoload 't3-shell-acp-sessions "t3-shell-acp" nil t)
 
-(defvar t3-shell-projects-mode-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map tabulated-list-mode-map)
-    (define-key map (kbd "RET") #'t3-shell-projects-open)
-    (define-key map (kbd "TAB") #'t3-shell-projects-toggle-checkouts)
-    (define-key map (kbd "<tab>") #'t3-shell-projects-toggle-checkouts)
-    (define-key map (kbd "n") #'t3-shell-projects-new-thread)
-    (define-key map (kbd "s") #'t3-shell-projects-search)
-    (define-key map (kbd "/") #'t3-shell-projects-filter)
-    (define-key map (kbd "g") #'t3-shell-projects-refresh)
-    (define-key map (kbd "U") #'t3-shell-projects-set-grouping)
-    (define-key map (kbd "M-<up>") #'t3-shell-projects-move-up)
-    (define-key map (kbd "M-<down>") #'t3-shell-projects-move-down)
-    (define-key map (kbd "a") #'t3-shell-projects-add)
-    (define-key map (kbd "r") #'t3-shell-projects-rename)
-    (define-key map (kbd "P") #'t3-shell-projects-toggle-pin)
-    (define-key map (kbd "A") #'t3-shell-projects-toggle-archive)
-    (define-key map (kbd "D") #'t3-shell-projects-remove)
-    (define-key map (kbd "I") #'t3-shell-projects-import-sessions)
-    (define-key map (kbd "i") #'t3-shell-acp-sessions)
-    (define-key map (kbd "T") #'t3-shell-projects-toggle-archived)
-    (define-key map (kbd "S") #'t3-shell-projects-settings)
-    (define-key map (kbd "w") #'t3-shell-projects-copy-path)
-    (define-key map (kbd "C") #'t3-shell-projects-clone)
-    (define-key map (kbd "H") #'t3-shell-projects-clone-hosted)
-    (define-key map (kbd "L") #'t3-shell-projects-clones)
-    (define-key map (kbd "+") #'t3-shell-projects-create)
-    (define-key map (kbd "B") #'t3-shell-projects-browse)
-    map)
-  "Keymap for `t3-shell-projects-mode'.")
+(defvar-keymap t3-shell-projects-mode-map
+  :doc "Keymap for `t3-shell-projects-mode'."
+  :parent tabulated-list-mode-map
+  "RET" #'t3-shell-projects-open
+  "TAB" #'t3-shell-projects-toggle-checkouts
+  "<tab>" #'t3-shell-projects-toggle-checkouts
+  "n" #'t3-shell-projects-new-thread
+  "s" #'t3-shell-projects-search
+  "/" #'t3-shell-projects-filter
+  "g" #'t3-shell-projects-refresh
+  "U" #'t3-shell-projects-set-grouping
+  "M-<up>" #'t3-shell-projects-move-up
+  "M-<down>" #'t3-shell-projects-move-down
+  "a" #'t3-shell-projects-add
+  "r" #'t3-shell-projects-rename
+  "P" #'t3-shell-projects-toggle-pin
+  "A" #'t3-shell-projects-toggle-archive
+  "D" #'t3-shell-projects-remove
+  "I" #'t3-shell-projects-import-sessions
+  "i" #'t3-shell-acp-sessions
+  "T" #'t3-shell-projects-toggle-archived
+  "S" #'t3-shell-projects-settings
+  "w" #'t3-shell-projects-copy-path
+  "C" #'t3-shell-projects-clone
+  "H" #'t3-shell-projects-clone-hosted
+  "L" #'t3-shell-projects-clones
+  "+" #'t3-shell-projects-create
+  "B" #'t3-shell-projects-browse)
 
 (define-derived-mode t3-shell-projects-mode tabulated-list-mode "T3 Projects"
   "T3 projects on every connected server, grouped by repository.
@@ -602,12 +566,10 @@ KEY is the group key for a group editor, else nil; TARGETS a list of (ENV IDS
 REVISION); BASELINE the JSON text of the overrides every checkout shares.")
 (defvar-local t3-shell-projects--settings-saving nil)
 
-(defvar t3-shell-projects-settings-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-c C-c") #'t3-shell-projects-settings-save)
-    (define-key map (kbd "C-c C-k") #'kill-current-buffer)
-    map)
-  "Keymap for `t3-shell-projects-settings-mode'.")
+(defvar-keymap t3-shell-projects-settings-mode-map
+  :doc "Keymap for `t3-shell-projects-settings-mode'."
+  "C-c C-c" #'t3-shell-projects-settings-save
+  "C-c C-k" #'kill-current-buffer)
 
 (define-derived-mode t3-shell-projects-settings-mode text-mode "T3 Settings"
   "Edit T3 project overrides as a JSON object.
@@ -797,14 +759,12 @@ write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
 (defvar t3-shell-projects--clones (make-hash-table :test #'equal)
   "Server URL → the clone list T3 last sent.")
 
-(defvar t3-shell-projects-clones-mode-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map tabulated-list-mode-map)
-    (define-key map (kbd "g") #'t3-shell-projects-clones)
-    (define-key map (kbd "c") #'t3-shell-projects-clone-cancel)
-    (define-key map (kbd "r") #'t3-shell-projects-clone-retry)
-    map)
-  "Keymap for `t3-shell-projects-clones-mode'.")
+(defvar-keymap t3-shell-projects-clones-mode-map
+  :doc "Keymap for `t3-shell-projects-clones-mode'."
+  :parent tabulated-list-mode-map
+  "g" #'t3-shell-projects-clones
+  "c" #'t3-shell-projects-clone-cancel
+  "r" #'t3-shell-projects-clone-retry)
 
 (define-derived-mode t3-shell-projects-clones-mode tabulated-list-mode "T3 Clones"
   "Repository clones the T3 servers run.
