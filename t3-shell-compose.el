@@ -57,6 +57,8 @@ This is like the stock composer's default."
 (defvar-local t3-shell-compose--files nil
   "Staged attachments: a list of plists (:path :mime :temp).")
 (defvar-local t3-shell-compose--temp-dir nil "Directory holding this buffer's clipboard files.")
+(defvar-local t3-shell-compose--clipboard-owner nil
+  "Buffer whose send lifecycle owns paste storage, or nil for this buffer.")
 (defvar-local t3-shell-compose--sending 0 "Sends in flight that may still read staged files.")
 (defvar-local t3-shell-compose--file-cache nil "Current checkout's file search results keyed by query.")
 (defvar-local t3-shell-compose--cache-checkout nil
@@ -393,9 +395,12 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
   (t3-shell-compose--stage file))
 
 (defun t3-shell-compose--temp-file (suffix)
-  (unless (and t3-shell-compose--temp-dir (file-directory-p t3-shell-compose--temp-dir))
-    (setq t3-shell-compose--temp-dir (make-temp-file "t3-shell-attach-" t)))
-  (make-temp-file (expand-file-name "clipboard-" t3-shell-compose--temp-dir) nil suffix))
+  ;; Stage in the buffer that will actually send: a viewport may be closed
+  ;; before the helper reads the file or before an upload failure is retried.
+  (with-current-buffer (or t3-shell-compose--clipboard-owner (current-buffer))
+    (unless (and t3-shell-compose--temp-dir (file-directory-p t3-shell-compose--temp-dir))
+      (setq t3-shell-compose--temp-dir (make-temp-file "t3-shell-attach-" t)))
+    (make-temp-file (expand-file-name "clipboard-" t3-shell-compose--temp-dir) nil suffix)))
 
 (defun t3-shell-compose--temp-dir-for (prefix)
   "A new directory under this buffer's clipboard directory, named from PREFIX."
