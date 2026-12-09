@@ -676,11 +676,12 @@ prompt, this saves the edit."
     (unless (or builtin (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected))
       (user-error "Not connected: message not sent.  Reconnecting to %s; try again once it is connected"
                   (t3-shell-env-label (t3-shell-session-env session))))
-    ;; A draft stays bound to its environment, even if another server now answers at its URL.
+    ;; Validate the destination before either a launch or a send takes ownership
+    ;; of the composition, including its attachments and text properties.
     (let ((bound (t3-shell-session-env-id session))
           (now (t3-shell-env-id (t3-shell-session-env session))))
-      (when (and (not builtin) (not (t3-shell-session-thread-id session)) bound now (not (equal bound now)))
-        (user-error "This draft belongs to a different T3 environment than the one now at %s; not launched"
+      (when (and (not builtin) bound now (not (equal bound now)))
+        (user-error "This draft belongs to a different T3 environment than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
     ;; The draft has no thread id until launch replies.  Do not consume a
     ;; second composition (or its attachments) and launch a different thread.

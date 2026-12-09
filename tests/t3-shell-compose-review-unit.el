@@ -13,6 +13,24 @@
      (unwind-protect (with-current-buffer buffer ,@body)
        (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(ert-deftest t3-shell-existing-thread-keeps-draft-after-environment-change ()
+  (t3-shell-compose-review--with-shell "existing"
+    (let ((file '(:path "/fixture/picture.png" :mime "image/png")) calls)
+      (setq t3-shell-compose--files (list file))
+      (setf (t3-shell-session-env-id session) "original"
+            (t3-shell-env-id env) "replacement")
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method &rest _) (push method calls))))
+        (t3-shell--set-input "Keep me")
+        (should-error (t3-shell-return) :type 'user-error)
+        (should-not calls)
+        (should (equal "Keep me" (t3-shell--input)))
+        (should (equal (list file) t3-shell-compose--files))
+        (should (zerop t3-shell-compose--sending))
+        (setf (t3-shell-env-id env) "original")
+        (t3-shell-return)
+        (should (equal '("send") calls))))))
+
 (ert-deftest t3-shell-compose-review-launch-waits-without-consuming-followup ()
   (t3-shell-compose-review--with-shell nil
     (let (reply methods)
