@@ -1065,6 +1065,19 @@
         (should (equal "" (t3-shell-sidebar--mode-line-text)))
         (should (= 2 count-calls))))))
 
+(ert-deftest t3-shell-sidebar-tab-keeps-point-on-the-same-header ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Complete"))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (let ((key (get-text-property (point) 't3-shell-sidebar-group)))
+      (should key)
+      (dotimes (_ 2)
+        (t3-shell-sidebar-toggle-group)
+        (should (equal key (get-text-property (point) 't3-shell-sidebar-group))))
+      (should-not (member key t3-shell-sidebar--folded)))))
+
 ;; j/k used to hop between thread rows only, so a folded section (a header with no
 ;; rows) was unreachable and, with one other row, the cursor looked stuck.
 (ert-deftest t3-shell-sidebar-row-motion-reaches-folded-section-headers ()

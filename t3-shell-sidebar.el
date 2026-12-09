@@ -751,8 +751,8 @@ Headers are stops too, so a folded section can be reached and unfolded."
           (if (member key t3-shell-sidebar--folded) (delete key t3-shell-sidebar--folded) (cons key t3-shell-sidebar--folded)))
     (t3-shell-sidebar-render)
     (goto-char (point-min))
-    (text-property-search-forward 't3-shell-sidebar-group key #'equal)
-    (goto-char (line-beginning-position))))
+    (when-let* ((match (text-property-search-forward 't3-shell-sidebar-group key #'equal)))
+      (goto-char (prop-match-beginning match)))))
 
 (defun t3-shell-sidebar-toggle-view ()
   "Switch between agent-view sections and projects."
