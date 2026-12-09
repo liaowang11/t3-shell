@@ -15,7 +15,7 @@
 ;;   previous page of history, and nothing else does.
 ;; * The compose page (`t3-shell-viewport-compose-mode'): write a prompt with
 ;;   the shell's `@', `/' and `$' completion and attachments; `C-c C-c' sends it
-;;   through the shell's own input, so drafts launch, busy threads are steered,
+;;   through the shell's own input, so drafts launch, busy keys follow the profile,
 ;;   built-in commands run and `t3-shell-compose-params-functions' apply exactly
 ;;   as from the shell.
 ;;
@@ -430,9 +430,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
                               (concat sep "◈ " (mapconcat (lambda (f) (file-name-nondirectory (plist-get f :path)))
                                                           t3-shell-compose--files " "))
                             "")
-                          sep (propertize (substitute-command-keys
-                                           "\\<t3-shell-viewport-compose-mode-map>\\[t3-shell-viewport-compose-send] send · \\[t3-shell-viewport-compose-queue] queue · \\[t3-shell-viewport-compose-cancel] cancel")
-                                          'face 't3-shell-dim))
+                          sep (propertize (t3-shell-viewport--submit-hint) 'face 't3-shell-dim))
                 (concat sep
                         (if t3-shell-viewport--pending-earlier
                             (propertize "loading earlier… " 'face 't3-shell-dim)
@@ -583,11 +581,26 @@ With mouse EVENT, run the button at the click."
 
 ;;;; Compose mode
 
+(defun t3-shell-viewport--submit-hint ()
+  "Describe keys for this compose buffer without changing RET's newline."
+  (let ((actions (and (buffer-live-p t3-shell-viewport--shell)
+                      (not (t3-shell--slash-input-p))
+                      (with-current-buffer t3-shell-viewport--shell
+                        (and (= t3-shell--input-start (point-max)) (not t3-shell-compose--files)
+                             (t3-shell--busy-key-actions))))))
+    (concat
+     (if actions
+         (format (substitute-command-keys
+                  "\\<t3-shell-viewport-compose-mode-map>\\[t3-shell-viewport-compose-submit]: %s · \\[t3-shell-viewport-compose-alternate-submit]: %s")
+                 (car actions) (cdr actions))
+       (substitute-command-keys "\\<t3-shell-viewport-compose-mode-map>\\[t3-shell-viewport-compose-submit] submit"))
+     (substitute-command-keys " · \\<t3-shell-viewport-compose-mode-map>\\[t3-shell-viewport-compose-cancel] cancel"))))
+
 (defvar t3-shell-viewport-compose-mode-map
   (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-c C-c") #'t3-shell-viewport-compose-send)
-    (define-key map (kbd "M-RET") #'t3-shell-viewport-compose-queue)
-    (define-key map (kbd "M-<return>") #'t3-shell-viewport-compose-queue)
+    (define-key map (kbd "C-c C-c") #'t3-shell-viewport-compose-submit)
+    (define-key map (kbd "M-RET") #'t3-shell-viewport-compose-alternate-submit)
+    (define-key map (kbd "M-<return>") #'t3-shell-viewport-compose-alternate-submit)
     (define-key map (kbd "C-c C-q") #'t3-shell-viewport-compose-queue)
     (define-key map (kbd "C-c C-k") #'t3-shell-viewport-compose-cancel)
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
@@ -650,8 +663,23 @@ With mouse EVENT, run the button at the click."
 (defun t3-shell-viewport--block-quote (text)
   (mapconcat (lambda (line) (concat "> " line)) (split-string (string-trim text) "\n") "\n"))
 
+(defun t3-shell-viewport--submit-key (alternate)
+  (let ((queue (with-current-buffer (t3-shell-viewport--live-shell)
+                 (t3-shell--key-queues-p alternate))))
+    (t3-shell-viewport-compose-send (and queue "queue"))))
+
+(defun t3-shell-viewport-compose-submit ()
+  "Submit with the primary key action, as RET at the shell prompt."
+  (interactive)
+  (t3-shell-viewport--submit-key nil))
+
+(defun t3-shell-viewport-compose-alternate-submit ()
+  "Submit with the alternate key action, as M-RET in the shell."
+  (interactive)
+  (t3-shell-viewport--submit-key t))
+
 (defun t3-shell-viewport-compose-send (&optional mode)
-  "Send the compose page's prompt through the shell, as RET at its prompt would.
+  "Send the compose page's prompt through the shell, independent of key profiles.
 MODE `queue' queues it behind the running turn."
   (interactive)
   (let ((shell (t3-shell-viewport--live-shell))

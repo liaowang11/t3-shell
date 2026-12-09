@@ -263,6 +263,14 @@ either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `a`, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss).
 
+While a turn is running, a hint below the shell prompt shows what each submit
+key will do. To queue by default and steer with `M-RET`, set
+`(setq t3-shell-busy-key-profile 'agent-shell)`. The viewport composer uses
+the same profile with `C-c C-c` and `M-RET`; plain `RET` still inserts a
+newline there. Idle primary submission, queued edits and request responses
+are unchanged. For explicit queuing regardless of the profile, use
+`M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
+
 In the sidebar, `RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
 
 With Consult installed, `(require 't3-shell-consult)` and `t3-shell-consult-setup` remap `consult-line` and `consult-imenu` in shell buffers.

@@ -71,8 +71,9 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 - **Requests:** permission box (`╭─ ⚠ Tool Permission ⚠ … [ View (v) ] [ Allow (y) ] [ Reject
   (C-c C-c) ] [ Always Allow (!) ] ╰─`) for T3 approvals; T3 user-input questions as an inline
   form (digits pick options, `y` submits, `d` declines); secret and link cards in the same box style.
-- **Input:** `RET` submits; while busy `RET` steers and `M-RET` queues (T3 `message.dispatch`
-  delivery modes); queued runs show as a fragment with `[Edit (e)] [Steer (s)] [Resume (r)]
+- **Input:** `RET` submits; by default while busy `RET` steers and `M-RET` queues (T3
+  `message.dispatch` delivery modes). The optional `agent-shell` busy-key profile swaps these
+  two actions in the shell and viewport composers; queued runs show as a fragment with `[Edit (e)] [Steer (s)] [Resume (r)]
   [Remove (d)]`. `C-c C-c` stops (confirm), `M-p`/`M-n` history, `@` completes workspace files
   (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
   `yank` pastes images, drag-and-drop attaches files.
