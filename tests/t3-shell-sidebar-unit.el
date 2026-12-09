@@ -708,6 +708,22 @@
     ;; A subagent whose run ended no longer counts.
     (should-not (t3-shell-child-request `((creationSource . "mcp") (activityRunStatus) ,@row)))))
 
+(ert-deftest t3-shell-sidebar-stale-page-cannot-replace-new-scope ()
+  (t3-shell-sidebar-unit--with-rows nil
+    (let (replies)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env _method _params cb) (push cb replies))))
+        (setq t3-shell-sidebar--scope '(("unit" . "old")))
+        (t3-shell-sidebar--fetch-older)
+        (setq t3-shell-sidebar--scope '(("unit" . "new")))
+        (t3-shell-sidebar--fetch-older)
+        (t3-shell-sidebar-load-older)
+        (funcall (nth 0 replies) '((threads . [((id . "new-page") (projectId . "new"))])) nil)
+        (funcall (nth 1 replies) '((threads . [((id . "first-page") (projectId . "new"))])) nil)
+        (funcall (nth 2 replies) '((threads . [((id . "old-scope") (projectId . "old"))])) nil)
+        (should (equal '("new-page")
+                       (mapcar (lambda (e) (alist-get 'id (cdr e))) (t3-shell-sidebar--entries))))))))
+
 (defmacro t3-shell-sidebar-unit--with-two (main peer &rest body)
   "Run BODY with servers `main' (env id m) holding MAIN rows and `peer' (env id q) holding PEER rows."
   (declare (indent 2))
