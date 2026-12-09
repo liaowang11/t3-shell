@@ -55,6 +55,7 @@ Settled.")
 
 (defvar-local t3-shell-sidebar--view 'sections "`sections' or `projects'.")
 (defvar-local t3-shell-sidebar--folded nil "Folded section symbols or project keys.")
+(defvar-local t3-shell-sidebar--page-generation 0 "Latest older-page request in this buffer.")
 (defvar-local t3-shell-sidebar--marks nil "Marked rows as (URL . THREAD-ID).")
 (defvar-local t3-shell-sidebar--filter nil "The filter string rows must match (`t3-shell-sidebar-filter-parse'), or nil.")
 (defvar-local t3-shell-sidebar--project-filter nil
@@ -269,7 +270,9 @@ A scoped buffer lists its checkouts' threads, then the older settled ones paged
 in."
   (let* ((live (seq-filter #'t3-shell-sidebar--in-scope-p (t3-shell-all-rows)))
          (keys (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) live))
-         (older (seq-remove (lambda (e) (member (t3-shell-sidebar--key (car e) (cdr e)) keys)) t3-shell-sidebar--older))
+         (older (seq-filter (lambda (e) (and (t3-shell-sidebar--in-scope-p e)
+                                             (not (member (t3-shell-sidebar--key (car e) (cdr e)) keys))))
+                            t3-shell-sidebar--older))
          (out (seq-remove (lambda (entry) (equal (alist-get 'shelf (cdr entry)) "archive")) (append live older))))
     (if-let* ((filter (t3-shell-sidebar-filter-parse t3-shell-sidebar--filter)))
         (seq-filter (lambda (entry) (t3-shell-sidebar--filter-match-p filter entry)) out)
@@ -872,25 +875,32 @@ message, paging history in as needed."
 
 (defun t3-shell-sidebar--fetch-older ()
   "Fetch the scope's older settled pages into this buffer."
-  (let ((buffer (current-buffer))
-        (pages t3-shell-sidebar--older-pages)
-        (left (length t3-shell-sidebar--scope))
-        older more)
-    (dolist (key t3-shell-sidebar--scope)
-      (if-let* ((env (t3-shell-env-by-url (car key))))
-          (t3-shell-request
-           env "threads" `((projectId . ,(cdr key)) (archived . :false) (olderPages . ,pages))
-           (lambda (result failure)
-             (unless failure
-               (when (t3-shell-truthy (alist-get 'more result)) (setq more t))
-               (let ((live (t3-shell-rows env)))
-                 (dolist (row (append (alist-get 'threads result) nil))
-                   (unless (gethash (alist-get 'id row) live) (push (cons env row) older)))))
-             (when (and (zerop (cl-decf left)) (buffer-live-p buffer))
-               (with-current-buffer buffer
-                 (setq t3-shell-sidebar--older (nreverse older) t3-shell-sidebar--more more)
-                 (t3-shell-sidebar--refresh-buffer)))))
-        (cl-decf left)))))
+  (let* ((buffer (current-buffer))
+         (generation (cl-incf t3-shell-sidebar--page-generation))
+         (scope (copy-tree t3-shell-sidebar--scope))
+         (pages t3-shell-sidebar--older-pages)
+         (left (length scope))
+         older more)
+    (cl-labels ((finish ()
+                  (when (and (zerop (cl-decf left)) (buffer-live-p buffer))
+                    (with-current-buffer buffer
+                      (when (and (= generation t3-shell-sidebar--page-generation)
+                                 (equal scope t3-shell-sidebar--scope)
+                                 (= pages t3-shell-sidebar--older-pages))
+                        (setq t3-shell-sidebar--older (nreverse older) t3-shell-sidebar--more more)
+                        (t3-shell-sidebar--refresh-buffer))))))
+      (dolist (key scope)
+        (if-let* ((env (t3-shell-env-by-url (car key))))
+            (t3-shell-request
+             env "threads" `((projectId . ,(cdr key)) (archived . :false) (olderPages . ,pages))
+             (lambda (result failure)
+               (unless failure
+                 (when (t3-shell-truthy (alist-get 'more result)) (setq more t))
+                 (let ((live (t3-shell-rows env)))
+                   (dolist (row (append (alist-get 'threads result) nil))
+                     (unless (gethash (alist-get 'id row) live) (push (cons env row) older)))))
+               (finish)))
+          (finish))))))
 
 ;;;###autoload
 (defun t3-shell-sidebar-scoped (label scope)
