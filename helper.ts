@@ -1197,12 +1197,14 @@ async function connect(origin: string, auth: SessionAuth) {
   }
 }
 
-function attached(): Session & { client: Client } {
+type ConnectedSession = Session & { client: Client };
+
+function attached(): ConnectedSession {
   const session = active;
   if (session === undefined || !session.connected || session.client === undefined) {
     throw new HelperError("Not connected to T3.");
   }
-  return session as Session & { client: Client };
+  return session as ConnectedSession;
 }
 
 function queuedPromptChoice(runId: RunId, message: OrchestrationV2ThreadProjection["messages"][number] | undefined) {
@@ -1223,7 +1225,7 @@ function selectedThread(session: Session, threadId?: unknown): Detail & { projec
   return detail as Detail & { projection: OrchestrationV2ThreadProjection };
 }
 
-async function dispatch(session: Session & { client: Client }, command: OrchestrationV2Command, rewindOwner?: symbol) {
+async function dispatch(session: ConnectedSession, command: OrchestrationV2Command, rewindOwner?: symbol) {
   const targets = "threadId" in command ? [command.threadId] :
     "sourceThreadId" in command && "targetThreadId" in command ? [command.sourceThreadId, command.targetThreadId] : [];
   for (const id of targets) {
@@ -1275,9 +1277,15 @@ function rpcSignal(session: Session, timeout = INITIAL_TIMEOUT_MS): AbortSignal 
   return AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(timeout)]);
 }
 
-async function readServerConfig(session: Session & { client: Client }) {
-  const config = await Effect.runPromise(session.client[WS_METHODS.serverGetConfig]({}), { signal: rpcSignal(session) })
-    .catch(() => { throw new HelperError("Could not read the T3 environment configuration."); });
+/** One request deadline, cancelled with its session; keep raw errors unless a handler supplies a public message. */
+function runRpc<A, E>(session: Session, request: Effect.Effect<A, E>, failure?: string): Promise<A> {
+  const result = Effect.runPromise(request, { signal: rpcSignal(session) });
+  return failure === undefined ? result : result.catch(() => { throw new HelperError(failure); });
+}
+
+async function readServerConfig(session: ConnectedSession) {
+  const config = await runRpc(session, session.client[WS_METHODS.serverGetConfig]({}),
+    "Could not read the T3 environment configuration.");
   // The pinned project/model settings functions accept full ServerSettings.
   return { ...config, settings: { ...config.settings, usageLimitSources: {} } };
 }
@@ -1299,7 +1307,7 @@ function projectGroupKey(project: OrchestrationProjectShell, environmentId: Envi
     { groupScratchProjects: true });
 }
 
-async function readCheckoutRefs(session: Session & { client: Client }, cwd: string | undefined) {
+async function readCheckoutRefs(session: ConnectedSession, cwd: string | undefined) {
   if (cwd === undefined) return { refs: [], isRepo: false };
   const signal = rpcSignal(session, 8_000);
   const refs = [];
@@ -1321,7 +1329,7 @@ const STOCK_MODEL_FAMILIES: Record<string, string[]> = { codex: ["GPT-", "GPT "]
 const STOCK_PROVIDER_LABELS: Record<string, string> = { codex: "Codex", claudeAgent: "Claude", antigravity: "Antigravity" };
 
 async function launchOptions(
-  session: Session & { client: Client }, id: ProjectId | undefined,
+  session: ConnectedSession, id: ProjectId | undefined,
   modelHint?: Parameters<typeof resolvePromptLinkModelSelection>[1],
 ) {
   const config = await readServerConfig(session);
@@ -1394,7 +1402,7 @@ const decodeUpload = Schema.decodeUnknownSync(AttachmentCreateUploadUrlInput);
 const decodeImageAttachment = Schema.decodeUnknownSync(ChatImageAttachment);
 const decodeFileAttachment = Schema.decodeUnknownSync(ChatFileAttachment);
 
-async function uploadDraftFiles(session: Session & { client: Client }, files: readonly unknown[]) {
+async function uploadDraftFiles(session: ConnectedSession, files: readonly unknown[]) {
   if (files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
   const signal = rpcSignal(session);
   const ids: string[] = [];
@@ -1429,12 +1437,12 @@ async function uploadDraftFiles(session: Session & { client: Client }, files: re
   }
 }
 
-async function readableThreadEnvironments(session: Session & { client: Client }, ids: Iterable<EnvironmentId>) {
+async function readableThreadEnvironments(session: ConnectedSession, ids: Iterable<EnvironmentId>) {
   const allowed = new Set<EnvironmentId>([session.environmentId!]);
   if (![...ids].some((id) => !allowed.has(id))) return allowed;
   const config = await readServerConfig(session);
   if (config.environment.capabilities.peerLinks === true && config.settings.linkedEnvironmentsEnabled) {
-    const listed = await Effect.runPromise(session.client[WS_METHODS.peerLinksList]({}), { signal: rpcSignal(session) })
+    const listed = await runRpc(session, session.client[WS_METHODS.peerLinksList]({}))
       .catch(() => null);
     for (const peer of listed?.links ?? []) if (peer.status !== "expired") allowed.add(peer.environmentId);
   }
@@ -1448,7 +1456,7 @@ const decodeDraftContext = (value: unknown) =>
   typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "response"
     ? decodeResponseContext(value) : decodeThreadContext(value);
 
-async function pastedThreadContext(session: Session & { client: Client }, params: Params) {
+async function pastedThreadContext(session: ConnectedSession, params: Params) {
   const text = stringParam(params, "text");
   const fragment = decodeComposerContextClipboardHtml(typeof params.html === "string" ? params.html : null);
   const copied = new Map((fragment?.records ?? []).filter((record) => record.kind === "thread" && "threadId" in record)
@@ -1480,7 +1488,7 @@ async function pastedThreadContext(session: Session & { client: Client }, params
   return { text: rewritten.text, records: [...records.values()] };
 }
 
-async function submittedThreadContext(session: Session & { client: Client }, text: string, raw: unknown) {
+async function submittedThreadContext(session: ConnectedSession, text: string, raw: unknown) {
   if (!Array.isArray(raw) || !raw.length) return [];
   const used = new Set(collectComposerContextReferences(text).filter(({ kind }) => kind === "thread" || kind === "response")
     .map(({ kind, contextId }) => `${kind}:${contextId}`));
@@ -1630,6 +1638,23 @@ function withMentionText(text: string, mentions: readonly MentionContextRecord[]
 }
 
 // A composer's workspace: its thread's checkout, or for a draft the chosen worktree or project root.
+function withThreadMentions(
+  session: Session, threadId: ThreadId, params: Params, text: string,
+  records: { size: number; set: (key: MentionContextRecord["contextId"], value: MentionContextRecord) => unknown },
+) {
+  const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
+  if (paths.length) {
+    if (params.mentionWorkspace !== selectedThreadWorkspace(session, threadId)) {
+      throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
+    }
+    const mentions = fileMentionRecords(paths);
+    for (const record of mentions) records.set(record.contextId, record);
+    text = withMentionText(text, mentions);
+  }
+  if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+  return text;
+}
+
 function draftWorkspace(session: Session, params: Params): string {
   if (params.threadId !== undefined) return selectedThreadWorkspace(session, params.threadId);
   const strategy = params.workspaceStrategy;
@@ -1662,7 +1687,7 @@ function withFastModeDefault(models: readonly { instanceId: string; model: strin
   return options === undefined || options === current ? selection : { ...selection, options };
 }
 
-async function launchThread(session: Session & { client: Client }, params: Params) {
+async function launchThread(session: ConnectedSession, params: Params) {
   const requestedProject = optionalProjectId(params);
   const { defaults, isRepo, refs, models } = await launchOptions(session, requestedProject);
   const explicitTitle = typeof params.title === "string" ? params.title.trim() : "";
@@ -1712,8 +1737,8 @@ async function launchThread(session: Session & { client: Client }, params: Param
     throw new HelperError("T3 needs a valid model, mode and workspace to create a thread.");
   }
   if (requestedProject === undefined) {
-    const { projectId } = await Effect.runPromise(session.client[WS_METHODS.projectsEnsureScratch]({}), { signal: rpcSignal(session) })
-      .catch(() => { throw new HelperError("T3 could not prepare a projectless workspace."); });
+    const { projectId } = await runRpc(session, session.client[WS_METHODS.projectsEnsureScratch]({}),
+      "T3 could not prepare a projectless workspace.");
     input = { ...input, projectId };
   }
   if (files.length && input.initialMessage) {
@@ -1721,11 +1746,10 @@ async function launchThread(session: Session & { client: Client }, params: Param
     const context = [...(input.initialMessage.context?.records ?? []), ...attachmentContextRecords(attachments)];
     input = { ...input, initialMessage: { ...input.initialMessage, attachments, context: { version: 1, records: context } } };
   }
-  const result = await Effect.runPromise(session.client[rpc.launchThread](input).pipe(
+  const result = await runRpc(session, session.client[rpc.launchThread](input).pipe(
     Effect.mapError((error) => new HelperError(tag(error) === "EnvironmentAuthorizationError"
       ? "The T3 session does not permit thread creation."
-      : "T3 could not confirm thread creation. Refresh the thread list before retrying."))),
-    { signal: rpcSignal(session) }).catch((error) => {
+      : "T3 could not confirm thread creation. Refresh the thread list before retrying.")))).catch((error) => {
       throw new HelperError(message(error, "T3 did not acknowledge thread creation. Refresh the thread list before retrying."));
     });
   if (pullRequest !== null && input.workspaceStrategy.type === "existing_worktree") {
@@ -1742,7 +1766,7 @@ async function launchThread(session: Session & { client: Client }, params: Param
   return { threadId: result.threadId };
 }
 
-async function loadEarlier(session: Session & { client: Client }, params: Params) {
+async function loadEarlier(session: ConnectedSession, params: Params) {
   const detail = selectedThread(session, params.threadId);
   const throughEntryId = params.throughEntryId === undefined ? undefined : stringParam(params, "throughEntryId");
   const workAnchorId = params.workAnchorId === undefined ? undefined : stringParam(params, "workAnchorId");
@@ -1967,7 +1991,7 @@ function threadWorktree(session: Session, threadId: ThreadId) {
   return { path, project };
 }
 
-async function worktreeHasOtherThreads(session: Session & { client: Client }, path: string, deleting?: ThreadId) {
+async function worktreeHasOtherThreads(session: ConnectedSession, path: string, deleting?: ThreadId) {
   const signal = rpcSignal(session);
   const [{ threadIds }, archive] = await Promise.all([
     Effect.runPromise(session.client[rpc.getWorktreeThreadIds]({ worktreePath: path }), { signal }),
@@ -1996,7 +2020,7 @@ async function readAuthSession(session: Session) {
   return decodeAuthSession(await response.json());
 }
 
-async function offerDeleteWorktree(session: Session & { client: Client }, threadId: ThreadId) {
+async function offerDeleteWorktree(session: ConnectedSession, threadId: ThreadId) {
   const worktree = threadWorktree(session, threadId);
   if (worktree === undefined) return null;
   const config = await readServerConfig(session);
@@ -2007,7 +2031,7 @@ async function offerDeleteWorktree(session: Session & { client: Client }, thread
   return await worktreeHasOtherThreads(session, worktree.path, threadId) ? null : worktree.path;
 }
 
-async function deleteThread(session: Session & { client: Client }, threadId: ThreadId, commandId: CommandId,
+async function deleteThread(session: ConnectedSession, threadId: ThreadId, commandId: CommandId,
   confirmedPath: unknown) {
   const worktree = typeof confirmedPath === "string" ? threadWorktree(session, threadId) : undefined;
   const selected = session.details.get(threadId);
@@ -2039,9 +2063,9 @@ async function deleteThread(session: Session & { client: Client }, threadId: Thr
         if (await worktreeHasOtherThreads(session, confirmedPath)) {
           warning = "Thread deleted. The worktree is still used by another thread and was kept.";
         } else {
-          await Effect.runPromise(session.client[WS_METHODS.vcsRemoveWorktree]({
+          await runRpc(session, session.client[WS_METHODS.vcsRemoveWorktree]({
             cwd: worktree.project.workspaceRoot, path: confirmedPath, force: true,
-          }), { signal: rpcSignal(session) });
+          }));
         }
       } catch {
         warning = "Thread deleted. T3 could not confirm worktree removal; check the checkout before retrying.";
@@ -2052,7 +2076,7 @@ async function deleteThread(session: Session & { client: Client }, threadId: Thr
 }
 
 // Plans come from the row as it was before the action, as stock's useThreadActions does.
-async function undoable<Result>(session: Session & { client: Client }, action: UndoAction, threadId: ThreadId,
+async function undoable<Result>(session: ConnectedSession, action: UndoAction, threadId: ThreadId,
   run: () => Promise<Result>): Promise<Result> {
   const row = session.rows.get(threadId)?.row;
   const plan = action === "archive" ? undefined
@@ -2076,7 +2100,7 @@ function undoCommand(threadId: ThreadId, step: ThreadUndoStep): OrchestrationV2C
   }
 }
 
-async function undoThreads(session: Session & { client: Client }) {
+async function undoThreads(session: ConnectedSession) {
   const now = Date.now();
   const live = (session.undos ?? []).filter(({ at }) => now - at < THREAD_UNDO_WINDOW_MS);
   const latest = live.at(-1);
@@ -2104,7 +2128,7 @@ async function undoThreads(session: Session & { client: Client }) {
   return { action: latest.action, count: group.length, undone, failures };
 }
 
-async function moveThread(session: Session & { client: Client }, threadId: ThreadId, step: number, workingShelf: boolean) {
+async function moveThread(session: ConnectedSession, threadId: ThreadId, step: number, workingShelf: boolean) {
   const selected = session.rows.get(threadId)?.row;
   if (!selected) throw new HelperError("That T3 thread is no longer available.");
   const environmentId = session.environmentId!;
@@ -2136,16 +2160,15 @@ async function moveThread(session: Session & { client: Client }, threadId: Threa
   return { threadId };
 }
 
-async function startProjectClone(session: Session & { client: Client }, remote: string, destination: string, title: string) {
-  return Effect.runPromise(session.client[WS_METHODS.projectCloneStart]({
+async function startProjectClone(session: ConnectedSession, remote: string, destination: string, title: string) {
+  return runRpc(session, session.client[WS_METHODS.projectCloneStart]({
     projectId: ProjectId.make(randomUUID()), title,
     destinationPath: destination, remoteUrl: remote, createdAt: new Date().toISOString(),
-  }), { signal: rpcSignal(session) }).catch(() => {
-    throw new HelperError("T3 did not confirm the clone. Check the repository, destination, and source-control:write grant before trying again.");
-  });
+  }),
+    "T3 did not confirm the clone. Check the repository, destination, and source-control:write grant before trying again.");
 }
 
-async function waitForProjectClone(session: Session & { client: Client }, id: ProjectId) {
+async function waitForProjectClone(session: ConnectedSession, id: ProjectId) {
   const result = await Effect.runPromise(session.client[WS_METHODS.subscribeProjectClones]({}).pipe(
     Stream.map((clones) => clones.find((row) => row.projectId === id && row.phase !== "running")),
     Stream.filter((row) => row !== undefined),
@@ -2179,7 +2202,7 @@ function rewindSettled(run: OrchestrationV2ThreadProjection["runs"][number]) {
     run.status === "interrupted" || (run.status === "cancelled" && run.startedAt !== null));
 }
 
-async function rewindTarget(session: Session & { client: Client }, detail: Detail & { projection: OrchestrationV2ThreadProjection }, params: Params) {
+async function rewindTarget(session: ConnectedSession, detail: Detail & { projection: OrchestrationV2ThreadProjection }, params: Params) {
   const stale = "The T3 thread changed. Select the prompt to rewind again.";
   const sequence = detail.sequence;
   const itemId = TurnItemId.make(stringParam(params, "sourceItemId"));
@@ -2242,7 +2265,7 @@ async function rewindTarget(session: Session & { client: Client }, detail: Detai
     plan: { checkpointId: checkpoint.id, witnessId: witness.id, providerId: provider.id, ...(worktree ? { worktree } : {}) } };
 }
 
-async function recallRewindFiles(session: Session & { client: Client }, attachments: readonly ChatAttachment[], directory: string, signal: AbortSignal) {
+async function recallRewindFiles(session: ConnectedSession, attachments: readonly ChatAttachment[], directory: string, signal: AbortSignal) {
   const files = [];
   for (const [index, attachment] of attachments.entries()) {
     if (attachment.type !== "file" && attachment.type !== "image") {
@@ -2269,7 +2292,7 @@ async function recallRewindFiles(session: Session & { client: Client }, attachme
   return files;
 }
 
-async function rewindPrompt(session: Session & { client: Client }, params: Params, method: string) {
+async function rewindPrompt(session: ConnectedSession, params: Params, method: string) {
   const detail = selectedThread(session, params.threadId);
   const lease = detail.rewind;
   if (method === "rewind-cancel") return { cancelled: lease.cancel(params.nonce) };
@@ -2537,8 +2560,8 @@ async function handle(method: unknown, params: Params) {
         }
         return null;
       }
-      const updated = await Effect.runPromise(session.client[WS_METHODS.serverUpdateSettings]({ patch }), { signal: rpcSignal(session) })
-        .catch(() => { throw new HelperError("T3 did not save project settings. Check the session's settings permissions."); });
+      const updated = await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }),
+        "T3 did not save project settings. Check the session's settings permissions.");
       const saved = snapshot(updated.projectSettingsOverrides);
       return { baseline: saved.baseline, revision: saved.revision };
     }
@@ -2561,17 +2584,15 @@ async function handle(method: unknown, params: Params) {
     }
     case "clone-hosts": {
       const session = attached();
-      const discovery = await Effect.runPromise(session.client[WS_METHODS.serverDiscoverSourceControl]({}),
-        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not discover source-control hosts."); });
+      const discovery = await runRpc(session, session.client[WS_METHODS.serverDiscoverSourceControl]({}),
+        "T3 could not discover source-control hosts.");
       return discovery.sourceControlProviders.map(({ kind, label, status, auth }) => ({ kind, label, status, auth: auth.status }));
     }
     case "clone-lookup": {
       const session = attached();
       const input = Schema.decodeUnknownSync(SourceControlRepositoryLookupInput)({ provider: params.provider, repository: params.repository });
-      const result = await Effect.runPromise(session.client[WS_METHODS.sourceControlLookupRepository](input),
-        { signal: rpcSignal(session) }).catch(() => {
-          throw new HelperError("T3 could not look up this repository. Check the full owner/repository name and the host credentials configured on the server.");
-        });
+      const result = await runRpc(session, session.client[WS_METHODS.sourceControlLookupRepository](input),
+        "T3 could not look up this repository. Check the full owner/repository name and the host credentials configured on the server.");
       return { name: result.nameWithOwner, remote: getDefaultCloneUrl(result) };
     }
     case "clone-start": {
@@ -2583,14 +2604,15 @@ async function handle(method: unknown, params: Params) {
     case "clone-cancel":
     case "clone-retry": {
       const session = attached();
-      return Effect.runPromise(session.client[method === "clone-cancel" ? WS_METHODS.projectCloneCancel : WS_METHODS.projectCloneRetry]({
+      return runRpc(session, session.client[method === "clone-cancel" ? WS_METHODS.projectCloneCancel : WS_METHODS.projectCloneRetry]({
         projectId: ProjectId.make(stringParam(params, "projectId")),
-      }), { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 did not accept the clone action."); });
+      }),
+        "T3 did not accept the clone action.");
     }
     case "session-scan": {
       const session = attached();
-      return Effect.runPromise(session.client[WS_METHODS.agentSessionsScan]({}), { signal: rpcSignal(session) })
-        .catch(() => { throw new HelperError("T3 could not scan provider session history."); });
+      return runRpc(session, session.client[WS_METHODS.agentSessionsScan]({}),
+        "T3 could not scan provider session history.");
     }
     case "session-import": {
       const session = attached();
@@ -2651,10 +2673,8 @@ async function handle(method: unknown, params: Params) {
     case "project-browse": {
       const session = attached();
       const path = stringParam(params, "path");
-      return Effect.runPromise(session.client[WS_METHODS.filesystemBrowse]({ partialPath: path }),
-        { signal: rpcSignal(session) }).catch(() => {
-        throw new HelperError("T3 could not browse this folder. Check the server-side path and filesystem:read scope.");
-      });
+      return runRpc(session, session.client[WS_METHODS.filesystemBrowse]({ partialPath: path }),
+        "T3 could not browse this folder. Check the server-side path and filesystem:read scope.");
     }
     case "project-create":
     case "project-promote": {
@@ -2662,9 +2682,8 @@ async function handle(method: unknown, params: Params) {
       const operation = method === "project-create"
         ? session.client[WS_METHODS.projectsCreateNew]({ name: stringParam(params, "title").trim() })
         : session.client[WS_METHODS.projectsCreateFromThread]({ threadId: ThreadId.make(stringParam(params, "threadId")) });
-      const result = await Effect.runPromise(operation, { signal: rpcSignal(session) }).catch(() => {
-        throw new HelperError("T3 could not confirm project creation. Refresh the project list before retrying.");
-      });
+      const result = await runRpc(session, operation,
+        "T3 could not confirm project creation. Refresh the project list before retrying.");
       return { id: result.projectId, ...("commitError" in result ? { commitError: result.commitError } : {}) };
     }
     case "project-group-preflight": {
@@ -2682,11 +2701,10 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const projectId = ProjectId.make(stringParam(params, "id"));
       requireProject(session, projectId);
-      await Effect.runPromise(session.client[WS_METHODS.projectsMutate]({
+      await runRpc(session, session.client[WS_METHODS.projectsMutate]({
         type: "project.delete", commandId: CommandId.make(randomUUID()), projectId, force: true,
-      }), { signal: rpcSignal(session) }).catch(() => {
-        throw new HelperError("T3 could not confirm removal. Refresh the project list before retrying.");
-      });
+      }),
+        "T3 could not confirm removal. Refresh the project list before retrying.");
       session.projects.delete(projectId);
       return { id: projectId };
     }
@@ -2694,7 +2712,7 @@ async function handle(method: unknown, params: Params) {
     case "project-update": {
       const session = attached();
       const commandId = CommandId.make(randomUUID());
-      const result = await Effect.runPromise(session.client[WS_METHODS.projectsMutate](method === "project-add" ? {
+      const result = await runRpc(session, session.client[WS_METHODS.projectsMutate](method === "project-add" ? {
         type: "project.create", commandId, projectId: ProjectId.make(randomUUID()),
         title: stringParam(params, "title").trim(), workspaceRoot: stringParam(params, "workspaceRoot").trim(),
       } : {
@@ -2702,9 +2720,8 @@ async function handle(method: unknown, params: Params) {
         ...(typeof params.title === "string" ? { title: stringParam(params, "title").trim() } : {}),
         ...(typeof params.pinned === "boolean" ? { pinned: params.pinned } : {}),
         ...(typeof params.archived === "boolean" ? { archived: params.archived } : {}),
-      }), { signal: rpcSignal(session) }).catch(() => {
-        throw new HelperError("T3 could not confirm the project change. Refresh the project list before retrying.");
-      });
+      }),
+        "T3 could not confirm the project change. Refresh the project list before retrying.");
       // The mutation can complete before the shell publishes it; don't overwrite a newer shell row.
       const existing = session.projects.get(result.id);
       if (existing === undefined || existing.updatedAt <= result.updatedAt) session.projects.set(result.id, result);
@@ -2715,8 +2732,8 @@ async function handle(method: unknown, params: Params) {
       const filter = optionalProjectId(params);
       // T3 Shell refreshes live rows often; it reads the archive only when asked.
       const archived = params.archived === false ? { threads: [] as OrchestrationV2ThreadShell[] }
-        : await Effect.runPromise(session.client[rpc.getArchivedShellSnapshot]({}),
-          { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not read archived threads."); });
+        : await runRpc(session, session.client[rpc.getArchivedShellSnapshot]({}),
+          "T3 could not read archived threads.");
       const olderPages = typeof params.olderPages === "number" ? params.olderPages : undefined;
       const cut = session.olderSettled;
       let more = cut?.counts.some(({ projectId, count }) => (filter === undefined || projectId === filter) && count > 0) ?? false;
@@ -2829,8 +2846,8 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const cwd = draftWorkspace(session, params);
       const instanceId = ProviderInstanceId.make(stringParam(params, "instanceId"));
-      const result = await Effect.runPromise(session.client[WS_METHODS.serverRefreshProviders]({ instanceId, cwd }),
-        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not list this provider's commands."); });
+      const result = await runRpc(session, session.client[WS_METHODS.serverRefreshProviders]({ instanceId, cwd }),
+        "T3 could not list this provider's commands.");
       const provider = result.providers.find((entry) => entry.instanceId === instanceId);
       const snapshot = provider?.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
       const skills = dedupeProviderSkillsByName((snapshot?.skills ?? provider?.skills ?? []).filter(isProviderSkillUserInvocable));
@@ -2845,8 +2862,8 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const cwd = draftWorkspace(session, params);
       const query = typeof params.query === "string" ? params.query.trim().slice(0, 256) : "";
-      const result = await Effect.runPromise(session.client[WS_METHODS.projectsSearchEntries]({ cwd, query, limit: 100, kind: "file" }),
-        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not search files in this workspace. Check filesystem:read access."); });
+      const result = await runRpc(session, session.client[WS_METHODS.projectsSearchEntries]({ cwd, query, limit: 100, kind: "file" }),
+        "T3 could not search files in this workspace. Check filesystem:read access.");
       return { cwd, paths: result.entries.map(({ path }) => path), truncated: result.truncated };
     }
     case "draft-list-refs":
@@ -2864,9 +2881,9 @@ async function handle(method: unknown, params: Params) {
       const current = params.worktreePath === undefined ? null : stringParam(params, "worktreePath");
       let reused = null;
       if (ref.worktreePath) {
-        const claimed = await Effect.runPromise(session.client[WS_METHODS.vcsListRefs]({
+        const claimed = await runRpc(session, session.client[WS_METHODS.vcsListRefs]({
           cwd: ref.worktreePath, query: ref.name, refKind: "local", limit: 1,
-        }), { signal: rpcSignal(session) }).catch(() => null);
+        })).catch(() => null);
         if (claimed?.refs.some(({ name, current }) => name === ref.name && current)) reused = ref.worktreePath;
       }
       const next = reused ? (workspaceRelativeFilePath(cwd, reused) === null ? reused : null)
@@ -2876,8 +2893,7 @@ async function handle(method: unknown, params: Params) {
         throw new HelperError("Remove workspace file mentions before changing checkouts.");
       }
       if (reused) return { refName: ref.name, worktreePath: next };
-      const result = await Effect.runPromise(session.client[WS_METHODS.vcsSwitchRef]({ cwd: next ?? cwd, refName }),
-        { signal: rpcSignal(session) }).catch((error) => {
+      const result = await runRpc(session, session.client[WS_METHODS.vcsSwitchRef]({ cwd: next ?? cwd, refName })).catch((error) => {
           throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "Switching branches requires source-control:write."
             : "T3 could not switch to that branch. Check the checkout for changes or another worktree using the branch.");
         });
@@ -2891,9 +2907,9 @@ async function handle(method: unknown, params: Params) {
       const worktreePath = params.worktreePath === undefined ? undefined : stringParam(params, "worktreePath");
       const refName = sanitizeNewRefName(stringParam(params, "refName"));
       if (!refName) throw new HelperError("Enter a name for the new branch.");
-      return Effect.runPromise(session.client[WS_METHODS.vcsCreateRef]({
+      return runRpc(session, session.client[WS_METHODS.vcsCreateRef]({
         cwd: worktreePath ?? project.workspaceRoot, refName, switchRef: true,
-      }), { signal: rpcSignal(session) }).catch((error) => {
+      })).catch((error) => {
         throw new HelperError(tag(error) === "EnvironmentAuthorizationError"
           ? "Creating a branch requires source-control:write."
           : "T3 could not create and switch to that branch. Check the ref name and current checkout.");
@@ -2910,12 +2926,13 @@ async function handle(method: unknown, params: Params) {
       const { id: threadId } = selectedThread(session, params.openThreadId ?? params.threadId);
       const query = Array.from(stringParam(params, "query").trim()).slice(0, 200).join("");
       const start = params.start;
-      return Effect.runPromise(session.client[rpc.searchThread]({ threadId, query,
+      return runRpc(session, session.client[rpc.searchThread]({ threadId, query,
         ...(typeof params.index === "number" && Number.isSafeInteger(params.index) && params.index >= 0 ? { index: params.index } : {}),
         ...(typeof params.offset === "number" && Number.isSafeInteger(params.offset) ? { offset: params.offset } : {}),
         ...(start !== null && typeof start === "object" && "entryId" in start && "occurrence" in start && typeof start.entryId === "string" && typeof start.occurrence === "number" &&
           Number.isSafeInteger(start.occurrence) && start.occurrence >= 0 ? { start: { entryId: start.entryId, occurrence: start.occurrence } } : {}),
-      }), { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not search this transcript."); });
+      }),
+        "T3 could not search this transcript.");
     }
     case "watch-command-output": {
       const session = attached();
@@ -2958,10 +2975,10 @@ async function handle(method: unknown, params: Params) {
       if (!isAbsolute(directory)) throw new HelperError("The download directory must be absolute.");
       const path = join(directory, htmlRenderFileName(page.title));
       try {
-        const { relativeUrl } = await Effect.runPromise(session.client[WS_METHODS.assetsCreateUrl]({
+        const { relativeUrl } = await runRpc(session, session.client[WS_METHODS.assetsCreateUrl]({
           resource: { _tag: "attachment", attachmentId: page.attachmentId, fileName: htmlRenderFileName(page.title),
             mimeType: "text/html", disposition: "attachment" },
-        }), { signal: rpcSignal(session) });
+        }));
         const url = new URL(relativeUrl, session.origin);
         if (url.origin !== session.origin) throw new Error();
         const response = await fetch(url, { redirect: "error", signal: rpcSignal(session) });
@@ -2973,9 +2990,10 @@ async function handle(method: unknown, params: Params) {
     case "attachment-url": {
       const session = attached();
       const attachmentId = stringParam(params, "attachmentId");
-      const { relativeUrl } = await Effect.runPromise(session.client[WS_METHODS.assetsCreateUrl]({
+      const { relativeUrl } = await runRpc(session, session.client[WS_METHODS.assetsCreateUrl]({
         resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
-      }), { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not open this attachment."); });
+      }),
+        "T3 could not open this attachment.");
       return { url: new URL(relativeUrl, session.origin).href };
     }
     case "build-prompt-link": {
@@ -3061,9 +3079,9 @@ async function handle(method: unknown, params: Params) {
         }
         if (pr !== null) {
           for (const candidate of candidates) {
-            const found = await Effect.runPromise(session.client[WS_METHODS.pullRequestsLinkedThreads]({
+            const found = await runRpc(session, session.client[WS_METHODS.pullRequestsLinkedThreads]({
               projectId: candidate.id, repository: repositoryPath(pullRequestRepository(pr)), number: pr.number,
-            }), { signal: rpcSignal(session) }).catch(() => null);
+            })).catch(() => null);
             const thread = found?.threads.find((row) => row.archivedAt === null);
             if (thread !== undefined) return { threadId: thread.id, prompt: link.prompt };
           }
@@ -3099,9 +3117,8 @@ async function handle(method: unknown, params: Params) {
       const environmentId = session.environmentId!;
       const current = session.details.get(threadId)?.projection?.thread;
       const title = current?.id === threadId ? current.title : session.rows.get(threadId)?.row.title;
-      const target = threadChipCopyTarget({ environmentId, threadId }, title ?? (await Effect.runPromise(
-        session.client[rpc.getThreadProjection]({ threadId }), { signal: rpcSignal(session) },
-      ).catch(() => { throw new HelperError("T3 could not find this thread to copy."); })).thread.title);
+      const target = threadChipCopyTarget({ environmentId, threadId }, title ?? (await runRpc(session, session.client[rpc.getThreadProjection]({ threadId }),
+        "T3 could not find this thread to copy.")).thread.title);
       const fragment = target.fragment && encodeComposerContextFragment(target.fragment);
       return { text: target.value, ...(fragment ? { html: encodeComposerContextClipboardHtml(target.value, fragment) } : {}) };
     }
@@ -3194,8 +3211,8 @@ async function handle(method: unknown, params: Params) {
     case "refresh-provider-status": {
       const session = attached();
       const instanceId = ProviderInstanceId.make(stringParam(params, "instanceId"));
-      await Effect.runPromise(session.client[WS_METHODS.serverRefreshProviders]({ instanceId, refreshModels: true }),
-        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not refresh the selected provider."); });
+      await runRpc(session, session.client[WS_METHODS.serverRefreshProviders]({ instanceId, refreshModels: true }),
+        "T3 could not refresh the selected provider.");
       return null;
     }
     case "secret-request-options":
@@ -3205,8 +3222,8 @@ async function handle(method: unknown, params: Params) {
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
       const turnItemId = TurnItemId.make(stringParam(params, "itemId"));
       if (method === "secret-request-options") {
-        const { item } = await Effect.runPromise(session.client[rpc.getTurnItem]({ threadId: id, itemId: turnItemId }),
-          { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not read this secret request."); });
+        const { item } = await runRpc(session, session.client[rpc.getTurnItem]({ threadId: id, itemId: turnItemId }),
+          "T3 could not read this secret request.");
         if (item?.type !== "secret_request" || item.secretStatus !== "pending") {
           throw new HelperError("This T3 secret request is no longer pending.");
         }
@@ -3226,8 +3243,7 @@ async function handle(method: unknown, params: Params) {
         answer = { type: "reference", reference } as const;
       } else throw new HelperError("Unknown T3 secret request action.");
       // Do not forward RPC or decoder errors: they can contain the submitted value.
-      await Effect.runPromise(session.client[WS_METHODS.secretsAnswerRequest]({ threadId: id, turnItemId, answer }),
-        { signal: rpcSignal(session) }).catch((error) => {
+      await runRpc(session, session.client[WS_METHODS.secretsAnswerRequest]({ threadId: id, turnItemId, answer })).catch((error) => {
           throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This T3 session cannot answer secret requests."
             : "T3 could not confirm the secret request response. Check the card before trying again.");
         });
@@ -3265,7 +3281,7 @@ async function handle(method: unknown, params: Params) {
       return Object.fromEntries([...T3_MCP_TOOL_NAMES].map((name) => [name, resolveT3McpToolDefinition(name)?.labels ?? null]));
     case "link-request-peers": {
       const session = attached();
-      return Effect.runPromise(session.client[WS_METHODS.peerLinksList]({}), { signal: rpcSignal(session) })
+      return runRpc(session, session.client[WS_METHODS.peerLinksList]({}))
         .then(({ links }) => links.filter((link) => link.status !== "expired")
           .map(({ environmentId, label, access }) => ({ environmentId, label, access })))
         .catch(() => { throw new HelperError("T3 could not list linked environments."); });
@@ -3293,8 +3309,7 @@ async function handle(method: unknown, params: Params) {
         }
         default: throw new HelperError("Unknown T3 link request action.");
       }
-      return Effect.runPromise(session.client[WS_METHODS.peerLinksAnswerRequest]({ threadId: id, turnItemId, answer }),
-        { signal: rpcSignal(session) }).catch((error) => {
+      return runRpc(session, session.client[WS_METHODS.peerLinksAnswerRequest]({ threadId: id, turnItemId, answer })).catch((error) => {
           throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This T3 session cannot manage access."
             : "T3 could not confirm the link request answer. Check the card before trying again.");
         });
@@ -3331,9 +3346,9 @@ async function handle(method: unknown, params: Params) {
     case "save-plan-workspace": {
       const session = attached();
       const cwd = selectedThreadWorkspace(session, params.threadId);
-      return Effect.runPromise(session.client[WS_METHODS.projectsWriteFile]({
+      return runRpc(session, session.client[WS_METHODS.projectsWriteFile]({
         cwd, relativePath: stringParam(params, "relativePath").trim(), contents: stringParam(params, "contents"),
-      }), { signal: rpcSignal(session) }).catch((error) => {
+      })).catch((error) => {
         throw new HelperError(tag(error) === "EnvironmentAuthorizationError"
           ? "This T3 session lacks permission to write workspace files."
           : "T3 could not confirm saving the plan. Check the workspace path and file before trying again.");
@@ -3346,8 +3361,8 @@ async function handle(method: unknown, params: Params) {
       const detail = selectedThread(session, params.openThreadId);
       const threadId = params.threadId == null ? detail.id : ThreadId.make(stringParam(params, "threadId"));
       const itemId = TurnItemId.make(stringParam(params, "itemId"));
-      const { item } = await Effect.runPromise(session.client[rpc.getTurnItem]({ threadId, itemId }),
-        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("T3 could not load this transcript item."); });
+      const { item } = await runRpc(session, session.client[rpc.getTurnItem]({ threadId, itemId }),
+        "T3 could not load this transcript item.");
       if (method === "turn-item") return { item: item === null ? null : encodeTurnItem(item) };
       if (method === "plan-export") {
         if (item?.type !== "proposed_plan" || item.streaming) throw new HelperError("T3 did not return a finished plan.");
@@ -3402,16 +3417,15 @@ async function handle(method: unknown, params: Params) {
           path.split(/[\\/]+/).includes("..")) {
         throw new HelperError("The reference is not a file in the source thread's workspace.");
       }
-      return Effect.runPromise(session.client[WS_METHODS.projectsReadFile]({ cwd, relativePath }),
-        { signal: rpcSignal(session) }).then((result) => ({ ...result, ...position })).catch(() => {
+      return runRpc(session, session.client[WS_METHODS.projectsReadFile]({ cwd, relativePath })).then((result) => ({ ...result, ...position })).catch(() => {
         throw new HelperError("T3 could not read this text file from the source workspace. Check that it exists and filesystem:read is granted.");
       });
     }
     case "side-chat-list": {
       const session = attached();
       const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
-      const { threads } = await Effect.runPromise(session.client[rpc.getThreadFamily]({ threadId: id }),
-        { signal: rpcSignal(session) }).catch(() => { throw new HelperError("Could not load T3 side chats."); });
+      const { threads } = await runRpc(session, session.client[rpc.getThreadFamily]({ threadId: id }),
+        "Could not load T3 side chats.");
       return threads.filter((thread) => thread.lineage.sideChat === true && thread.lineage.parentThreadId === id)
         .map(({ id, title }) => ({ threadId: id, title }));
     }
@@ -3600,7 +3614,7 @@ async function handle(method: unknown, params: Params) {
       );
       if (children.length) {
         if (children.length > COMPOSER_CONTEXT_MAX_RECORDS || !session.environmentId) throw new HelperError("Too many side-chat references.");
-        const { threads } = await Effect.runPromise(session.client[rpc.getThreadFamily]({ threadId: id }), { signal: rpcSignal(session) });
+        const { threads } = await runRpc(session, session.client[rpc.getThreadFamily]({ threadId: id }));
         const byId = new Map(threads.filter(({ lineage }) => lineage.sideChat === true && lineage.parentThreadId === id)
           .map((thread) => [thread.id, thread]));
         const sideChats = children.map((child) => {
@@ -3611,16 +3625,7 @@ async function handle(method: unknown, params: Params) {
         for (const record of sideChats) records.set(record.contextId, record);
         text = [text.trimEnd(), sideChats.map(formatComposerContextReference).join(" ")].filter(Boolean).join("\n\n");
       }
-      const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
-      if (paths.length) {
-        if (params.mentionWorkspace !== selectedThreadWorkspace(session, id)) {
-          throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
-        }
-        const mentions = fileMentionRecords(paths);
-        for (const record of mentions) records.set(record.contextId, record);
-        text = withMentionText(text, mentions);
-      }
-      if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+      text = withThreadMentions(session, id, params, text, records);
       const files = Array.isArray(params.files) ? params.files : [];
       if (!text.trim()) {
         if (!files.length) throw new HelperError("The T3 Code prompt is empty.");
@@ -3671,16 +3676,7 @@ async function handle(method: unknown, params: Params) {
           (record.kind !== "thread" && record.kind !== "environment" && record.kind !== "mention" || used.has(record.contextId)))
         .map((record) => [record.contextId, record]));
       for (const record of await submittedThreadContext(session, text, params.threadReferences)) records.set(record.contextId, record);
-      const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
-      if (paths.length) {
-        if (params.mentionWorkspace !== selectedThreadWorkspace(session, id)) {
-          throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
-        }
-        const mentions = fileMentionRecords(paths);
-        for (const record of mentions) records.set(record.contextId, record);
-        text = withMentionText(text, mentions);
-      }
-      if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+      text = withThreadMentions(session, id, params, text, records);
       if (!text && !kept.length && !files.length) throw new HelperError("The queued draft is empty.");
       return finishQueuedEdit(files.length ? uploadDraftFiles(session, files) : [], () => {
         const latest = selectedThread(session, id);
