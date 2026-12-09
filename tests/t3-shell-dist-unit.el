@@ -49,6 +49,23 @@
                 (should-error (t3-shell--resolve-helper-command t) :type 'user-error)))))
       (delete-directory tmp t))))
 
+(ert-deftest t3-shell-dist-older-release-cache-is-not-selected ()
+  (let* ((root (make-temp-file "t3-cache-old" t))
+         (t3-shell-helper-directory root)
+         (t3-shell--directory root)
+         (t3-shell-helper-command nil)
+         (t3-shell-auto-install-helper nil)
+         (exec-path nil))
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell--source-directory) (lambda () root)))
+          (let ((old (t3-shell--cached-helper-path "0.1.0")))
+            (make-directory (file-name-directory old) t)
+            (with-temp-file old (insert "// legacy"))
+            (should-not (equal old (t3-shell--cached-helper-path)))
+            (should-error (t3-shell--resolve-helper-command t) :type 'user-error)
+            (should (file-exists-p old))))
+      (delete-directory root t))))
+
 (ert-deftest t3-shell-dist-source-directory-resolves-symlinks ()
   (let* ((tmp (make-temp-file "t3-symlink-" t))
          (real-dir (expand-file-name "repos/t3-shell" tmp))
