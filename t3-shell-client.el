@@ -227,7 +227,7 @@ structures (backtraces, inspectors) never show a token.")
 
 (defun t3-shell-env-by-url (url)
   "Return the environment for server URL, or nil."
-  (gethash url t3-shell--environments))
+  (gethash (t3-shell--environment-key url) t3-shell--environments))
 
 (defun t3-shell-env-by-id (id)
   "Return the environment whose T3 environment id is ID."
@@ -653,6 +653,10 @@ PARAMS is an alist (or nil).  Returns the request id."
                                url))
       (t3-shell--url-origin url))))
 
+(defun t3-shell--environment-key (url)
+  "Canonical registry key for a bare origin; retain all other URLs verbatim."
+  (or (t3-shell--bare-origin url) url))
+
 (defun t3-shell--configured-server (url)
   "Find URL's configured server, accepting equivalent spellings of a bare origin."
   (let ((origin (t3-shell--bare-origin url)))
@@ -855,6 +859,7 @@ fails before starting a helper or scheduling reconnects."
 (defun t3-shell--connect-paired (url &optional name callback client-label)
   "Connect to already-paired T3 server at URL using persisted DPoP auth.
 Calls CALLBACK with (ENV ERROR) when settled.  Returns ENV."
+  (setq url (t3-shell--environment-key url))
   (let* ((configured (t3-shell--configured-server url))
          (allow-http (eq t (plist-get configured :allow-http))))
     (if (not (t3-shell--http-allowed-p url allow-http))
@@ -933,7 +938,7 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
             (let ((err "Use HTTPS for a non-loopback T3 server; add :allow-http t in `t3-shell-servers' for a trusted route."))
               (when callback (funcall callback nil err))
               (unless callback (user-error "%s" err)))
-          (let* ((existing (or (when configured (gethash (plist-get configured :url) t3-shell--environments))
+          (let* ((existing (or (when configured (t3-shell-env-by-url (plist-get configured :url)))
                                (when guessed-origin (gethash guessed-origin t3-shell--environments))))
                  (rpc-env (or existing (t3-shell-env--make :url (or guessed-origin effective-input))))
                  (ephemeral (null existing)))
@@ -952,7 +957,7 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
                      (if callback (funcall callback nil failure)
                        (message "T3 pairing failed: %s" failure)))
                  (let* ((origin (or (alist-get 'origin result) guessed-origin))
-                        (env-key (or (plist-get configured :url) origin))
+                        (env-key (t3-shell--environment-key (or (plist-get configured :url) origin)))
                         (env (or (gethash env-key t3-shell--environments)
                                  (gethash origin t3-shell--environments)
                                  (progn
@@ -1014,6 +1019,7 @@ When called interactively, prompts for pairing or bearer authentication."
      (list (read-string "T3 server URL: " "http://127.0.0.1:3773")
            (read-passwd "T3 token: ") nil nil)))
   (unless (eq url 't3-shell--delegated-pair)
+    (setq url (t3-shell--environment-key url))
     (let ((trimmed (string-trim (or token ""))))
       (when (string-empty-p trimmed) (user-error "Enter a session token"))
       (if-let* ((probe-error (t3-shell--probe-server url)))
@@ -1046,7 +1052,7 @@ When called interactively, prompts for pairing or bearer authentication."
   "Connect every server in `t3-shell-servers' that is not connected yet.
 CALLBACK runs once with the list of connected environments."
   (let ((servers (seq-remove (lambda (server)
-                               (when-let* ((env (gethash (plist-get server :url) t3-shell--environments)))
+                               (when-let* ((env (t3-shell-env-by-url (plist-get server :url))))
                                  (memq (t3-shell-env-state env) '(connected connecting))))
                              t3-shell-servers))
         (left 0))
