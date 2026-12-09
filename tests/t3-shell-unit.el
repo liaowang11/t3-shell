@@ -282,6 +282,13 @@
             (should (equal answered '("r1" "acceptForSession")))))
       (kill-buffer buffer))))
 
+(ert-deftest t3-shell-settled-question-displays-multiselect-wire-answers ()
+  (let ((item (json-parse-string
+               "{\"questionAnswer\":{\"answers\":{\"q\":{\"answers\":[\"one\",\"two\"]}}}}"
+               :object-type 'alist :array-type 'list)))
+    (should (string-match-p "one, two" (t3-shell-ui--settled-question item)))
+    (should (equal "" (t3-shell-ui--answer-text '((other . "ignored")))))))
+
 (provide 't3-shell-unit)
 
 (ert-deftest t3-shell-markdown-file-references-link ()

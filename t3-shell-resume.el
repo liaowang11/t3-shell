@@ -53,7 +53,7 @@ Answers that arrive later are kept for the next read."
 (defconst t3-shell-resume--message-width 50)
 
 (defvar t3-shell-resume--first-messages (make-hash-table :test #'equal)
-  "(URL . THREAD-ID) -> the thread's first prompt, or `none'.")
+  "(URL . THREAD-ID) -> the thread's first prompt, or (empty . UPDATED-AT).")
 
 (defvar t3-shell-resume--choices nil
   "Vector of the values the picker being read offers; a candidate's key indexes it.")
@@ -113,9 +113,10 @@ Answers that arrive later are kept for the next read."
          (key (cons (t3-shell-env-url env) id))
          (cached (gethash key t3-shell-resume--first-messages)))
     (cond
-     ((eq cached 'none) nil)
-     (cached cached)
-     (t (when-let* ((session (t3-shell-find-session env id))
+     ((stringp cached) cached)
+     ((equal cached (cons 'empty (alist-get 'updatedAt row))) nil)
+     (t (remhash key t3-shell-resume--first-messages)
+        (when-let* ((session (t3-shell-find-session env id))
                     (projection (t3-shell-session-projection session))
                     ((not (t3-shell-truthy (alist-get 'hasMoreHistory (t3-shell-session-history session)))))
                     (text (t3-shell-resume--first-in-items (alist-get 'visibleTurnItems projection))))
@@ -131,16 +132,17 @@ Answers that arrive later are kept for the next read."
          (pending (length missing))
          (deadline (+ (float-time) t3-shell-resume-fetch-wait)))
     (dolist (row missing)
-      (let ((key (cons (t3-shell-env-url env) (alist-get 'id row))))
+      (let ((key (cons (t3-shell-env-url env) (alist-get 'id row)))
+            (empty (cons 'empty (alist-get 'updatedAt row))))
         (t3-shell-thread-call env (alist-get 'id row) "thread-transcript" nil
                               (lambda (result failure)
                                 (cl-decf pending)
-                                (puthash key (or (and (not failure) (stringp result)
-                                                      (when-let* ((text (t3-shell-resume--first-in-items
-                                                                         (t3-shell-resume--parse-transcript result))))
-                                                        (t3-shell-resume--one-line text)))
-                                                 'none)
-                                         t3-shell-resume--first-messages)))))
+                                (when (and (not failure) (stringp result))
+                                  (let ((first (t3-shell-resume--first-in-items
+                                                (t3-shell-resume--parse-transcript result))))
+                                    (unless (stringp (gethash key t3-shell-resume--first-messages))
+                                      (puthash key (if first (t3-shell-resume--one-line first) empty)
+                                               t3-shell-resume--first-messages))))))))
     (while (and (> pending 0) (< (float-time) deadline))
       (accept-process-output nil 0.05))))
 

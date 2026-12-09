@@ -646,8 +646,9 @@ This is stock's ChildThreadApprovals."
   "One answer VALUE as text.
 VALUE is a string, a list of answers, or an object holding `answers'."
   (cond ((stringp value) (replace-regexp-in-string t3-shell-ui--context-reference-regexp "\\1" value t))
-        ((vectorp value) (mapconcat #'identity (seq-remove #'string-empty-p (mapcar #'t3-shell-ui--answer-text value)) ", "))
         ((and (consp value) (assq 'answers value)) (t3-shell-ui--answer-text (alist-get 'answers value)))
+        ((or (vectorp value) (and (proper-list-p value) (seq-every-p #'stringp value)))
+         (string-join (seq-remove #'string-empty-p (mapcar #'t3-shell-ui--answer-text value)) ", "))
         (t "")))
 
 (defun t3-shell-ui--settled-question (item)
