@@ -46,6 +46,18 @@
         (t3-shell-return)
         (should (= 2 launches))))))
 
+(ert-deftest t3-shell-detach-selects-correct-stored-attachment ()
+  (t3-shell-compose-review--with-shell "thread"
+    (let ((first '((id . "a") (name . "notes.txt")))
+          (second '((id . "b") (name . "notes.txt"))))
+      (setq t3-shell-compose--editing (list :stored (list first second)))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _)
+                   (should-not (equal (car (car choices)) (car (cadr choices))))
+                   (car (cadr choices)))))
+        (t3-shell-detach))
+      (should (equal (list first) (plist-get t3-shell-compose--editing :stored))))))
+
 (ert-deftest t3-shell-compose-review-file-completion-follows-draft-checkout ()
   (t3-shell-compose-review--with-shell nil
     (let ((non-essential nil) calls)
