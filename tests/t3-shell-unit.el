@@ -366,6 +366,26 @@
                      (when (consp all) (setcdr (last all) nil))
                      all)))))
 
+(ert-deftest t3-shell-queue-menu-selects-second-identical-preview ()
+  (let* ((session (t3-shell-unit--session nil))
+         (buffer (t3-shell--session-buffer session)) sent)
+    (unwind-protect
+        (with-current-buffer buffer
+          (cl-letf (((symbol-function 't3-shell-session-call)
+                     (lambda (_s _m _p cb)
+                       (funcall cb '(((preview . "same") (runId . "one"))
+                                     ((preview . "same") (runId . "two"))) nil)))
+                    ((symbol-function 'run-at-time)
+                     (lambda (_time _repeat f &rest args) (apply f args)))
+                    ((symbol-function 'completing-read)
+                     (lambda (_prompt choices &rest _)
+                       (if (consp (car choices)) (car (cadr choices)) "cancel")))
+                    ((symbol-function 't3-shell-queue-action)
+                     (lambda (action id) (setq sent (list action id)))))
+            (t3-shell-queue-menu)
+            (should (equal '("cancel" "two") sent))))
+      (kill-buffer buffer))))
+
 (ert-deftest t3-shell-compose-take-and-restore ()
   (let* ((session (t3-shell-unit--session nil))
          (buffer (t3-shell--session-buffer session))
