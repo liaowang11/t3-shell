@@ -223,6 +223,31 @@
         (should-error (t3-shell-sidebar-dismiss-wake) :type 'user-error)
         (should-not calls)))))
 
+(ert-deftest t3-shell-sidebar-row-menu-keeps-target-through-selection ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Marked A")
+            (t3-shell-sidebar-unit--row "b" "Clicked B"))
+    (setq t3-shell-sidebar--marks '(("unit" . "a")))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (search-forward "Clicked B")
+    (let (called finish)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (&rest _)
+                   ;; Model a redraw changing point while the menu is open.
+                   (goto-char (point-min)) (search-forward "Marked A")
+                   "Archive thread"))
+                ((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id _method params callback)
+                   (setq called (list id (alist-get 'action params)) finish callback))))
+        (t3-shell-sidebar-menu)
+        (should (equal called '("b" "archive")))
+        (funcall finish nil nil)
+        (should (equal t3-shell-sidebar--marks '(("unit" . "a"))))
+        ;; The ordinary keyboard command remains a bulk command.
+        (t3-shell-sidebar-archive)
+        (should (equal called '("a" "archive")))))))
+
 ;; Stock's bulk menu offers Unpin only for the pinned threads among the selection.
 (ert-deftest t3-shell-sidebar-bulk-pin-unpins-only-the-pinned ()
   (t3-shell-sidebar-unit--with-rows

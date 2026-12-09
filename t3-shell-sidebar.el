@@ -657,18 +657,24 @@ sets it off, and a folded header ends in \" ⋯\"."
 (defun t3-shell-sidebar--entry-at-point ()
   (get-text-property (if (eobp) (max (point-min) (1- (point))) (point)) 't3-shell-sidebar-row))
 
+(defvar t3-shell-sidebar--menu-entry nil
+  "The row captured by a single-thread menu command, independent of point.")
+
 (defun t3-shell-sidebar--entry ()
-  (or (t3-shell-sidebar--entry-at-point) (user-error "No thread on this line")))
+  (or t3-shell-sidebar--menu-entry (t3-shell-sidebar--entry-at-point)
+      (user-error "No thread on this line")))
 
 (defun t3-shell-sidebar--targets ()
   "The marked entries, or the entry at point."
-  (if t3-shell-sidebar--marks
-      (delq nil (mapcar (lambda (key)
+  (cond
+   (t3-shell-sidebar--menu-entry (list t3-shell-sidebar--menu-entry))
+   (t3-shell-sidebar--marks
+    (delq nil (mapcar (lambda (key)
                           (when-let* ((env (t3-shell-env-by-url (car key)))
                                       (row (t3-shell-row env (cdr key))))
                             (cons env row)))
-                        t3-shell-sidebar--marks))
-    (list (t3-shell-sidebar--entry))))
+                        t3-shell-sidebar--marks)))
+   (t (list (t3-shell-sidebar--entry)))))
 
 (defun t3-shell-sidebar--row-start-p (pos)
   (and (get-text-property pos 't3-shell-sidebar-row)
@@ -930,6 +936,7 @@ SCOPE is ((URL . PROJECT-ID) ...)."
   "Send thread-organize ACTION for each of TARGETS and report VERB with the count.
 PARAMS-FN maps an entry to extra params."
   (let* ((buffer (current-buffer))
+         (row-menu t3-shell-sidebar--menu-entry)
          (left (length targets)) (failures nil))
     (dolist (entry targets)
       (t3-shell-thread-call
@@ -945,7 +952,7 @@ PARAMS-FN maps an entry to extra params."
              (with-current-buffer buffer
                (when (member action '("settle" "snooze" "unpin" "archive"))
                  (setq t3-shell-sidebar--undo-envs (cl-delete-duplicates (mapcar #'car targets) :test #'eq)))
-               (setq t3-shell-sidebar--marks nil)
+               (unless row-menu (setq t3-shell-sidebar--marks nil))
                (t3-shell-sidebar--refresh-buffer)))))))))
 
 (defun t3-shell-sidebar-pin ()
@@ -1005,7 +1012,8 @@ This is stock's Dismiss Woke."
       (t3-shell-thread-call (car entry) (alist-get 'id (cdr entry)) "thread-organize"
                             `((action . "dismiss-wake") (wokeAt . ,(alist-get 'wokeAt (cdr entry))))
                             (lambda (_r failure) (when failure (message "T3: %s" failure)))))
-    (when t3-shell-sidebar--marks (setq t3-shell-sidebar--marks nil) (t3-shell-sidebar-render))))
+    (when (and (not t3-shell-sidebar--menu-entry) t3-shell-sidebar--marks)
+      (setq t3-shell-sidebar--marks nil) (t3-shell-sidebar-render))))
 
 (defun t3-shell-sidebar-copy-path ()
   "Copy the path of the thread at point (stock's Copy path).
@@ -1051,7 +1059,7 @@ closes."
                              (format "Delete thread \"%s\"? This permanently clears conversation history for this thread. "
                                      (t3-shell-sidebar--title (cdr (car targets))))))
         (user-error "Not deleted"))
-      (setq t3-shell-sidebar--marks nil)
+      (unless t3-shell-sidebar--menu-entry (setq t3-shell-sidebar--marks nil))
       (t3-shell-sidebar--delete-next targets 0 nil))))
 
 (defun t3-shell-sidebar--delete-next (targets done failures)
@@ -1225,8 +1233,10 @@ another server that delegated it (stock's Delegated from row)."
 With a click EVENT, the thread at the click."
   (interactive (list last-nonmenu-event))
   (when (mouse-event-p event) (mouse-set-point event))
-  (let* ((items (t3-shell-sidebar--menu-items (t3-shell-sidebar--entry)))
-         (choice (completing-read "Thread action: " (mapcar #'car items) nil t)))
+  (let* ((entry (t3-shell-sidebar--entry))
+         (items (t3-shell-sidebar--menu-items entry))
+         (choice (completing-read "Thread action: " (mapcar #'car items) nil t))
+         (t3-shell-sidebar--menu-entry entry))
     (call-interactively (cdr (assoc choice items)))))
 
 ;;;; Peek
