@@ -216,6 +216,15 @@ Optional integrations (opt-in):
 </tr>
 </table>
 
+From an editor buffer, select text and run `M-x t3-shell-stage-region`.
+It appends a file/line reference and the selection to a draft; review it and
+press RET in the shell when ready. A single exact local checkout match is
+automatic. For remote, ambiguous or unknown workspaces, choose the open shell
+by host, project, checkout and thread. To opt into a programming-mode binding,
+use `(keymap-set prog-mode-map "C-c t" #'t3-shell-stage-region)`; T3 Shell
+doesn't install a global editor key. For immediate submission to an empty
+draft, explicitly run `M-x t3-shell-send-region`.
+
 File links from a remote T3 server do not fall back to files on the Emacs machine.
 To open them, set `t3-shell-remote-file-name-function` to a function of
 `(env workspace path)` that returns the corresponding absolute local or TRAMP
