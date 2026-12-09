@@ -872,11 +872,17 @@ MODE is nil, \"steer\" or \"queue\"."
        (when failure (message "T3: %s" failure))
        (t3-shell-compose-settle buffer composition failure)
        (unless failure
-         (setf (t3-shell-session-thread-id session) (alist-get 'threadId result))
-         (t3-shell--set-status session 'working nil)
-         (t3-shell-open-session session (lambda (_s _f) (t3-shell-refresh-rows env)))
-         (when (t3-shell-session-live-p session)
-           (with-current-buffer (t3-shell-session-buffer session) (t3-shell-rerender))))))))
+         ;; The remote launch stands even if the user closed its local draft
+         ;; while waiting.  Keep the thread visible in the list without opening
+         ;; a kept detail stream for a view that can no longer close it.
+         (if (not (and (memq session t3-shell--sessions)
+                       (eq session (t3-shell-buffer-session buffer))))
+             (t3-shell-refresh-rows env)
+           (setf (t3-shell-session-thread-id session) (alist-get 'threadId result))
+           (t3-shell-open-session session (lambda (_s _f) (t3-shell-refresh-rows env)))
+           (t3-shell--set-status session 'working nil)
+           (when (t3-shell-session-live-p session)
+             (with-current-buffer buffer (t3-shell-rerender)))))))))
 
 (defun t3-shell--json-selection (selection)
   "SELECTION with list-valued options turned into a vector for `json-serialize'."
