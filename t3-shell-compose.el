@@ -449,8 +449,13 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
              (not (seq-some (lambda (other) (equal (plist-get file :path) (plist-get other :path))) remaining)))
     (ignore-errors (delete-file (plist-get file :path)))
     (when-let* ((dir (plist-get file :temp-dir)))
+      ;; Restored stash copies live in numbered slots.  Other slots can
+      ;; belong to a parked draft or a send that has not settled yet.
+      (let ((slot (directory-file-name (file-name-directory (plist-get file :path)))))
+        (when (equal (file-name-directory slot) (file-name-as-directory dir))
+          (ignore-errors (delete-directory slot))))
       (unless (seq-some (lambda (other) (equal (plist-get other :temp-dir) dir)) remaining)
-        (ignore-errors (delete-directory dir t))))))
+        (ignore-errors (delete-directory dir))))))
 
 (defun t3-shell-compose--staged-choices (files)
   "Build unique (LABEL . FILE) choices for staged FILES."
@@ -615,7 +620,14 @@ After a write error, the recovery entries live in this Emacs session."
       (t3-shell-compose--release-dead-temp-dir dead-dir))))
 
 (defun t3-shell-compose-cleanup ()
-  "Delete this buffer's clipboard files unless a send still needs them."
+  "Release this composer's temporary files, respecting outstanding sends."
+  ;; Restoring consumes the stash entry.  Its unindexed copies live outside
+  ;; the clipboard directory and are owned by the active or parked draft.
+  ;; Files taken by a send are absent here: its settlement owns those.
+  (dolist (file (append t3-shell-compose--files
+                        (plist-get t3-shell-compose--editing :stash-files)))
+    (when (plist-get file :temp-dir)
+      (t3-shell-compose--cleanup-temp-file file)))
   (when t3-shell-compose--temp-dir
     (if (zerop t3-shell-compose--sending)
         (unless (t3-shell-compose--retained-dir-p t3-shell-compose--temp-dir)

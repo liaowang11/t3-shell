@@ -123,7 +123,7 @@ This is stock's composer stash."
   (let* ((string (buffer-substring t3-shell--input-start (point-max)))
          (files t3-shell-compose--files)
          (count (t3-shell-stash-save-composition (list :string string :files files))))
-    (dolist (f files) (when (plist-get f :temp) (ignore-errors (delete-file (plist-get f :path)))))
+    (dolist (f files) (t3-shell-compose--cleanup-temp-file f))
     (setq t3-shell-compose--files nil)
     (t3-shell--set-input "")
     (t3-shell-rerender)
