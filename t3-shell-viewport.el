@@ -682,7 +682,7 @@ MODE `queue' queues it behind the running turn."
 (defun t3-shell-viewport-compose-cancel ()
   "Discard the compose page's draft and return to reading."
   (interactive)
-  (when (and (not (string-blank-p (buffer-string)))
+  (when (and (or t3-shell-compose--files (not (string-blank-p (buffer-string))))
              (not (y-or-n-p "Discard this draft? ")))
     (user-error "Kept the draft"))
   (t3-shell-compose-cleanup)

@@ -43,6 +43,22 @@
 (defun t3-viewport-unit--shows (buffer text)
   (with-current-buffer buffer (save-excursion (goto-char (point-min)) (search-forward text nil t))))
 
+(ert-deftest t3-shell-viewport-confirms-file-only-draft-discard ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "Hi" "Hello")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (t3-shell-viewport-reply)
+        (t3-shell-compose--yank-image 'image/png "pixels")
+        (let ((path (plist-get (car t3-shell-compose--files) :path)) (prompts 0))
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (cl-incf prompts) nil)))
+            (should-error (t3-shell-viewport-compose-cancel) :type 'user-error)
+            (should (= 1 prompts))
+            (should (file-exists-p path))
+            (should t3-shell-compose--files))
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+            (t3-shell-viewport-compose-cancel))
+          (should-not (file-exists-p path)))))))
+
 (ert-deftest t3-shell-viewport-one-page-per-interaction ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply") '(2 "second prompt" "second reply")))
     (let ((viewport (with-current-buffer shell (goto-char (point-max)) (t3-shell-viewport-view))))
