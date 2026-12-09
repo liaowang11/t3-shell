@@ -68,6 +68,9 @@ This is like the stock composer's default."
   "Plist describing the queued prompt being edited, or nil.
 While editing a queued prompt: plist (:run-id :updated-at :stored :stash
 :stash-files :saving).")
+(defvar t3-shell-compose--unsaved nil
+  "Failed sends whose stash write failed: (source-buffer . composition) pairs.")
+
 (defvar t3-shell-compose--pending-temp-dirs (make-hash-table :test #'equal)
   "Dead-buffer temp directories retained while sends are in flight.")
 
@@ -427,9 +430,21 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (t3-shell-compose--stage file)
     'private))
 
+(defun t3-shell-compose--retained-files ()
+  "Files still needed by failed sends that have not reached the stash."
+  (cl-loop for (_buffer . composition) in t3-shell-compose--unsaved
+           append (plist-get composition :files)))
+
+(defun t3-shell-compose--retained-dir-p (dir)
+  "Whether a recovery entry owns files in the buffer temp directory DIR."
+  (seq-some (lambda (entry) (equal dir (plist-get (cdr entry) :buffer-temp-dir)))
+            t3-shell-compose--unsaved))
+
 (defun t3-shell-compose--cleanup-temp-file (file &optional remaining)
   "Delete temp FILE and remove its owned :temp-dir when no REMAINING file uses it."
-  (when (plist-get file :temp)
+  (setq remaining (append remaining (t3-shell-compose--retained-files)))
+  (when (and (plist-get file :temp)
+             (not (seq-some (lambda (other) (equal (plist-get file :path) (plist-get other :path))) remaining)))
     (ignore-errors (delete-file (plist-get file :path)))
     (when-let* ((dir (plist-get file :temp-dir)))
       (unless (seq-some (lambda (other) (equal (plist-get other :temp-dir) dir)) remaining)
@@ -537,7 +552,40 @@ The additions come from `t3-shell-compose-params-functions'."
       (if (> count 0)
           (puthash dir count t3-shell-compose--pending-temp-dirs)
         (remhash dir t3-shell-compose--pending-temp-dirs)
-        (ignore-errors (delete-directory dir t))))))
+        (unless (t3-shell-compose--retained-dir-p dir)
+          (ignore-errors (delete-directory dir t)))))))
+
+(defun t3-shell-compose--stash-failure (buffer composition)
+  "Stash COMPOSITION or retain it, including its files, for an explicit retry."
+  (condition-case err
+      (progn (require 't3-shell-stash)
+             (t3-shell-stash-save-composition composition)
+             (message "T3: send failed; saved the unsent prompt to stash"))
+    (error
+     (push (cons buffer composition) t3-shell-compose--unsaved)
+     (message "T3: stash failed (%s); draft retained in Emacs, use M-x t3-shell-retry-unsent-stash"
+              (error-message-string err)))))
+
+;;;###autoload
+(defun t3-shell-retry-unsent-stash ()
+  "Save the most recently retained unsent prompt and attachments to the stash.
+After a write error, the recovery entries live in this Emacs session."
+  (interactive)
+  (unless t3-shell-compose--unsaved (user-error "No unsaved send to recover"))
+  (pcase-let* ((`(,source . ,composition) (car t3-shell-compose--unsaved))
+               (dir (plist-get composition :buffer-temp-dir)))
+    ;; Do not release anything until the retry has actually succeeded.
+    (require 't3-shell-stash)
+    (t3-shell-stash-save-composition composition)
+    (pop t3-shell-compose--unsaved)
+    (dolist (file (plist-get composition :files))
+      (t3-shell-compose--cleanup-temp-file
+       file (and (buffer-live-p source) (buffer-local-value 't3-shell-compose--files source))))
+    (when (and dir (not (buffer-live-p source))
+               (not (gethash dir t3-shell-compose--pending-temp-dirs))
+               (not (t3-shell-compose--retained-dir-p dir)))
+      (ignore-errors (delete-directory dir t)))
+    (message "Saved unsent prompt to stash (%d still retained)" (length t3-shell-compose--unsaved))))
 
 (defun t3-shell-compose-settle (buffer composition failure)
   "After a send from BUFFER, restore or stash COMPOSITION on FAILURE."
@@ -554,11 +602,11 @@ The additions come from `t3-shell-compose-params-functions'."
                       (insert (plist-get composition :string)))
                     (setq t3-shell-compose--files (append files t3-shell-compose--files))
                     (t3-shell-rerender))
-                (require 't3-shell-stash)
-                (ignore-errors (t3-shell-stash-save-composition composition))
-                (dolist (file files) (t3-shell-compose--cleanup-temp-file file))
-                (message "T3: send failed; saved the unsent prompt to stash"))
+                (t3-shell-compose--stash-failure buffer composition)
+                (dolist (file files)
+                  (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files)))
             (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
+      (when failure (t3-shell-compose--stash-failure buffer composition))
       (dolist (file files) (t3-shell-compose--cleanup-temp-file file))
       (t3-shell-compose--release-dead-temp-dir dead-dir))))
 
@@ -566,7 +614,8 @@ The additions come from `t3-shell-compose-params-functions'."
   "Delete this buffer's clipboard files unless a send still needs them."
   (when t3-shell-compose--temp-dir
     (if (zerop t3-shell-compose--sending)
-        (ignore-errors (delete-directory t3-shell-compose--temp-dir t))
+        (unless (t3-shell-compose--retained-dir-p t3-shell-compose--temp-dir)
+          (ignore-errors (delete-directory t3-shell-compose--temp-dir t)))
       (puthash t3-shell-compose--temp-dir t3-shell-compose--sending t3-shell-compose--pending-temp-dirs))))
 
 ;;;; Editing a queued prompt

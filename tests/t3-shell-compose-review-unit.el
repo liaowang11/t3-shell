@@ -122,5 +122,38 @@
       (t3-shell-cancel-edit)
       (should (equal "Pre-edit" (t3-shell--input))))))
 
+(ert-deftest t3-shell-compose-retry-failed-stash-preserves-clipboard ()
+  (dolist (kill-first '(nil t))
+    (let ((t3-shell-compose--unsaved nil)
+          (t3-shell-stash-directory (make-temp-file "t3-recover-stash" t)))
+      (unwind-protect
+          (t3-shell-compose-review--with-shell "thread"
+            (t3-shell--set-input "first")
+            (t3-shell-compose--yank-image 'image/png "fixture bytes")
+            (let* ((dir t3-shell-compose--temp-dir)
+                   (file (plist-get (car t3-shell-compose--files) :path))
+                   (composition (t3-shell-compose-take)))
+              (if kill-first (kill-buffer buffer)
+                (t3-shell--set-input "next draft"))
+              (cl-letf (((symbol-function 't3-shell-stash-save-composition)
+                         (lambda (_) (error "Disk full"))))
+                (t3-shell-compose-settle buffer composition "failed")
+                (should-error (t3-shell-retry-unsent-stash)))
+              (unless kill-first
+                (should (equal "next draft" (t3-shell--input)))
+                (kill-buffer buffer))
+              (should (file-exists-p file))
+              (t3-shell-retry-unsent-stash)
+              (let ((entry (car (t3-shell-stash-entries))))
+                (should (equal (plist-get entry :string) "first"))
+                (should (equal "fixture bytes"
+                               (with-temp-buffer
+                                 (insert-file-contents-literally
+                                  (plist-get (car (plist-get entry :files)) :file))
+                                 (buffer-string)))))
+              (should-not t3-shell-compose--unsaved)
+              (should-not (file-exists-p dir))))
+        (delete-directory t3-shell-stash-directory t)))))
+
 (provide 't3-shell-compose-review-unit)
 ;;; t3-shell-compose-review-unit.el ends here
