@@ -1,0 +1,121 @@
+;;; t3-shell-attachment-controls-unit.el --- Shared composer controls -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'dnd)
+(require 'url-util)
+(require 't3-shell-viewport)
+
+(defmacro t3-shell-attachment-test--each-composer (&rest body)
+  "Run BODY in a fresh shell and again in its viewport composer."
+  (declare (indent 0))
+  `(dolist (viewport-p '(nil t))
+     (ert-info ((if viewport-p "viewport composer" "shell composer"))
+       (save-window-excursion
+         (let* ((env (t3-shell-env--make :url "https://attachments.invalid" :state 'connected))
+                (shell (t3-shell--session-buffer (t3-shell-make-session env "attachment-test")))
+                (source (make-temp-file "t3 user attachment "))
+                viewport)
+           (unwind-protect
+               (progn
+                 (switch-to-buffer shell)
+                 (when viewport-p (setq viewport (t3-shell-viewport-compose)))
+                 ,@body)
+             (when (buffer-live-p viewport) (kill-buffer viewport))
+             (when (buffer-live-p shell) (kill-buffer shell))
+             (delete-file source)))))))
+
+(defun t3-shell-attachment-test--key (key command)
+  "Invoke COMMAND through KEY in the selected composer's active keymaps."
+  (let ((binding (key-binding (kbd key))))
+    (should (eq binding command))
+    (call-interactively binding)))
+
+(defun t3-shell-attachment-test--paste ()
+  ;; Supply just the OS clipboard and image capability.  Let real `yank-media'
+  ;; discover the registered handler and execute it (also on a nox CI runner).
+  (let ((lookup (symbol-function 'executable-find)))
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name &rest args) (unless (equal name "pngpaste") (apply lookup name args))))
+              ((symbol-function 'image-type-available-p) (lambda (type) (eq type 'png)))
+              ((symbol-function 'gui-get-selection)
+               (lambda (selection type)
+                 (should (eq selection 'CLIPBOARD))
+                 (pcase type ('TARGETS [image/png]) ('image/png (unibyte-string 137 80 78 71 0 255))))))
+      (t3-shell-attachment-test--key "C-c C-y" 't3-shell-paste-image))))
+
+(defun t3-shell-attachment-test--drop (source)
+  ;; Exercise Emacs's dispatch, not just T3's drop callback.
+  (should (eq 'private (dnd-handle-multiple-urls
+                        (selected-window) (list (url-encode-url (concat "file://" source))) 'copy))))
+
+(ert-deftest t3-shell-attachment-controls-stage-and-remove-in-both-composers ()
+  (t3-shell-attachment-test--each-composer
+    (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) source)))
+      (t3-shell-attachment-test--key "C-c C-f" 't3-shell-attach-file))
+    (t3-shell-attachment-test--drop source)
+    (should (= 1 (length t3-shell-compose--files))) ; same path, not a second attachment
+    (t3-shell-attachment-test--paste)
+    (let* ((image (cadr t3-shell-compose--files))
+           (path (plist-get image :path)))
+      (should (plist-get image :temp))
+      (should (file-in-directory-p path (buffer-local-value 't3-shell-compose--temp-dir shell)))
+      (should (equal (plist-get image :mime) "image/png"))
+      (should (equal source (plist-get (car t3-shell-compose--files) :path)))
+      ;; Canceling the removal picker must leave both attachments intact.
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (signal 'quit nil))))
+        (should (eq 'quit (condition-case nil (t3-shell-attachment-test--key "C-c C-d" 't3-shell-detach)
+                            (quit 'quit)))))
+      (should (file-exists-p path))
+      (should (= 2 (length t3-shell-compose--files)))
+      (if viewport-p
+          (progn
+            (insert "keep?")
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
+              (should-error (t3-shell-viewport-compose-cancel) :type 'user-error))
+            (should (file-exists-p path))
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
+              (t3-shell-viewport-compose-cancel))
+            (should (derived-mode-p 't3-shell-viewport-view-mode))
+            (should-not (rassq 't3-shell-compose-drop dnd-protocol-alist))
+            (should-not (eq (key-binding (kbd "C-c C-y")) 't3-shell-paste-image)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices &rest _) (car (rassq image choices)))))
+          (t3-shell-attachment-test--key "C-c C-d" 't3-shell-detach)))
+      (should-not (file-exists-p path))
+      (should (file-exists-p source)))
+    (with-temp-buffer
+      (text-mode)
+      (should-not (rassq 't3-shell-compose-drop dnd-protocol-alist))
+      (should-not (eq (key-binding (kbd "C-c C-y")) 't3-shell-paste-image)))))
+
+(ert-deftest t3-shell-attachment-controls-upload-failure-and-retry-in-both-composers ()
+  (t3-shell-attachment-test--each-composer
+    (t3-shell-attachment-test--drop source)
+    (t3-shell-attachment-test--paste)
+    (let ((image (plist-get (cadr t3-shell-compose--files) :path))
+          paths finish)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method params &optional callback _timeout)
+                   (when (equal method "send")
+                     (push (seq-map (lambda (f) (alist-get 'path f)) (alist-get 'files params)) paths)
+                     (setq finish callback)))))
+        (if viewport-p (t3-shell-viewport-compose-send) (t3-shell-send-input))
+        (when viewport-p (kill-buffer viewport))
+        (should (equal paths (list (list source image))))
+        (with-temp-buffer
+          (set-buffer-multibyte nil)
+          (insert-file-contents-literally image)
+          (should (equal (buffer-string) (unibyte-string 137 80 78 71 0 255))))
+        (funcall finish nil "Upload interrupted")
+        (with-current-buffer shell
+          (should (equal (mapcar (lambda (f) (plist-get f :path)) t3-shell-compose--files)
+                         (list source image)))
+          (should (file-readable-p image))
+          (setq finish nil)
+          (t3-shell-send-input))
+        (should (equal paths (list (list source image) (list source image))))
+        (funcall finish nil nil)
+        (should-not (file-exists-p image))
+        (should (file-exists-p source))))))
+
+;;; t3-shell-attachment-controls-unit.el ends here

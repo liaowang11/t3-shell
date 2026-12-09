@@ -592,8 +592,7 @@ With mouse EVENT, run the button at the click."
     (define-key map (kbd "C-c C-k") #'t3-shell-viewport-compose-cancel)
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
-    (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
-    (define-key map (kbd "C-c C-d") #'t3-shell-detach)
+    (t3-shell-compose-bind-attachment-keys map)
     (define-key map (kbd "C-c ?") #'t3-shell-viewport-help)
     map)
   "Keymap for `t3-shell-viewport-compose-mode'.")
@@ -608,6 +607,7 @@ With mouse EVENT, run the button at the click."
   (setq-local t3-shell--input-start (point-min-marker))
   (setq-local t3-shell-compose--clipboard-owner t3-shell-viewport--shell)
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
+  (t3-shell-compose-setup-attachments)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
