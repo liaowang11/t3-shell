@@ -474,7 +474,9 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
   (let* ((staged (t3-shell-compose--staged-choices t3-shell-compose--files))
          (stored (mapcar (lambda (a) (cons (format "%s (stored)" (alist-get 'name a)) a))
                          (plist-get t3-shell-compose--editing :stored)))
-         (choices (append staged stored)))
+         ;; The selected string must identify one item even when names match.
+         (choices (cl-loop for (label . item) in (append staged stored) for n from 1
+                           collect (cons (format "%d. %s" n label) item))))
     (unless choices (user-error "No attachments"))
     (let ((choice (cdr (assoc (completing-read "Remove attachment: " choices nil t) choices))))
       (if (memq choice (mapcar #'cdr staged))
