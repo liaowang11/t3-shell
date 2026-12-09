@@ -774,6 +774,35 @@ redirect."
                                                (lambda (_r failure) (setq failed failure) (next))))))
           (next))))))
 
+(defun t3-shell--confirm-send-model (session buffer composition stored send)
+  "Refresh the catalog before replacing STORED for this send of COMPOSITION."
+  (let ((fail (lambda (reason)
+                (message "T3: %s" reason)
+                (t3-shell-compose-settle buffer composition reason))))
+    (t3-shell-request
+     (t3-shell-session-env session) "launch-options"
+     (when-let* ((project (t3-shell-session-project-id session))) `((projectId . ,project)))
+     (lambda (options failure)
+       (cond
+        (failure (funcall fail failure))
+        ((not (buffer-live-p buffer)) (funcall fail "The shell closed before the model check"))
+        (t
+         (with-current-buffer buffer
+           (condition-case err
+               (if (not (and (eq session t3-shell--session)
+                             (equal stored (alist-get 'modelSelection (t3-shell-session-thread session)))))
+                   (funcall fail "Thread model changed while checking the catalog; review and retry")
+                 (setq t3-shell--launch-options options)
+                 (let ((effective (t3-shell-effective-model-selection stored (alist-get 'models options))))
+                   (if (equal effective stored) (funcall send)
+                     (t3-shell-session-call
+                      session "set-model-selection" `((modelSelection . ,(t3-shell--json-selection effective)))
+                      (lambda (_result error)
+                        (if error (funcall fail error)
+                          (condition-case send-error (funcall send)
+                            (error (funcall fail (error-message-string send-error))))))))))
+             (error (funcall fail (error-message-string err)))))))))))
+
 (defun t3-shell--dispatch-input (session buffer composition mode)
   "Send COMPOSITION to SESSION's thread, or launch it.
 MODE is nil, \"steer\" or \"queue\"."
@@ -796,12 +825,7 @@ MODE is nil, \"steer\" or \"queue\"."
                               (t3-shell-compose-settle buffer composition failure))))))
               ;; Stock sends the model its composer shows; a stored model the catalog lacks moves first.
               (if (and stored (not (equal stored shown)))
-                  (t3-shell-session-call session "set-model-selection"
-                                         `((modelSelection . ,(t3-shell--json-selection shown)))
-                                         (lambda (_result failure)
-                                           (if (not failure) (funcall send)
-                                             (message "T3: %s" failure)
-                                             (t3-shell-compose-settle buffer composition failure))))
+                  (t3-shell--confirm-send-model session buffer composition stored send)
                 (funcall send)))
           (t3-shell--launch session composition))))
 
