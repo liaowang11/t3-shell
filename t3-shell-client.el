@@ -705,8 +705,11 @@ PARAMS is an alist (or nil).  Returns the request id."
          (source (or (t3-shell-env-token-source env)
                      (t3-shell--configured-server url)
                      (list :url url))))
-    (when (or (plist-get source :token) (plist-get source :token-file)
-              t3-shell-use-auth-source (plist-get source :auth-source))
+    ;; A rejected credential already sampled its replacement.  Use that value
+    ;; for the one permitted retry rather than advancing the source again.
+    (when (and (not (eq (t3-shell-env-auth-failed env) 'retried))
+               (or (plist-get source :token) (plist-get source :token-file)
+                   t3-shell-use-auth-source (plist-get source :auth-source)))
       (when-let* ((fresh (condition-case nil
                              (cond ((plist-get source :token) (funcall (plist-get source :token)))
                                    ((plist-get source :token-file)
@@ -741,8 +744,9 @@ Old release bundles may report the same version as development Elisp."
     (t3-shell--refresh-token env))
   (t3-shell--start-helper env)
   (cl-incf (t3-shell-env-connect-generation env))
+  ;; Only an established connection or an explicit user reconnect resets the
+  ;; one-shot authentication retry budget, not the start of its handshake.
   (setf (t3-shell-env-handshake-in-flight env) t
-        (t3-shell-env-auth-failed env) nil
         (t3-shell-env-last-error-code env) nil)
   (t3-shell--set-state env 'connecting)
   (funcall (if (eq (t3-shell-env-auth-mode env) 'pairing) #'t3-shell--pairing-request #'t3-shell-request)
