@@ -254,6 +254,10 @@ structures (backtraces, inspectors) never show a token.")
     (setq object (and (listp object) (alist-get (pop keys) object))))
   object)
 
+(defun t3-shell--one-line (text)
+  "Normalize runs of whitespace in TEXT for a one-line label."
+  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (or text ""))))
+
 (defun t3-shell--completion-table (candidates category annotate)
   "Keep CANDIDATES in order, annotated by ANNOTATE under CATEGORY."
   (lambda (string predicate action)

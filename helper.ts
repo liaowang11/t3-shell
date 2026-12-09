@@ -92,6 +92,7 @@ import {
   EnvironmentId,
   type PeerLinkRequestAnswerInput,
   type OrchestrationV2Command,
+  type ComposerContextRecord,
   type OrchestrationV2OlderSettledCursor,
   type OrchestrationV2OlderSettledThreads,
   type OrchestrationV2ShellStreamItem,
@@ -1603,6 +1604,16 @@ function attachmentContextRecords(attachments: readonly (ChatFileAttachment | Ch
   });
 }
 
+function checkContextCount(references: number, uploads: number) {
+  if (references + uploads > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+}
+
+// Preserve a deliberate empty context on edits; new messages can omit one.
+function messageContext(records: Iterable<ComposerContextRecord>, uploads: Parameters<typeof attachmentContextRecords>[0] = [], keepEmpty = false) {
+  const combined = [...records, ...attachmentContextRecords(uploads)];
+  return combined.length || keepEmpty ? { context: { version: 1 as const, records: combined } } : {};
+}
+
 function checkMentionPath(path: unknown): asserts path is string {
   if (typeof path !== "string" || !path.trim() || path.length > 2048 || /^[~\\/]|^[a-z]:/i.test(path) || path.split(/[\\/]+/).includes("..")) {
     throw new HelperError("A file mention must be relative to the T3 workspace.");
@@ -1637,7 +1648,6 @@ function withMentionText(text: string, mentions: readonly MentionContextRecord[]
   return appended.length ? [text.trimEnd(), appended.join(" ")].filter(Boolean).join("\n\n") : text;
 }
 
-// A composer's workspace: its thread's checkout, or for a draft the chosen worktree or project root.
 function withThreadMentions(
   session: Session, threadId: ThreadId, params: Params, text: string,
   records: { size: number; set: (key: MentionContextRecord["contextId"], value: MentionContextRecord) => unknown },
@@ -1651,10 +1661,10 @@ function withThreadMentions(
     for (const record of mentions) records.set(record.contextId, record);
     text = withMentionText(text, mentions);
   }
-  if (records.size > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
   return text;
 }
 
+// A composer's workspace: its thread's checkout, or for a draft the chosen worktree or project root.
 function draftWorkspace(session: Session, params: Params): string {
   if (params.threadId !== undefined) return selectedThreadWorkspace(session, params.threadId);
   const strategy = params.workspaceStrategy;
@@ -1698,7 +1708,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
   const mentions = fileMentionRecords(paths);
   const references = await submittedThreadContext(session, text, params.threadReferences);
   const records = [...mentions, ...references];
-  if (records.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+  checkContextCount(records.length, files.length);
   const typedText = mentions.length ? withMentionText(text, mentions) : text;
   const hasMessage = typedText.trim() !== "" || files.length > 0;
   // Like the stock composer, an attachment-only launch tells the provider why there is no text.
@@ -1730,7 +1740,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
       interactionMode: params.interactionMode ?? defaults.interactionMode,
       workspaceStrategy,
       ...(hasMessage ? { initialMessage: { messageId: MessageId.make(randomUUID()), text: initialText, attachments: [],
-        ...(records.length ? { context: { version: 1, records } } : {}),
+        ...messageContext(records),
       } } : {}),
     });
   } catch {
@@ -1743,8 +1753,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
   }
   if (files.length && input.initialMessage) {
     const attachments = await uploadDraftFiles(session, files);
-    const context = [...(input.initialMessage.context?.records ?? []), ...attachmentContextRecords(attachments)];
-    input = { ...input, initialMessage: { ...input.initialMessage, attachments, context: { version: 1, records: context } } };
+    input = { ...input, initialMessage: { ...input.initialMessage, attachments, ...messageContext(records, attachments) } };
   }
   const result = await runRpc(session, session.client[rpc.launchThread](input).pipe(
     Effect.mapError((error) => new HelperError(tag(error) === "EnvironmentAuthorizationError"
@@ -3443,14 +3452,12 @@ async function handle(method: unknown, params: Params) {
         if (params.mentionWorkspace !== selectedThreadWorkspace(session, id)) {
           throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
         }
-        if (mentions.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
         text = withMentionText(text, mentions);
       }
       // Pasted thread and response references ride along, as they do on an ordinary send.
       const references = await submittedThreadContext(session, text, params.threadReferences);
-      if (mentions.length + references.length > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
+      checkContextCount(mentions.length + references.length, files.length);
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
-      const records = [...mentions, ...references, ...attachmentContextRecords(attachments)];
       const threadId = ThreadId.make(randomUUID());
       await dispatch(session, { type: "thread.fork", commandId: CommandId.make(randomUUID()),
         createdBy: "user", creationSource: "web", sourceThreadId: id, targetThreadId: threadId,
@@ -3458,7 +3465,7 @@ async function handle(method: unknown, params: Params) {
       try {
         await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
           threadId, messageId: MessageId.make(randomUUID()), text, attachments,
-          ...(records.length ? { context: { version: 1, records } } : {}),
+          ...messageContext([...mentions, ...references], attachments),
           createdBy: "user",
           creationSource: "web", dispatchMode: { type: "start_immediately" } });
       } catch {
@@ -3627,12 +3634,12 @@ async function handle(method: unknown, params: Params) {
       }
       text = withThreadMentions(session, id, params, text, records);
       const files = Array.isArray(params.files) ? params.files : [];
+      checkContextCount(records.size, files.length);
       if (!text.trim()) {
         if (!files.length) throw new HelperError("The T3 Code prompt is empty.");
         text = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
-      const context = [...records.values(), ...attachmentContextRecords(attachments)];
       if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       return dispatch(session, {
         type: "message.dispatch",
@@ -3640,7 +3647,7 @@ async function handle(method: unknown, params: Params) {
         messageId: MessageId.make(randomUUID()),
         threadId: id,
         text,
-        ...(context.length ? { context: { version: 1, records: context } } : {}),
+        ...messageContext(records.values(), attachments),
         attachments,
         createdBy: "user",
         creationSource: "web", // The upstream interactive-client provenance; no Emacs variant exists.
@@ -3677,6 +3684,7 @@ async function handle(method: unknown, params: Params) {
         .map((record) => [record.contextId, record]));
       for (const record of await submittedThreadContext(session, text, params.threadReferences)) records.set(record.contextId, record);
       text = withThreadMentions(session, id, params, text, records);
+      checkContextCount(records.size, files.length);
       if (!text && !kept.length && !files.length) throw new HelperError("The queued draft is empty.");
       return finishQueuedEdit(files.length ? uploadDraftFiles(session, files) : [], () => {
         const latest = selectedThread(session, id);
@@ -3688,7 +3696,7 @@ async function handle(method: unknown, params: Params) {
         type: "queued-run.edit", commandId: CommandId.make(randomUUID()), threadId: id, runId,
         text: text || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
         ...(uploads.length || kept.length !== message.attachments.length ? { attachments: [...kept, ...uploads] } : {}),
-        ...(records.size || message.context ? { context: { version: 1, records: [...records.values()] } } : {}),
+        ...messageContext(records.values(), uploads, message.context !== undefined),
       }));
     }
     case "queued-prompts":

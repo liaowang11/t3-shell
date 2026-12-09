@@ -684,10 +684,7 @@ worktree and a planned new worktree with the worktree glyph."
 (defun t3-shell-lifecycle-archived-rows (env &optional project-id)
   "ENV's archived thread rows, in PROJECT-ID when given, newest first.
 Shell rows leave the archive out, so this reads it from T3."
-  (let* ((result (t3-shell-request-sync env "threads" `(,@(and project-id `((projectId . ,project-id)))
-                                                         (olderPages . 0))
-                                         30))
-         (rows (append (if (assq 'threads result) (alist-get 'threads result) result) nil)))
+  (let ((rows (t3-shell--archived-snapshot env project-id)))
     (sort (seq-filter (lambda (row) (and (equal (alist-get 'location row) "archive")
                                          (or (null project-id) (equal (alist-get 'projectId row) project-id))))
                       rows)

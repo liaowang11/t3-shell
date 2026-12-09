@@ -555,7 +555,7 @@ This is stock's ChildThreadApprovals."
               (id (t3-shell-session-thread-id session)))
     (mapcar (lambda (approval)
               (pcase-let ((`(,env ,row ,request ,item) approval))
-                (cons (format "child:%s:%s" (alist-get 'id row) (alist-get 'id request))
+                (cons (format "child:%S" (list (t3-shell-env-url env) (alist-get 'id row) (alist-get 'id request)))
                       (concat (t3-shell-ui-child-approval-block env row request item) "\n"))))
             (t3-shell-child-approvals (t3-shell-session-env session) id))))
 

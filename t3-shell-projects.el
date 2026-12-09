@@ -146,12 +146,7 @@ order, whichever server answered first."
 
 (defun t3-shell-projects--groups ()
   "Visible checkouts grouped: a list of (KEY . ENTRIES) in display order."
-  (let (groups)
-    (dolist (entry (t3-shell-projects--visible))
-      (let* ((key (t3-shell-projects--key entry))
-             (cell (assoc key groups)))
-        (if cell (setcdr cell (append (cdr cell) (list entry))) (push (list key entry) groups))))
-    (t3-shell-projects--sort (nreverse groups))))
+  (t3-shell-projects--sort (seq-group-by #'t3-shell-projects--key (t3-shell-projects--visible))))
 
 (defun t3-shell-projects--sort (groups)
   "GROUPS ordered for display.

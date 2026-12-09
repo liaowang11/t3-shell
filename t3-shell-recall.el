@@ -83,9 +83,6 @@ Returns a list of (ENV RESULT FAILURE) in TARGETS' order."
              for i from 0
              collect (or (aref results i) (list (car target) nil "no answer")))))
 
-(defun t3-shell-recall--one-line (text)
-  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (or text ""))))
-
 (defun t3-shell-recall--hits-of (env result)
   "ENV's RESULT as hits: plists with :env :thread :title :project :match.
 Title matches first, then message matches in T3's rank, then any other thread."
@@ -127,7 +124,7 @@ Every connected one by label, or PROJECT-SCOPE's (ENV . PROJECT-ID)."
   "HIT's candidate: the snippet (or the title) and an invisible key for INDEX."
   (let* ((match (plist-get hit :match))
          (text (if match
-                   (truncate-string-to-width (t3-shell-recall--one-line (alist-get 'snippet match))
+                   (truncate-string-to-width (t3-shell--one-line (alist-get 'snippet match))
                                              t3-shell-recall-snippet-width nil nil "…")
                  (propertize (plist-get hit :title) 'face 'bold))))
     (concat text (propertize (char-to-string (+ t3-shell-recall--key-char index)) 'invisible t))))
@@ -353,7 +350,7 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 Its title and input (a command), else its text or type."
   (let ((title (t3-shell-string (alist-get 'title item)))
         (input (and (stringp (alist-get 'input item)) (t3-shell-string (alist-get 'input item)))))
-    (t3-shell-recall--one-line
+    (t3-shell--one-line
      (cond ((and title input (not (equal title input))) (concat title " · " input))
            ((or title input))
            ((t3-shell-string (alist-get 'text item)))
@@ -604,7 +601,7 @@ This shell's come first, with no repeats."
          (_ (unless prompts (user-error "No earlier prompts")))
          (candidates (cl-loop for (text . title) in prompts
                               for i from 0
-                              collect (concat (propertize (t3-shell-recall--one-line text) 'face nil)
+                              collect (concat (propertize (t3-shell--one-line text) 'face nil)
                                               (propertize (char-to-string (+ t3-shell-recall--key-char i)) 'invisible t))))
          (table (lambda (string predicate action)
                   (if (eq action 'metadata)

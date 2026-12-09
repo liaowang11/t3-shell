@@ -174,10 +174,14 @@ Each server's rows are in T3's order."
     (let ((messages (make-hash-table :test #'equal)))
       (seq-doseq (message (alist-get 'messages projection))
         (puthash (alist-get 'id message) message messages))
-      (mapcar (lambda (run) (cons run (gethash (alist-get 'userMessageId run) messages)))
-              (sort runs :key (lambda (run)
-                                (let ((ordinal (or (alist-get 'ordinal run) 0)))
-                                  (list (or (alist-get 'queuePosition run) ordinal) ordinal))))))))
+      ;; Match upstream getUserQueuedThreadRuns: automatic completions and
+      ;; notifications aren't user-editable queue entries.
+      (cl-loop for run in (sort runs :key (lambda (run)
+                                            (let ((ordinal (or (alist-get 'ordinal run) 0)))
+                                              (list (or (alist-get 'queuePosition run) ordinal) ordinal))))
+               for message = (gethash (alist-get 'userMessageId run) messages)
+               unless (or (alist-get 'delegatedCompletion message) (alist-get 'notification message))
+               collect (cons run message)))))
 
 (defcustom t3-shell-working-shelf t
   "Non-nil keeps running threads on a Working shelf.
@@ -189,6 +193,15 @@ Stock's sidebar setting does the same."
     (condition-case err
         (funcall cb failure)
       (error (message "T3 Shell refresh callback error: %s" (error-message-string err))))))
+
+(defun t3-shell--thread-rows (result)
+  "Rows in a paged RESULT or the older unwrapped helper reply."
+  (if (and (consp result) (assq 'threads result)) (alist-get 'threads result) result))
+
+(defun t3-shell--archived-snapshot (env project-id)
+  "Read ENV's thread rows including the archive, without fetching settled pages."
+  (t3-shell--thread-rows
+   (t3-shell-request-sync env "threads" `(,@(and project-id `((projectId . ,project-id))) (olderPages . 0)) 30)))
 
 (defun t3-shell--start-row-refresh (env callbacks)
   (let* ((url (t3-shell-env-url env))
@@ -207,8 +220,7 @@ Stock's sidebar setting does the same."
           (let ((current (gethash url t3-shell--row-refresh)))
             (remhash url t3-shell--row-refresh)
             (unless failure
-              (t3-shell--apply-rows env (if (and (consp result) (assq 'threads result))
-                                             (alist-get 'threads result) result)))
+              (t3-shell--apply-rows env (t3-shell--thread-rows result)))
             (let ((err (or failure proj-failure)))
               (t3-shell--run-refresh-callbacks (plist-get current :callbacks) err))
             (when (plist-get current :again)

@@ -82,16 +82,9 @@ Answers that arrive later are kept for the next read."
 
 (defun t3-shell-resume--archive (env project-id)
   "ENV's archived threads in PROJECT-ID, read from T3 now."
-  (let ((result (t3-shell-request-sync env "threads" `(,@(and project-id `((projectId . ,project-id)))
-                                                       (olderPages . 0))
-                                       30)))
-    (seq-filter #'t3-shell-resume--archived-p
-                (append (if (and (consp result) (assq 'threads result)) (alist-get 'threads result) result) nil))))
+  (seq-filter #'t3-shell-resume--archived-p (t3-shell--archived-snapshot env project-id)))
 
 ;;;; First messages
-
-(defun t3-shell-resume--one-line (text)
-  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (or text ""))))
 
 (defun t3-shell-resume--first-in-items (rows)
   "The text of the first user message among transcript ROWS."
@@ -120,7 +113,7 @@ Answers that arrive later are kept for the next read."
                     (projection (t3-shell-session-projection session))
                     ((not (t3-shell-truthy (alist-get 'hasMoreHistory (t3-shell-session-history session)))))
                     (text (t3-shell-resume--first-in-items (alist-get 'visibleTurnItems projection))))
-          (puthash key (t3-shell-resume--one-line text) t3-shell-resume--first-messages))))))
+          (puthash key (t3-shell--one-line text) t3-shell-resume--first-messages))))))
 
 (defun t3-shell-resume--fetch-first-messages (env rows)
   "Fetch the first prompts ROWS lack, waiting at most `t3-shell-resume-fetch-wait'."
@@ -141,7 +134,7 @@ Answers that arrive later are kept for the next read."
                                   (let ((first (t3-shell-resume--first-in-items
                                                 (t3-shell-resume--parse-transcript result))))
                                     (unless (stringp (gethash key t3-shell-resume--first-messages))
-                                      (puthash key (if first (t3-shell-resume--one-line first) empty)
+                                      (puthash key (if first (t3-shell--one-line first) empty)
                                                t3-shell-resume--first-messages))))))))
     (while (and (> pending 0) (< (float-time) deadline))
       (accept-process-output nil 0.05))))
@@ -166,7 +159,7 @@ means the archive was read and is empty.  Sets the choice table."
          (labels (append (mapcar (lambda (entry) (propertize (car entry) 'face 'bold)) head)
                          (mapcar (lambda (row)
                                    (truncate-string-to-width
-                                    (t3-shell-resume--one-line (or (t3-shell-string (alist-get 'title row)) "Untitled"))
+                                    (t3-shell--one-line (or (t3-shell-string (alist-get 'title row)) "Untitled"))
                                     t3-shell-resume--title-width nil nil "…"))
                                  rows)
                          (unless archived (list (propertize "Show archived threads…" 'face 'bold))))))

@@ -227,11 +227,13 @@ async function fetchHistoryJson(
  * A bounded snapshot proves the server can page history. `null` means a legacy
  * complete snapshot, for which the helper must reset its history metadata.
  */
-function historyMetaFromSnapshot(snapshot: {
+type HistorySnapshot = Parameters<typeof boundedSnapshotProjection>[0] & {
   readonly historyCursor?: string | null | undefined;
   readonly hasMoreHistory?: boolean | undefined;
   readonly latestLocalTurnOrdinal?: number | null | undefined;
-}): ThreadHistoryMeta | null {
+};
+
+function historyMetaFromSnapshot(snapshot: HistorySnapshot): ThreadHistoryMeta | null {
   const hasProgressiveHistory =
     snapshot.historyCursor !== undefined ||
     snapshot.hasMoreHistory !== undefined ||
@@ -248,16 +250,7 @@ function historyMetaFromSnapshot(snapshot: {
 }
 
 /** Restore a compact socket snapshot and derive its history metadata in one step. */
-export function applyThreadSnapshot(snapshot: {
-  readonly projection: OrchestrationV2ThreadProjection;
-  readonly turnItemsOmitLocalVisible?: true | undefined;
-  readonly historyCursor?: string | null | undefined;
-  readonly hasMoreHistory?: boolean | undefined;
-  readonly latestLocalTurnOrdinal?: number | null | undefined;
-}): {
-  readonly projection: OrchestrationV2ThreadProjection;
-  readonly history: ThreadHistoryMeta | null;
-} {
+export function applyThreadSnapshot(snapshot: HistorySnapshot) {
   return {
     projection: boundedSnapshotProjection(snapshot),
     history: historyMetaFromSnapshot(snapshot),
@@ -273,28 +266,12 @@ export async function loadHistoryPage(
 ): Promise<HistoryPageResult> {
   try {
     const raw = await fetchHistoryJson(input, historyParams(input));
-    let decoded: {
-      readonly snapshotSequence: number;
-      readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
-      readonly nextCursor: string | null;
-      readonly hasMoreHistory: boolean;
-      readonly subagents?: ReadonlyArray<OrchestrationV2Subagent> | undefined;
-    };
     try {
-      decoded = decodeHistoryPage(raw) as typeof decoded;
+      const { snapshotSequence, items, nextCursor, hasMoreHistory, subagents } = decodeHistoryPage(raw);
+      return { _tag: "page", page: { snapshotSequence, items, nextCursor, hasMoreHistory, subagents: subagents ?? [] } };
     } catch {
       return { _tag: "failed", message: HISTORY_INVALID_JSON_MESSAGE };
     }
-    return {
-      _tag: "page",
-      page: {
-        snapshotSequence: decoded.snapshotSequence,
-        items: decoded.items,
-        nextCursor: decoded.nextCursor,
-        hasMoreHistory: decoded.hasMoreHistory,
-        subagents: decoded.subagents ?? [],
-      },
-    };
   } catch (error) {
     rethrowIfAborted(input.signal);
     if (error instanceof HistoryMissingError) return { _tag: "missing" };

@@ -1,6 +1,9 @@
 // Ordinary thread at rest, served by model-option-role's in-process RPC fixture.
-// No T3 daemon, provider, credentials or filesystem mutations.
+// No T3 daemon or provider. A small synthetic upload lives only in an ephemeral directory.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const threadId = "thread-rewind", runId = "run-rewind", messageId = "msg-rewind", provider = "pt-rewind";
 const itemId = "item-rewind", now = "2026-12-08T00:00:00.000Z";
@@ -29,17 +32,30 @@ const projection = {
   messages: [], plans: [], checkpointScopes: [], contextHandoffs: [], contextTransfers: [], updatedAt: now,
 };
 
+// A second, independent thread for a queued edit with a new attachment.
+const queueThread = "thread-queue-edit";
+const queued = { ...projection, thread: { ...projection.thread, id: queueThread },
+  runs: [{ ...projection.runs[0], threadId: queueThread, status: "queued" }],
+  messages: [{ ...created, ...times, id: messageId, role: "user", text: "edit me", attachments: [],
+    streaming: false, threadId: queueThread, runId, nodeId: null }],
+  turnItems: [], visibleTurnItems: [], checkpoints: [], providerThreads: [] };
+
 export function rewindFixture() {
-  let dispatchCount = 0;
+  let dispatchCount = 0, lastCommand;
   return {
     respond(frame, emit) {
       const reply = (value) => emit({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value } });
       if (frame.tag === "orchestration.subscribeThread" && frame.payload.threadId === threadId) {
         emit({ _tag: "Chunk", requestId: frame.id, values: [{ kind: "snapshot", snapshotSequence: 1, projection }, { kind: "synchronized" }] });
+      } else if (frame.tag === "orchestration.subscribeThread" && frame.payload.threadId === queueThread) {
+        emit({ _tag: "Chunk", requestId: frame.id, values: [{ kind: "snapshot", snapshotSequence: 2, projection: queued }, { kind: "synchronized" }] });
+      } else if (frame.tag === "attachments.createUploadUrl") {
+        reply({ attachmentId: "note", relativeUrl: "/api/attachments/upload/note", expiresAt: Date.now() + 60_000 });
       } else if (frame.tag === "orchestration.getTurnItem" && frame.payload.threadId === threadId) {
         reply({ item });
       } else if (frame.tag === "orchestration.dispatchCommand") {
         dispatchCount++;
+        lastCommand = frame.payload;
         reply({ sequence: dispatchCount + 1 });
       } else return false;
       return true;
@@ -65,6 +81,24 @@ export function rewindFixture() {
       assert.equal(sent.error, undefined, sent.error);
       assert.equal(dispatchCount, 1);
       await call("close");
+
+      const directory = mkdtempSync(join(tmpdir(), "t3-edit-fixture-"));
+      try {
+        const path = join(directory, "note.txt");
+        writeFileSync(path, "offline test note");
+        assert.equal((await request("open", { threadId: queueThread })).error, undefined);
+        const edit = await request("queued-prompt-edit", { threadId: queueThread, runId });
+        assert.equal(edit.error, undefined, edit.error);
+        const saved = await request("save-queued-prompt", { threadId: queueThread, runId, updatedAt: edit.result.updatedAt,
+          text: "with a file", files: [{ path, mimeType: "text/plain" }] });
+        assert.equal(saved.error, undefined, saved.error);
+        assert.equal(lastCommand.type, "queued-run.edit");
+        assert.equal(lastCommand.attachments?.[0]?.id, "note");
+        assert.equal(lastCommand.context?.records?.[0]?.attachmentId, "note", "queued edit must preserve the file reference");
+        await request("close", { threadId: queueThread });
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
     },
   };
 }

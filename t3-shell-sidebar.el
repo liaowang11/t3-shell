@@ -162,9 +162,6 @@ It is rounded as stock's shelf shows it."
             ((< seconds (* 23.5 3600)) (format "%dh" (round seconds 3600)))
             (t (format "%dd" (round seconds 86400)))))))
 
-(defun t3-shell-sidebar--one-line (text)
-  (string-trim (replace-regexp-in-string "[ \t\n\r]+" " " (or text ""))))
-
 (defun t3-shell-sidebar-detail (row &optional env)
   "The detail line for ROW on ENV.
 What it waits for, why it stopped, or its last message. A thread flagged by its
@@ -182,12 +179,12 @@ childThreadInputsTitle does (\"Subagent needs approval\")."
      ((eq status 'limited)
       (let ((reset (t3-shell-sidebar--time (alist-get 'usageLimitResetAt row))))
         (if reset (format-time-string "Usage limit; resets %H:%M" reset) "Usage limit reached")))
-     ((eq status 'failed) (t3-shell-sidebar--one-line (or (t3-shell-string (alist-get 'lastError row)) "Failed")))
+     ((eq status 'failed) (t3-shell--one-line (or (t3-shell-string (alist-get 'lastError row)) "Failed")))
      ((equal (alist-get 'shelf row) "snoozed")
       (let ((until (t3-shell-sidebar--time (alist-get 'snoozedUntil row))))
         (if until (format-time-string "Wakes %a %H:%M" until) "Snoozed")))
      (t (let ((message (alist-get 'latestVisibleMessage row)))
-          (and message (t3-shell-sidebar--one-line (t3-shell-string (alist-get 'text message)))))))))
+          (and message (t3-shell--one-line (t3-shell-string (alist-get 'text message)))))))))
 
 (defun t3-shell-sidebar--parent (entry)
   "The key (URL . THREAD-ID) of the thread ENTRY is listed under, or nil.
@@ -848,7 +845,7 @@ message, paging history in as needed."
           (let* ((match (plist-get hit :match))
                  (base (format "%s  %s%s" (or (plist-get hit :title) "")
                                (propertize (t3-shell-project-name (car target) (plist-get hit :project)) 'face 't3-shell-dim)
-                               (if match (concat "  " (t3-shell-sidebar--one-line (alist-get 'snippet match))) "")))
+                               (if match (concat "  " (t3-shell--one-line (alist-get 'snippet match))) "")))
                  (label (if (assoc base choices)
                             (concat base (propertize (char-to-string (+ #x100000 (length choices))) 'invisible t))
                           base)))
