@@ -51,6 +51,27 @@
   (should (t3-shell--pairing-url-has-credential-p "t3code://pair?pairingUrl=foo"))
   (should-not (t3-shell--pairing-url-has-credential-p "http://127.0.0.1:3773")))
 
+(ert-deftest t3-shell-configured-failure-does-not-skip-other-hosts ()
+  (let* ((t3-shell-servers
+          (list (list :url "https://blank.example" :token (lambda () ""))
+                (list :url "https://broken.example" :token (lambda () (error "unavailable")))
+                (list :url "https://badmode.example" :auth 'unknown)
+                (list :url "https://ok.example" :token (lambda () "ok"))))
+         (t3-shell--environments (make-hash-table :test #'equal))
+         (t3-shell--tokens (make-hash-table :test #'equal))
+         (t3-shell-client-state-functions nil)
+         (count 0) reply connected)
+    (cl-letf (((symbol-function 't3-shell--probe-server) #'ignore)
+              ((symbol-function 't3-shell--connect)
+               (lambda (env cb)
+                 (setf (t3-shell-env-state env) 'connected)
+                 (setq reply (lambda () (funcall cb env nil))))))
+      (t3-shell-connect-configured (lambda (envs) (setq connected envs) (cl-incf count)))
+      (should (zerop count))
+      (funcall reply) (funcall reply)
+      (should (= count 1))
+      (should (equal '("https://ok.example") (mapcar #'t3-shell-env-url connected))))))
+
 (ert-deftest t3-shell-auth-connect-configured-mixed-bearer-and-unpaired ()
   (let* ((t3-shell-servers
           `((:url "http://127.0.0.1:3773" :name "local" :token ,(lambda () "bearer-tok"))
