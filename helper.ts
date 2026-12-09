@@ -130,7 +130,8 @@ import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { decodeComposerContextClipboardHtml, encodeComposerContextClipboardHtml, encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, collectComposerContextReferences, formatComposerContextReference, isAttachmentOnlyBootstrapPrompt, replaceComposerContextReferences, sanitizeComposerContextLabel, threadContextRecord, threadLinkContextReferences, toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
-import { buildNewThreadLink, parseNewThreadLink, parsePromptLinkRepository, parseThreadLinkPrompt, promptLinkAppPath, promptLinkPullRequestUrl, PROMPT_LINK_MAX_PROMPT_LENGTH } from "@t3tools/shared/promptLinks";
+import { parseNewThreadLink, parsePromptLinkRepository, promptLinkPullRequestUrl, pullRequestRepository, repositoryPath } from "@t3-shell/prompt-links";
+import { buildNewThreadLink, parseThreadLinkPrompt, promptLinkAppPath, PROMPT_LINK_MAX_PROMPT_LENGTH } from "@t3tools/shared/promptLinks";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1731,7 +1732,7 @@ async function launchThread(session: Session & { client: Client }, params: Param
     try {
       await dispatch(session, {
         type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId,
-        host: "github.com", repository: `${pullRequest.owner}/${pullRequest.name}`, number: pullRequest.number,
+        host: "github.com", repository: repositoryPath(pullRequestRepository(pullRequest)), number: pullRequest.number,
         url: promptLinkPullRequestUrl(pullRequest), source: "manual",
       });
     } catch {
@@ -3009,7 +3010,7 @@ async function handle(method: unknown, params: Params) {
       if (!decoded.ok) throw new HelperError(decoded.error);
       const link = decoded.value;
       const pr = link.kind === "pull-request" ? link.pullRequest : null;
-      const repository = link.kind === "new" ? link.repository : link.pullRequest;
+      const repository = link.kind === "new" ? link.repository : pullRequestRepository(link.pullRequest);
       const confirmation = optionalProjectId(params);
       const modelHint = link.kind === "new" && link.provider !== null ? { provider: link.provider, model: link.model } : undefined;
       if (link.kind === "new" && modelHint === undefined && link.model !== null) {
@@ -3029,8 +3030,9 @@ async function handle(method: unknown, params: Params) {
           throw new HelperError("The confirmed checkout is no longer available in this T3 environment.");
         }
         if (candidates.length === 0) {
-          const { owner, name } = repository;
-          const remote = `https://github.com/${owner}/${name}.git`;
+          const path = repositoryPath(repository);
+          const name = path.slice(path.lastIndexOf("/") + 1);
+          const remote = `https://github.com/${path}.git`;
           if (typeof params.cloneDestination === "string") {
             const clone = await startProjectClone(session, remote, params.cloneDestination, name);
             project = await waitForProjectClone(session, clone.projectId);
@@ -3040,7 +3042,7 @@ async function handle(method: unknown, params: Params) {
               settings.ghqCloneLayout ? getAddProjectInitialQuery(settings.addProjectBaseDirectory) : newProjectsRoot,
               getCloneDirectoryPath(remote, settings.ghqCloneLayout === true),
             );
-            return { missingRepository: `${owner}/${name}`, cloneDestination: destination };
+            return { missingRepository: path, cloneDestination: destination };
           }
         }
         if (candidates.length > 1) {
@@ -3060,7 +3062,7 @@ async function handle(method: unknown, params: Params) {
         if (pr !== null) {
           for (const candidate of candidates) {
             const found = await Effect.runPromise(session.client[WS_METHODS.pullRequestsLinkedThreads]({
-              projectId: candidate.id, repository: `${pr.owner}/${pr.name}`, number: pr.number,
+              projectId: candidate.id, repository: repositoryPath(pullRequestRepository(pr)), number: pr.number,
             }), { signal: rpcSignal(session) }).catch(() => null);
             const thread = found?.threads.find((row) => row.archivedAt === null);
             if (thread !== undefined) return { threadId: thread.id, prompt: link.prompt };

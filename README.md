@@ -51,7 +51,7 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 ## Status
 
-T3 Shell targets **T3 Code v0.1.11** (`59651c1`). CI also checks that the helper builds against v0.1.14 source and passes synthetic tests; this is not an end-to-end support claim for the v0.1.14 server. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
+T3 Shell targets **T3 Code v0.1.11** (`59651c1`). CI also checks that the helper builds against v0.1.14 and v0.1.15 source and passes synthetic tests; these are not end-to-end support claims for those servers. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
 
 T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper binaries for each release tag.
 

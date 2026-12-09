@@ -338,6 +338,10 @@ server.on("upgrade", (req, socket) => {
               projects: [{
                 id: PROJECT_ID,
                 title: "Role Fixture Repo",
+                repositoryIdentity: {
+                  canonicalKey: "github.com/fixture/known",
+                  locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://github.com/fixture/known.git" },
+                },
                 workspaceRoot: WORKSPACE_ROOT,
                 defaultModelSelection: null,
                 scripts: [],
@@ -475,6 +479,25 @@ function waitForEvent(predicate, label) {
 try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
+
+  // Exercise actual bundled prompt-link parsing on every supported source API.
+  // The fixture does not clone, host a repository, or contact GitHub.
+  const built = await request("build-prompt-link", { text: "review", projectId: PROJECT_ID, withContext: true });
+  assert.equal(built.error, undefined, built.error);
+  assert.equal(new URL(built.result).searchParams.get("repo"), "fixture/known");
+  const roundTrip = await request("prepare-prompt-link", { link: built.result });
+  assert.equal(roundTrip.error, undefined, roundTrip.error);
+  assert.equal(roundTrip.result.project.id, PROJECT_ID);
+  for (const search of ["prompt=review&repo=acme%2Fsample", "pr=acme%2Fsample%2F42"]) {
+    const decoded = await request("prepare-prompt-link", { link: `https://app.t3.codes/new?${search}` });
+    assert.equal(decoded.error, undefined, decoded.error);
+    assert.equal(decoded.result.missingRepository, "acme/sample");
+  }
+  const prPrompt = await request("prepare-prompt-link", {
+    link: "https://app.t3.codes/new?pr=acme%2Fsample%2F42", withoutProject: true,
+  });
+  assert.equal(prPrompt.error, undefined, prPrompt.error);
+  assert.equal(prPrompt.result.prompt.text, "https://github.com/acme/sample/pull/42");
 
   await rewind.verify(request);
 
