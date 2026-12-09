@@ -1,0 +1,185 @@
+;;; t3-shell-editor-context-unit.el --- Editor to thread routing tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-viewport)
+
+(defmacro t3-shell-context-test--with-buffers (&rest body)
+  (declare (indent 0))
+  `(let ((t3-shell--sessions nil)
+         (t3-shell--projects (make-hash-table :test #'equal))
+         (t3-shell--rows (make-hash-table :test #'equal)))
+     (unwind-protect
+         (cl-letf (((symbol-function 't3-shell--display-buffer) #'ignore)
+                   ((symbol-function 't3-shell-request)
+                    (lambda (&rest _) (ert-fail "Unexpected request"))))
+           ,@body)
+       (dolist (s (copy-sequence t3-shell--sessions))
+         (when-let* ((b (t3-shell-session-buffer s)) ((buffer-live-p b)))
+           (with-current-buffer b
+             ;; Do not request a remote close from a synthetic environment.
+             (setf (t3-shell-env-state (t3-shell-session-env s)) 'disconnected)
+             (let ((kill-buffer-query-functions nil)) (kill-buffer b))))))))
+
+(defun t3-shell-context-test--buffer (host thread root &optional worktree)
+  (let* ((env (t3-shell-env--make :url (concat "http://" host ":3773") :name host :state 'connected))
+         (session (t3-shell-make-session env thread)))
+    (puthash (t3-shell-env-url env) `(((id . "p") (title . "demo") (workspaceRoot . ,root))) t3-shell--projects)
+    (setf (t3-shell-session-projection session)
+          `((thread . ((id . ,thread) (projectId . "p") (title . ,thread)
+                       ,@(and worktree `((branch . "feature") (worktreePath . ,worktree)))))))
+    (t3-shell--session-buffer session)))
+
+(ert-deftest t3-shell-context-stage-prompts-for-identical-paths-on-different-machines ()
+  (t3-shell-context-test--with-buffers
+    (let* ((root (make-temp-file "t3-context-" t))
+           (local (t3-shell-context-test--buffer "127.0.0.1" "local-review" root))
+           (other (t3-shell-context-test--buffer "pn50" "remote-review" root))
+           (file (expand-file-name "example.el" root))
+           picked)
+      (unwind-protect
+          (progn
+            (with-current-buffer local (t3-shell--set-input "unrelated PRIVATE draft"))
+            (with-current-buffer other (t3-shell--set-input "notes"))
+            (with-temp-buffer
+              (emacs-lisp-mode)
+              (setq default-directory (file-name-as-directory root) buffer-file-name file)
+              (insert "one\ntwo\nthree")
+              (goto-char 9)
+              (setq-local transient-mark-mode t)
+              (set-mark 5)
+              (activate-mark)
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt choices &rest _)
+                           (setq picked (car (rassq other choices)))
+                           (should (string-match-p "pn50 · demo · .* · remote-review" picked))
+                           (should (rassq local choices))
+                           picked)))
+                (call-interactively #'t3-shell-stage-region)))
+            (should (equal "unrelated PRIVATE draft" (with-current-buffer local (t3-shell--input))))
+            (should (equal "notes\n@example.el:L2-L3\n```elisp\ntwo\n```"
+                           (with-current-buffer other (t3-shell--input))))
+            (should picked))
+        (delete-directory root t)))))
+
+(ert-deftest t3-shell-context-unique-worktree-not-root-or-inherited-directory ()
+  (t3-shell-context-test--with-buffers
+    (let* ((root (make-temp-file "t3-ctx-main-" t))
+           (wt (make-temp-file "t3-ctx-wt-" t))
+           (main (t3-shell-context-test--buffer "127.0.0.1" "main" root))
+           (feature (t3-shell-context-test--buffer "127.0.0.1" "review" root wt)))
+      (unwind-protect
+          (with-temp-buffer
+            (setq default-directory (file-name-as-directory wt)
+                  buffer-file-name (expand-file-name "x.el" wt))
+            (insert "one two")
+            ;; Identical shell default directories are not a workspace match.
+            (with-current-buffer main (setq default-directory (file-name-as-directory wt)))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (&rest _) (ert-fail "Unique exact checkout should not prompt"))))
+              (should (eq feature (t3-shell-stage-region 5 8))))
+            (should (string-suffix-p "two\n```" (with-current-buffer feature (t3-shell--input))))
+            (should (equal "" (with-current-buffer main (t3-shell--input)))))
+        (delete-directory root t) (delete-directory wt t)))))
+
+(ert-deftest t3-shell-context-even-one-unrelated-or-remote-shell-requires-selection ()
+  (t3-shell-context-test--with-buffers
+    (let* ((root (make-temp-file "t3-ctx-choice-" t))
+           (calls 0))
+      (unwind-protect
+          (dolist (spec '(("127.0.0.1" "elsewhere") ("pn50" ".")))
+            (let ((b (t3-shell-context-test--buffer (car spec) "review" root)))
+              (with-temp-buffer
+                (setq default-directory (file-name-as-directory (expand-file-name (cadr spec) root)))
+                (insert "new")
+                (cl-letf (((symbol-function 'completing-read)
+                           (lambda (_ choices &rest _)
+                             (cl-incf calls)
+                             (car (rassq b choices)))))
+                  (t3-shell-stage-region 1 4)))
+              (setf (t3-shell-env-state (t3-shell-session-env (t3-shell-buffer-session b))) 'disconnected)
+              (kill-buffer b)))
+        (delete-directory root t))
+      (should (= 2 calls)))))
+
+(ert-deftest t3-shell-context-unresolved-new-worktree-not-inferred-as-root ()
+  (t3-shell-context-test--with-buffers
+    (let* ((root (make-temp-file "t3-ctx-plan-" t))
+           (b (t3-shell-context-test--buffer "127.0.0.1" "root" root))
+           (s (t3-shell-buffer-session b)))
+      (unwind-protect
+          (with-temp-buffer
+            (setq default-directory (file-name-as-directory root))
+            (insert "file")
+            (setf (t3-shell-session-thread-id s) nil
+                  (t3-shell-session-projection s) nil
+                  (t3-shell-session-draft s)
+                  '(:project-id "p" :workspace-strategy ((type . "worktree") (baseRef . "main"))))
+            (let (prompted)
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_ choices &rest _)
+                           (setq prompted (caar choices)))))
+                (t3-shell-stage-region 1 5))
+              (should (string-match-p "new worktree from main" prompted))))
+        (delete-directory root t)))))
+
+(ert-deftest t3-shell-context-explicit-send-refuses-to-consume-existing-composition ()
+  (t3-shell-context-test--with-buffers
+    (let ((b (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory)))
+      (with-temp-buffer
+        (insert "selection")
+        (dolist (case '(("keep" nil nil nil) (" " nil nil nil)
+                        ("" ((:path "attached")) nil nil)
+                        ("" nil (:id "queued") nil) ("" nil nil "opening")))
+          (pcase-let ((`(,text ,files ,editing ,opening) case))
+            (with-current-buffer b (t3-shell--set-input text)
+                                 (setq t3-shell-compose--files files t3-shell-compose--editing editing
+                                       t3-shell-compose--opening-edit opening))
+            (should-error (t3-shell-send-region 1 10 "Explain" b) :type 'user-error)
+            (with-current-buffer b
+              (should (equal text (t3-shell--input)))
+              (should (equal files t3-shell-compose--files))
+              (should (equal editing t3-shell-compose--editing))
+              (should (equal opening t3-shell-compose--opening-edit))))))
+      (with-current-buffer b (setq t3-shell-compose--opening-edit nil)))))
+
+(ert-deftest t3-shell-context-explicit-send-preserves-active-and-parked-viewport ()
+  (t3-shell-context-test--with-buffers
+    (let* ((b (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory))
+           (v (t3-shell-viewport-buffer b)))
+      (unwind-protect
+          (with-temp-buffer
+            (insert "selected")
+            (with-current-buffer v (t3-shell-viewport--enter-compose "viewport draft"))
+            (should-error (t3-shell-send-region 1 9 nil b) :type 'user-error)
+            (with-current-buffer v
+              (should (equal "viewport draft" (buffer-string)))
+              (t3-shell-viewport--park-draft)
+              (t3-shell-viewport-view-mode))
+            (should-error (t3-shell-send-region 1 9 nil b) :type 'user-error)
+            (should (equal "" (with-current-buffer b (t3-shell--input))))
+            (should (equal "viewport draft"
+                           (plist-get (buffer-local-value 't3-shell-viewport--compose-snapshot v) :string))))
+        (kill-buffer v)))))
+
+(ert-deftest t3-shell-context-explicit-send-dispatches-only-selected-text ()
+  (t3-shell-context-test--with-buffers
+    (let* ((b (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory))
+           calls)
+      (with-temp-buffer
+        (insert "private\npublic\nprivate")
+        (cl-letf (((symbol-function 't3-shell-request)
+                   (lambda (_env method params reply)
+                     (push (list method params) calls)
+                     (funcall reply nil nil))))
+          ;; Noninteractive bounds must work even with transient-mark-mode off.
+          (t3-shell-send-region 9 15 "Review" b)))
+      (should (= 1 (length calls)))
+      (pcase-let ((`((,method ,params)) calls))
+        (should (equal method "send"))
+        (should (equal "review" (alist-get 'threadId params)))
+        (should (string-prefix-p "Review\n@" (alist-get 'text params)))
+        (should (string-suffix-p "\npublic\n```" (alist-get 'text params)))
+        (should-not (string-match-p "private" (alist-get 'text params))))
+      (should (string-empty-p (with-current-buffer b (t3-shell--input)))))))
+;;; t3-shell-editor-context-unit.el ends here
