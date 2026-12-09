@@ -85,6 +85,16 @@
   :type 'string
   :group 't3-shell)
 
+(defcustom t3-shell-busy-key-profile 't3-shell
+  "How the two submit keys deliver ordinary prompts during a running turn.
+In the shell the primary key is RET; in the viewport composer it is C-c C-c.
+The alternate is M-RET in both.  The default steers now with the primary key
+and queues with the alternate.  The Agent Shell preset reverses these two.
+Neither preset changes an idle submission, request answer or explicit command."
+  :type '(choice (const :tag "T3 Shell: steer, then queue" t3-shell)
+                 (const :tag "Agent Shell: queue, then steer" agent-shell))
+  :group 't3-shell)
+
 (defcustom t3-shell-confirm-interrupt t
   "Whether \\[t3-shell-interrupt] asks before stopping a running turn."
   :type 'boolean
@@ -113,7 +123,8 @@
 (defvar t3-shell-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "RET") #'t3-shell-return)
-    (define-key map (kbd "M-RET") #'t3-shell-queue-input)
+    (define-key map (kbd "M-RET") #'t3-shell-alternate-return)
+    (define-key map (kbd "M-<return>") #'t3-shell-alternate-return)
     (define-key map (kbd "C-c C-c") #'t3-shell-interrupt)
     (define-key map (kbd "C-c C-m") #'t3-shell-set-interaction-mode)
     (define-key map (kbd "C-<tab>") #'t3-shell-cycle-interaction-mode)
@@ -169,6 +180,7 @@
   (setq-local dnd-protocol-alist (cons '("^file:" . t3-shell-compose-drop) dnd-protocol-alist))
   (when (fboundp 'yank-media-handler)
     (yank-media-handler "image/.*" #'t3-shell-compose--yank-image))
+  (add-hook 'post-command-hook #'t3-shell--update-busy-hint nil t)
   (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'window-buffer-change-functions #'t3-shell--maybe-visit nil t)
   (t3-shell--insert-prompt))
@@ -277,7 +289,8 @@
             (t3-shell-ui-blocks projection (t3-shell-session-history session)
                                 (eq (t3-shell-session-status session) 'working))
           (list (cons "intro" (t3-shell--intro session))))
-        (t3-shell--status-blocks session))))))
+        (t3-shell--status-blocks session))))
+    (t3-shell--update-busy-hint)))
 
 (defun t3-shell--intro (session)
   (cond
@@ -652,11 +665,71 @@ A launched thread that never ran shows its shelf, as stock does."
 
 ;;;; Input
 
+(defun t3-shell--busy-key-actions ()
+  "Return (PRIMARY . ALTERNATE) actions for a plain busy prompt, else nil.
+Read this in the owning shell, including when submitting from its viewport.
+Requests may arrive in a projection before the thread row shows it as blocked."
+  (when (and t3-shell--session
+             (eq (t3-shell-session-status t3-shell--session) 'working)
+             (t3-shell-session-thread-id t3-shell--session)
+             (eq (t3-shell-env-state (t3-shell-session-env t3-shell--session)) 'connected)
+             (not (or t3-shell-compose--editing t3-shell-compose--fresh
+                      t3-shell-lifecycle--rewind-pending))
+             (not (seq-some (lambda (r) (equal (alist-get 'status r) "pending"))
+                            (alist-get 'runtimeRequests (t3-shell-session-projection t3-shell--session)))))
+    (if (eq t3-shell-busy-key-profile 'agent-shell) '(queue . steer) '(steer . queue))))
+
+(defun t3-shell--key-queues-p (alternate)
+  "Whether the submit key (primary, or ALTERNATE) requests explicit queuing."
+  (if-let* ((actions (t3-shell--busy-key-actions)))
+      (eq 'queue (if alternate (cdr actions) (car actions)))
+    alternate))
+
+(defun t3-shell--slash-input-p ()
+  "Whether the draft begins with a slash command rather than a plain prompt.
+Avoid copying the draft on redisplay."
+  (save-excursion
+    (goto-char t3-shell--input-start)
+    (skip-chars-forward " \t\n\r")
+    (eq (char-after) ?/)))
+
+(defvar-local t3-shell--busy-hint nil "Display-only overlay below the prompt.")
+
+(defun t3-shell--update-busy-hint ()
+  "Show the active bindings below a busy prompt, never in the editable text."
+  (if-let* ((actions (t3-shell--busy-key-actions))
+            ((t3-shell--in-input-p))
+            ((not (t3-shell--slash-input-p))))
+      (progn
+        (unless (overlayp t3-shell--busy-hint)
+          ;; Advance both ends when text is inserted at the end of the draft.
+          (setq t3-shell--busy-hint (make-overlay (point-max) (point-max) nil t t)))
+        ;; Key substitution need not run on each character or streamed chunk.
+        (unless (eq actions (overlay-get t3-shell--busy-hint 't3-shell-actions))
+          (overlay-put t3-shell--busy-hint 't3-shell-actions actions)
+          (overlay-put t3-shell--busy-hint 'after-string
+                       (propertize
+                        (format (substitute-command-keys
+                                 "\n  \\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s")
+                                (car actions) (cdr actions))
+                        'face 't3-shell-dim))))
+    (when (overlayp t3-shell--busy-hint)
+      (delete-overlay t3-shell--busy-hint)
+      (setq t3-shell--busy-hint nil))))
+
+(defun t3-shell--submit-key (alternate)
+  (if (t3-shell--key-queues-p alternate) (t3-shell-queue-input) (t3-shell-send-input)))
+
+(defun t3-shell-alternate-return ()
+  "Use the alternate submit action; see `t3-shell-busy-key-profile'."
+  (interactive)
+  (if (t3-shell--in-input-p) (t3-shell--submit-key t) (t3-shell-queue-input)))
+
 (defun t3-shell-return ()
   "Send the input, or act on the item at point in the transcript."
   (interactive)
   (cond
-   ((t3-shell--in-input-p) (t3-shell-send-input))
+   ((t3-shell--in-input-p) (t3-shell--submit-key nil))
    ((get-text-property (point) 't3-shell-action) (t3-shell-ui-press))
    ((or (get-text-property (point) 't3-shell-fold) (get-text-property (point) 't3-shell-fold-body)) (t3-shell-ui-toggle))
    ((get-text-property (point) 't3-shell-link) (t3-shell-markdown-follow-link))
@@ -1582,8 +1655,8 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
   (transient-define-prefix t3-shell-help-menu ()
     "T3 Shell keybindings."
     [["Compose & Send"
-      ("RET" "Send prompt" t3-shell-return)
-      ("M-RET" "Queue prompt" t3-shell-queue-input)
+      ("RET" "Submit (primary action)" t3-shell-return)
+      ("M-RET" "Submit (alternate action)" t3-shell-alternate-return)
       ("C-c C-f" "Attach file" t3-shell-attach-file)
       ("C-c C-y" "Paste image" t3-shell-paste-image)
       ("C-c C-d" "Detach" t3-shell-detach)
