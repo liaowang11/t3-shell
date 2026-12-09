@@ -180,9 +180,9 @@ Neither preset changes an idle submission, request answer or explicit command."
   (setq-local dnd-protocol-alist (cons '("^file:" . t3-shell-compose-drop) dnd-protocol-alist))
   (when (fboundp 'yank-media-handler)
     (yank-media-handler "image/.*" #'t3-shell-compose--yank-image))
-  (add-hook 'post-command-hook #'t3-shell--update-busy-hint nil t)
   (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'window-buffer-change-functions #'t3-shell--maybe-visit nil t)
+  (add-hook 'post-command-hook #'t3-shell--update-busy-hint nil t)
   (t3-shell--insert-prompt))
 
 (defun t3-shell--insert-prompt ()
