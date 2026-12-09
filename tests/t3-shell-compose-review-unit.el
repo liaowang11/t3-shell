@@ -68,6 +68,25 @@
                          (t3-shell-compose-mentions))))
         (should (equal calls '(("/work/feature" . "README") ("/root" . "README"))))))))
 
+(ert-deftest t3-shell-queue-edit-opening-is-exclusive-and-cancelable ()
+  (t3-shell-compose-review--with-shell "thread"
+    (let ((file '(:path "/fixture/old.png")) callbacks)
+      (t3-shell--set-input "original")
+      (setq t3-shell-compose--files (list file))
+      (cl-letf (((symbol-function 't3-shell-session-call)
+                 (lambda (_s _m _p cb) (push cb callbacks))))
+        (t3-shell-queue-edit "one")
+        (should-error (t3-shell-queue-edit "two") :type 'user-error)
+        (t3-shell-cancel-edit)
+        (t3-shell-queue-edit "two")
+        (funcall (cadr callbacks) '((text . "stale one")) nil)
+        (should (equal "original" (t3-shell--input)))
+        (funcall (car callbacks) '((text . "queued two")) nil)
+        (should (equal "queued two" (t3-shell--input)))
+        (t3-shell-cancel-edit)
+        (should (equal "original" (t3-shell--input)))
+        (should (equal (list file) t3-shell-compose--files))))))
+
 (ert-deftest t3-shell-compose-review-queue-conflict-preserves-both-drafts ()
   (t3-shell-compose-review--with-shell "t"
     (let* ((dir (make-temp-file "t3-compose-review-" t))
