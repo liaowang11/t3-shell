@@ -1,11 +1,10 @@
-import { promptLinkAdapter } from './prompt-link-source.mjs';
+import { runtimeAliases } from './prompt-link-source.mjs';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+const here = import.meta.dirname;
 const pkg = JSON.parse(readFileSync(path.join(here, 'package.json'), 'utf8'));
 const lock = JSON.parse(readFileSync(path.join(here, 't3code.lock.json'), 'utf8'));
 
@@ -29,23 +28,6 @@ if (revision !== lock.rev) {
 }
 
 const runtime = path.join(upstream, 'packages/client-runtime');
-const exports = JSON.parse(readFileSync(path.join(runtime, 'package.json'), 'utf8')).exports;
-const alias = Object.fromEntries([
-  './state/orchestration-v2-projection', './state/thread-history-merge', './state/command-output',
-  './state/item-support', './state/thread-workflows', './state/thread-sort', './operations/projects', './state/project-grouping',
-  './prompt-links', './user-message', './thread-reference', './work-log/presentation', './state/models', './state/thread-settled',
-  './secret-request', './operations', './state/thread-undo', './providerSkills',
-].map((key) => {
-  const entry = exports[key];
-  return [`@t3tools/client-runtime${key.slice(1)}`, path.resolve(runtime, typeof entry === 'string' ? entry : entry.default)];
-}));
-alias['@t3-shell/prompt-links'] = promptLinkAdapter(here, upstream);
-// Stock modules the package does not export, bundled from the same pinned checkout.
-for (const file of ['state/threadInbox']) {
-  alias[`@t3tools/client-runtime/${file}`] = path.resolve(runtime, `src/${file}.ts`);
-}
-alias['@t3tools/provider-core/modelShortName'] = path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts');
-
 mkdirSync(path.join(here, 'dist'), { recursive: true });
 await build({
   absWorkingDir: here,
@@ -57,7 +39,7 @@ await build({
   format: 'esm',
   bundle: true,
   nodePaths: [path.join(runtime, 'node_modules'), path.join(upstream, 'node_modules')],
-  alias,
+  alias: runtimeAliases(here, upstream),
   define: {
     __T3_SHELL_VERSION__: JSON.stringify(pkg.version),
     __T3_CODE_TAG__: JSON.stringify(lock.tag),

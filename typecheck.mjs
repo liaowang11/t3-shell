@@ -1,10 +1,9 @@
-import { promptLinkAdapter } from './prompt-link-source.mjs';
+import { runtimeAliases } from './prompt-link-source.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
+const here = import.meta.dirname;
 const lock = JSON.parse(readFileSync(path.join(here, 't3code.lock.json'), 'utf8'));
 const args = process.argv.slice(2);
 if (args.length > 1) {
@@ -17,19 +16,9 @@ if (!checkout) {
 
 const upstream = realpathSync(checkout);
 const runtime = path.join(upstream, 'packages/client-runtime');
-const runtimeExports = JSON.parse(readFileSync(path.join(runtime, 'package.json'), 'utf8')).exports;
-const paths = {};
-
-for (const [key, entry] of Object.entries(runtimeExports)) {
-  if (!key.startsWith('./')) continue;
-  const target = typeof entry === 'string' ? entry : entry.default;
-  if (typeof target === 'string') {
-    paths[`@t3tools/client-runtime${key.slice(1)}`] = [path.resolve(runtime, target)];
-  }
-}
-paths['@t3-shell/prompt-links'] = [promptLinkAdapter(here, upstream)];
-paths['@t3tools/client-runtime/state/threadInbox'] = [path.resolve(runtime, 'src/state/threadInbox.ts')];
-paths['@t3tools/provider-core/modelShortName'] = [path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts')];
+const paths = Object.fromEntries(
+  Object.entries(runtimeAliases(here, upstream)).map(([key, target]) => [key, [target]]),
+);
 
 for (const pkgName of ['contracts', 'shared']) {
   const pkgDir = path.join(upstream, 'packages', pkgName);

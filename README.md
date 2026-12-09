@@ -283,7 +283,7 @@ The shipped helper uses the upstream checkout pinned in `t3code.lock.json`. The 
 |---|---|
 | Emacs 30.1 | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
 | Node 24 + pinned v0.1.11 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
-| Node 24 + v0.1.14 (`c0eed73`) and v0.1.15 (`4a68c84`) sources | The same checks against the candidate contracts in an isolated job. This does not change the release pin. |
+| Node 24 + v0.1.14 (`c0eed73`) and v0.1.15 (`4a68c84`) sources | The same checks against each candidate in its own isolated job. This does not change the release pin. |
 
 After building `dist/helper.mjs` as above, run the helper checks with:
 

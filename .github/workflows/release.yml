@@ -32,15 +32,8 @@ jobs:
           test "$tag" = "$pkg_ver"
           test "$tag" = "$el_ver"
           test "$tag" = "$client_ver"
-      - name: Byte-compile and run Elisp unit tests
-        run: |
-          emacs -Q --batch -L . \
-            --eval '(setq byte-compile-error-on-warn t)' \
-            -f batch-byte-compile t3-shell*.el
-          rm -f *.elc
-          for f in tests/t3-shell*-unit.el; do
-            emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit
-          done
+      - name: Compile, check autoloads and run ERT
+        run: scripts/check-elisp
       - name: Install t3-shell devDependencies
         run: npm ci
       - name: Checkout pinned t3code
@@ -56,23 +49,9 @@ jobs:
           npm install -g pnpm@12.14.0
           cd /tmp/t3code
           pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
-      - name: Typecheck helper
-        run: npm run typecheck -- /tmp/t3code
-      - name: Build, smoke-test, and checksum helper assets
+      - name: Verify and checksum helper assets
         run: |
-          npm run build -- /tmp/t3code
-          reply=$(printf '{"id":1,"method":"helper-info","params":{}}\n' | node dist/helper.mjs)
-          echo "$reply"
-          node -e '
-            const msg = JSON.parse(process.argv[1]);
-            const pkg = JSON.parse(require("fs").readFileSync("package.json", "utf8"));
-            const lock = JSON.parse(require("fs").readFileSync("t3code.lock.json", "utf8"));
-            if (msg.id !== 1 || msg.error) process.exit(1);
-            if (msg.result.helperVersion !== pkg.version) process.exit(1);
-            if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
-            if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
-          ' "$reply"
-          npm run test:helper
+          scripts/check-helper /tmp/t3code
           cp t3code.lock.json dist/t3code.lock.json
           (cd dist && sha256sum helper.mjs T3-LICENSE t3code.lock.json > SHA256SUMS)
           cat dist/SHA256SUMS

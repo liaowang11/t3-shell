@@ -13,28 +13,8 @@ jobs:
       - uses: purcell/setup-emacs@master
         with:
           version: "30.1"
-      - name: Byte-compile Elisp
-        run: |
-          emacs -Q --batch -L . \
-            --eval '(setq byte-compile-error-on-warn t)' \
-            -f batch-byte-compile t3-shell*.el
-          rm -f *.elc
-      - name: Verify autoload generation
-        run: |
-          emacs -Q --batch -L . \
-            --eval '(progn (loaddefs-generate "." "/tmp/t3-shell-autoloads.el") (load "/tmp/t3-shell-autoloads.el" nil t))'
-      - name: Check time parsing outside UTC
-        env:
-          TZ: America/Los_Angeles
-        run: |
-          emacs -Q --batch -L . -l tests/t3-shell-switch-unit.el \
-            --eval "(ert-run-tests-batch-and-exit 't3-shell-switch-ages-match-across-modules)"
-      - name: Run ERT unit tests
-        run: |
-          for f in tests/t3-shell*-unit.el; do
-            echo "=== $f ==="
-            emacs -Q --batch -L . -l "$f" -f ert-run-tests-batch-and-exit
-          done
+      - name: Compile, check autoloads and run ERT
+        run: scripts/check-elisp
 
   helper:
     name: ${{ matrix.label }}
@@ -88,23 +68,5 @@ jobs:
           npm install -g pnpm@${{ matrix.pnpm || '12.14.0' }}
           cd /tmp/t3code
           pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
-      - name: Typecheck helper
-        run: npm run typecheck -- /tmp/t3code
-      - name: Build and smoke-test helper
-        run: |
-          npm run build -- /tmp/t3code
-          test -s dist/helper.mjs
-          test -s dist/T3-LICENSE
-          reply=$(printf '{"id":1,"method":"helper-info","params":{}}\n' | node dist/helper.mjs)
-          echo "$reply"
-          node -e '
-            const msg = JSON.parse(process.argv[1]);
-            const pkg = JSON.parse(require("fs").readFileSync("package.json", "utf8"));
-            const lock = JSON.parse(require("fs").readFileSync("t3code.lock.json", "utf8"));
-            if (msg.id !== 1 || msg.error) process.exit(1);
-            if (msg.result.helperVersion !== pkg.version) process.exit(1);
-            if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
-            if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
-          ' "$reply"
-      - name: Run loopback helper regression tests
-        run: npm run test:helper
+      - name: Typecheck, build and exercise the helper
+        run: scripts/check-helper /tmp/t3code
