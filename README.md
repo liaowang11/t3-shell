@@ -106,7 +106,7 @@ In `config.el`:
 
 `:token` may be a function that returns a token instead of `:token-file`. T3 Shell refreshes the token from its configured source when reconnecting.
 
-Alternatively, use renewable pairing with a server that advertises access-token renewal. **If you installed T3 Shell from `main`, build the helper from the same checkout** ([instructions below](#2--get-the-node-helper)). The published T3 Shell v0.1.0 helper predates the `pair` command even though it reports the same package version. Re-downloading that release won't add pairing. Bearer-token authentication remains available.
+Alternatively, use renewable pairing with a server that advertises access-token renewal. **If you installed T3 Shell from `main`, build the helper from the same checkout** ([instructions below](#2--get-the-node-helper)). The published v0.1.0 helper predates the `pair` command. The current client uses a distinct v0.1.1 helper cache and never falls back to the v0.1.0 download. Until a matching release asset is published, use the local build. Bearer-token authentication remains available.
 
 Use a one-time pairing link to establish the renewable credential:
 

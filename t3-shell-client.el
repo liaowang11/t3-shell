@@ -26,7 +26,7 @@
   :group 'applications
   :prefix "t3-shell-")
 
-(defconst t3-shell-version "0.1.0"
+(defconst t3-shell-version "0.1.1"
   "Version of T3 Shell.")
 
 (defconst t3-shell--directory
@@ -292,7 +292,9 @@ structures (backtraces, inspectors) never show a token.")
         (with-current-buffer buffer
           (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
             (unless (eql status 200)
-              (error "Download failed for %s (HTTP %s)" url (or status "unknown"))))
+              (if (eql status 404)
+                  (user-error "No matching release asset at %s; build dist/helper.mjs from the same T3 Shell checkout" url)
+                (error "Download failed for %s (HTTP %s)" url (or status "unknown")))))
           (goto-char (point-min))
           ;; `url-http' leaves its header-end marker on the blank line that
           ;; ends the headers, not on the first body byte.
