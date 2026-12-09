@@ -699,6 +699,9 @@ PARAMS is an alist (or nil).  Returns the request id."
                                       (eq (t3-shell-env-state env) 'disconnected))
                              (t3-shell--connect env nil))))))))
 
+(defvar t3-shell--supplied-token-env nil
+  "Environment whose immediate bearer handshake already has its explicit token.")
+
 (defun t3-shell--refresh-token (env)
   "Refresh ENV's cached token from its configured source when available."
   (let* ((url (t3-shell-env-url env))
@@ -737,7 +740,8 @@ Old release bundles may report the same version as development Elisp."
         (t (t3-shell-request env method params callback)))))))
 
 (defun t3-shell--connect (env callback)
-  (when (eq (t3-shell-env-auth-mode env) 'bearer)
+  (when (and (eq (t3-shell-env-auth-mode env) 'bearer)
+             (not (eq env t3-shell--supplied-token-env)))
     (t3-shell--refresh-token env))
   (t3-shell--start-helper env)
   (cl-incf (t3-shell-env-connect-generation env))
@@ -1039,7 +1043,8 @@ When called interactively, prompts for pairing or bearer authentication."
                                     (lambda (_r failure)
                                       (when callback (funcall callback (and (not failure) env) failure))))
                 (when callback (funcall callback env nil)))
-            (t3-shell--connect env callback))
+            (let ((t3-shell--supplied-token-env env))
+              (t3-shell--connect env callback)))
           env)))))
 
 (defun t3-shell-connect-configured (&optional callback)
@@ -1099,6 +1104,8 @@ Stock's \"Retry now\" on its reconnecting banner."
                                   (or (plist-get configured :client-label) (t3-shell-env-client-label env)))
       (when (and configured (not (eq (t3-shell-env-auth-mode env) 'bearer)))
         (t3-shell--switch-auth-mode env 'bearer))
+      ;; Unlike an explicit token update, Retry now requests a fresh credential.
+      (t3-shell--refresh-token env)
       (let ((token (or (t3-shell-env-token env)
                        (when configured (t3-shell--server-token configured)))))
         (t3-shell-connect url token (plist-get configured :name) nil
