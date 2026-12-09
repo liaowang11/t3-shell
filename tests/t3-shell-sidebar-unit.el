@@ -253,6 +253,19 @@
 
 ;;;; Row actions: auto-settle, project filter, find
 
+(ert-deftest t3-shell-sidebar-marked-paged-rows-are-action-targets ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "live" "Live"))
+    (let ((older (t3-shell-sidebar-unit--row "older" "Older" 'shelf "settled"))
+          calls)
+      (setq t3-shell-sidebar--older (list (cons env older))
+            t3-shell-sidebar--marks '(("unit" . "live") ("unit" . "older")))
+      (t3-shell-sidebar-render)
+      (should-not (t3-shell-row env "older"))
+      (cl-letf (((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id _method _params _cb) (push id calls))))
+        (t3-shell-sidebar-mark-unread)
+        (should (equal '("live" "older") (nreverse calls)))))))
+
 (defmacro t3-shell-sidebar-unit--calls (&rest body)
   "Run BODY with `t3-shell-thread-call' recorded in `calls' as (ID METHOD PARAMS)."
   `(let (calls)

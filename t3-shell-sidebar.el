@@ -660,12 +660,20 @@ sets it off, and a folded header ends in \" ⋯\"."
 (defun t3-shell-sidebar--entry ()
   (or (t3-shell-sidebar--entry-at-point) (user-error "No thread on this line")))
 
+(defun t3-shell-sidebar--marked-row (env id)
+  "Resolve a marked ID on ENV, including this sidebar's paged-in rows."
+  (or (t3-shell-row env id)
+      (cdr (seq-find (lambda (entry)
+                       (and (eq env (car entry))
+                            (equal id (alist-get 'id (cdr entry)))))
+                     t3-shell-sidebar--older))))
+
 (defun t3-shell-sidebar--targets ()
   "The marked entries, or the entry at point."
   (if t3-shell-sidebar--marks
       (delq nil (mapcar (lambda (key)
                           (when-let* ((env (t3-shell-env-by-url (car key)))
-                                      (row (t3-shell-row env (cdr key))))
+                                      (row (t3-shell-sidebar--marked-row env (cdr key))))
                             (cons env row)))
                         t3-shell-sidebar--marks))
     (list (t3-shell-sidebar--entry))))
