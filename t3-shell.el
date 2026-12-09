@@ -894,7 +894,12 @@ MODE is nil, \"steer\" or \"queue\"."
 
 (defun t3-shell--offer-request ()
   "Move point to a new request when the user is idle at an empty prompt."
-  (when (and (t3-shell--in-input-p) (string-empty-p (t3-shell--input)))
+  (when (and (t3-shell--in-input-p)
+             (= t3-shell--input-start (point-max))
+             (not (use-region-p)) (zerop (minibuffer-depth))
+             (not t3-shell-compose--files) (not t3-shell-compose--fresh)
+             (not t3-shell-compose--opening-edit) (not t3-shell-compose--editing)
+             (zerop t3-shell-compose--sending))
     (t3-shell-jump-to-request t)))
 
 (defun t3-shell-jump-to-request (&optional quiet)
@@ -925,19 +930,43 @@ QUIET skips the message."
                                (t3-shell--emit "permission-response" session (list :decision decision)))))
     (goto-char (point-max))))
 
+(defvar-local t3-shell--request-detail-key nil
+  "Exact (ORIGIN ENVIRONMENT-ID THREAD-ID REQUEST-ID) this detail buffer shows.")
+
 (defun t3-shell-view-request (request-id)
-  "Show the full details of approval REQUEST-ID."
-  (let* ((projection (t3-shell-session-projection t3-shell--session))
-         (item (seq-find (lambda (i) (equal (alist-get 'requestId i) request-id))
-                         (mapcar (lambda (row) (alist-get 'item row)) (alist-get 'visibleTurnItems projection)))))
-    (with-current-buffer (get-buffer-create "*T3 Request*")
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (insert (or (alist-get 'prompt item) (alist-get 'title item) "") "\n\n"
-                (or (alist-get 'reason item) ""))
-        (goto-char (point-min))
-        (special-mode))
-      (display-buffer (current-buffer)))))
+  "Show approval REQUEST-ID in a read-only buffer specific to this request."
+  (let* ((session t3-shell--session)
+         (env (t3-shell-session-env session))
+         (origin (t3-shell-env-url env))
+         (env-id (or (t3-shell-session-env-id session) (t3-shell-env-id env)))
+         (thread-id (t3-shell-session-thread-id session))
+         (key (list origin env-id thread-id request-id))
+         (item (seq-some (lambda (row)
+                           (let ((i (alist-get 'item row)))
+                             (and (equal (alist-get 'type i) "approval_request")
+                                  (equal (alist-get 'requestId i) request-id) i)))
+                         (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
+    (unless item (user-error "Approval %s is no longer in this transcript" request-id))
+    ;; Labels and human-readable buffer names need not be unique.  Keep the
+    ;; exact key on live buffers so killing a detail needs no registry cleanup.
+    (let ((buffer (or (seq-find (lambda (buf) (equal key (buffer-local-value 't3-shell--request-detail-key buf)))
+                                (buffer-list))
+                      (generate-new-buffer (format "*T3 Request: %s / %s / %s*" (t3-shell-env-label env)
+                                                   thread-id request-id)))))
+      (with-current-buffer buffer
+        (unless t3-shell--request-detail-key
+          (special-mode)
+          (setq t3-shell--request-detail-key key))
+        (let ((inhibit-read-only t))
+          (erase-buffer)
+          (insert (format "Environment: %s\nOrigin: %s\n" (t3-shell-env-label env) origin)
+                  (if env-id (format "Environment ID: %s\n" env-id) "")
+                  (format "Thread: %s\nRequest: %s\n\n" thread-id request-id)
+                  (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) "")
+                  "\n\n" (or (t3-shell-string (alist-get 'reason item)) ""))
+          (goto-char (point-min))
+          (set-buffer-modified-p nil)))
+      (display-buffer buffer))))
 
 (defun t3-shell--question-item (request-id)
   (seq-find (lambda (i) (equal (alist-get 'requestId i) request-id))

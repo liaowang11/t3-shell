@@ -40,9 +40,9 @@
      (princ "! answered acceptForSession and the command ran.\n")
      ;; View: v shows the whole request; then y allows it.
      (t3-shell-test-type shell "APPROVAL view")
-     (t3-shell-test-approval-key shell "v")
-     (let ((view (get-buffer "*T3 Request*")))
-       (unless (and view (t3-shell-test-text view "printf w >> view-file")) (error "v did not show the whole command")))
+     (let ((window (t3-shell-test-approval-key shell "v")))
+       (unless (and (window-live-p window) (t3-shell-test-text (window-buffer window) "printf w >> view-file"))
+         (error "v did not show the whole command in a request detail buffer")))
      (t3-shell-test-approval-key shell "y")
      (t3-shell-test-done-after shell "VIEW-AFTER")
      (unless (file-exists-p (funcall file "view-file")) (error "The viewed command did not run after y"))
