@@ -247,6 +247,11 @@ In a shell buffer (`C-c ?` lists every key):
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
 | `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), checkpoint patch (`c`), export plan (`e`). |
 
+The shell prompt and the viewport compose page use the same attachment controls:
+`C-c C-f` attaches a local file, `C-c C-y` pastes a clipboard image, and
+`C-c C-d` removes a staged attachment. You can also drop local files onto
+either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
+
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `a`, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss).
 
 In the sidebar, `RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.

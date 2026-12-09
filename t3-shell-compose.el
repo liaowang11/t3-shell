@@ -376,6 +376,17 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 
 ;;;; Attachments
 
+(defun t3-shell-compose-bind-attachment-keys (map)
+  "Add the common attachment commands to composer keymap MAP."
+  (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
+  (define-key map (kbd "C-c C-y") #'t3-shell-paste-image)
+  (define-key map (kbd "C-c C-d") #'t3-shell-detach))
+
+(defun t3-shell-compose-setup-attachments ()
+  "Stage dropped files and pasted images in this composer buffer only."
+  (add-to-list (make-local-variable 'dnd-protocol-alist) '("^file:" . t3-shell-compose-drop))
+  (yank-media-handler "image/.*" #'t3-shell-compose--yank-image))
+
 (defun t3-shell-compose--stage (path &optional temp)
   (let ((path (expand-file-name path)))
     (unless (and (not (file-remote-p path)) (file-regular-p path) (file-readable-p path))
