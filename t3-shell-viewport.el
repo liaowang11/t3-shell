@@ -101,6 +101,13 @@
         (t3-shell-viewport--shell (t3-shell-viewport--live-shell))
         (t (user-error "Not in a T3 Shell or viewport buffer"))))
 
+(defun t3-shell-viewport--discard-clipboard ()
+  "Release unsent clipboard files in this viewport, not the shell's directory."
+  (dolist (file t3-shell-compose--files)
+    ;; Stash restores have their own ownership rules and :temp-dir.
+    (unless (plist-get file :temp-dir)
+      (t3-shell-compose--cleanup-temp-file file))))
+
 (defun t3-shell-viewport--kill ()
   (when t3-shell-viewport--subscription
     (t3-shell-unsubscribe t3-shell-viewport--subscription)
@@ -108,6 +115,7 @@
   (dolist (file (plist-get t3-shell-viewport--compose-snapshot :files))
     (t3-shell-compose--cleanup-temp-file file))
   (setq t3-shell-viewport--compose-snapshot nil)
+  (t3-shell-viewport--discard-clipboard)
   (t3-shell-compose-cleanup))
 
 (defun t3-shell-viewport--on-event (event)
@@ -598,10 +606,10 @@ With mouse EVENT, run the button at the click."
   (let ((inhibit-read-only t)) (erase-buffer))
   ;; The shell's completion reads the input from `t3-shell--input-start'.
   (setq-local t3-shell--input-start (point-min-marker))
+  (setq-local t3-shell-compose--clipboard-owner t3-shell-viewport--shell)
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
-  (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t)
-  (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t))
+  (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 (defun t3-shell-viewport--completion-at-point ()
   "The shell's `@', `/' and `$' completion, for this viewport's session."
@@ -647,6 +655,7 @@ With mouse EVENT, run the button at the click."
 MODE `queue' queues it behind the running turn."
   (interactive)
   (let ((shell (t3-shell-viewport--live-shell))
+        (viewport (current-buffer))
         (string (buffer-string))
         (files t3-shell-compose--files))
     (when (and (string-blank-p string) (null files)) (user-error "Type a prompt first"))
@@ -660,19 +669,23 @@ MODE `queue' queues it behind the running turn."
         (goto-char (point-max))
         (insert string))
       (setq t3-shell-compose--files files)
+      ;; Transfer before dispatch, which can invoke hooks or wait for input.
+      (with-current-buffer viewport (setq t3-shell-compose--files nil))
       (condition-case err
           (t3-shell-send-input mode)
-        (error
-         ;; Nothing was sent: the prompt stays on the compose page only.
-         (when (buffer-live-p shell)
-           (setq t3-shell-compose--files nil)
-           (t3-shell--set-input ""))
+        ((error quit)
+         ;; If submission was refused, leave the draft in one live composer.
+         (when (buffer-live-p viewport)
+           (with-current-buffer viewport (setq t3-shell-compose--files files))
+           (when (buffer-live-p shell)
+             (setq t3-shell-compose--files nil)
+             (t3-shell--set-input "")))
          (signal (car err) (cdr err)))))
-    (setq t3-shell-compose--files nil
-          t3-shell-viewport--compose-snapshot nil
-          t3-shell-viewport--page nil)
-    (let ((inhibit-read-only t)) (erase-buffer))
-    (t3-shell-viewport--enter-view 'top)))
+    (when (buffer-live-p viewport)
+      (with-current-buffer viewport
+        (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--page nil)
+        (let ((inhibit-read-only t)) (erase-buffer))
+        (t3-shell-viewport--enter-view 'top)))))
 
 (defun t3-shell-viewport-compose-queue ()
   "Queue the compose page's prompt behind the running turn."
@@ -686,6 +699,7 @@ MODE `queue' queues it behind the running turn."
              (not (y-or-n-p "Discard this draft? ")))
     (user-error "Kept the draft"))
   (t3-shell-compose-cleanup)
+  (t3-shell-viewport--discard-clipboard)
   (setq t3-shell-compose--files nil t3-shell-viewport--compose-snapshot nil)
   (t3-shell-viewport--enter-view 'remembered))
 
