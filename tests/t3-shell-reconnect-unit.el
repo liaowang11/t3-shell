@@ -350,6 +350,27 @@
         (should (equal "old" (t3-shell-env-token env)))))))
 
 ;; An unreachable URL must fail before starting a helper or marking the env wanted.
+(ert-deftest t3-shell-probe-requires-descriptor-and-stops-incompatible-retries ()
+  (require 'url-http)
+  (let ((url "https://fixture.example") body)
+    (cl-letf (((symbol-function 'url-retrieve-synchronously)
+               (lambda (&rest _)
+                 (let ((buf (generate-new-buffer " *t3-probe*")))
+                   (with-current-buffer buf
+                     (setq-local url-http-response-status 200)
+                     (insert "HTTP/1.1 200 OK\r\n\r\n" body))
+                   buf))))
+      (dolist (sample '("<html>Home</html>" "{}"))
+        (setq body sample)
+        (should (stringp (t3-shell--probe-server url))))
+      (setq body "{\"environmentId\":\"fixture\",\"serverVersion\":\"test\",\"orchestrationProtocolVersion\":2}")
+      (should-not (t3-shell--probe-server url))))
+  (let ((env (t3-shell-env--make :url "fixture" :state 'connecting :wanted t))
+        (t3-shell-client-state-functions nil))
+    (cl-letf (((symbol-function 't3-shell--schedule-reconnect) (lambda (_) (ert-fail "Unexpected retry"))))
+      (t3-shell--set-state env 'disconnected "Unsupported descriptor" "incompatible_descriptor")
+      (should-not (t3-shell-env-wanted env)))))
+
 (ert-deftest t3-shell-client-probes-before-connect ()
   (let* ((t3-shell--environments (make-hash-table :test #'equal))
          (t3-shell--tokens (make-hash-table :test #'equal))

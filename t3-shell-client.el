@@ -451,7 +451,12 @@ local or cached helper exists."
       (setf (t3-shell-env-attempt env) 0
             (t3-shell-env-auth-failed env) nil))
     (when (and (eq state 'disconnected) (t3-shell-env-wanted env))
-      (if (t3-shell--auth-failure-p message code)
+      (cond
+       ((equal code "incompatible_descriptor")
+        (setf (t3-shell-env-wanted env) nil
+              stop-helper t
+              notify-msg (format "T3 Shell: %s" message)))
+       ((t3-shell--auth-failure-p message code)
           (if (or (eq (t3-shell-env-auth-mode env) 'pairing)
                   (member code '("re-pair" "unpaired" "env_mismatch" "clock_skew" "unsupported_server" "unsupported_helper")))
               (let ((reason-sym (t3-shell--auth-failure-symbol code)))
@@ -477,8 +482,8 @@ local or cached helper exists."
                         (t3-shell-env-wanted env) nil
                         stop-helper t
                         notify-msg (format "T3 Shell: authentication failed for %s; update the token before reconnecting"
-                                           (t3-shell-env-label env)))))))
-        (setq schedule-reconnect t)))
+                                           (t3-shell-env-label env))))))))
+       (t (setq schedule-reconnect t))))
     (when (or changed stop-helper)
       (run-hook-with-args 't3-shell-client-state-functions env))
     (when stop-helper (t3-shell--stop-helper env))
@@ -826,6 +831,19 @@ When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
                             (setf (t3-shell-env-helper-info env) info)
                             (funcall report info)))))))
 
+(defun t3-shell--probe-descriptor-p ()
+  "Whether the HTTP buffer contains a plausible T3 environment descriptor.
+The selected helper remains authoritative for the full schema and protocol."
+  (save-excursion
+    (goto-char (point-min))
+    (and (re-search-forward "\r?\n\r?\n" nil t)
+         (condition-case nil
+             (let ((body (json-parse-buffer :object-type 'alist)))
+               (and (t3-shell-string (alist-get 'environmentId body))
+                    (t3-shell-string (alist-get 'serverVersion body))
+                    (integerp (alist-get 'orchestrationProtocolVersion body))))
+           (error nil)))))
+
 (defun t3-shell--probe-server (url &optional timeout allow-http)
   "Return nil when URL answers as a T3 server, else an error string.
 Checks `/.well-known/t3/environment' with a short timeout so a bad URL
@@ -847,7 +865,9 @@ fails before starting a helper or scheduling reconnects."
           (unwind-protect
               (with-current-buffer buffer
                 (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
-                  (cond ((eql status 200) nil)
+                  (cond ((eql status 200)
+                         (unless (t3-shell--probe-descriptor-p)
+                           (format "The endpoint at %s did not return a T3 environment descriptor" origin)))
                         (status (format "T3 server at %s returned HTTP %s" origin status))
                         (t (format "Could not reach T3 server at %s" origin)))))
             (kill-buffer buffer))))))))

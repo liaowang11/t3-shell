@@ -615,16 +615,16 @@ async function fetchDescriptor(origin: string, signal: AbortSignal): Promise<Exe
   try {
     raw = await response.json();
   } catch {
-    throw new HelperError("T3 returned invalid JSON when attempting to read the T3 environment descriptor.");
+    throw new HelperError("T3 returned invalid JSON when attempting to read the T3 environment descriptor.", "incompatible_descriptor");
   }
   let descriptor: ExecutionEnvironmentDescriptor;
   try {
     descriptor = decodeDescriptor(raw);
   } catch {
-    throw new HelperError("The server did not return a valid T3 environment descriptor.");
+    throw new HelperError("The server did not return a valid T3 environment descriptor.", "incompatible_descriptor");
   }
   if (descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
-    throw new HelperError(`This helper requires T3 orchestration protocol ${ORCHESTRATION_PROTOCOL_VERSION}.`);
+    throw new HelperError(`This helper requires T3 orchestration protocol ${ORCHESTRATION_PROTOCOL_VERSION}.`, "incompatible_descriptor");
   }
   return descriptor;
 }
