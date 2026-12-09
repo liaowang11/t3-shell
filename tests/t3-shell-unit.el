@@ -289,6 +289,15 @@
     (should (string-match-p "one, two" (t3-shell-ui--settled-question item)))
     (should (equal "" (t3-shell-ui--answer-text '((other . "ignored")))))))
 
+(ert-deftest t3-shell-queue-card-follows-queue-position-not-arrival ()
+  (let* ((projection '((runs . (((id . "late") (userMessageId . "m1") (status . "queued") (queuePosition . 4))
+                                ((id . "first") (userMessageId . "m2") (status . "queued") (queuePosition . 2))))
+                       (messages . (((id . "m1") (text . "late"))
+                                    ((id . "m2") (text . "first"))))))
+         (card (substring-no-properties (t3-shell-ui--queue-block projection))))
+    (should (string-match-p "1\\. first" card))
+    (should (string-match-p "2\\. late" card))))
+
 (provide 't3-shell-unit)
 
 (ert-deftest t3-shell-markdown-file-references-link ()

@@ -143,6 +143,42 @@ Each server's rows are in T3's order."
                  (file-name-nondirectory (directory-file-name (or (alist-get 'workspaceRoot project) "")))
                  "project")))))
 
+(defun t3-shell--repository-display-name (identity)
+  "IDENTITY's repository display name (stock's repositoryGroupingDisplayNameOf)."
+  (if-let* ((origin (alist-get 'origin identity)))
+      (or (t3-shell-string (alist-get 'displayName origin)) (t3-shell-string (alist-get 'canonicalKey origin)))
+    (t3-shell-string (alist-get 'displayName identity))))
+
+(defun t3-shell--group-title (projects)
+  "Stock's shared checkout title, repository label or repository name, else nil."
+  (cl-flet ((unique (values)
+              (delete-dups (delq nil (mapcar (lambda (v) (and (stringp v) (t3-shell-string (string-trim v))))
+                                              values)))))
+    (let* ((titles (unique (mapcar (lambda (p) (alist-get 'title p)) projects)))
+           (identities (mapcar (lambda (p) (alist-get 'repositoryIdentity p)) projects))
+           (names (unique (mapcar #'t3-shell--repository-display-name identities)))
+           (repos (unique (mapcar (lambda (i) (alist-get 'name i)) identities))))
+      (cond ((and (= 1 (length titles))
+                  (or (seq-some (lambda (p) (t3-shell-truthy (alist-get 'hasCustomTitle p))) projects)
+                      (not (or (member (car titles) names) (member (car titles) repos)))))
+             (car titles))
+            ((= 1 (length names)) (car names))
+            ((= 1 (length repos)) (car repos))))))
+
+(defun t3-shell--queued-entries (projection)
+  "Queued (RUN . MESSAGE) pairs in delivery order, excluding delegated tasks."
+  (when-let* ((runs (seq-filter (lambda (run)
+                                 (and (equal (alist-get 'status run) "queued")
+                                      (not (alist-get 'delegatedTaskId run))))
+                               (alist-get 'runs projection))))
+    (let ((messages (make-hash-table :test #'equal)))
+      (seq-doseq (message (alist-get 'messages projection))
+        (puthash (alist-get 'id message) message messages))
+      (mapcar (lambda (run) (cons run (gethash (alist-get 'userMessageId run) messages)))
+              (sort runs :key (lambda (run)
+                                (let ((ordinal (or (alist-get 'ordinal run) 0)))
+                                  (list (or (alist-get 'queuePosition run) ordinal) ordinal))))))))
+
 (defcustom t3-shell-working-shelf t
   "Non-nil keeps running threads on a Working shelf.
 Stock's sidebar setting does the same."

@@ -210,13 +210,7 @@ Live/Resumable · provider · model · first message · archived · age."
              (?a (and (t3-shell-resume--archived-p row) t)))))))
 
 (defun t3-shell-resume--table (candidates)
-  (lambda (string predicate action)
-    (if (eq action 'metadata)
-        '(metadata (category . t3-shell-resume)
-                   (annotation-function . t3-shell-resume--annotate)
-                   (display-sort-function . identity)
-                   (cycle-sort-function . identity))
-      (complete-with-action action candidates string predicate))))
+  (t3-shell--completion-table candidates 't3-shell-resume #'t3-shell-resume--annotate))
 
 (defun t3-shell-resume--read-candidate (prompt candidates)
   (let ((table (t3-shell-resume--table candidates)))

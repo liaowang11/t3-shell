@@ -431,11 +431,9 @@ The worktree branches off a chosen branch."
           (list (completing-read "File in checkpoint: " t3-shell-checkpoint-files nil t))))
   (goto-char (or (cdr (assoc path t3-shell-checkpoint-files)) (user-error "No recorded patch for %s" path))))
 
-(defvar t3-shell-checkpoint-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "M-g f") #'t3-shell-checkpoint-goto-file)
-    (define-key map (kbd "q") #'quit-window)
-    map))
+(defvar-keymap t3-shell-checkpoint-mode-map
+  "M-g f" #'t3-shell-checkpoint-goto-file
+  "q" #'quit-window)
 
 (define-derived-mode t3-shell-checkpoint-mode diff-mode "T3 Checkpoint"
   "A recorded T3 checkpoint patch; its paths are the server's, not local files."
@@ -708,29 +706,27 @@ Shell rows leave the archive out, so this reads it from T3."
 
 ;;;; Keys
 
-(defvar t3-shell-thread-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map "f" #'t3-shell-fork)
-    (define-key map "F" #'t3-shell-fork-at-point)
-    (define-key map "s" #'t3-shell-side-chat)
-    (define-key map "S" #'t3-shell-side-chats)
-    (define-key map "p" #'t3-shell-parent)
-    (define-key map "m" #'t3-shell-merge-back)
-    (define-key map "r" #'t3-shell-rename)
-    (define-key map "R" #'t3-shell-regenerate-title)
-    (define-key map "a" #'t3-shell-archive)
-    (define-key map "u" #'t3-shell-unarchive)
-    (define-key map "d" #'t3-shell-delete)
-    (define-key map "w" #'t3-shell-rewind-at-point)
-    (define-key map "l" #'t3-shell-links-copy-thread-link)
-    (define-key map "c" #'t3-shell-checkpoint-patch)
-    (define-key map "e" #'t3-shell-export-plan)
-    (define-key map "o" #'t3-shell-open-row-thread)
-    (define-key map "b" #'t3-shell-choose-branch)
-    (define-key map "B" #'t3-shell-create-branch)
-    (define-key map "n" #'t3-shell-new-on-branch)
-    map)
-  "Thread commands, under \\`C-c C-x' in T3 Shell buffers.")
+(defvar-keymap t3-shell-thread-map
+  :doc "Thread commands, under \\`C-c C-x' in T3 Shell buffers."
+  "f" #'t3-shell-fork
+  "F" #'t3-shell-fork-at-point
+  "s" #'t3-shell-side-chat
+  "S" #'t3-shell-side-chats
+  "p" #'t3-shell-parent
+  "m" #'t3-shell-merge-back
+  "r" #'t3-shell-rename
+  "R" #'t3-shell-regenerate-title
+  "a" #'t3-shell-archive
+  "u" #'t3-shell-unarchive
+  "d" #'t3-shell-delete
+  "w" #'t3-shell-rewind-at-point
+  "l" #'t3-shell-links-copy-thread-link
+  "c" #'t3-shell-checkpoint-patch
+  "e" #'t3-shell-export-plan
+  "o" #'t3-shell-open-row-thread
+  "b" #'t3-shell-choose-branch
+  "B" #'t3-shell-create-branch
+  "n" #'t3-shell-new-on-branch)
 
 (provide 't3-shell-lifecycle)
 ;;; t3-shell-lifecycle.el ends here

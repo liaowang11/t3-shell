@@ -144,19 +144,15 @@ state."
         (add-hook 'change-major-mode-hook #'t3-shell-ui--delete-evil-overlay nil t))
       (overlay-put t3-shell-ui--evil-overlay 'keymap (t3-shell-ui--evil-shield-map state)))))
 
-(defvar t3-shell-ui-fragment-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'t3-shell-ui-toggle)
-    (define-key map [mouse-1] #'t3-shell-ui-toggle)
-    map)
-  "Keymap on fragment and group headers.")
+(defvar-keymap t3-shell-ui-fragment-map
+  :doc "Keymap on fragment and group headers."
+  "RET" #'t3-shell-ui-toggle
+  "<mouse-1>" #'t3-shell-ui-toggle)
 
-(defvar t3-shell-ui-button-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'t3-shell-ui-press)
-    (define-key map [mouse-1] #'t3-shell-ui-press)
-    map)
-  "Keymap on inline buttons.")
+(defvar-keymap t3-shell-ui-button-map
+  :doc "Keymap on inline buttons."
+  "RET" #'t3-shell-ui-press
+  "<mouse-1>" #'t3-shell-ui-press)
 
 ;;;; Small builders
 
@@ -446,6 +442,40 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
             (mapconcat (lambda (line) (concat "  " line "\n")) lines "")
             (propertize bottom 'face face) "\n")))
 
+(defconst t3-shell-ui--decision-keys
+  '(("accept" "y") ("acceptForSession" "!" "a") ("acceptAlways" "!" "a")
+    ("decline" "n" "C-c C-c") ("cancel" "C-c C-k")))
+
+(defun t3-shell-ui--approval-buttons (options respond)
+  (mapcar (lambda (option)
+            (let ((decision (car option)))
+              (t3-shell-ui-button (format "%s (%s)" (cdr option) (cadr (assoc decision t3-shell-ui--decision-keys)))
+                                  (lambda () (funcall respond decision)))))
+          options))
+
+(defun t3-shell-ui--permission-card (box id options respond view &optional child)
+  "Attach the actions actually offered by OPTIONS to BOX for request ID.
+RESPOND and VIEW retain the exact local or CHILD thread destination."
+  (let ((map (make-sparse-keymap))
+        (actions (list (cons 'view view))))
+    (set-keymap-parent map t3-shell-ui-button-map)
+    (dolist (option options)
+      (let ((decision (car option)))
+        (dolist (key (cdr (assoc decision t3-shell-ui--decision-keys)))
+          (define-key map (kbd key) (lambda () (interactive) (funcall respond decision))))))
+    (dolist (key (if child '("o" "v") '("v")))
+      (define-key map (kbd key) (lambda () (interactive) (funcall view))))
+    ;; Semantic shortcuts use the best supported option, independent of display order.
+    (dolist (group '((accept "accept") (accept-always "acceptForSession" "acceptAlways")
+                     (decline "decline" "cancel")))
+      (when-let* ((decision (seq-find (lambda (d) (assoc d options)) (cdr group))))
+        (push (cons (car group) (lambda () (funcall respond decision))) actions)))
+    (add-text-properties 0 (length box)
+                         (list 't3-shell-request id 't3-shell-request-kind (if child 'child-permission 'permission)
+                               't3-shell-request-actions actions 'keymap map)
+                         box)
+    box))
+
 (defun t3-shell-ui-approval-block (item pending)
   "The permission box for approval ITEM; PENDING is its runtime request or nil."
   (let* ((kind (alist-get 'requestKind item))
@@ -458,16 +488,10 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
         (concat (propertize "  ⚠ " 'face 't3-shell-dim)
                 (propertize (format "%s: %s" what (t3-shell-ui--first-line detail 90)) 'face 't3-shell-dim)
                 "\n")
-      (let* ((options (or (mapcar (lambda (o) (cons (alist-get 'decision o) (alist-get 'label o)))
-                                  (alist-get 'options item))
-                          '(("accept" . "Allow") ("acceptForSession" . "Always Allow") ("decline" . "Reject"))))
-             (keyed (mapcar (lambda (option)
-                              (let ((key (pcase (car option)
-                                           ("accept" "y") ("acceptForSession" "!") ("acceptAlways" "!")
-                                           ("decline" "n") ("cancel" "C-c C-k"))))
-                                (t3-shell-ui-button (format "%s (%s)" (cdr option) key)
-                                                    (lambda () (t3-shell-respond request-id (car option))))))
-                            options))
+      (let* ((options (t3-shell-ui--approval-options item))
+             (respond (lambda (decision) (t3-shell-respond request-id decision)))
+             (view (lambda () (t3-shell-view-request request-id)))
+             (keyed (t3-shell-ui--approval-buttons options respond))
              (body (append
                     (list (propertize (concat what ":") 'face 'bold))
                     (mapcar (lambda (l) (propertize l 'face 't3-shell-fragment-title))
@@ -475,7 +499,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                     (when-let* ((reason (t3-shell-string (alist-get 'reason item))))
                       (list (propertize reason 'face 't3-shell-dim)))
                     (list "" (mapconcat #'identity
-                                        (cons (t3-shell-ui-button "View (v)" (lambda () (t3-shell-view-request request-id)))
+                                        (cons (t3-shell-ui-button "View (v)" view)
                                               keyed)
                                         " ")
                           ;; Stock's composer placeholder while an approval is pending.
@@ -483,22 +507,8 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                                           "Or type feedback at the prompt to decline this request."
                                         "Or type a message at the prompt to decline and redirect the agent.")
                                       'face 't3-shell-dim))))
-             (box (t3-shell-ui--box "⚠ Tool Permission ⚠" body))
-             (actions (delq nil
-                            (list (and (assoc "accept" options)
-                                       (cons 'accept (lambda () (t3-shell-respond request-id "accept"))))
-                                  (when-let* ((always (or (car (assoc "acceptForSession" options))
-                                                          (car (assoc "acceptAlways" options)))))
-                                    (cons 'accept-always (lambda () (t3-shell-respond request-id always))))
-                                  (when-let* ((decl (or (car (assoc "decline" options))
-                                                        (car (assoc "cancel" options)))))
-                                    (cons 'decline (lambda () (t3-shell-respond request-id decl))))
-                                  (cons 'view (lambda () (t3-shell-view-request request-id)))))))
-        (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'permission
-                                                  't3-shell-request-actions actions
-                                                  'keymap (t3-shell-ui--permission-map request-id options))
-                             box)
-        box))))
+             (box (t3-shell-ui--box "⚠ Tool Permission ⚠" body)))
+        (t3-shell-ui--permission-card box request-id options respond view)))))
 
 (declare-function t3-shell-open-thread "t3-shell")
 
@@ -521,9 +531,8 @@ detail arrives."
          (title (or (t3-shell-string (alist-get 'title row)) "a subagent"))
          (detail (or (t3-shell-string (alist-get 'prompt item)) (alist-get 'kind request) ""))
          (live (equal "live" (alist-get 'type (alist-get 'responseCapability request))))
-         (options (t3-shell-ui--approval-options item))
-         (key-of (lambda (decision) (pcase decision ("accept" "y") ((or "acceptForSession" "acceptAlways") "!")
-                                      ("decline" "n") ("cancel" "C-c C-k"))))
+         (options (and live (t3-shell-ui--approval-options item)))
+         (respond (lambda (decision) (t3-shell-ui-child-respond env id request-id decision)))
          (open (lambda () (t3-shell-open-thread env id t)))
          (body (append
                 (mapcar (lambda (l) (propertize l 'face 't3-shell-fragment-title))
@@ -533,42 +542,11 @@ detail arrives."
                   (list (propertize "Provider process is gone. Interrupt or restart the child thread to respond." 'face 'warning)))
                 (when-let* ((reason (t3-shell-string (alist-get 'reason item)))) (list (propertize reason 'face 't3-shell-dim)))
                 (list "" (mapconcat #'identity
-                                    (append (and live
-                                                 (mapcar (lambda (option)
-                                                           (t3-shell-ui-button (format "%s (%s)" (cdr option) (funcall key-of (car option)))
-                                                                               (lambda () (t3-shell-ui-child-respond env id request-id (car option)))))
-                                                         options))
+                                    (append (t3-shell-ui--approval-buttons options respond)
                                             (list (t3-shell-ui-button "Open thread (o)" open)))
                                     " "))))
-         (box (t3-shell-ui--box (concat "⚠ Approval needed from " title " ⚠") body))
-         (map (make-sparse-keymap)))
-    (set-keymap-parent map t3-shell-ui-button-map)
-    (when live
-      (dolist (option options)
-        (let ((decision (car option)))
-          (dolist (key (pcase decision
-                         ("accept" '("y")) ((or "acceptForSession" "acceptAlways") '("!" "a"))
-                         ("decline" '("n" "C-c C-c")) ("cancel" '("C-c C-k"))))
-            (define-key map (kbd key) (lambda () (interactive) (t3-shell-ui-child-respond env id request-id decision)))))))
-    (define-key map (kbd "o") (lambda () (interactive) (funcall open)))
-    (define-key map (kbd "v") (lambda () (interactive) (funcall open)))
-    (let ((actions (append
-                    (when live
-                      (delq nil
-                            (list (and (assoc "accept" options)
-                                       (cons 'accept (lambda () (t3-shell-ui-child-respond env id request-id "accept"))))
-                                  (when-let* ((always (or (car (assoc "acceptForSession" options))
-                                                          (car (assoc "acceptAlways" options)))))
-                                    (cons 'accept-always (lambda () (t3-shell-ui-child-respond env id request-id always))))
-                                  (when-let* ((decl (or (car (assoc "decline" options))
-                                                        (car (assoc "cancel" options)))))
-                                    (cons 'decline (lambda () (t3-shell-ui-child-respond env id request-id decl)))))))
-                    (list (cons 'view open)))))
-      (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'child-permission
-                                                't3-shell-request-actions actions
-                                                'keymap map)
-                           box))
-    box))
+         (box (t3-shell-ui--box (concat "⚠ Approval needed from " title " ⚠") body)))
+    (t3-shell-ui--permission-card box request-id options respond open t)))
 
 (defun t3-shell-ui--child-approval-blocks (projection)
   "Cards for the approvals the children of PROJECTION's thread wait on.
@@ -580,18 +558,6 @@ This is stock's ChildThreadApprovals."
                 (cons (format "child:%s:%s" (alist-get 'id row) (alist-get 'id request))
                       (concat (t3-shell-ui-child-approval-block env row request item) "\n"))))
             (t3-shell-child-approvals (t3-shell-session-env session) id))))
-
-(defun t3-shell-ui--permission-map (request-id options)
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map t3-shell-ui-button-map)
-    (dolist (option options)
-      (let ((decision (car option)))
-        (dolist (key (pcase decision
-                       ("accept" '("y")) ((or "acceptForSession" "acceptAlways") '("!" "a"))
-                       ("decline" '("n" "C-c C-c")) ("cancel" '("C-c C-k"))))
-          (define-key map (kbd key) (lambda () (interactive) (t3-shell-respond request-id decision))))))
-    (define-key map (kbd "v") (lambda () (interactive) (t3-shell-view-request request-id)))
-    map))
 
 (defun t3-shell-request--invoke-action (action-name &rest keys)
   "Invoke semantic ACTION-NAME or the first binding of KEYS on the request card."
@@ -869,11 +835,8 @@ a shell prefix, matching `agent-shell' viewports.")
        "\n"))))
 
 (defun t3-shell-ui--queue-block (projection)
-  (let* ((messages (alist-get 'messages projection))
-         (queued (seq-filter (lambda (run) (and (equal (alist-get 'status run) "queued")
-                                                (not (alist-get 'delegatedTaskId run))))
-                             (alist-get 'runs projection)))
-         (held (seq-some (lambda (run) (t3-shell-truthy (alist-get 'queueHeld run))) queued)))
+  (let* ((queued (t3-shell--queued-entries projection))
+         (held (seq-some (lambda (entry) (t3-shell-truthy (alist-get 'queueHeld (car entry)))) queued)))
     (when queued
       (let* ((header-map (when held
                            (let ((m (make-sparse-keymap)))
@@ -881,11 +844,10 @@ a shell prefix, matching `agent-shell' viewports.")
                              (define-key m (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil)))
                              m)))
              (lines
-              (cl-loop for run in queued
+              (cl-loop for (run . message) in queued
                        for n from 1
                        collect
-                       (let* ((message (seq-find (lambda (m) (equal (alist-get 'id m) (alist-get 'userMessageId run))) messages))
-                              (run-id (alist-get 'id run))
+                       (let* ((run-id (alist-get 'id run))
                               (map (make-sparse-keymap))
                               (line (concat "    "
                                             (propertize (format "%d. " n) 'face 't3-shell-markdown-bullet)

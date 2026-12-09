@@ -572,15 +572,13 @@ read from is left out.  With OTHER-WINDOW, display it in another window."
   (when (string-blank-p title) (user-error "A title cannot be empty"))
   (t3-shell-switch--organize candidate "rename" "Renamed" `((title . ,title))))
 
-(defvar t3-shell-switch-embark-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'t3-shell-switch)
-    (define-key map (kbd "o") #'t3-shell-switch-other-window)
-    (define-key map (kbd "a") #'t3-shell-switch-archive-thread)
-    (define-key map (kbd "e") #'t3-shell-switch-settle-thread)
-    (define-key map (kbd "C") #'t3-shell-switch-rename-thread)
-    map)
-  "Embark actions for `t3-shell-thread' candidates.")
+(defvar-keymap t3-shell-switch-embark-map
+  :doc "Embark actions for `t3-shell-thread' candidates."
+  "RET" #'t3-shell-switch
+  "o" #'t3-shell-switch-other-window
+  "a" #'t3-shell-switch-archive-thread
+  "e" #'t3-shell-switch-settle-thread
+  "C" #'t3-shell-switch-rename-thread)
 
 (with-eval-after-load 'embark
   (add-to-list 'embark-keymap-alist '(t3-shell-thread . t3-shell-switch-embark-map)))

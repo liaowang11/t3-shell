@@ -1039,20 +1039,18 @@ Return the shell buffer."
   (let ((choice (completing-read "T3: " (mapcar #'car t3-shell-links--menu) nil t)))
     (call-interactively (alist-get choice t3-shell-links--menu nil nil #'equal))))
 
-(defvar t3-shell-links-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map "k" #'t3-shell-links-menu)
-    (define-key map "w" #'t3-shell-links-copy-message)
-    (define-key map "l" #'t3-shell-links-copy-thread-link)
-    (define-key map "t" #'t3-shell-links-copy-transcript)
-    (define-key map "p" #'t3-shell-links-copy-prompt-link)
-    (define-key map "q" #'t3-shell-links-quote)
-    (define-key map "r" #'t3-shell-links-reply)
-    (define-key map "y" #'t3-shell-links-yank)
-    (define-key map "o" #'t3-shell-links-open-at-point)
-    (define-key map "O" #'t3-shell-links-open)
-    map)
-  "Link, copy and quote commands, for binding under a prefix of your choice.")
+(defvar-keymap t3-shell-links-map
+  :doc "Link, copy and quote commands, for binding under a prefix of your choice."
+  "k" #'t3-shell-links-menu
+  "w" #'t3-shell-links-copy-message
+  "l" #'t3-shell-links-copy-thread-link
+  "t" #'t3-shell-links-copy-transcript
+  "p" #'t3-shell-links-copy-prompt-link
+  "q" #'t3-shell-links-quote
+  "r" #'t3-shell-links-reply
+  "y" #'t3-shell-links-yank
+  "o" #'t3-shell-links-open-at-point
+  "O" #'t3-shell-links-open)
 
 (defun t3-shell-links-unload-function ()
   "Undo the module's hooks."

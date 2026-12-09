@@ -254,6 +254,14 @@ structures (backtraces, inspectors) never show a token.")
     (setq object (and (listp object) (alist-get (pop keys) object))))
   object)
 
+(defun t3-shell--completion-table (candidates category annotate)
+  "Keep CANDIDATES in order, annotated by ANNOTATE under CATEGORY."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        `(metadata (category . ,category) (annotation-function . ,annotate)
+                   (display-sort-function . identity) (cycle-sort-function . identity))
+      (complete-with-action action candidates string predicate))))
+
 ;;;; Helper resolution and installation
 
 (defun t3-shell--source-directory ()
@@ -434,11 +442,15 @@ local or cached helper exists."
             "rejected the session credential\\|lacks the orchestration:read"
             message))))
 
-(defun t3-shell--stop-helper (env)
-  "Stop ENV's helper process and clear its reconnect timer."
+(defun t3-shell--cancel-reconnect (env)
+  "Cancel any scheduled reconnect for ENV."
   (when (timerp (t3-shell-env-reconnect-timer env))
     (cancel-timer (t3-shell-env-reconnect-timer env))
-    (setf (t3-shell-env-reconnect-timer env) nil))
+    (setf (t3-shell-env-reconnect-timer env) nil)))
+
+(defun t3-shell--stop-helper (env)
+  "Stop ENV's helper process and clear its reconnect timer."
+  (t3-shell--cancel-reconnect env)
   (when (process-live-p (t3-shell-env-process env))
     (delete-process (t3-shell-env-process env))))
 
@@ -905,9 +917,7 @@ Calls CALLBACK with (ENV ERROR) when settled.  Returns ENV."
               (t3-shell-env-auth-failed env) nil)
         (when name (setf (t3-shell-env-name env) name))
         (when client-label (setf (t3-shell-env-client-label env) client-label))
-        (when (timerp (t3-shell-env-reconnect-timer env))
-          (cancel-timer (t3-shell-env-reconnect-timer env))
-          (setf (t3-shell-env-reconnect-timer env) nil))
+        (t3-shell--cancel-reconnect env)
         (if (eq (t3-shell-env-state env) 'connected)
             (progn (when callback (funcall callback env nil)) env)
           (t3-shell--connect env callback)
@@ -1016,9 +1026,7 @@ CALLBACK gets (REMOVED ERROR)."
   (interactive (list (t3-shell-read-environment "Unpair T3 server: ")))
   (let ((url (t3-shell-env-url env)))
     (setf (t3-shell-env-wanted env) nil)
-    (when (timerp (t3-shell-env-reconnect-timer env))
-      (cancel-timer (t3-shell-env-reconnect-timer env))
-      (setf (t3-shell-env-reconnect-timer env) nil))
+    (t3-shell--cancel-reconnect env)
     (t3-shell--start-helper env)
     (t3-shell--pairing-request
      env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
@@ -1066,9 +1074,7 @@ When called interactively, prompts for pairing or bearer authentication."
                 (t3-shell-env-auth-failed env) nil)
           (when token-source (setf (t3-shell-env-token-source env) token-source))
           (when name (setf (t3-shell-env-name env) name))
-          (when (timerp (t3-shell-env-reconnect-timer env))
-            (cancel-timer (t3-shell-env-reconnect-timer env))
-            (setf (t3-shell-env-reconnect-timer env) nil))
+          (t3-shell--cancel-reconnect env)
           (if (eq (t3-shell-env-state env) 'connected)
               (if (not (equal trimmed previous))
                   (t3-shell-request env "set-token" `((token . ,trimmed))

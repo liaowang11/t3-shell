@@ -211,12 +211,6 @@ children ask, so a child under a listed parent never counts."
   (and (t3-shell-sidebar-needs-you-p (cdr entry))
        (not (t3-shell-sidebar--listed-parent-p entry))))
 
-(defun t3-shell-sidebar--repository-display-name (identity)
-  "IDENTITY's repository display name (stock's repositoryGroupingDisplayNameOf)."
-  (if-let* ((origin (alist-get 'origin identity)))
-      (or (t3-shell-string (alist-get 'displayName origin)) (t3-shell-string (alist-get 'canonicalKey origin)))
-    (t3-shell-string (alist-get 'displayName identity))))
-
 (defun t3-shell-sidebar-group-label (env project-id)
   "The name stock gives PROJECT-ID's project group on ENV.
 This is stock's deriveProjectGroupLabel. Checkouts sharing one title keep it,
@@ -226,20 +220,9 @@ repository's display name, then its name, then the first title."
          (key (t3-shell-string (alist-get 'groupKey project)))
          (members (or (and key (seq-filter (lambda (p) (equal key (alist-get 'groupKey p))) (t3-shell-projects env)))
                       (list project)))
-         (unique (lambda (values) (delete-dups (delq nil (mapcar (lambda (v) (and (stringp v) (t3-shell-string (string-trim v))))
-                                                                 values)))))
-         (identities (mapcar (lambda (p) (alist-get 'repositoryIdentity p)) members))
-         (titles (funcall unique (mapcar (lambda (p) (alist-get 'title p)) members)))
-         (names (funcall unique (mapcar #'t3-shell-sidebar--repository-display-name identities)))
-         (repositories (funcall unique (mapcar (lambda (i) (alist-get 'name i)) identities))))
-    (cond ((or (null project) (t3-shell-truthy (alist-get 'scratch project))) (t3-shell-project-name env project-id))
-          ((and (= 1 (length titles))
-                (or (seq-some (lambda (p) (t3-shell-truthy (alist-get 'hasCustomTitle p))) members)
-                    (not (or (member (car titles) names) (member (car titles) repositories)))))
-           (car titles))
-          ((= 1 (length names)) (car names))
-          ((= 1 (length repositories)) (car repositories))
-          (t (t3-shell-project-name env project-id)))))
+         (fallback (t3-shell-project-name env project-id)))
+    (if (or (null project) (t3-shell-truthy (alist-get 'scratch project))) fallback
+      (or (t3-shell--group-title members) fallback))))
 
 (defun t3-shell-sidebar--project-label (env row)
   (let ((name (t3-shell-sidebar-group-label env (alist-get 'projectId row))))
@@ -382,10 +365,10 @@ both are listed."
          (seen (make-hash-table :test #'equal))
          out)
     (dolist (entry entries) (puthash (t3-shell-sidebar--key (car entry) (cdr entry)) entry by-key))
-    (dolist (entry entries)
+    (dolist (entry (reverse entries))
       (when-let* ((key (t3-shell-sidebar--parent entry))
                   ((gethash key by-key)))
-        (puthash key (append (gethash key children) (list entry)) children)))
+        (push entry (gethash key children))))
     (cl-labels ((walk (entry depth)
                   (let ((key (t3-shell-sidebar--key (car entry) (cdr entry))))
                     (unless (gethash key seen)
@@ -430,15 +413,13 @@ SECTION-OF maps row keys of the listed entries to their own sections."
     (let ((section-of (make-hash-table :test #'equal)))
       (dolist (entry entries)
         (puthash (t3-shell-sidebar--key (car entry) (cdr entry)) (t3-shell-sidebar-section (cdr entry)) section-of))
-      (delq nil
-            (mapcar (lambda (section)
-                      (let ((members (seq-filter
-                                      (lambda (entry)
-                                        (eq (car section) (or (t3-shell-sidebar--root-section entry section-of)
-                                                              (t3-shell-sidebar-section (cdr entry)))))
-                                      entries)))
-                        (and members (list (car section) (cdr section) members))))
-                    t3-shell-sidebar--sections)))))
+      (let ((members (make-hash-table :test #'eq)))
+        (dolist (entry (reverse entries))
+          (push entry (gethash (or (t3-shell-sidebar--root-section entry section-of)
+                                   (t3-shell-sidebar-section (cdr entry))) members)))
+        (cl-loop for (key . label) in t3-shell-sidebar--sections
+                 for rows = (gethash key members)
+                 when rows collect (list key label rows))))))
 
 (defface t3-shell-sidebar-header-count '((t :inherit shadow :weight normal))
   "Face for the counts that follow a section's or project's label.")
@@ -580,51 +561,49 @@ sets it off, and a folded header ends in \" ⋯\"."
 
 ;;;; Mode
 
-(defvar t3-shell-sidebar-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "RET") #'t3-shell-sidebar-activate)
-    (define-key map [mouse-1] #'t3-shell-sidebar-activate)
-    (define-key map (kbd "O") #'t3-shell-sidebar-open-other-window)
-    (define-key map (kbd "p") #'t3-shell-sidebar-peek)
-    (define-key map (kbd "o") #'t3-shell-sidebar-jump-by-key)
-    (define-key map (kbd "d") #'t3-shell-sidebar-dispatch)
-    (define-key map (kbd "/") #'t3-shell-sidebar-find)
-    (define-key map (kbd "F") #'t3-shell-sidebar-filter-by-project)
-    (define-key map (kbd "E") #'t3-shell-sidebar-auto-settle)
-    (define-key map (kbd "^") #'t3-shell-sidebar-open-parent)
-    (define-key map (kbd ".") #'t3-shell-sidebar-menu)
-    (define-key map [mouse-3] #'t3-shell-sidebar-menu)
-    (define-key map (kbd "n") #'t3-shell-sidebar-next-row)
-    (define-key map (kbd "C-j") #'t3-shell-sidebar-next-row)
-    (define-key map (kbd "C-k") #'t3-shell-sidebar-previous-row)
-    (define-key map (kbd "j") #'t3-shell-sidebar-next-attention)
-    (define-key map (kbd "TAB") #'t3-shell-sidebar-toggle-group)
-    (define-key map (kbd "<tab>") #'t3-shell-sidebar-toggle-group)
-    (define-key map (kbd "=") #'t3-shell-sidebar-toggle-view)
-    (define-key map (kbd "f") #'t3-shell-sidebar-filter)
-    (define-key map (kbd "g") #'t3-shell-sidebar-refresh)
-    (define-key map (kbd "c") #'t3-shell-sidebar-new)
-    (define-key map (kbd "s") #'t3-shell-sidebar-search)
-    (define-key map (kbd "]") #'t3-shell-sidebar-load-older)
-    (define-key map (kbd "m") #'t3-shell-sidebar-mark)
-    (define-key map (kbd "M") #'t3-shell-sidebar-unmark-all)
-    (define-key map (kbd "P") #'t3-shell-sidebar-pin)
-    (define-key map (kbd "e") #'t3-shell-sidebar-settle)
-    (define-key map (kbd "z") #'t3-shell-sidebar-snooze)
-    (define-key map (kbd "u") #'t3-shell-sidebar-mark-unread)
-    (define-key map (kbd "!") #'t3-shell-sidebar-dismiss-wake)
-    (define-key map (kbd "C") #'t3-shell-sidebar-rename)
-    (define-key map (kbd "w") #'t3-shell-sidebar-copy-path)
-    (define-key map (kbd "R") #'t3-shell-sidebar-regenerate-title)
-    (define-key map (kbd "A") #'t3-shell-sidebar-archive)
-    (define-key map (kbd "k") #'t3-shell-sidebar-delete)
-    (define-key map (kbd "M-<up>") #'t3-shell-sidebar-move-up)
-    (define-key map (kbd "M-<down>") #'t3-shell-sidebar-move-down)
-    (define-key map (kbd "U") #'t3-shell-sidebar-undo)
-    (define-key map [remap undo] #'t3-shell-sidebar-undo)
-    (define-key map (kbd "q") #'quit-window)
-    map)
-  "Keymap for `t3-shell-sidebar-mode'.")
+(defvar-keymap t3-shell-sidebar-mode-map
+  :doc "Keymap for `t3-shell-sidebar-mode'."
+  "RET" #'t3-shell-sidebar-activate
+  "<mouse-1>" #'t3-shell-sidebar-activate
+  "O" #'t3-shell-sidebar-open-other-window
+  "p" #'t3-shell-sidebar-peek
+  "o" #'t3-shell-sidebar-jump-by-key
+  "d" #'t3-shell-sidebar-dispatch
+  "/" #'t3-shell-sidebar-find
+  "F" #'t3-shell-sidebar-filter-by-project
+  "E" #'t3-shell-sidebar-auto-settle
+  "^" #'t3-shell-sidebar-open-parent
+  "." #'t3-shell-sidebar-menu
+  "<mouse-3>" #'t3-shell-sidebar-menu
+  "n" #'t3-shell-sidebar-next-row
+  "C-j" #'t3-shell-sidebar-next-row
+  "C-k" #'t3-shell-sidebar-previous-row
+  "j" #'t3-shell-sidebar-next-attention
+  "TAB" #'t3-shell-sidebar-toggle-group
+  "<tab>" #'t3-shell-sidebar-toggle-group
+  "=" #'t3-shell-sidebar-toggle-view
+  "f" #'t3-shell-sidebar-filter
+  "g" #'t3-shell-sidebar-refresh
+  "c" #'t3-shell-sidebar-new
+  "s" #'t3-shell-sidebar-search
+  "]" #'t3-shell-sidebar-load-older
+  "m" #'t3-shell-sidebar-mark
+  "M" #'t3-shell-sidebar-unmark-all
+  "P" #'t3-shell-sidebar-pin
+  "e" #'t3-shell-sidebar-settle
+  "z" #'t3-shell-sidebar-snooze
+  "u" #'t3-shell-sidebar-mark-unread
+  "!" #'t3-shell-sidebar-dismiss-wake
+  "C" #'t3-shell-sidebar-rename
+  "w" #'t3-shell-sidebar-copy-path
+  "R" #'t3-shell-sidebar-regenerate-title
+  "A" #'t3-shell-sidebar-archive
+  "k" #'t3-shell-sidebar-delete
+  "M-<up>" #'t3-shell-sidebar-move-up
+  "M-<down>" #'t3-shell-sidebar-move-down
+  "U" #'t3-shell-sidebar-undo
+  "<remap> <undo>" #'t3-shell-sidebar-undo
+  "q" #'quit-window)
 
 (define-derived-mode t3-shell-sidebar-mode special-mode "T3 Sidebar"
   "Every T3 thread in agent-view sections.
