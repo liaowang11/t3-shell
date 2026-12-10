@@ -336,6 +336,18 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 (defvar-local t3-shell-recall-reader--source nil
   "(ENV THREAD-ID TITLE ROWS) of this reader.")
 
+(defvar-local t3-shell-recall-reader--owner-id nil
+  "Environment identity that supplied the displayed transcript.")
+
+(defun t3-shell-recall-reader--follow-link (dest)
+  "Follow DEST from the source of the reader block at point."
+  (pcase-let ((`(,env ,thread-id . ,_) (or t3-shell-recall-reader--source (user-error "Nothing read yet"))))
+    (if (string-match-p "\\`\\(?:t3code\\|t3-thread\\|t3-citation\\)://" dest)
+        (browse-url dest) ; preserve the reader's existing deep-link behavior
+      (t3-shell--follow-source-link dest env t3-shell-recall-reader--owner-id
+                                   (or (plist-get (get-text-property (point) 't3-shell-recall-block) :source-thread)
+                                       thread-id)))))
+
 (defvar-keymap t3-shell-recall-reader-mode-map
   :doc "Keys of `t3-shell-recall-reader-mode'."
   :parent special-mode-map
@@ -363,6 +375,7 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 \\[t3-shell-recall-reader-open-shell]  open the thread in a shell at this message
 \\[t3-shell-recall-reader-refresh]  read the transcript again"
   (setq truncate-lines nil)
+  (setq-local t3-shell-markdown-link-function #'t3-shell-recall-reader--follow-link)
   (visual-line-mode 1))
 
 (defun t3-shell-recall-reader--kind (item)
@@ -382,8 +395,8 @@ Its title and input (a command), else its text or type."
            ((t3-shell-string (alist-get 'text item)))
            (t (alist-get 'type item))))))
 
-(defun t3-shell-recall-reader--render-item (item)
-  "The reader's block for transcript ITEM, as a string."
+(defun t3-shell-recall-reader--render-item (item &optional source-thread)
+  "The reader's block for transcript ITEM, originating in SOURCE-THREAD."
   (let* ((kind (t3-shell-recall-reader--kind item))
          (body (pcase kind
                  ('user (concat (propertize "You" 'face 't3-shell-recall-reader-heading) "\n"
@@ -394,14 +407,14 @@ Its title and input (a command), else its text or type."
                                 'face 't3-shell-dim 'invisible 't3-shell-recall-activity)))))
     (setq body (concat body))
     (add-text-properties 0 (length body)
-                         (list 't3-shell-recall-block (list :id (alist-get 'id item) :kind kind
+                         (list 't3-shell-recall-block (list :id (alist-get 'id item) :kind kind :source-thread source-thread
                                                             :message (alist-get 'messageId item) :item item))
                          body)
     (put-text-property 0 1 't3-shell-recall-start kind body)
     body))
 
-(defun t3-shell-recall-reader--fill (buffer env thread-id title rows)
-  "Render ROWS of THREAD-ID (ENV, TITLE) into reader BUFFER."
+(defun t3-shell-recall-reader--fill (buffer env thread-id title rows owner-id)
+  "Render ROWS of THREAD-ID (ENV, TITLE) into BUFFER, pinned to OWNER-ID."
   (with-current-buffer buffer
     (let ((inhibit-read-only t)
           (clean (if t3-shell-recall-reader--source
@@ -413,8 +426,10 @@ Its title and input (a command), else its text or type."
                                   (if clean "clean view" "full view") (length rows))
                           'face 't3-shell-dim))
       (dolist (row rows)
-        (insert (t3-shell-recall-reader--render-item (alist-get 'item row))))
-      (setq t3-shell-recall-reader--source (list env thread-id title rows))
+        (insert (t3-shell-recall-reader--render-item
+                 (alist-get 'item row) (or (alist-get 'sourceThreadId row) (t3-shell-get row 'item 'threadId)))))
+      (setq t3-shell-recall-reader--source (list env thread-id title rows)
+            t3-shell-recall-reader--owner-id owner-id)
       (if clean (add-to-invisibility-spec 't3-shell-recall-activity)
         (remove-from-invisibility-spec 't3-shell-recall-activity))
       (goto-char (point-min)))))
@@ -448,6 +463,7 @@ Its title and input (a command), else its text or type."
 T3's whole transcript is fetched; with MESSAGE-ID, point goes to that message
 and QUERY (or its first word) is highlighted in it."
   (let* ((target (cons env thread-id)) ; identity also distinguishes successive reads
+         (owner-id (t3-shell-env-id env))
          (title (or (t3-shell-string (alist-get 'title (t3-shell-row env thread-id))) "T3 thread"))
          (buffer (or (t3-shell-recall-reader--find env thread-id)
                      (generate-new-buffer (format "*T3 Reader: %s*" title)))))
@@ -461,10 +477,11 @@ and QUERY (or its first word) is highlighted in it."
      (lambda (result failure)
        (cond
         ((not (and (buffer-live-p buffer) (eq target (buffer-local-value 't3-shell-recall-reader--target buffer)))))
+        ((not (equal owner-id (t3-shell-env-id env))) (message "The source environment changed; reopen the reader"))
         (failure (message "T3: %s" failure))
         (t
          (pcase-let ((`(,heading . ,rows) (t3-shell-recall-reader--parse result)))
-           (t3-shell-recall-reader--fill buffer env thread-id (or heading title) rows)
+           (t3-shell-recall-reader--fill buffer env thread-id (or heading title) rows owner-id)
            (with-current-buffer buffer
              (when (and heading (not (string-search heading (buffer-name))))
                (rename-buffer (format "*T3 Reader: %s*" heading) t))
