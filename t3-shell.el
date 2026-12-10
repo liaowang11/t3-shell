@@ -1374,13 +1374,14 @@ workspace root wins; between equal roots, the first server in connected order."
           (setq best (list (length root) e project)))))
     (and best (cons (nth 1 best) (nth 2 best)))))
 
-(defun t3-shell--environment-for-directory (directory)
+(defun t3-shell--environment-for-directory (directory &optional environments)
   "The connected environment with a project holding DIRECTORY.
-Ask only when several do or none does."
-  (let ((owners (seq-filter (lambda (env) (t3-shell-project-for-directory directory env))
-                            (t3-shell-connected-environments))))
-    (if (= 1 (length owners)) (car owners)
-      (t3-shell-read-environment "T3 environment: " t))))
+Ask only when several do or none does.  Limit the choice to ENVIRONMENTS if set."
+  (let* ((envs (or environments (t3-shell-connected-environments)))
+         (owners (seq-filter (lambda (env) (t3-shell-project-for-directory directory env)) envs)))
+    (cond ((= 1 (length owners)) (car owners))
+          ((= 1 (length envs)) (car envs))
+          (t (t3-shell-read-environment "T3 environment: " t envs)))))
 
 (defun t3-shell--display-buffer (buffer &optional other-window)
   "Display shell BUFFER, invoking `t3-shell-before-display-function' first.
@@ -1454,16 +1455,36 @@ The thread is created on the first prompt.  DISPLAY pops to it."
                          (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env)))))
     (cdr (assoc (completing-read "Project: " choices nil t) choices))))
 
-(defun t3-shell--ensure-connected (callback)
-  (let ((envs (t3-shell-connected-environments)))
-    (if (and envs (seq-every-p #'t3-shell-projects-loaded-p envs))
-        (funcall callback envs)
-      (t3-shell-connect-configured
-       (lambda (envs)
-         (if (null envs) (message "T3 Shell: no connected server; set `t3-shell-servers' or run `t3-shell-connect'")
-           (let ((left (length envs)))
-             (dolist (env envs)
-               (t3-shell-refresh-rows env (lambda (_f) (when (zerop (cl-decf left)) (funcall callback envs))))))))))))
+(defun t3-shell--ensure-connected (callback &optional allow-unloaded)
+  "Call CALLBACK with environments ready to use.
+Normally wait for project data from at least one server.  With ALLOW-UNLOADED,
+a completed handshake is enough.  Pass nil if no connection succeeds."
+  (let (watching result)
+    (cl-labels
+        ((check (&optional _env)
+           (let* ((connected (seq-remove #'t3-shell-env-handshake-in-flight
+                                         (t3-shell-connected-environments)))
+                  (ready (if allow-unloaded connected
+                           (seq-filter #'t3-shell-projects-loaded-p connected)))
+                  (pending (or (seq-some (lambda (env)
+                                          (or (eq (t3-shell-env-state env) 'connecting)
+                                              (and (eq (t3-shell-env-state env) 'connected)
+                                                   (t3-shell-env-handshake-in-flight env))))
+                                        (t3-shell-environments))
+                               (and (not allow-unloaded)
+                                    (seq-some (lambda (env)
+                                                (gethash (t3-shell-env-url env) t3-shell--row-refresh))
+                                              connected)))))
+             (when (or ready (not pending))
+               (remove-hook 't3-shell-client-state-functions #'check)
+               (remove-hook 't3-shell--row-refresh-finished-hook #'check)
+               (if watching (run-at-time 0 nil callback (or ready connected))
+                 (setq result (funcall callback (or ready connected))))
+               t))))
+      (if (check) result
+        (setq watching t)
+        (add-hook 't3-shell-client-state-functions #'check t)
+        (add-hook 't3-shell--row-refresh-finished-hook #'check)))))
 
 (defvar t3-shell-default-project-function nil
   "Function of ENV returning the project to use outside every project.
@@ -1476,29 +1497,28 @@ It is used when the directory is in none; it may return nil.
 Without ARG follow `t3-shell-session-strategy'; with \\[universal-argument]
 start a new thread; with \\[universal-argument] \\[universal-argument] pick."
   (interactive "P")
-  (let ((directory default-directory))
+  (let ((directory default-directory)
+        (strategy (pcase arg ('(4) 'new) ('(16) 'prompt) (_ t3-shell-session-strategy))))
     (t3-shell--ensure-connected
-     (lambda (_envs)
-       (run-at-time
-        0 nil
-        (lambda ()
-          (let* ((env (t3-shell--environment-for-directory directory))
-                 (project (or (cdr (t3-shell-project-for-directory directory env))
-                              (and t3-shell-default-project-function
-                                   (funcall t3-shell-default-project-function env))))
-                 (project-id (alist-get 'id project))
-                 (strategy (pcase arg ('(4) 'new) ('(16) 'prompt) (_ t3-shell-session-strategy)))
-                 (live (seq-find (lambda (b) (let ((s (buffer-local-value 't3-shell--session b)))
-                                               (and s (eq (t3-shell-session-env s) env)
-                                                    (equal (t3-shell-session-project-id s) project-id))))
-                                 (t3-shell-buffers))))
-            (pcase strategy
-              ('new (t3-shell-new env project-id nil t))
-              ('latest (if live (t3-shell--display-buffer live)
-                         (if-let* ((row (car (t3-shell--recent-rows env project-id))))
-                             (t3-shell-open-thread env (alist-get 'id row) t)
-                           (t3-shell-new env project-id nil t))))
-              (_ (t3-shell--pick env project-id))))))))))
+     (lambda (envs)
+       (if (null envs)
+           (message "T3 Shell: no connected server; run M-x t3-shell-connect-configured or M-x t3-shell-connect")
+         (let* ((env (t3-shell--environment-for-directory directory envs))
+                (project (or (cdr (t3-shell-project-for-directory directory env))
+                             (and t3-shell-default-project-function
+                                  (funcall t3-shell-default-project-function env))))
+                (project-id (alist-get 'id project))
+                (live (seq-find (lambda (b) (let ((s (buffer-local-value 't3-shell--session b)))
+                                              (and s (eq (t3-shell-session-env s) env)
+                                                   (equal (t3-shell-session-project-id s) project-id))))
+                                (t3-shell-buffers))))
+           (pcase strategy
+             ('new (t3-shell-new env project-id nil t))
+             ('latest (if live (t3-shell--display-buffer live)
+                        (if-let* ((row (car (t3-shell--recent-rows env project-id))))
+                            (t3-shell-open-thread env (alist-get 'id row) t)
+                          (t3-shell-new env project-id nil t))))
+             (_ (t3-shell--pick env project-id)))))))))
 
 ;;;###autoload
 (defun t3-shell-other-buffer ()

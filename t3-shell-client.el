@@ -655,7 +655,7 @@ PARAMS is an alist (or nil).  Returns the request id."
                     (value (if (functionp secret) (funcall secret) secret)))
           (t3-shell-string (string-trim value)))))))
 
-(defun t3-shell--server-token (server)
+(defun t3-shell--server-token (server &optional no-prompt)
   (let ((file (plist-get server :token-file))
         (fn (plist-get server :token)))
     (cond (fn (funcall fn))
@@ -663,6 +663,7 @@ PARAMS is an alist (or nil).  Returns the request id."
                                   (string-trim (buffer-string))))
           ((and (or t3-shell-use-auth-source (plist-get server :auth-source))
                 (t3-shell--auth-source-token (plist-get server :url))))
+          (no-prompt nil)
           (t (read-passwd (format "T3 token for %s: " (plist-get server :url)))))))
 
 (defun t3-shell--bare-origin (url)
@@ -1046,21 +1047,40 @@ CALLBACK gets (REMOVED ERROR)."
                         "T3: no pairing credentials found for %s")
                       (t3-shell-env-label env)))))))))
 
+(defun t3-shell--read-connect-target ()
+  (if (null t3-shell-servers) 'unlisted
+    (let* ((all "All configured servers")
+           (choices (append
+                     (list (cons all 'all))
+                     (mapcar (lambda (server)
+                               (let ((url (plist-get server :url))
+                                     (name (plist-get server :name)))
+                                 (cons (if name (format "%s (%s)" name url) url) server)))
+                             t3-shell-servers)
+                     '(("Other server…" . unlisted)))))
+      (cdr (assoc (completing-read "Connect to T3: " choices nil t nil nil all) choices)))))
+
+(defun t3-shell--connect-unlisted ()
+  (if (equal (completing-read "T3 authentication method: " '("pairing" "bearer") nil t nil nil "pairing")
+             "pairing")
+      (call-interactively #'t3-shell-pair)
+    (t3-shell-connect (read-string "T3 server URL: " "http://127.0.0.1:3773")
+                      (read-passwd "T3 token: "))))
+
 ;;;###autoload
 (defun t3-shell-connect (url token &optional name callback token-source)
   "Connect to the T3 server at URL with TOKEN, labelled NAME.
+Interactively, choose configured servers or enter details for another server.
+Configured servers use the authentication specified in `t3-shell-servers'.
 CALLBACK gets (ENV ERROR) when the connection settles.  Optional
 TOKEN-SOURCE is a plist (:token-file ... :token ...) used to refresh
-short-lived tokens on reconnect.  Returns ENV.
-When called interactively, prompts for pairing or bearer authentication."
-  (interactive
-   (if (equal (completing-read "T3 authentication method: " '("pairing" "bearer") nil t nil nil "pairing")
-              "pairing")
-       (progn (call-interactively #'t3-shell-pair)
-              (list 't3-shell--delegated-pair nil))
-     (list (read-string "T3 server URL: " "http://127.0.0.1:3773")
-           (read-passwd "T3 token: ") nil nil)))
-  (unless (eq url 't3-shell--delegated-pair)
+short-lived tokens on reconnect.  Returns ENV for a single server."
+  (interactive (list 'choose nil))
+  (if (eq url 'choose)
+      (pcase (t3-shell--read-connect-target)
+        ('all (call-interactively #'t3-shell-connect-configured))
+        ('unlisted (t3-shell--connect-unlisted))
+        (server (t3-shell--connect-configured-server server)))
     (setq url (t3-shell--environment-key url))
     (let ((trimmed (string-trim (or token ""))))
       (when (string-empty-p trimmed) (user-error "Enter a session token"))
@@ -1069,33 +1089,68 @@ When called interactively, prompts for pairing or bearer authentication."
             (when callback (funcall callback nil probe-error))
             (unless callback (user-error "%s" probe-error))
             (gethash url t3-shell--environments))
-        (let* ((env (or (gethash url t3-shell--environments)
-                        (puthash url (t3-shell-env--make :url url) t3-shell--environments)))
-               (previous (t3-shell-env-token env)))
-          (t3-shell--switch-auth-mode env 'bearer)
-          (puthash url trimmed t3-shell--tokens)
-          (setf (t3-shell-env-wanted env) t
-                (t3-shell-env-auth-failed env) nil)
-          (when token-source (setf (t3-shell-env-token-source env) token-source))
-          (when name (setf (t3-shell-env-name env) name))
-          (t3-shell--cancel-reconnect env)
-          (if (eq (t3-shell-env-state env) 'connected)
-              (if (not (equal trimmed previous))
-                  (t3-shell-request env "set-token" `((token . ,trimmed))
-                                    (lambda (_r failure)
-                                      (when callback (funcall callback (and (not failure) env) failure))))
-                (when callback (funcall callback env nil)))
-            (let ((t3-shell--supplied-token-env env))
-              (t3-shell--connect env callback)))
-          env)))))
+        (t3-shell--connect-bearer url trimmed name callback token-source)))))
 
+(defun t3-shell--connect-bearer (url token name callback token-source)
+  (let* ((env (or (t3-shell-env-by-url url)
+                  (puthash url (t3-shell-env--make :url url) t3-shell--environments)))
+         (previous (t3-shell-env-token env)))
+    (t3-shell--switch-auth-mode env 'bearer)
+    (puthash url token t3-shell--tokens)
+    (setf (t3-shell-env-wanted env) t
+          (t3-shell-env-auth-failed env) nil)
+    (when token-source (setf (t3-shell-env-token-source env) token-source))
+    (when name (setf (t3-shell-env-name env) name))
+    (t3-shell--cancel-reconnect env)
+    (if (eq (t3-shell-env-state env) 'connected)
+        (if (not (equal token previous))
+            (t3-shell-request env "set-token" `((token . ,token))
+                              (lambda (_r failure)
+                                (when callback (funcall callback (and (not failure) env) failure))))
+          (when callback (funcall callback env nil)))
+      (let ((t3-shell--supplied-token-env env))
+        (t3-shell--connect env callback)))
+    env))
+
+(defun t3-shell--connect-configured-server (server &optional callback no-prompt)
+  (let* ((url (plist-get server :url))
+         (name (plist-get server :name))
+         (env (t3-shell-env-by-url url)))
+    (cond
+     ((and env (eq (t3-shell-env-state env) 'connecting))
+      (if callback (funcall callback nil nil)
+        (message "T3 Shell: already connecting to %s" (t3-shell-env-label env)))
+      env)
+     ((eq (t3-shell--server-auth-mode server) 'pairing)
+      (t3-shell--connect-paired url name callback (plist-get server :client-label)))
+     (t
+      (let* ((origin (t3-shell--bare-origin url))
+             (allowed (and origin (t3-shell--http-allowed-p origin (eq t (plist-get server :allow-http)))))
+             (token (and allowed (t3-shell-string (string-trim (or (t3-shell--server-token server no-prompt) ""))))))
+        (if token
+            ;; The helper validates the descriptor before authenticating.
+            (t3-shell--connect-bearer origin token name callback server)
+          (let ((failure (if allowed
+                             "No saved token; configure a token source or run M-x t3-shell-connect"
+                           "Configure a bare HTTPS origin or opt in to HTTP on a trusted route")))
+            (if callback (funcall callback nil failure)
+              (user-error "%s" failure)))))))))
+
+;;;###autoload
 (defun t3-shell-connect-configured (&optional callback)
-  "Connect every server in `t3-shell-servers' that is not connected yet.
-CALLBACK runs once with the list of connected environments."
-  (let ((servers (seq-remove (lambda (server)
-                               (when-let* ((env (t3-shell-env-by-url (plist-get server :url))))
-                                 (memq (t3-shell-env-state env) '(connected connecting))))
-                             t3-shell-servers))
+  "Start background connections to every server in `t3-shell-servers'.
+Skip servers already connected or connecting.  Use saved credentials.
+CALLBACK receives the connected environments when this batch settles."
+  (interactive)
+  (when (and (called-interactively-p 'interactive) (null t3-shell-servers))
+    (user-error "No T3 servers configured; set `t3-shell-servers'"))
+  (let ((servers (seq-remove
+                  (lambda (server)
+                    (when-let* ((env (t3-shell-env-by-url (plist-get server :url))))
+                      (memq (t3-shell-env-state env) '(connected connecting))))
+                  (cl-remove-duplicates t3-shell-servers :test #'equal :from-end t
+                                        :key (lambda (server)
+                                               (t3-shell--environment-key (plist-get server :url))))))
         (left 0))
     (if (null servers)
         (when callback (funcall callback (t3-shell-connected-environments)))
@@ -1115,12 +1170,7 @@ CALLBACK runs once with the list of connected environments."
           ;; A bad entry or a failing token source belongs to this host alone.
           ;; Do not print an arbitrary credential source's exception contents.
           (condition-case err
-              (if (eq (t3-shell--server-auth-mode server) 'pairing)
-                  (t3-shell--connect-paired url name done (plist-get server :client-label))
-                (let ((source (append (when-let* ((file (plist-get server :token-file))) (list :token-file file))
-                                      (when-let* ((fn (plist-get server :token))) (list :token fn))
-                                      (when-let* ((as (plist-get server :auth-source))) (list :auth-source as)))))
-                  (t3-shell-connect url (t3-shell--server-token server) name done source)))
+              (t3-shell--connect-configured-server server done t)
             (error (if settled (signal (car err) (cdr err))
                      (funcall done nil "Could not start connection; check this server's configuration and credential source")))))))))
 
@@ -1161,10 +1211,10 @@ Stock's \"Retry now\" on its reconnecting banner."
                                     (when-let* ((fn (plist-get configured :token))) (list :token fn))
                                     (when-let* ((as (plist-get configured :auth-source))) (list :auth-source as)))))))))
 
-(defun t3-shell-read-environment (prompt &optional connected-only)
+(defun t3-shell-read-environment (prompt &optional connected-only environments)
   "Read an environment with PROMPT; return it.
-A single candidate is returned directly."
-  (let* ((envs (if connected-only (t3-shell-connected-environments) (t3-shell-environments)))
+A single candidate is returned directly.  Use ENVIRONMENTS if supplied."
+  (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
          (choices (mapcar (lambda (env) (cons (format "%s (%s)" (t3-shell-env-label env) (t3-shell-env-state env)) env))
                           envs)))
     (cond ((null choices) (user-error "No T3 environment; run `t3-shell-connect' or set `t3-shell-servers'"))

@@ -131,10 +131,13 @@
        (unless (eq 'bearer (t3-shell-env-auth-mode env)) (error "Expected bearer mode after switch"))
        (t3-shell-request-sync env "projects" nil 20)
 
-       (setq done nil failure nil)
-       (t3-shell--connect-paired url "paired-stock" (lambda (e f) (setq env e failure f done t)))
-       (t3-shell-test-wait "switch back to pairing" (lambda () done) 30)
-       (when failure (error "switch back to pairing failed: %s" failure))
+       (cl-letf (((symbol-function 'completing-read)
+                  (lambda (&rest _) (format "paired-stock (%s)" url))))
+         (call-interactively #'t3-shell-connect))
+       (t3-shell-test-wait "switch back to pairing"
+                           (lambda () (and (eq (t3-shell-env-state env) 'connected)
+                                           (not (t3-shell-env-handshake-in-flight env))))
+                           30)
        (unless (eq 'pairing (t3-shell-env-auth-mode env)) (error "Expected pairing mode after switch back"))
        (when (t3-shell-env-token env) (error "Expected bearer token cleared after switching back to pairing"))
        (t3-shell-request-sync env "project-group-preflight" nil 20)

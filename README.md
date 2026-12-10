@@ -121,6 +121,8 @@ Use a one-time pairing link to establish the renewable credential:
 
 Then run `M-x t3-shell-pair` once and paste a pairing link (direct, hosted, or `t3code://pair?...`) or enter the server and one-time code. T3 Shell stores a persisted per-environment P-256 proof key and renewable credential under `t3-shell-auth-directory` (default `auth/` inside `t3-shell-helper-directory`), renews short-lived 1-hour access tokens automatically across the server's 30-day sliding window without dropping the connection, and prompts you to re-pair if the session is revoked or expires after 30 days offline. Use `M-x t3-shell-unpair` to disconnect and delete the stored key and session for a server.
 
+Run `M-x t3-shell-connect` and choose a configured server or accept **All configured servers**. Configured servers use their saved authentication settings. Choose **Other server…** to enter details for an unlisted server. `M-x t3-shell-connect-configured` starts the batch directly. Connections run independently in the background, and the sidebar and project index update as each server comes online.
+
 Remote servers require HTTPS by default. For a direct Tailscale IP or MagicDNS connection (`:auth bearer` or `:auth pairing`), add `:allow-http t` to the individual entry for the verified Tailnet address:
 
 ```elisp

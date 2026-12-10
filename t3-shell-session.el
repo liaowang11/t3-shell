@@ -72,6 +72,9 @@
 (defvar t3-shell-rows-changed-hook nil
   "Hook run after any environment's rows or projects change.")
 
+(defvar t3-shell--row-refresh-finished-hook nil
+  "Hook run after a row refresh settles, including on failure.")
+
 ;;;; Subscriptions
 
 (defvar t3-shell--subscriptions nil
@@ -211,18 +214,19 @@ Stock's sidebar setting does the same."
      env "projects" nil
      (lambda (projects proj-failure)
        (unless proj-failure
-         (puthash url projects t3-shell--projects)
-         (puthash url t t3-shell--projects-loaded))
+         (puthash url projects t3-shell--projects))
        (t3-shell-request
         env "threads" `((archived . :false) (olderPages . 0)
                         (workingShelf . ,(if t3-shell-working-shelf t :false)))
         (lambda (result failure)
           (let ((current (gethash url t3-shell--row-refresh)))
             (remhash url t3-shell--row-refresh)
+            (unless proj-failure (puthash url t t3-shell--projects-loaded))
             (unless failure
               (t3-shell--apply-rows env (t3-shell--thread-rows result)))
             (let ((err (or failure proj-failure)))
               (t3-shell--run-refresh-callbacks (plist-get current :callbacks) err))
+            (run-hooks 't3-shell--row-refresh-finished-hook)
             (when (plist-get current :again)
               (t3-shell--start-row-refresh env (plist-get current :next-callbacks))))))))))
 
