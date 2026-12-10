@@ -478,7 +478,7 @@ sets it off, and a folded header ends in \" ⋯\"."
          (working (seq-count (lambda (e) (and (eq 'working (t3-shell-sidebar-section (cdr e)))
                                               (not (t3-shell-sidebar--listed-parent-p e))))
                              entries)))
-    (concat " T3"
+    (concat " T3  C-c . Actions"
             (if (> need 0) (propertize (format "  %d need you" need) 'face 'warning) "")
             (if (> working 0) (propertize (format "  %d working" working) 'face 't3-shell-running) "")
             (if t3-shell-sidebar--marks (format "  %d marked" (length t3-shell-sidebar--marks)) "")
@@ -566,6 +566,7 @@ sets it off, and a folded header ends in \" ⋯\"."
 (defvar-keymap t3-shell-sidebar-mode-map
   :doc "Keymap for `t3-shell-sidebar-mode'."
   "@" #'t3-shell-connections
+  "C-c ." #'t3-shell-actions
   "RET" #'t3-shell-sidebar-activate
   "<mouse-1>" #'t3-shell-sidebar-activate
   "O" #'t3-shell-sidebar-open-other-window

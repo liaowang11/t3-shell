@@ -282,6 +282,7 @@ a space."
   :doc "Keymap for `t3-shell-projects-mode'."
   :parent tabulated-list-mode-map
   "@" #'t3-shell-connections
+  "C-c ." #'t3-shell-actions
   "RET" #'t3-shell-projects-open
   "TAB" #'t3-shell-projects-toggle-checkouts
   "<tab>" #'t3-shell-projects-toggle-checkouts
@@ -317,7 +318,7 @@ a space."
         tabulated-list-sort-key nil)
   (setq-local truncate-lines t)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-projects-refresh)))
-  (setq mode-line-process '(:eval (if t3-shell-projects--loading " loading" "")))
+  (setq-local mode-line-process '((:eval (if t3-shell-projects--loading " loading" "")) "  C-c . Actions"))
   (add-hook 'kill-buffer-hook
             (lambda ()
               (unless (seq-some (lambda (b) (and (not (eq b (current-buffer)))

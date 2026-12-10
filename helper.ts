@@ -2005,7 +2005,7 @@ function threadWorktree(session: Session, threadId: ThreadId) {
   return { path, project };
 }
 
-async function worktreeHasOtherThreads(session: ConnectedSession, path: string, deleting?: ThreadId) {
+async function worktreeHasOtherThreads(session: ConnectedSession, path: string, deleting?: ThreadId, keepSideChats = false) {
   const signal = rpcSignal(session);
   const [{ threadIds }, archive] = await Promise.all([
     Effect.runPromise(session.client[rpc.getWorktreeThreadIds]({ worktreePath: path }), { signal }),
@@ -2015,7 +2015,7 @@ async function worktreeHasOtherThreads(session: ConnectedSession, path: string, 
   if (archive.threads.some((row) => row.id !== deleting && row.worktreePath != null &&
       normalizeProjectPathForComparison(row.worktreePath) === key)) return true;
   if (!threadIds.some((id) => id !== deleting)) return false;
-  if (deleting === undefined) return true;
+  if (deleting === undefined || keepSideChats) return true;
   const family = await Effect.runPromise(session.client[rpc.getThreadFamily]({ threadId: deleting }), { signal });
   const sideChats = new Set(family.threads.filter(({ lineage }) =>
     lineage.sideChat === true && lineage.parentThreadId === deleting).map(({ id }) => id));
@@ -3200,6 +3200,37 @@ async function handle(method: unknown, params: Params) {
       }
       return [JSON.stringify({ title, threadId, environmentId: session.environmentId, updatedAt }),
         ...items.map((row) => JSON.stringify(row))].join("\n") + "\n";
+    }
+    case "review-checkout-diff":
+    case "review-worktree-cleanup": {
+      // Resolve this on the owning server. The path from the review menu is an
+      // assertion against a stale selection, never the cwd of an arbitrary query.
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const cwd = selectedThreadWorkspace(session, threadId);
+      if (cwd !== params.checkout) throw new HelperError("The checkout changed. Reopen Review work.");
+      if (method === "review-checkout-diff") {
+        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind: "working-tree" }),
+          "Could not read the current checkout diff on this server.");
+        const source = preview.sources.find((s) => s.kind === "working-tree");
+        if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return this checkout's working-tree preview.");
+        // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
+        const limit = 512 * 1024;
+        const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
+        return { diff: source.diff.slice(0, end),
+          partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
+            (!source.diff && !!source.files?.length) || source.diff.length > limit };
+      }
+      // Assessment only. This thread remains open, so unlike cascade deletion even
+      // its own side chats count as other users. Unknown is never reported as clean.
+      if (!threadWorktree(session, threadId)) return { status: "root" };
+      const shared = await worktreeHasOtherThreads(session, cwd, threadId, true).catch(() => null);
+      if (shared === null) return { status: "unknown" };
+      if (shared) return { status: "shared" };
+      const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }),
+        "Could not check the worktree. No files were removed.");
+      if (!("isRepo" in status) || !status.isRepo || status.workingTree.rootPath !== cwd) return { status: "unknown" };
+      return { status: status.hasWorkingTreeChanges ? "dirty" : "clean" };
     }
     case "checkpoint-diff": {
       const session = attached();
