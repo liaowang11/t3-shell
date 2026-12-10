@@ -170,11 +170,16 @@ subagents, side chats or delegated tasks names them as stock's
 childThreadInputsTitle does (\"Subagent needs approval\")."
   (pcase-let ((`(,status . ,_kind) (t3-shell-row-status row))
               (children (and env (alist-get 'attention row)
-                             (mapcar #'cdr (t3-shell-child-inputs env (alist-get 'id row))))))
+                             (t3-shell-child-inputs env (alist-get 'id row)))))
     (cond
      ((and (not (eq status 'blocked)) (alist-get 'attention row)
            (or children (null (t3-shell--request-kind row))))
-      (cond (children (t3-shell-child-inputs-title children))
+      (cond (children
+             (let ((hosts (delete-dups
+                           (cl-loop for (owner . _) in children unless (eq env owner)
+                                    collect (t3-shell-env-display-label owner)))))
+               (concat (t3-shell-child-inputs-title (mapcar #'cdr children))
+                       (when hosts (concat " @ " (string-join hosts ", "))))))
             ((equal (alist-get 'attention row) "approval") "Subagent needs approval")
             (t "Subagent needs input")))
      ((eq status 'limited)
@@ -1297,6 +1302,13 @@ The value is (REQUEST . ITEM)."
           (seq-find (lambda (item) (equal (alist-get 'requestId item) (alist-get 'id request)))
                     (mapcar (lambda (row) (alist-get 'item row)) (alist-get 'visibleTurnItems projection))))))
 
+(defun t3-shell-sidebar--peek-decisions (pending)
+  "Offered approval decisions for PENDING, never a broader fallback."
+  (when (and pending (not (alist-get 'questions (cdr pending)))
+             (not (member (alist-get 'kind (car pending)) '("user_input" "auth_refresh" "dynamic_tool_call")))
+             (member (t3-shell-get (car pending) 'responseCapability 'type) '(nil "live")))
+    (t3-shell-ui--approval-options (cdr pending))))
+
 (defun t3-shell-sidebar--peek-lines (env row session)
   "The peek of ROW on ENV, whose open SESSION supplies the pending request."
   (let* ((label (t3-shell-sidebar-status-label row))
@@ -1316,6 +1328,11 @@ The value is (REQUEST . ITEM)."
                               (if label (concat "  " (propertize label 'face (t3-shell-sidebar--label-face label))) ""))
                       (propertize (t3-shell-sidebar--project-line env row) 'face 't3-shell-sidebar-detail)
                       "")))
+    (when pending
+      (setq lines (append lines (list (concat "Responds in: " (t3-shell-request-owner-label env row t)) ""))))
+    (when-let* ((children (t3-shell-child-inputs env (alist-get 'id row))))
+      (setq lines (append lines (mapcar (lambda (entry) (t3-shell-child-attention-label entry t)) children)
+                          '("C-c . in the sidebar → Open waiting child" ""))))
     (cond
      ((and pending (or (alist-get 'questions item)
                        (equal (alist-get 'kind (car pending)) "user_input")))
@@ -1327,7 +1344,11 @@ The value is (REQUEST . ITEM)."
                                          collect (format "  %d. %s" n (alist-get 'label option)))
                                 (list ""))))
         (setq lines (append lines (list (propertize "Waiting for your answer…" 'face 't3-shell-dim) ""))))
-      (setq keys "1-9 answer  r reply"))
+      (let ((questions (append (alist-get 'questions item) nil)))
+        (setq keys (if (and (= 1 (length questions)) (seq-first (alist-get 'options (car questions)))
+                            (not (t3-shell-truthy (alist-get 'multiSelect (car questions))))
+                            (not (equal "not_resumable" (t3-shell-get (car pending) 'responseCapability 'type))))
+                       "1-9 answer  r reply" "Inspect the form in its thread  r reply"))))
      (pending
       (let ((what (pcase (alist-get 'requestKind item)
                     ("command" "Run command") ("file-read" "Read file") ("file-change" "Change files")
@@ -1336,7 +1357,15 @@ The value is (REQUEST . ITEM)."
                                                 (or (t3-shell-string (alist-get 'prompt item))
                                                     (t3-shell-string (alist-get 'title item)) "")))
                             (list "")))
-        (setq keys "y Allow  ! Always Allow  n Reject  r reply")))
+        (let ((options (t3-shell-sidebar--peek-decisions pending)))
+          ;; ! in the peek has always meant *this session*.  Never silently
+          ;; substitute a persistent acceptAlways; open the card to choose it.
+          (setq keys (mapconcat #'identity
+                                (append (cl-loop for (decision . key) in '(("accept" . "y") ("acceptForSession" . "!")
+                                                                          ("decline" . "n"))
+                                                 for label = (cdr (assoc decision options))
+                                                 when label collect (format "%s %s" key label))
+                                        '("r reply")) "  ")))))
      ((and (null session) (t3-shell-sidebar-needs-you-p row))
       (setq lines (append lines (list (propertize "Loading the request…" 'face 't3-shell-dim) "")))))
     (when message (setq lines (append lines (list (propertize "Last message" 'face 't3-shell-dim) message ""))))
@@ -1422,10 +1451,8 @@ thread, so it is not marked read.  Point stays in the sidebar."
 
 (defun t3-shell-sidebar--peek-respond (decision)
   (let ((pending (t3-shell-sidebar--peek-request (t3-shell-sidebar--peek-session))))
-    (unless (and pending
-                 (not (alist-get 'questions (cdr pending)))
-                 (not (equal (alist-get 'kind (car pending)) "user_input")))
-      (user-error "Nothing here waits for an approval"))
+    (unless (assoc decision (t3-shell-sidebar--peek-decisions pending))
+      (user-error "This request does not offer that decision; RET opens its thread"))
     (t3-shell-sidebar--peek-call "respond" `((requestId . ,(alist-get 'id (car pending))) (decision . ,decision)))))
 
 (defun t3-shell-sidebar-peek-allow ()
@@ -1450,7 +1477,8 @@ thread, so it is not marked read.  Point stays in the sidebar."
          (questions (append (alist-get 'questions (cdr pending)) nil))
          (question (car questions))
          (option (and question (nth (1- n) (append (alist-get 'options question) nil)))))
-    (unless question (user-error "Nothing here waits for an answer"))
+    (unless (and question (not (equal "not_resumable" (t3-shell-get (car pending) 'responseCapability 'type))))
+      (user-error "No answerable question here"))
     (when (or (cdr questions) (t3-shell-truthy (alist-get 'multiSelect question)))
       (user-error "Answer this form in the thread: RET opens it"))
     (unless option (user-error "No option %d" n))

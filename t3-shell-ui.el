@@ -476,8 +476,8 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                          box)
     box))
 
-(defun t3-shell-ui-approval-block (item pending)
-  "The permission box for approval ITEM; PENDING is its runtime request or nil."
+(defun t3-shell-ui-approval-block (item pending &optional owner)
+  "Permission box for ITEM.  PENDING is its runtime request; OWNER labels it."
   (let* ((kind (alist-get 'requestKind item))
          (what (pcase kind
                  ("command" "Run command") ("file-read" "Read file") ("file-change" "Change files")
@@ -492,7 +492,7 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
              (respond (lambda (decision) (t3-shell-respond request-id decision)))
              (view (lambda () (t3-shell-view-request request-id)))
              (keyed (t3-shell-ui--approval-buttons options respond))
-             (body (append
+             (body (append (when owner (list (concat "Responds in: " owner)))
                     (list (propertize (concat what ":") 'face 'bold))
                     (mapcar (lambda (l) (propertize l 'face 't3-shell-fragment-title))
                             (seq-take (split-string (string-trim detail) "\n") 12))
@@ -513,8 +513,9 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
 (declare-function t3-shell-open-thread "t3-shell")
 
 (defun t3-shell-ui--approval-options (item)
-  (or (mapcar (lambda (o) (cons (alist-get 'decision o) (alist-get 'label o))) (alist-get 'options item))
-      '(("accept" . "Allow") ("acceptForSession" . "Always Allow") ("decline" . "Reject"))))
+  (if (assq 'options item)
+      (mapcar (lambda (o) (cons (alist-get 'decision o) (alist-get 'label o))) (alist-get 'options item))
+    '(("accept" . "Allow") ("acceptForSession" . "Always Allow") ("decline" . "Reject"))))
 
 (defun t3-shell-ui-child-respond (env thread-id request-id decision)
   "Answer the approval REQUEST-ID of child THREAD-ID on ENV with DECISION.
@@ -532,8 +533,22 @@ detail arrives."
          (detail (or (t3-shell-string (alist-get 'prompt item)) (alist-get 'kind request) ""))
          (live (equal "live" (alist-get 'type (alist-get 'responseCapability request))))
          (options (and live (t3-shell-ui--approval-options item)))
-         (respond (lambda (decision) (t3-shell-ui-child-respond env id request-id decision)))
-         (open (lambda () (t3-shell-open-thread env id t)))
+         ;; Closures can outlive a projection (e.g. a parked viewport).  Never
+         ;; reuse an old card against a replacement environment at the same URL.
+         (owner-id (t3-shell-env-id env))
+         (check-owner (lambda ()
+                        (unless (and (equal owner-id (t3-shell-env-id env)) (t3-shell-env-ready-p env))
+                          (user-error "Child environment changed or is offline; reopen its request"))))
+         (respond (lambda (decision)
+                    (funcall check-owner)
+                    (let* ((child (t3-shell-find-session env id))
+                           (pair (and child (seq-find (lambda (p) (equal request-id (alist-get 'id (car p))))
+                                                     (t3-shell-pending-approvals (t3-shell-session-projection child))))))
+                      (unless (and pair (equal "live" (t3-shell-get (car pair) 'responseCapability 'type))
+                                   (assoc decision (t3-shell-ui--approval-options (cdr pair))))
+                        (user-error "That child approval or decision is no longer available")))
+                    (t3-shell-ui-child-respond env id request-id decision)))
+         (open (lambda () (funcall check-owner) (t3-shell-open-thread env id t)))
          (body (append
                 (mapcar (lambda (l) (propertize l 'face 't3-shell-fragment-title))
                         (seq-take (split-string (string-trim detail) "\n") 12))
@@ -545,13 +560,14 @@ detail arrives."
                                     (append (t3-shell-ui--approval-buttons options respond)
                                             (list (t3-shell-ui-button "Open thread (o)" open)))
                                     " "))))
-         (box (t3-shell-ui--box (concat "⚠ Approval needed from " title " ⚠") body)))
+         (box (t3-shell-ui--box (concat "⚠ Approval needed from " title " ⚠")
+                                (cons (concat "Responds in: " (t3-shell-request-owner-label env row t)) body))))
     (t3-shell-ui--permission-card box request-id options respond open t)))
 
-(defun t3-shell-ui--child-approval-blocks (projection)
+(defun t3-shell-ui--child-approval-blocks (projection &optional owner)
   "Cards for the approvals the children of PROJECTION's thread wait on.
-This is stock's ChildThreadApprovals."
-  (when-let* ((session (seq-find (lambda (s) (eq (t3-shell-session-projection s) projection)) t3-shell--sessions))
+OWNER is the rendering session, if known.  This is stock's ChildThreadApprovals."
+  (when-let* ((session (or owner (seq-find (lambda (s) (eq (t3-shell-session-projection s) projection)) t3-shell--sessions)))
               (id (t3-shell-session-thread-id session)))
     (mapcar (lambda (approval)
               (pcase-let ((`(,env ,row ,request ,item) approval))
@@ -635,8 +651,8 @@ The question text and its answer, else \"Input requested\"."
                                    (t "")))))
             "\n\n")))
 
-(defun t3-shell-ui-question-block (item pending)
-  "The question form for user-input ITEM; PENDING is its runtime request or nil."
+(defun t3-shell-ui-question-block (item pending &optional owner)
+  "Question form for ITEM.  PENDING is its runtime request; OWNER labels it."
   (let ((questions (alist-get 'questions item))
         (request-id (alist-get 'requestId item)))
     (if (not pending)
@@ -663,7 +679,8 @@ The question text and its answer, else \"Input requested\"."
              (buttons (concat (if single (propertize "Press a number, type your own answer at the prompt, or " 'face 't3-shell-dim) "")
                               (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id))) " "
                               (t3-shell-ui-button "Dismiss (d)" (lambda () (t3-shell-dismiss-question request-id)))))
-             (box (t3-shell-ui--box "? Question" (append lines (list buttons))))
+             (box (t3-shell-ui--box "? Question" (append (when owner (list (concat "Answer goes to: " owner)))
+                                                         lines (list buttons))))
              (map (make-sparse-keymap)))
         (set-keymap-parent map t3-shell-ui-button-map)
         (define-key map (kbd "y") (lambda () (interactive) (t3-shell-answer request-id)))
@@ -1032,10 +1049,16 @@ Link labels can depend on live thread titles: recheck what was actually used."
     (puthash id entry next)
     (nth 1 entry)))
 
-(defun t3-shell-ui-blocks (projection history &optional working)
+(defun t3-shell-ui-blocks (projection history &optional working session)
   "Turn PROJECTION into a list of (KEY . STRING) blocks.
-HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
-  (let* ((style (list t3-shell-markdown-fontify-limit t3-shell-markdown-languages
+HISTORY is paging metadata; WORKING is non-nil while a turn runs.
+SESSION, when supplied, gives interactive request cards an exact owner."
+  (let* ((owner (when (and session (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
+                                            (alist-get 'runtimeRequests projection)))
+                  (t3-shell-request-owner-label (t3-shell-session-env session)
+                                               `((title . ,(t3-shell-session-title session))
+                                                 (id . ,(t3-shell-session-thread-id session))) t)))
+         (style (list t3-shell-markdown-fontify-limit t3-shell-markdown-languages
                       t3-shell-markdown-link-label-function t3-shell-markdown-link-map
                       custom-enabled-themes))
          (previous-markdown (and (equal style t3-shell-ui--markdown-style)
@@ -1160,9 +1183,9 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
                                     (t3-shell-ui--cached-markdown id (alist-get 'markdown item) previous-markdown next-markdown) "\n"))
                            ("todo_list" (t3-shell-ui--plan-block item))
                            ("approval_request"
-                            (t3-shell-ui-approval-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item))))
+                            (t3-shell-ui-approval-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner))
                            ("user_input_request"
-                            (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item))))
+                            (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner))
                            ("error" (concat (t3-shell-ui--error-block item) "\n"))
                            ("checkpoint" (t3-shell-ui--checkpoint-block item))
                            ("run_interrupt_request" (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item))))
@@ -1191,7 +1214,7 @@ HISTORY is the helper's paging metadata; WORKING is non-nil while a turn runs."
       (flush t))
     (when-let* ((queue (t3-shell-ui--queue-block projection)))
       (push (cons "queue" (concat queue "\n")) blocks))
-    (dolist (card (t3-shell-ui--child-approval-blocks projection)) (push card blocks))
+    (dolist (card (t3-shell-ui--child-approval-blocks projection session)) (push card blocks))
     (setq t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown)
     (t3-shell-ui--space-notices (t3-shell-ui--drop-repeated-notices (nreverse blocks)))))
 

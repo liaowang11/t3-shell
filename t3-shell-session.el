@@ -377,6 +377,17 @@ CHILDREN is a list of child rows that wait for the user."
         (format "%s needs %s" (if (eq kind 'side) "Side chat" "Subagent") need)
       (format "%d %s need %s" count (pcase kind ('side "side chats") ('subagent "subagents") (_ "threads")) need))))
 
+(defun t3-shell-request-owner-label (env row &optional exact)
+  "Readable owner of ROW on ENV; EXACT also includes the thread ID."
+  (format "%s @ %s%s" (t3-shell--one-line (or (t3-shell-string (alist-get 'title row)) "Untitled"))
+          (t3-shell--one-line (t3-shell-env-display-label env))
+          (if exact (format " [%s]" (t3-shell--one-line (alist-get 'id row))) "")))
+
+(defun t3-shell-child-attention-label (entry &optional exact)
+  "Kind of attention and owner of child ENTRY; EXACT includes its thread ID."
+  (format "%s: %s" (if (equal "user_input" (t3-shell--request-kind (cdr entry))) "Question" "Approval")
+          (t3-shell-request-owner-label (car entry) (cdr entry) exact)))
+
 (defun t3-shell--row-put (table id key value)
   "Set KEY to VALUE in the row ID of TABLE, in place."
   (let ((row (gethash id table)))
@@ -491,6 +502,8 @@ the children whose detail is loaded.  Questions are left out, as stock does:
 they are answered in the child's own thread."
   (mapcan (lambda (entry)
             (when-let* ((session (t3-shell-find-session (car entry) (alist-get 'id (cdr entry))))
+                        ((or (not (t3-shell-session-env-id session))
+                             (equal (t3-shell-session-env-id session) (t3-shell-env-id (car entry)))))
                         (projection (t3-shell-session-projection session)))
               (mapcar (lambda (pair) (list (car entry) (cdr entry) (car pair) (cdr pair)))
                       (t3-shell-pending-approvals projection))))
@@ -539,8 +552,10 @@ A projection of CHILD-ID on CHILD-ENV affects only its ancestors."
                                       (t3-shell--parent-sessions))
                         (t3-shell--parent-sessions)))
         (let* ((approvals (t3-shell-child-approvals (t3-shell-session-env parent) (t3-shell-session-thread-id parent)))
-               (keys (mapcar (lambda (a) (list (t3-shell-env-url (nth 0 a)) (alist-get 'id (nth 1 a))
-                                               (alist-get 'id (nth 2 a)) (nth 3 a)))
+               (keys (mapcar (pcase-lambda (`(,env ,row ,request ,item))
+                               (list (t3-shell-env-url env) (t3-shell-env-id env) (alist-get 'id row)
+                                     (t3-shell-request-owner-label env row) (alist-get 'id request)
+                                     (t3-shell-get request 'responseCapability 'type) item))
                              approvals)))
           (unless (equal keys (gethash parent t3-shell--child-approval-keys))
             (puthash parent keys t3-shell--child-approval-keys)

@@ -286,7 +286,7 @@ Neither preset changes an idle submission, request answer or explicit command."
        (append
         (if projection
             (t3-shell-ui-blocks projection (t3-shell-session-history session)
-                                (eq (t3-shell-session-status session) 'working))
+                                (eq (t3-shell-session-status session) 'working) session)
           (list (cons "intro" (t3-shell--intro session))))
         (t3-shell--status-blocks session))))
     (t3-shell--update-busy-hint)))
@@ -527,17 +527,10 @@ PR-LABEL, when present, is the linked pull request next to its branch."
          (project (t3-shell-project env id))
          (name (if project (t3-shell-project-name env id)
                  (or id (if (t3-shell-session-thread-id session) "project unknown" "scratch"))))
-         (host (t3-shell-env-label env))
          (path (t3-shell--context-workspace session))
-         (where (t3-shell--workspace-label session))
-         ;; Duplicate aliases are legal. Don't make two machines look alike.
-         (show-origin (and (t3-shell-env-name env)
-                           (or detail (seq-some (lambda (other)
-                                                  (and (not (eq env other))
-                                                       (equal host (t3-shell-env-label other))))
-                                                (t3-shell-environments))))))
+         (where (t3-shell--workspace-label session)))
     (concat (mapconcat #'t3-shell--one-line
-                       (list (if show-origin (format "%s (%s)" host (t3-shell-env-url env)) host)
+                       (list (t3-shell-env-display-label env detail)
                              name (or where path "checkout unknown")) " · ")
             (if pr-label (concat " ➤ " pr-label " ➤ ") " · ")
             (t3-shell--one-line (t3-shell-session-title session))
@@ -628,21 +621,25 @@ It names the thread on another server that delegated SESSION's."
     (_ "")))
 
 (defun t3-shell--header-child-inputs (session)
-  "Stock's child-input line for SESSION's children waiting on you.
-The children are subagents, side chats or delegated tasks."
-  (if-let* (((not (eq (t3-shell-session-status session) 'blocked)))
-            (id (t3-shell-session-thread-id session))
+  "Name the waiting children of SESSION, including their owning servers."
+  (if-let* ((id (t3-shell-session-thread-id session))
             (children (t3-shell-child-inputs (t3-shell-session-env session) id)))
-      (concat (propertize (concat "⚠ " (t3-shell-child-inputs-title (mapcar #'cdr children)) ": "
-                                  (mapconcat (lambda (child) (t3-shell-string (alist-get 'title (cdr child))))
-                                             children ", "))
-                          'face 'warning)
+      (concat (propertize (concat "⚠ " (when (eq (t3-shell-session-status session) 'blocked)
+                                         "This thread also needs input · ")
+                                  (t3-shell-child-inputs-title (mapcar #'cdr children)) ": "
+                                  (if (cdr children) (mapconcat #'t3-shell-child-attention-label children "; ")
+                                    (t3-shell-request-owner-label (caar children) (cdar children))))
+                          'face 'warning
+                          'help-echo "C-c . → Open waiting child. A question is answered in its own thread.")
               (propertize " ➤ " 'face 't3-shell-dim))
     ""))
 
 (defun t3-shell--refresh-headers ()
   "Redraw shell header lines: a child's or a delegated task's request shows there."
-  (dolist (buffer (t3-shell-buffers)) (with-current-buffer buffer (force-mode-line-update))))
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+        (force-mode-line-update)))))
 
 (add-hook 't3-shell-rows-changed-hook #'t3-shell--refresh-headers)
 

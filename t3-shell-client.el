@@ -243,6 +243,16 @@ structures (backtraces, inspectors) never show a token.")
   (or (t3-shell-env-name env)
       (replace-regexp-in-string "\\`https?://" "" (t3-shell-env-url env))))
 
+(defun t3-shell-env-display-label (env &optional detail)
+  "Label ENV, including its origin on an alias collision or when DETAIL is set."
+  (let ((label (t3-shell-env-label env)))
+    (if (and (t3-shell-env-name env)
+             (or detail (seq-some (lambda (other) (and (not (eq env other))
+                                                       (equal label (t3-shell-env-label other))))
+                                  (t3-shell-environments))))
+        (format "%s (%s)" label (t3-shell-env-url env))
+      label)))
+
 ;;;; JSON helpers
 
 (defun t3-shell-truthy (value)
