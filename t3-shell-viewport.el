@@ -399,6 +399,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   "q" #'bury-buffer
   "C-c C-c" #'t3-shell-viewport-interrupt
   "C-c C-o" #'t3-shell-viewport-toggle
+  "C-c ." #'t3-shell-actions
   "?" #'t3-shell-viewport-help)
 
 (define-derived-mode t3-shell-viewport-view-mode special-mode "T3 Viewport"
@@ -413,6 +414,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
   (setq-local font-lock-defaults '(nil t))
+  (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
@@ -421,7 +423,9 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   (when-let* ((session t3-shell-viewport--session))
     (let ((sep (propertize " ➤ " 'face 't3-shell-dim)))
       (concat " " (propertize (if (derived-mode-p 't3-shell-viewport-compose-mode) "Compose" "View") 'face 'bold)
-              sep (t3-shell-session-title session)
+              sep (if (derived-mode-p 't3-shell-viewport-compose-mode)
+                      (concat "To: " (t3-shell--destination-label session))
+                    (t3-shell-session-title session))
               "  " (t3-shell--status-icon (t3-shell-session-status session))
               (if (derived-mode-p 't3-shell-viewport-compose-mode)
                   (concat (if t3-shell-compose--files
@@ -604,6 +608,7 @@ With mouse EVENT, run the button at the click."
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
     (t3-shell-compose-bind-attachment-keys map)
+    (define-key map (kbd "C-c .") #'t3-shell-actions)
     (define-key map (kbd "C-c ?") #'t3-shell-viewport-help)
     map)
   "Keymap for `t3-shell-viewport-compose-mode'.")
@@ -617,6 +622,7 @@ With mouse EVENT, run the button at the click."
   ;; The shell's completion reads the input from `t3-shell--input-start'.
   (setq-local t3-shell--input-start (point-min-marker))
   (setq-local t3-shell-compose--clipboard-owner t3-shell-viewport--shell)
+  (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
   (t3-shell-compose-setup-attachments)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
