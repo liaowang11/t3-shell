@@ -104,13 +104,43 @@ Title matches first, then message matches in T3's rank, then any other thread."
                                 (unless (member (alist-get 'id thread) shown) (funcall hit (alist-get 'id thread))))
                               threads)))))
 
-(defun t3-shell-recall--targets (project-scope)
-  "Servers to search.
-Every connected one by label, or PROJECT-SCOPE's (ENV . PROJECT-ID)."
-  (if project-scope
-      (list project-scope)
-    (mapcar #'list (sort (t3-shell-connected-environments)
-                         (lambda (a b) (string< (t3-shell-env-label a) (t3-shell-env-label b)))))))
+(defun t3-shell-recall--query (query scope)
+  "Search QUERY on ready hosts.  Return (HITS . PARTIAL-COVERAGE-SUMMARY).
+SCOPE lists (URL . PROJECT-ID) pairs; nil searches across known servers.
+Never treat an unsearched or failed target as an empty result."
+  (let ((keys (or scope
+                  (mapcar (lambda (e) (list (t3-shell-env-url e)))
+                          (sort (t3-shell-environments)
+                                (lambda (a b) (string< (t3-shell-env-label a) (t3-shell-env-label b)))))))
+        targets labels omitted searched hits)
+    (dolist (key keys)
+      (let* ((env (t3-shell-env-by-url (car key)))
+             (label (or (and env (t3-shell-env-label env)) (car key)))
+             ;; Two scoped projects can be on one host and fail independently.
+             (name (if (and (cdr scope) (cdr key)) (format "%s/%s" label (cdr key)) label)))
+        (if (and env (t3-shell-env-ready-p env))
+            (progn (push (cons env (cdr key)) targets) (push name labels))
+          (push (format "%s (%s)" name
+                        (if (and env (memq (t3-shell-env-state env) '(connected connecting)))
+                            "connecting" "offline"))
+                omitted))))
+    (cl-loop for (env result failure) in (t3-shell-recall--search (nreverse targets) query)
+             for label in (nreverse labels)
+             do (if failure (push (format "%s (%s)" label failure) omitted)
+                  (push label searched)
+                  (push (t3-shell-recall--hits-of env result) hits)))
+    (unless searched
+      (user-error "Search unavailable; no T3 target could be searched%s"
+                  (if omitted (concat ": " (string-join (nreverse omitted) ", "))
+                    "; connect a server first")))
+    (let ((coverage (and omitted (format "partial search: searched %s; unavailable: %s"
+                                         (string-join (nreverse searched) ", ")
+                                         (string-join (nreverse omitted) ", "))))
+          (matches (apply #'append (nreverse hits))))
+      (unless matches
+        (user-error "No T3 thread matches %S%s" query
+                    (if coverage (format " (%s)" coverage) "")))
+      (cons matches coverage))))
 
 (defun t3-shell-recall--current-project ()
   "(ENV . PROJECT-ID) of the shell in the current buffer, or nil."
@@ -265,12 +295,9 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   (t3-shell-recall--run query this-project #'t3-shell-recall-read-thread))
 
 (defun t3-shell-recall--run (query scope open)
-  (t3-shell--ensure-connected
-   (lambda (_envs)
-     (let ((hit (t3-shell-recall--choose query scope)))
-       (funcall open (plist-get hit :env) (plist-get hit :thread)
-                (alist-get 'messageId (plist-get hit :match)) query)))
-   t))
+  (let ((hit (t3-shell-recall--choose query scope)))
+    (funcall open (plist-get hit :env) (plist-get hit :thread)
+             (alist-get 'messageId (plist-get hit :match)) query)))
 
 (defun t3-shell-recall--read-query ()
   "Interactive arguments of the recall commands: (QUERY SCOPE)."
@@ -281,18 +308,13 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 (defun t3-shell-recall--choose (query scope)
   "Search for QUERY (in SCOPE, a (ENV . PROJECT-ID), or everywhere) and read a hit."
   (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
-  (let* ((targets (t3-shell-recall--targets scope))
-         (answers (progn (unless targets (user-error "No connected T3 server"))
-                         (t3-shell-recall--search targets query)))
-         (hits (vconcat (mapcan (lambda (answer) (t3-shell-recall--hits-of (nth 0 answer) (nth 1 answer))) answers))))
-    (dolist (answer answers)
-      (when (nth 2 answer) (message "T3 %s: %s" (t3-shell-env-label (nth 0 answer)) (nth 2 answer))))
-    (when (zerop (length hits)) (user-error "No T3 thread matches %S" query))
-    (setq t3-shell-recall--hits hits)
-    (let* ((candidates (cl-loop for hit across hits for i from 0 collect (t3-shell-recall--candidate hit i)))
-           (hit (t3-shell-recall--hit (completing-read (format "Recall %s: " query)
-                                                       (t3-shell-recall--table candidates) nil t))))
-      (or hit (user-error "No hit chosen")))))
+  (pcase-let* ((`(,hits . ,coverage)
+                (t3-shell-recall--query query (and scope (list (cons (t3-shell-env-url (car scope)) (cdr scope))))))
+               (candidates (cl-loop for hit in hits for i from 0 collect (t3-shell-recall--candidate hit i)))
+               (prompt (if coverage (format "Recall %s (%s): " query coverage) (format "Recall %s: " query))))
+    (setq t3-shell-recall--hits (vconcat hits))
+    (or (t3-shell-recall--hit (completing-read prompt (t3-shell-recall--table candidates) nil t))
+        (user-error "No hit chosen"))))
 
 ;;;; Reader view
 ;;

@@ -272,6 +272,7 @@ function buildServerConfig(legacy = legacyRolesOnly) {
 let configStreamSocket;
 let configStreamRequestId;
 const sockets = new Set();
+let descriptorStatus = 200;
 
 const server = http.createServer((req, res) => {
   if (req.method === "POST" && req.url === "/api/attachments/upload/note") {
@@ -280,8 +281,9 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (req.method === "GET" && req.url === "/.well-known/t3/environment") {
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(environment));
+    assert.equal(req.headers.authorization, undefined);
+    res.writeHead(descriptorStatus, { "Content-Type": "application/json" });
+    res.end(descriptorStatus === 200 ? JSON.stringify(environment) : "");
     return;
   }
   if (req.method === "POST" && req.url === "/api/auth/websocket-ticket/rpc") {
@@ -482,6 +484,14 @@ function waitForEvent(predicate, label) {
 }
 
 try {
+  // Wrong endpoint vs. temporary descriptor errors, through the public helper RPC.
+  for (const status of [404, 410, 408, 429, 503]) {
+    descriptorStatus = status;
+    const failure = await request("connect", { url: origin, token: TOKEN });
+    assert.match(failure.error, new RegExp(`HTTP ${status}`));
+    assert.equal(failure.errorCode, [404, 410].includes(status) ? "incompatible_descriptor" : undefined);
+  }
+  descriptorStatus = 200;
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 

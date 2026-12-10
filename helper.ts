@@ -611,12 +611,17 @@ async function fetchDescriptor(origin: string, signal: AbortSignal): Promise<Exe
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
+    if (response.status === 404 || response.status === 410) {
+      throw new HelperError(`No T3 environment descriptor at this origin (HTTP ${response.status}). Check the server URL, then retry.`, "incompatible_descriptor");
+    }
     throw new HelperError(`Could not read the T3 environment descriptor (HTTP ${response.status}).`);
   }
   let raw: unknown;
   try {
     raw = await response.json();
-  } catch {
+  } catch (error) {
+    // An incomplete body (lost connection or timeout) is not an incompatible server.
+    if (!(error instanceof SyntaxError)) throw new HelperError("Could not finish reading the T3 environment descriptor.");
     throw new HelperError("T3 returned invalid JSON when attempting to read the T3 environment descriptor.", "incompatible_descriptor");
   }
   let descriptor: ExecutionEnvironmentDescriptor;

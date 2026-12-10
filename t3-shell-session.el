@@ -507,12 +507,12 @@ Close those no longer asked. Stock subscribes to such a child's detail to show
 its card in the parent."
   (let ((wanted nil))
     (dolist (parent (t3-shell--parent-sessions))
-      (when (eq (t3-shell-env-state (t3-shell-session-env parent)) 'connected)
+      (when (t3-shell-env-ready-p (t3-shell-session-env parent))
         (dolist (entry (t3-shell--approval-children (t3-shell-session-env parent) (t3-shell-session-thread-id parent)))
           (push (cons (car entry) (alist-get 'id (cdr entry))) wanted))))
     (dolist (child wanted)
       (unless (or (t3-shell-find-session (car child) (cdr child))
-                  (not (eq (t3-shell-env-state (car child)) 'connected)))
+                  (not (t3-shell-env-ready-p (car child))))
         (let ((session (t3-shell-make-session (car child) (cdr child))))
           (push session t3-shell--child-detail-sessions)
           (t3-shell-open-session session nil t))))
@@ -671,8 +671,8 @@ With NO-FOCUS non-nil, do not change the helper's focused thread."
 For row-level actions (thread-organize, thread-link, search) from lists and
 pickers. CALLBACK gets (RESULT FAILURE); without one, a failure is reported as
 a message."
-  (unless (eq (t3-shell-env-state env) 'connected)
-    (user-error "T3 environment %s is not connected" (t3-shell-env-label env)))
+  (unless (t3-shell-env-ready-p env)
+    (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
   (t3-shell-request env method `((threadId . ,thread-id) ,@params)
                     (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
 
@@ -680,8 +680,8 @@ a message."
   "Call thread METHOD for SESSION with PARAMS plus its threadId."
   (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
   (let ((env (t3-shell-session-env session)))
-    (unless (eq (t3-shell-env-state env) 'connected)
-      (user-error "T3 environment %s is not connected" (t3-shell-env-label env)))
+    (unless (t3-shell-env-ready-p env)
+      (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
     (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
                (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
       (user-error "This thread belongs to a different T3 environment at %s" (t3-shell-env-url env)))
@@ -808,6 +808,11 @@ a message."
 
 (add-hook 't3-shell-client-event-functions #'t3-shell--on-event)
 (add-hook 't3-shell-client-state-functions #'t3-shell--on-state)
+;; Connecting is autoloaded independently of this library.  Catch up if its
+;; final handshake event has already passed.  The generation guard in
+;; `t3-shell--on-state' keeps the initial refresh once per connection.
+(dolist (env (t3-shell-connected-environments))
+  (when (t3-shell-env-ready-p env) (t3-shell--on-state env)))
 
 (provide 't3-shell-session)
 ;;; t3-shell-session.el ends here
