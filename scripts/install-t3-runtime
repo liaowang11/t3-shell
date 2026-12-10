@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Install the client-runtime dependencies using the checked-out upstream pnpm pin.
+set -euo pipefail
+upstream=${1:?Usage: scripts/install-t3-runtime /path/to/t3code}
+cd "$upstream"
+manager=$(node -e '
+  const manager = require("./package.json").packageManager;
+  const match = /^pnpm@(\d+\.\d+\.\d+)(?:\+sha\d+\.[a-fA-F0-9]+)?$/.exec(manager || "");
+  if (!match) throw new Error("Expected a pinned pnpm packageManager in the T3 checkout");
+  console.log("pnpm@" + match[1]);
+')
+npm exec --yes --package="$manager" -- pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts

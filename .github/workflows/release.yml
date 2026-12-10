@@ -45,10 +45,7 @@ jobs:
           git -C /tmp/t3code fetch --depth 1 origin "$rev"
           git -C /tmp/t3code checkout --detach FETCH_HEAD
       - name: Install upstream client-runtime dependencies
-        run: |
-          npm install -g pnpm@12.14.0
-          cd /tmp/t3code
-          pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
+        run: scripts/install-t3-runtime /tmp/t3code
       - name: Verify and checksum helper assets
         run: |
           scripts/check-helper /tmp/t3code

@@ -18,7 +18,7 @@
 <p align="center">
   <img alt="Emacs 30.1+" src="https://img.shields.io/badge/Emacs-30.1%2B-7F5AB6?logo=gnuemacs&logoColor=white">
   <img alt="Node 24.10+" src="https://img.shields.io/badge/Node-24.10%2B-339933?logo=nodedotjs&logoColor=white">
-  <img alt="T3 Code v0.1.11" src="https://img.shields.io/badge/T3%20Code-v0.1.11-111111">
+  <img alt="T3 Code source pin v0.1.15" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.15-111111">
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
 </p>
 
@@ -51,13 +51,13 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 ## Status
 
-T3 Shell targets **T3 Code v0.1.11** (`59651c1`). CI also checks that the helper builds against v0.1.14 and v0.1.15 source and passes synthetic tests; these are not end-to-end support claims for those servers. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
+This checkout builds against **T3 Code v0.1.15** (`4a68c84`), as recorded in [`t3code.lock.json`](t3code.lock.json). CI checks the current pin and older v0.1.11 and v0.1.14 sources with synthetic peers; these checks alone are not proof of stock-server interoperability. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
 
 T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper binaries for each release tag.
 
 ## Install
 
-Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code v0.1.11 server you can reach. Building the helper locally from source also needs pnpm 12.14.0.
+Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code server you can reach. For source builds, start with the T3 release in `t3code.lock.json`; the dependency script selects pnpm from that upstream checkout.
 
 ### 1 · Install T3 Shell in Emacs
 
@@ -106,7 +106,7 @@ In `config.el`:
 
 `:token` may be a function that returns a token instead of `:token-file`. T3 Shell refreshes the token from its configured source when reconnecting.
 
-Alternatively, use renewable pairing with a server that advertises access-token renewal. **If you installed T3 Shell from `main`, build the helper from the same checkout** ([instructions below](#2--get-the-node-helper)). The published v0.1.0 helper predates the `pair` command. The current client uses a distinct v0.1.1 helper cache and never falls back to the v0.1.0 download. Until a matching release asset is published, use the local build. Bearer-token authentication remains available.
+Alternatively, use renewable pairing with a server that advertises access-token renewal. Bearer-token authentication remains available.
 
 Use a one-time pairing link to establish the renewable credential:
 
@@ -141,7 +141,7 @@ By default, T3 Shell looks for the helper in this order:
 3. A locally built `dist/helper.mjs` beside `t3-shell-client.el`
 4. A cached helper downloaded by `M-x t3-shell-install-helper` (SHA-256 verified against the matching GitHub Release)
 
-When installing **a release tag**, download the matching prebuilt helper:
+For a **tagged release**, use that tag for both the Emacs package and the prebuilt helper. [T3 Shell v0.1.1](https://github.com/liaowang11/t3-shell/releases/tag/v0.1.1) ships a helper pinned to T3 Code v0.1.11. **For main, build the helper from the same checkout**, even if its package version still says v0.1.1: current main builds against v0.1.15.
 
 ```elisp
 M-x t3-shell-install-helper
@@ -150,10 +150,9 @@ M-x t3-shell-install-helper
 Or build `dist/helper.mjs` from source against the T3 Code revision pinned in `t3code.lock.json`:
 
 ```sh
-git clone --depth 1 --branch v0.1.11 https://github.com/pingdotgg/t3code.git /path/to/t3code
-(cd /path/to/t3code && pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts)
-
 cd /path/to/t3-shell
+git clone --depth 1 --branch v0.1.15 https://github.com/pingdotgg/t3code.git /path/to/t3code
+scripts/install-t3-runtime /path/to/t3code
 npm ci
 npm run typecheck -- /path/to/t3code
 npm run build -- /path/to/t3code      # writes dist/helper.mjs
@@ -165,14 +164,16 @@ If a different `t3-shell-helper` on `PATH` would take precedence, select your ju
 (setq t3-shell-helper-command '("node" "/absolute/path/to/t3-shell/dist/helper.mjs"))
 ```
 
+After connecting, `M-x t3-shell-helper-info` shows the running helper’s version and upstream revision. When the checkout lock is available, T3 Shell reports a mismatch, even if the package version is the same. Explicit overrides remain possible.
+
 The build refuses any other T3 Code revision (pass `--allow-mismatch` only in a disposable checkout when testing another revision). The helper runs under plain Node; it does not load Electron, React or a DOM.
 
 ### 3 · Start a server and pair or issue a token
 
-Start the stock T3 server on its own (not from the desktop app). With a provider already signed in on that machine:
+If you already have a running T3 server, use that environment rather than starting another one. To start a fresh local server against the current source pin, with a provider already signed in on that machine:
 
 ```sh
-npx --yes t3@0.1.11 --no-browser --host 127.0.0.1 --port 3773 \
+npx --yes t3@0.1.15 --no-browser --host 127.0.0.1 --port 3773 \
   --auto-bootstrap-project-from-cwd /path/to/project
 ```
 
@@ -182,7 +183,7 @@ Or for bearer auth, issue a short-lived client token in another terminal on the 
 
 ```sh
 (umask 077 && mkdir -p ~/.config/t3 &&
- npx --yes t3@0.1.11 auth session issue --scope orchestration:read \
+ npx --yes t3@0.1.15 auth session issue --scope orchestration:read \
    --scope orchestration:operate --ttl 1h --token-only > ~/.config/t3/local.token)
 ```
 
@@ -284,8 +285,8 @@ The shipped helper uses the upstream checkout pinned in `t3code.lock.json`. The 
 | CI target | What it checks |
 |---|---|
 | Emacs 30.1 | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
-| Node 24 + pinned v0.1.11 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
-| Node 24 + v0.1.14 (`c0eed73`) and v0.1.15 (`4a68c84`) sources | The same checks against each candidate in its own isolated job. This does not change the release pin. |
+| Node 24 + pinned v0.1.15 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
+| Node 24 + v0.1.11 (`59651c1`) and v0.1.14 (`c0eed73`) sources | The same checks against each candidate in its own isolated job. This does not change the release pin. |
 
 After building `dist/helper.mjs` as above, run the helper checks with:
 
@@ -301,7 +302,7 @@ for f in tests/t3-shell*-unit.el; do
 done
 ```
 
-Scenarios under `tests/stock/` drive a real, disposable stock server. Each one builds its own Git fixture, starts T3 v0.1.11 on a loopback port with its own data directory, issues a scoped one-hour token to a private file, runs `NAME.el` in `emacs -Q --batch`, and stops the server. The fixture is deleted on success and kept on failure (or with `T3_KEEP_FIXTURE=1`). Build `dist/helper.mjs` first; set `T3_BIN` to a local `t3` 0.1.11 to skip `npx`.
+Scenarios under `tests/stock/` drive a real, disposable stock server. The historical runner defaults to T3 v0.1.11; for that target use a matching v0.1.11 helper. Each scenario builds its own Git fixture, starts T3 on a loopback port with its own data directory, issues a scoped one-hour token to a private file, runs `NAME.el` in `emacs -Q --batch`, and stops the server. The fixture is deleted on success and kept on failure (or with `T3_KEEP_FIXTURE=1`). Build `dist/helper.mjs` first; set `T3_BIN` to a local `t3` 0.1.11 to skip `npx`.
 
 ```sh
 tests/stock/run.sh shell-two-threads   # one scenario

@@ -282,6 +282,30 @@ structures (backtraces, inspectors) never show a token.")
         (file-name-directory (file-truename source))
       t3-shell--directory)))
 
+(defun t3-shell--source-helper-pin ()
+  "Return the checkout's expected T3 revision and tag, or nil when unavailable."
+  (let ((lock (expand-file-name "t3code.lock.json" (t3-shell--source-directory))))
+    (condition-case nil
+        (with-temp-buffer
+          (insert-file-contents lock)
+          (let* ((entry (json-parse-buffer :object-type 'alist))
+                 (rev (alist-get 'rev entry))
+                 (tag (alist-get 'tag entry)))
+            (when (and (stringp rev) (string-match-p "\\`[[:xdigit:]]\\{40\\}\\'" rev)
+                       (t3-shell-string tag))
+              (cons rev tag))))
+      (error nil))))
+
+(defun t3-shell--helper-pin-warning (info)
+  "Describe INFO's T3 source mismatch without rejecting explicit helper overrides."
+  (when-let* ((expected (t3-shell--source-helper-pin))
+              (actual (t3-shell-string (alist-get 't3CodeRev info)))
+              ((not (string-equal (downcase actual) (downcase (car expected))))))
+    (format "helper uses T3 %s (%s); this checkout expects %s (%s). Build the helper from this checkout, or use its matching release tag"
+            (or (t3-shell-string (alist-get 't3CodeTag info)) "unknown")
+            (substring actual 0 (min 8 (length actual)))
+            (cdr expected) (substring (car expected) 0 8))))
+
 (defun t3-shell--cached-helper-path (&optional version)
   "Return the cached helper script path for VERSION."
   (expand-file-name (format "v%s/helper.mjs" (or version t3-shell-version))
@@ -809,7 +833,12 @@ Old release bundles may report the same version as development Elisp."
        (setf (t3-shell-env-peer-address env) (t3-shell-string (alist-get 'peerPairingAddress result)))
        (let ((info (cl-loop for k in '(helperVersion t3CodeTag t3CodeRev helperCapabilities)
                             when (assq k result) collect (cons k (alist-get k result)))))
-         (when info (setf (t3-shell-env-helper-info env) info))
+         (when info
+           (let ((old (t3-shell-env-helper-info env)))
+             (setf (t3-shell-env-helper-info env) info)
+             (unless (equal old info)
+               (when-let* ((warning (t3-shell--helper-pin-warning info)))
+                 (message "T3 Shell (%s): %s" (t3-shell-env-label env) warning)))))
          (when-let* ((hv (alist-get 'helperVersion result))
                      ((and (t3-shell-string hv) (not (equal hv t3-shell-version)))))
            (message "T3 Shell: helper v%s differs from Elisp v%s on %s"
@@ -855,11 +884,14 @@ When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
   "Report the helper version and pinned t3code revision for ENV."
   (interactive (list (t3-shell-read-environment "Helper info for T3 server: ")))
   (let ((report (lambda (info)
-                  (message "T3 helper on %s: version=%s t3code=%s rev=%s"
+                  (message "T3 helper on %s: version=%s t3code=%s rev=%s%s"
                            (t3-shell-env-label env)
                            (or (alist-get 'helperVersion info) "unknown")
                            (or (alist-get 't3CodeTag info) "unknown")
-                           (or (alist-get 't3CodeRev info) "unknown")))))
+                           (or (alist-get 't3CodeRev info) "unknown")
+                           (if-let* ((warning (t3-shell--helper-pin-warning info)))
+                               (concat "\n" warning)
+                             "")))))
     (if (t3-shell-env-helper-info env)
         (funcall report (t3-shell-env-helper-info env))
       (t3-shell-request env "helper-info" nil
