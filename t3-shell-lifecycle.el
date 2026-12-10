@@ -23,6 +23,7 @@
 (require 't3-shell-compose)
 (require 'diff-mode)
 
+(autoload 't3-shell-review-work "t3-shell-review" nil t)
 (declare-function t3-shell-open-thread "t3-shell")
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
@@ -164,7 +165,8 @@ For a delegated task, open the thread on another server that delegated it."
     (t3-shell-open-thread env parent t)))
 
 (defun t3-shell-merge-back ()
-  "Merge this fork's latest completed run back into its source thread and open it."
+  "Send this fork's latest completed run to its source conversation.
+This transfers conversation context, not Git commits or files."
   (interactive)
   (let ((session (t3-shell-lifecycle--live-session)))
     (t3-shell-session-call session "merge-back" nil (t3-shell-lifecycle--open-result session))))
@@ -284,12 +286,18 @@ restore the recorded checkpoint."
                 (let* ((keep "Rewind and keep files")
                        (restore "Rewind and restore files")
                        (worktree (alist-get 'worktree plan))
+                       (excerpt (truncate-string-to-width
+                                 (string-trim (replace-regexp-in-string "[[:space:]]+" " "
+                                                                       (or (t3-shell-get row 'item 'text) "")))
+                                 64 nil nil "…"))
                        (choice (completing-read
-                                (if worktree
-                                    (format "Rewind before this prompt? Restoring files in %s also discards your edits: " worktree)
-                                  "Rewind before this prompt? ")
+                                (format "Rewind %s on %s to before %s? This prompt and later turns leave this conversation. The prompt returns unsent.%s\nAction: "
+                                        (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
+                                        (if (string-empty-p excerpt) "this prompt" (format "“%s”" excerpt))
+                                        (if worktree (format " Restoring %s also discards edits there." worktree)
+                                          " Files stay as they are."))
                                 (if worktree (list "Cancel" keep restore) (list "Cancel" keep)) nil t nil nil "Cancel")))
-                  (unless (equal choice "Cancel")
+                  (when (member choice (list keep restore))
                     (t3-shell-lifecycle--rewind session params plan (equal choice restore)))))))))))))
 
 (defun t3-shell-lifecycle--rewind (session params plan restore)
@@ -453,27 +461,31 @@ given, receives (BUFFER FAILURE) instead of the buffer being shown."
          (row (t3-shell-row-at-point))
          (run (alist-get 'runId (alist-get 'item row))))
     (unless (t3-shell-string run) (user-error "Move to a response of a run with recorded changes"))
-    (t3-shell-request
-     (t3-shell-session-env session) "checkpoint-diff"
-     `((threadId . ,(t3-shell-lifecycle--row-source session row)) (runId . ,run)
-       (openThreadId . ,(t3-shell-session-thread-id session))
-       ,@(and ignore-whitespace '((ignoreWhitespace . t))))
-     (lambda (result failure)
-       (if failure
-           (if callback (funcall callback nil failure) (message "T3: %s" failure))
-         (let ((buffer (generate-new-buffer "*T3 Checkpoint*"))
-               (patch (or (alist-get 'diff result) "")))
-           (with-current-buffer buffer
-             (setq default-directory temporary-file-directory)
-             (insert patch)
-             (t3-shell-checkpoint-mode)
-             (setq header-line-format
-                   (format "T3 recorded changes · turn %s · %s  (M-g f: go to file)" (alist-get 'toTurnCount result)
-                           (pcase (length t3-shell-checkpoint-files)
-                             (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n)))))
-             (goto-char (point-min))
-             (set-buffer-modified-p nil))
-           (if callback (funcall callback buffer nil) (pop-to-buffer buffer))))))))
+    (t3-shell-lifecycle--checkpoint-diff session (t3-shell-lifecycle--row-source session row) run ignore-whitespace callback)))
+
+(defun t3-shell-lifecycle--checkpoint-diff (session source run &optional ignore-whitespace callback)
+  "Show the recorded diff of RUN from SOURCE in SESSION."
+  (t3-shell-request
+   (t3-shell-session-env session) "checkpoint-diff"
+   `((threadId . ,source) (runId . ,run)
+     (openThreadId . ,(t3-shell-session-thread-id session))
+     ,@(and ignore-whitespace '((ignoreWhitespace . t))))
+   (lambda (result failure)
+     (if failure
+         (if callback (funcall callback nil failure) (message "T3: %s" failure))
+       (let ((buffer (generate-new-buffer "*T3 Checkpoint*"))
+             (patch (or (alist-get 'diff result) "")))
+         (with-current-buffer buffer
+           (setq default-directory temporary-file-directory)
+           (insert patch)
+           (t3-shell-checkpoint-mode)
+           (setq header-line-format
+                 (format "T3 recorded changes · turn %s · %s  (M-g f: go to file)" (alist-get 'toTurnCount result)
+                         (pcase (length t3-shell-checkpoint-files)
+                           (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n)))))
+           (goto-char (point-min))
+           (set-buffer-modified-p nil))
+         (if callback (funcall callback buffer nil) (pop-to-buffer buffer)))))))
 
 ;;;; Plan export
 
@@ -716,6 +728,7 @@ Shell rows leave the archive out, so this reads it from T3."
   "a" #'t3-shell-archive
   "u" #'t3-shell-unarchive
   "d" #'t3-shell-delete
+  "v" #'t3-shell-review-work
   "w" #'t3-shell-rewind-at-point
   "l" #'t3-shell-links-copy-thread-link
   "c" #'t3-shell-checkpoint-patch

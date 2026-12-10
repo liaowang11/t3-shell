@@ -1,5 +1,6 @@
 // Ordinary thread at rest, served by model-option-role's in-process RPC fixture.
 // No T3 daemon or provider. A small synthetic upload lives only in an ephemeral directory.
+import { reviewCheckoutFixture } from "./review-checkout-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,10 +42,12 @@ const queued = { ...projection, thread: { ...projection.thread, id: queueThread 
   turnItems: [], visibleTurnItems: [], checkpoints: [], providerThreads: [] };
 
 export function rewindFixture() {
+  const review = reviewCheckoutFixture(projection);
   let dispatchCount = 0, lastCommand;
   return {
     respond(frame, emit) {
       const reply = (value) => emit({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value } });
+      if (review.respond(frame, emit, reply)) return true;
       if (frame.tag === "orchestration.subscribeThread" && frame.payload.threadId === threadId) {
         emit({ _tag: "Chunk", requestId: frame.id, values: [{ kind: "snapshot", snapshotSequence: 1, projection }, { kind: "synchronized" }] });
       } else if (frame.tag === "orchestration.subscribeThread" && frame.payload.threadId === queueThread) {
@@ -61,6 +64,7 @@ export function rewindFixture() {
       return true;
     },
     async verify(request) {
+      await review.verify(request);
       const call = (method, params) => request(method, { threadId, ...params });
       const opened = await call("open", { keep: true });
       assert.equal(opened.error, undefined, opened.error);
