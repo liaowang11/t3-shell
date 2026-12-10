@@ -743,7 +743,7 @@ prompt, this saves the edit."
          (raw (string-trim-right (t3-shell--input)))
          (builtin (t3-shell-compose-builtin-at-submit raw session)))
     ;; Stock's composer keeps the draft and says "Not connected: message not sent".
-    (unless (or builtin (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected))
+    (unless (or builtin (t3-shell-env-ready-p (t3-shell-session-env session)))
       (user-error "Not connected: message not sent.  Reconnecting to %s; try again once it is connected"
                   (t3-shell-env-label (t3-shell-session-env session))))
     ;; Validate the destination before either a launch or a send takes ownership
@@ -1400,9 +1400,15 @@ With OTHER-WINDOW, use `switch-to-buffer-other-window'."
       (switch-to-buffer-other-window buffer)
     (pop-to-buffer buffer t3-shell-display-action)))
 
+(defun t3-shell--check-opening-host (env)
+  "Refuse to open a shell before ENV's handshake identifies the server."
+  (when (or (eq (t3-shell-env-state env) 'connecting) (t3-shell-env-handshake-in-flight env))
+    (user-error "T3 server %s is connecting; try again when it is ready" (t3-shell-env-label env))))
+
 (defun t3-shell-open-thread (env thread-id &optional display)
   "Show THREAD-ID of ENV in a T3 Shell buffer, reusing a live one.
 DISPLAY non-nil means pop to it.  Returns the buffer."
+  (t3-shell--check-opening-host env)
   (let* ((session (or (t3-shell-find-session env thread-id)
                       (t3-shell-make-session env thread-id)))
          (buffer (t3-shell--session-buffer session)))
@@ -1417,6 +1423,7 @@ DISPLAY non-nil means pop to it.  Returns the buffer."
 (defun t3-shell-new (env &optional project-id draft display)
   "Open a new thread shell on ENV in PROJECT-ID with DRAFT settings.
 The thread is created on the first prompt.  DISPLAY pops to it."
+  (t3-shell--check-opening-host env)
   (let* ((session (t3-shell-make-session env nil (append (list :project-id project-id) draft)))
          (buffer (t3-shell--session-buffer session)))
     ;; Fill unset draft settings from T3's launch defaults, so the header shows the real model.

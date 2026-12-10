@@ -207,3 +207,16 @@
                    (should (equal (length labels) (length (delete-dups (copy-sequence labels)))))
                    (seq-find (lambda (s) (string-match-p "b.example" s)) labels)))))
       (should (eq b (t3-shell--environment-for-directory "/same/" (list a b)))))))
+
+(ert-deftest t3-shell-direct-open-and-thread-rpcs-wait-for-host-identity ()
+  (let* ((env (t3-shell-env--make :url "https://pn.example" :name "PN50" :state 'connected
+                                  :handshake-in-flight t))
+         (t3-shell--sessions nil)
+         (s (t3-shell-session--make :env env :thread-id "thread")))
+    (cl-letf (((symbol-function 't3-shell-request)
+               (lambda (&rest _) (ert-fail "Sent an RPC to a host before its handshake finished"))))
+      (should-error (t3-shell-open-thread env "thread") :type 'user-error)
+      (should-error (t3-shell-new env "project") :type 'user-error)
+      (should-error (t3-shell-thread-call env "thread" "thread-organize") :type 'user-error)
+      (should-error (t3-shell-session-call s "history") :type 'user-error)
+      (should-not t3-shell--sessions))))
