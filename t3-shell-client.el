@@ -1047,21 +1047,40 @@ CALLBACK gets (REMOVED ERROR)."
                         "T3: no pairing credentials found for %s")
                       (t3-shell-env-label env)))))))))
 
+(defun t3-shell--read-connect-target ()
+  (if (null t3-shell-servers) 'unlisted
+    (let* ((all "All configured servers")
+           (choices (append
+                     (list (cons all 'all))
+                     (mapcar (lambda (server)
+                               (let ((url (plist-get server :url))
+                                     (name (plist-get server :name)))
+                                 (cons (if name (format "%s (%s)" name url) url) server)))
+                             t3-shell-servers)
+                     '(("Other server…" . unlisted)))))
+      (cdr (assoc (completing-read "Connect to T3: " choices nil t nil nil all) choices)))))
+
+(defun t3-shell--connect-unlisted ()
+  (if (equal (completing-read "T3 authentication method: " '("pairing" "bearer") nil t nil nil "pairing")
+             "pairing")
+      (call-interactively #'t3-shell-pair)
+    (t3-shell-connect (read-string "T3 server URL: " "http://127.0.0.1:3773")
+                      (read-passwd "T3 token: "))))
+
 ;;;###autoload
 (defun t3-shell-connect (url token &optional name callback token-source)
   "Connect to the T3 server at URL with TOKEN, labelled NAME.
+Interactively, choose configured servers or enter details for another server.
+Configured servers use the authentication specified in `t3-shell-servers'.
 CALLBACK gets (ENV ERROR) when the connection settles.  Optional
 TOKEN-SOURCE is a plist (:token-file ... :token ...) used to refresh
-short-lived tokens on reconnect.  Returns ENV.
-When called interactively, prompts for pairing or bearer authentication."
-  (interactive
-   (if (equal (completing-read "T3 authentication method: " '("pairing" "bearer") nil t nil nil "pairing")
-              "pairing")
-       (progn (call-interactively #'t3-shell-pair)
-              (list 't3-shell--delegated-pair nil))
-     (list (read-string "T3 server URL: " "http://127.0.0.1:3773")
-           (read-passwd "T3 token: ") nil nil)))
-  (unless (eq url 't3-shell--delegated-pair)
+short-lived tokens on reconnect.  Returns ENV for a single server."
+  (interactive (list 'choose nil))
+  (if (eq url 'choose)
+      (pcase (t3-shell--read-connect-target)
+        ('all (call-interactively #'t3-shell-connect-configured))
+        ('unlisted (t3-shell--connect-unlisted))
+        (server (t3-shell--connect-configured-server server)))
     (setq url (t3-shell--environment-key url))
     (let ((trimmed (string-trim (or token ""))))
       (when (string-empty-p trimmed) (user-error "Enter a session token"))
@@ -1092,6 +1111,30 @@ When called interactively, prompts for pairing or bearer authentication."
       (let ((t3-shell--supplied-token-env env))
         (t3-shell--connect env callback)))
     env))
+
+(defun t3-shell--connect-configured-server (server &optional callback no-prompt)
+  (let* ((url (plist-get server :url))
+         (name (plist-get server :name))
+         (env (t3-shell-env-by-url url)))
+    (cond
+     ((and env (eq (t3-shell-env-state env) 'connecting))
+      (if callback (funcall callback nil nil)
+        (message "T3 Shell: already connecting to %s" (t3-shell-env-label env)))
+      env)
+     ((eq (t3-shell--server-auth-mode server) 'pairing)
+      (t3-shell--connect-paired url name callback (plist-get server :client-label)))
+     (t
+      (let* ((origin (t3-shell--bare-origin url))
+             (allowed (and origin (t3-shell--http-allowed-p origin (eq t (plist-get server :allow-http)))))
+             (token (and allowed (t3-shell-string (string-trim (or (t3-shell--server-token server no-prompt) ""))))))
+        (if token
+            ;; The helper validates the descriptor before authenticating.
+            (t3-shell--connect-bearer origin token name callback server)
+          (let ((failure (if allowed
+                             "No saved token; configure a token source or run M-x t3-shell-connect"
+                           "Configure a bare HTTPS origin or opt in to HTTP on a trusted route")))
+            (if callback (funcall callback nil failure)
+              (user-error "%s" failure)))))))))
 
 ;;;###autoload
 (defun t3-shell-connect-configured (&optional callback)
@@ -1127,15 +1170,7 @@ CALLBACK receives the connected environments when this batch settles."
           ;; A bad entry or a failing token source belongs to this host alone.
           ;; Do not print an arbitrary credential source's exception contents.
           (condition-case err
-              (if (eq (t3-shell--server-auth-mode server) 'pairing)
-                  (t3-shell--connect-paired url name done (plist-get server :client-label))
-                (let ((origin (t3-shell--bare-origin url)))
-                  (if (and origin (t3-shell--http-allowed-p origin (eq t (plist-get server :allow-http))))
-                      (if-let* ((token (t3-shell-string (string-trim (or (t3-shell--server-token server t) "")))))
-                          ;; The helper validates the descriptor before authenticating.
-                          (t3-shell--connect-bearer origin token name done server)
-                        (funcall done nil "No saved token; configure a token source or run M-x t3-shell-connect"))
-                    (funcall done nil "Configure a bare HTTPS origin or opt in to HTTP on a trusted route"))))
+              (t3-shell--connect-configured-server server done t)
             (error (if settled (signal (car err) (cdr err))
                      (funcall done nil "Could not start connection; check this server's configuration and credential source")))))))))
 
