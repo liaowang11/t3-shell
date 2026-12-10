@@ -1365,9 +1365,13 @@ if given, is the source thread's shell, never merely the displaying shell."
                                     (t3-shell-row env source))))
          (project (and thread (t3-shell-project env (alist-get 'projectId thread))))
          (workspace (or (t3-shell-string (alist-get 'worktreePath thread))
-                        (t3-shell-string (alist-get 'workspaceRoot project)))))
-    (if (and same-host (t3-shell-env-local-p env) workspace)
-        (t3-shell-markdown-open-destination dest workspace)
+                        (t3-shell-string (alist-get 'workspaceRoot project))))
+         (local-dir (and same-host (t3-shell-env-local-p env)
+                         (if own-session (t3-shell--directory own-session) workspace))))
+    ;; A shell owns its local default-directory even without a cached project.
+    ;; Readers and inherited rows must not borrow the viewing buffer's directory.
+    (if local-dir
+        (t3-shell-markdown-open-destination dest local-dir)
       (t3-shell-markdown-open-destination
        dest nil
        (lambda (path)

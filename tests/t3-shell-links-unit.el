@@ -849,4 +849,26 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
               (should-not t3-shell--sessions)))
         (when (buffer-live-p reader) (kill-buffer reader))))))
 
+(ert-deftest t3-shell-own-loopback-shell-preserves-local-links-without-a-cached-project ()
+  (t3-shell-links-unit--with-envs
+    (let* ((dir (make-temp-file "t3-local-link-" t))
+           (file (expand-file-name "readme.txt" dir))
+           (proj (t3-shell-links-unit--projection
+                  `("m" "assistant_message" (text . ,(format "[Relative](readme.txt:2) [Absolute](%s:1)" file)))))
+           local opened)
+      (setf (t3-shell-env-url env) "http://127.0.0.1:3773")
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert "one\ntwo\n"))
+            (setq local (t3-shell-links-unit--shell env "t1" proj))
+            (with-current-buffer local
+              (setq default-directory (file-name-as-directory dir))
+              (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Offered to copy a local file")))
+                        ((symbol-function 'find-file-other-window) (lambda (name &rest _) (push name opened))))
+                (dolist (label '("Relative" "Absolute"))
+                  (t3-shell-links-unit--goto local label)
+                  (call-interactively (key-binding (kbd "RET"))))
+                (should (equal (list file file) opened)))))
+        (delete-directory dir t)))))
+
 ;;; t3-shell-links-unit.el ends here
