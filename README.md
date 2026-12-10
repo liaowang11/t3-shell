@@ -198,6 +198,11 @@ Optional integrations (opt-in):
 
 ## Use
 
+1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a host with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically.
+2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the host, project and checkout in the header before sending. Use a new worktree for parallel edits.
+3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
+4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current host and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR; then choose whether to settle or archive the conversation. The worktree cleanup check is read-only. Review branch/PR merge state and ignored files on the owning host before removing a checkout. Sending fork context back to a conversation does not merge Git changes.
+
 | Command | Action |
 | --- | --- |
 | `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. |
@@ -206,6 +211,9 @@ Optional integrations (opt-in):
 | `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
 | `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials. |
+| `M-x t3-shell-connections` | Check each host, connect, retry, pair or inspect diagnostics. |
+| `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`). |
+| `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. |
 
 <table>
@@ -239,7 +247,7 @@ need no mapping.
 
 ## Keys
 
-In a shell buffer (`C-c ?` lists every key):
+In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 
 | Key | Action |
 | --- | --- |
