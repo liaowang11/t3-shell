@@ -56,13 +56,11 @@ By repository, by repository and subdirectory, or not."
 (defvar-local t3-shell-projects--filter nil "Regexp rows must match, or nil.")
 (defvar-local t3-shell-projects--show-archived nil "Non-nil to list archived projects too.")
 (defvar-local t3-shell-projects--loading nil)
-(defvar-local t3-shell-projects--last-sig nil)
-(defvar-local t3-shell-projects--refetch nil)
+(cl-defstruct (t3-shell-projects--host (:constructor t3-shell-projects--host-create))
+  env signature (state 'loading) error entries)
 
-(defun t3-shell-projects--signature ()
-  "Snapshot of connected environments' current project lists."
-  (mapcar (lambda (env) (cons (t3-shell-env-url env) (t3-shell-projects env)))
-          (t3-shell-connected-environments)))
+(defvar-local t3-shell-projects--hosts nil
+  "Current project requests in host order.  Object identity guards late replies.")
 
 ;;;; Data
 
@@ -89,28 +87,45 @@ order, whichever server answered first."
            (when (zerop (cl-decf left))
              (funcall callback (mapcan (lambda (env) (copy-sequence (alist-get env data))) envs) failures))))))))
 
-(defun t3-shell-projects--fetch (&optional callback)
-  "Reload grouped projects from every connected server, then render; then CALLBACK."
-  (if t3-shell-projects--loading
-      (when (not callback) (setq t3-shell-projects--refetch t))
-    (let ((buffer (current-buffer))
-          (signature (t3-shell-projects--signature)))
-      (setq t3-shell-projects--loading t
-            t3-shell-projects--refetch nil)
-      (t3-shell-projects--collect
-       (lambda (data failures)
-         (dolist (failure failures) (message "T3 projects on %s" failure))
-         (when (buffer-live-p buffer)
-           (with-current-buffer buffer
-             (setq t3-shell-projects--data data
-                   t3-shell-projects--last-sig signature
-                   t3-shell-projects--loading nil)
-             (t3-shell-projects--render)
-             (when callback (funcall callback))
-             (when (or t3-shell-projects--refetch
-                       (not (equal signature (t3-shell-projects--signature))))
-               (setq t3-shell-projects--refetch nil)
-               (t3-shell-projects--fetch)))))))))
+(defun t3-shell-projects--publish ()
+  "Publish every host that has answered without waiting for the others."
+  (setq t3-shell-projects--data
+        (cl-loop for host in t3-shell-projects--hosts append (copy-sequence (t3-shell-projects--host-entries host)))
+        t3-shell-projects--loading
+        (seq-some (lambda (h) (eq (t3-shell-projects--host-state h) 'loading)) t3-shell-projects--hosts))
+  (t3-shell-projects--render))
+
+(defun t3-shell-projects--sync (&optional force)
+  "Refresh changed hosts independently.  FORCE refreshes one ENV, or all with t."
+  (let ((buffer (current-buffer)) hosts fresh)
+    (dolist (env (t3-shell-connected-environments))
+      (unless (t3-shell-env-handshake-in-flight env)
+        (let* ((signature (cons (t3-shell-env-connect-generation env) (t3-shell-projects env)))
+               (old (cl-find env t3-shell-projects--hosts :key #'t3-shell-projects--host-env))
+               (host (if (and (not (eq force t)) (not (eq force env)) old (equal signature (t3-shell-projects--host-signature old)))
+                         old
+                       (car (push (t3-shell-projects--host-create :env env :signature signature) fresh)))))
+          (push host hosts))))
+    ;; Register ALL targets before the first (possibly synchronous) callback.
+    (setq t3-shell-projects--hosts (nreverse hosts))
+    (t3-shell-projects--publish)
+    (dolist (host (nreverse fresh))
+      (let ((env (t3-shell-projects--host-env host)))
+        (t3-shell-request
+         env "projects" (t3-shell-projects--grouping-params)
+         (lambda (projects failure)
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (when (memq host t3-shell-projects--hosts)
+                 (setf (t3-shell-projects--host-state host) (if failure 'failed 'ready)
+                       (t3-shell-projects--host-error host) (t3-shell--redact env failure)
+                       (t3-shell-projects--host-entries host)
+                       (unless failure (mapcar (lambda (project) (cons env project)) projects)))
+                 (t3-shell-projects--publish))))))))))
+
+(defun t3-shell-projects--fetch ()
+  "Reload projects from every connected server; display each result immediately."
+  (t3-shell-projects--sync t))
 
 (defun t3-shell-projects--scratch-p (project) (t3-shell-truthy (alist-get 'scratch project)))
 (defun t3-shell-projects--archived-p (project) (t3-shell-truthy (alist-get 'archived project)))
@@ -214,23 +229,50 @@ a space."
                                       (cons (aref (cadr (car row)) 0) (mapcar #'t3-shell-projects--title (cdr row)))))
                           rows)))))
 
+(defun t3-shell-projects--connecting-p ()
+  (seq-some (lambda (env) (or (eq (t3-shell-env-state env) 'connecting)
+                               (t3-shell-env-handshake-in-flight env)))
+            (t3-shell-environments)))
+
+(defun t3-shell-projects--connection-rows (empty)
+  "Status rows for unavailable hosts, or every host if the project list is EMPTY."
+  (let ((urls (t3-shell-connections--urls)))
+    (append
+     (cl-loop for url in urls
+              for env = (t3-shell-env-by-url url)
+              for host = (cl-find env t3-shell-projects--hosts :key #'t3-shell-projects--host-env)
+              for state = (t3-shell-connections--state url)
+              for error = (and host (t3-shell-projects--host-error host))
+              for status = (cond (error "Error") ((and host (eq (t3-shell-projects--host-state host) 'loading)) "Loading")
+                                 (t state))
+              when (or empty (not (equal status "Ready")))
+              collect (list (list 'connection url)
+                            (vector (t3-shell-connections--name url) "" (if error
+                                      (truncate-string-to-width (replace-regexp-in-string "[[:cntrl:]]+" " " error) 39 nil nil "…")
+                                    "RET: host actions") status "")))
+     (when empty (list (list '(connection nil) ["Connect or pair…" "" "RET: choose server" "" ""]))))))
+
 (defun t3-shell-projects--render ()
-  (let ((id (tabulated-list-get-id)))
-    (setq tabulated-list-entries (t3-shell-projects--rows))
+  (let* ((id (tabulated-list-get-id))
+         (rows (t3-shell-projects--rows))
+         (empty (null rows)))
+    (setq tabulated-list-entries
+          (append rows
+                  (when (and empty (t3-shell-connected-environments)
+                             (not (seq-some (lambda (h) (not (eq (t3-shell-projects--host-state h) 'ready)))
+                                            t3-shell-projects--hosts))
+                             (not (t3-shell-projects--connecting-p)))
+                    (list (list nil (vector (if t3-shell-projects--filter "No matching projects." "No projects yet.") "" "" "" ""))))
+                  (t3-shell-projects--connection-rows empty)))
     (tabulated-list-print t)
     (when id
       (goto-char (point-min))
       (while (and (not (eobp)) (not (equal id (tabulated-list-get-id)))) (forward-line 1))
       (when (eobp) (goto-char (point-min))))))
 
-(defun t3-shell-projects--on-rows-changed ()
+(defun t3-shell-projects--on-rows-changed (&rest _)
   (when-let* ((buffer (get-buffer t3-shell-projects--buffer-name)))
-    (with-current-buffer buffer
-      (cond ((and t3-shell-projects--data
-                  (equal t3-shell-projects--last-sig (t3-shell-projects--signature)))
-             (t3-shell-projects--render))
-            ((not t3-shell-projects--loading)
-             (t3-shell-projects--fetch))))))
+    (with-current-buffer buffer (t3-shell-projects--sync))))
 
 ;;;; Mode
 
@@ -239,6 +281,7 @@ a space."
 (defvar-keymap t3-shell-projects-mode-map
   :doc "Keymap for `t3-shell-projects-mode'."
   :parent tabulated-list-mode-map
+  "@" #'t3-shell-connections
   "RET" #'t3-shell-projects-open
   "TAB" #'t3-shell-projects-toggle-checkouts
   "<tab>" #'t3-shell-projects-toggle-checkouts
@@ -280,7 +323,8 @@ a space."
               (unless (seq-some (lambda (b) (and (not (eq b (current-buffer)))
                                                  (equal (buffer-name b) t3-shell-projects--buffer-name)))
                                 (buffer-list))
-                (remove-hook 't3-shell-rows-changed-hook #'t3-shell-projects--on-rows-changed)))
+                (remove-hook 't3-shell-rows-changed-hook #'t3-shell-projects--on-rows-changed)
+                (remove-hook 't3-shell-client-state-functions #'t3-shell-projects--on-rows-changed)))
             nil t)
   (tabulated-list-init-header))
 
@@ -292,6 +336,7 @@ a space."
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-projects-mode) (t3-shell-projects-mode))
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-projects--on-rows-changed)
+      (add-hook 't3-shell-client-state-functions #'t3-shell-projects--on-rows-changed)
       (t3-shell-projects--fetch))
     (pop-to-buffer buffer)
     buffer))
@@ -303,7 +348,8 @@ a space."
   (pcase (or (tabulated-list-get-id) (user-error "No project on this line"))
     (`(group ,key) (cdr (assoc key (t3-shell-projects--groups))))
     (`(checkout ,url ,id) (seq-filter (lambda (e) (and (equal url (t3-shell-env-url (car e))) (equal id (alist-get 'id (cdr e)))))
-                                      t3-shell-projects--data))))
+                                      t3-shell-projects--data))
+    (_ (user-error "Choose a project row"))))
 
 (defun t3-shell-projects--label (entries)
   (t3-shell-projects--group-title (t3-shell-projects--key (car entries)) entries))
@@ -337,10 +383,17 @@ a space."
   "Open the project at point as a scoped thread list.
 With SEVERAL (a prefix), choose several groups and list their threads together."
   (interactive "P")
-  (let* ((groups (if several (t3-shell-projects--read-groups) (list (t3-shell-projects--members))))
-         (buffer (t3-shell-sidebar-scoped (mapconcat #'t3-shell-projects--label groups " + ")
-                                          (mapcan #'t3-shell-projects--scope groups))))
-    (switch-to-buffer buffer)))
+  (let ((id (tabulated-list-get-id)))
+    (if (and (not several) (eq (car-safe id) 'connection))
+        (let* ((url (cadr id))
+               (env (and url (t3-shell-env-by-url url)))
+               (host (cl-find env t3-shell-projects--hosts :key #'t3-shell-projects--host-env))
+               (error (and host (t3-shell-projects--host-error host))))
+          (t3-shell-connections--act url error (when error (lambda () (t3-shell-projects--sync env)))))
+      (let* ((groups (if several (t3-shell-projects--read-groups) (list (t3-shell-projects--members))))
+             (buffer (t3-shell-sidebar-scoped (mapconcat #'t3-shell-projects--label groups " + ")
+                                              (mapcan #'t3-shell-projects--scope groups))))
+        (switch-to-buffer buffer)))))
 
 (defun t3-shell-projects-toggle-checkouts ()
   "List checkouts instead of groups, or back."
@@ -438,11 +491,20 @@ server."
                             (when failure (push (format "%s: %s" (t3-shell-env-label env) failure) failures))
                             (when (zerop (cl-decf left)) (funcall callback (nreverse failures)))))))))
 
+(defun t3-shell-projects--check-group-complete ()
+  "Do not mutate an incomplete group while host membership is still unknown."
+  (when (and (eq (car-safe (tabulated-list-get-id)) 'group)
+             (or (seq-some (lambda (h) (not (eq (t3-shell-projects--host-state h) 'ready)))
+                           t3-shell-projects--hosts)
+                 (t3-shell-projects--connecting-p)))
+    (user-error "Incomplete group: wait for all project lists or press g to retry; TAB selects individual checkouts")))
+
 (defun t3-shell-projects--each (entries method params-fn verb &optional preflight callback)
   "Call METHOD on every checkout of ENTRIES with PARAMS-FN's params; report VERB.
 With PREFLIGHT (params for `project-group-preflight'), first ask every server
 of ENTRIES whether this token may make the change; one refusal changes no
 checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
+  (t3-shell-projects--check-group-complete)
   (let ((buffer (current-buffer)))
     (cl-labels ((finish (changed failure)
                   (message "T3: %s" (or failure verb))
@@ -668,6 +730,7 @@ On a group row, the editor shows the overrides all its checkouts share and
 saves a change to every checkout on every server.  CALLBACK, if given, receives
 the editor instead."
   (interactive)
+  (t3-shell-projects--check-group-complete)
   (let* ((id (or (tabulated-list-get-id) (user-error "No project on this line")))
          (entries (t3-shell-projects--members)))
     (t3-shell-projects-settings-for entries (and (eq 'group (car id)) (cadr id)) (t3-shell-projects--label entries) callback)))
