@@ -40,6 +40,13 @@
         (t3-shell-review-test--invoke)
         (should opened)))))
 
+(ert-deftest t3-shell-review-work-never-offers-actions-before-host-identity-is-known ()
+  (t3-shell-review-test--shell
+    (setf (t3-shell-env-id env) nil (t3-shell-session-env-id session) nil)
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Unidentified host offered choices")))
+              ((symbol-function 't3-shell-request) (lambda (&rest _) (ert-fail "Unidentified host issued an RPC"))))
+      (should-error (t3-shell-review-test--invoke) :type 'user-error))))
+
 (ert-deftest t3-shell-review-work-routes-inspection-and-organization-separately ()
   (t3-shell-review-test--shell
     (setf (alist-get 'checkpoints (t3-shell-session-projection session))
