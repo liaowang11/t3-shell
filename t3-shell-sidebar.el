@@ -507,7 +507,11 @@ sets it off, and a folded header ends in \" ⋯\"."
     (setq t3-shell-sidebar--marks (seq-filter (lambda (key) (member key live)) t3-shell-sidebar--marks))
     (erase-buffer)
     (if (null (t3-shell-connected-environments))
-        (insert (propertize "  Not connected to a T3 server.\n" 'face 't3-shell-dim))
+        (insert (propertize (if (seq-some (lambda (env) (eq (t3-shell-env-state env) 'connecting))
+                                         (t3-shell-environments))
+                                "  Connecting to T3 servers…\n"
+                              "  Not connected to a T3 server.\n")
+                            'face 't3-shell-dim))
       (when (null entries)
         (insert (propertize (if t3-shell-sidebar--filter "  No thread matches the filter.\n" "  No threads yet.\n")
                             'face 't3-shell-dim)))
@@ -623,6 +627,7 @@ sets it off, and a folded header ends in \" ⋯\"."
       (with-current-buffer buffer
         (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
+      (t3-shell-connect-configured nil t)
       (let ((window (display-buffer-in-side-window
                      buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
                               (preserve-size . (t . nil))
@@ -832,11 +837,20 @@ In a scoped buffer, use one of its checkouts; else `t3-shell'."
 Search within the scope if any. A message match opens its thread at the
 message, paging history in as needed."
   (interactive (list (read-string "Search threads: ")))
-  (let* ((targets (if t3-shell-sidebar--scope
-                      (delq nil (mapcar (lambda (key) (when-let* ((env (t3-shell-env-by-url (car key)))) (cons env (cdr key))))
-                                        t3-shell-sidebar--scope))
-                    (mapcar #'list (t3-shell-connected-environments))))
-         (choices nil))
+  (let ((scope t3-shell-sidebar--scope))
+    (t3-shell--ensure-connected
+     (lambda (envs)
+       (unless envs (user-error "No connected T3 server"))
+       (t3-shell-sidebar--search query scope envs))
+     t)))
+
+(defun t3-shell-sidebar--search (query scope environments)
+  (let ((targets (if scope
+                     (cl-loop for (url . project) in scope
+                              for env = (t3-shell-env-by-url url)
+                              when (memq env environments) collect (cons env project))
+                   (mapcar #'list environments)))
+        choices)
     (dolist (target targets)
       (let ((result (t3-shell-request-sync (car target) "search"
                                            `((query . ,query) ,@(and (cdr target) `((projectId . ,(cdr target)))))

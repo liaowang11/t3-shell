@@ -394,27 +394,48 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
   (t3-shell-switch--jump-track)
   buffer)
 
+(defun t3-shell-switch--interactive (command prompt &optional project-only)
+  (let* ((origin (current-buffer))
+         (read-and-switch
+          (lambda (_envs)
+            (when (buffer-live-p origin)
+              (funcall command
+                       (with-current-buffer origin
+                         (let ((scope (when project-only
+                                        (or (t3-shell-switch--current-project)
+                                            (user-error "Not in a T3 project")))))
+                           (if (eq command #'t3-shell-switch-other-window)
+                               (let ((consult--buffer-display #'switch-to-buffer-other-window))
+                                 (t3-shell-switch--read prompt scope))
+                             (t3-shell-switch--read prompt scope)))))))))
+    (if (and (t3-shell-buffers) (or (not project-only) (t3-shell-switch--current-project)))
+        (progn (t3-shell-connect-configured nil t)
+               (funcall read-and-switch nil))
+      (t3-shell--ensure-connected read-and-switch))))
+
 ;;;###autoload
-(defun t3-shell-switch (candidate)
+(defun t3-shell-switch (&optional candidate)
   "Switch to a T3 thread CANDIDATE, opening it when no shell shows it."
-  (interactive (list (t3-shell-switch--read "T3 thread: ")))
-  (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate))))
+  (interactive)
+  (if candidate
+      (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)))
+    (t3-shell-switch--interactive #'t3-shell-switch "T3 thread: ")))
 
 ;;;###autoload
-(defun t3-shell-switch-other-window (candidate)
+(defun t3-shell-switch-other-window (&optional candidate)
   "Switch to a T3 thread CANDIDATE in another window."
-  ;; Consult previews in the other window too.
-  (interactive (list (let ((consult--buffer-display #'switch-to-buffer-other-window))
-                       (t3-shell-switch--read "T3 thread (other window): "))))
-  (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)) t))
+  (interactive)
+  (if candidate
+      (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)) t)
+    (t3-shell-switch--interactive #'t3-shell-switch-other-window "T3 thread (other window): ")))
 
 ;;;###autoload
-(defun t3-shell-switch-project (candidate)
+(defun t3-shell-switch-project (&optional candidate)
   "Switch to a T3 thread CANDIDATE of the current buffer's project."
-  (interactive (list (t3-shell-switch--read "T3 project thread: "
-                                            (or (t3-shell-switch--current-project)
-                                                (user-error "Not in a T3 project")))))
-  (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate))))
+  (interactive)
+  (if candidate
+      (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)))
+    (t3-shell-switch--interactive #'t3-shell-switch-project "T3 project thread: " t)))
 
 ;;;; Jump history
 ;;

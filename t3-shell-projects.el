@@ -93,7 +93,8 @@ order, whichever server answered first."
   "Reload grouped projects from every connected server, then render; then CALLBACK."
   (if t3-shell-projects--loading
       (when (not callback) (setq t3-shell-projects--refetch t))
-    (let ((buffer (current-buffer)))
+    (let ((buffer (current-buffer))
+          (signature (t3-shell-projects--signature)))
       (setq t3-shell-projects--loading t
             t3-shell-projects--refetch nil)
       (t3-shell-projects--collect
@@ -102,11 +103,12 @@ order, whichever server answered first."
          (when (buffer-live-p buffer)
            (with-current-buffer buffer
              (setq t3-shell-projects--data data
-                   t3-shell-projects--last-sig (t3-shell-projects--signature)
+                   t3-shell-projects--last-sig signature
                    t3-shell-projects--loading nil)
              (t3-shell-projects--render)
              (when callback (funcall callback))
-             (when t3-shell-projects--refetch
+             (when (or t3-shell-projects--refetch
+                       (not (equal signature (t3-shell-projects--signature))))
                (setq t3-shell-projects--refetch nil)
                (t3-shell-projects--fetch)))))))))
 
@@ -291,6 +293,7 @@ a space."
       (unless (derived-mode-p 't3-shell-projects-mode) (t3-shell-projects-mode))
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-projects--on-rows-changed)
       (t3-shell-projects--fetch))
+    (t3-shell-connect-configured nil t)
     (pop-to-buffer buffer)
     buffer))
 

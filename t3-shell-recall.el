@@ -254,9 +254,7 @@ With MESSAGE-ID, move to that message highlighting QUERY."
   "Search every connected T3 server for QUERY and open the chosen hit in its shell.
 With THIS-PROJECT (prefix argument in a shell), search only the shell's project."
   (interactive (t3-shell-recall--read-query))
-  (let ((hit (t3-shell-recall--choose query this-project)))
-    (t3-shell-recall-open (plist-get hit :env) (plist-get hit :thread)
-                          (alist-get 'messageId (plist-get hit :match)) query)))
+  (t3-shell-recall--run query this-project #'t3-shell-recall-open))
 
 ;;;###autoload
 (defun t3-shell-recall-read (query &optional this-project)
@@ -264,12 +262,19 @@ With THIS-PROJECT (prefix argument in a shell), search only the shell's project.
 The thread opens in the reader view (`t3-shell-recall-read-thread') at the
 hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   (interactive (t3-shell-recall--read-query))
-  (let ((hit (t3-shell-recall--choose query this-project)))
-    (t3-shell-recall-read-thread (plist-get hit :env) (plist-get hit :thread)
-                                 (alist-get 'messageId (plist-get hit :match)) query)))
+  (t3-shell-recall--run query this-project #'t3-shell-recall-read-thread))
+
+(defun t3-shell-recall--run (query scope open)
+  (t3-shell--ensure-connected
+   (lambda (_envs)
+     (let ((hit (t3-shell-recall--choose query scope)))
+       (funcall open (plist-get hit :env) (plist-get hit :thread)
+                (alist-get 'messageId (plist-get hit :match)) query)))
+   t))
 
 (defun t3-shell-recall--read-query ()
   "Interactive arguments of the recall commands: (QUERY SCOPE)."
+  (t3-shell-connect-configured nil t)
   (let ((scope (and current-prefix-arg (or (t3-shell-recall--current-project)
                                            (user-error "Not in a T3 Shell with a project")))))
     (list (read-string (if scope "Recall in this project: " "Recall: ")) scope)))
