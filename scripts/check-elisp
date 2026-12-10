@@ -7,7 +7,8 @@ rm -f t3-shell*.elc
 autoloaddir=$(mktemp -d)
 trap 'rm -f "$autoloaddir/t3-shell-autoloads.el"; rmdir "$autoloaddir"' EXIT
 T3_AUTOLOAD_FILE="$autoloaddir/t3-shell-autoloads.el" "$emacs" -Q --batch -L . \
-  --eval '(let ((file (getenv "T3_AUTOLOAD_FILE"))) (loaddefs-generate "." file) (load file nil t))'
+  --eval '(let ((file (getenv "T3_AUTOLOAD_FILE"))) (loaddefs-generate "." file) (load file nil t))' \
+  -l tests/cold-connect-autoloads.el -f ert-run-tests-batch-and-exit
 TZ=America/Los_Angeles "$emacs" -Q --batch -L . -l tests/t3-shell-switch-unit.el \
   --eval "(ert-run-tests-batch-and-exit 't3-shell-switch-ages-match-across-modules)"
 for test in tests/t3-shell*-unit.el; do

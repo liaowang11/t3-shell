@@ -225,6 +225,11 @@ structures (backtraces, inspectors) never show a token.")
   "Return the connected environments."
   (seq-filter (lambda (env) (eq (t3-shell-env-state env) 'connected)) (t3-shell-environments)))
 
+(defun t3-shell-env-ready-p (env)
+  "Non-nil after ENV's connection handshake has finished."
+  (and (eq (t3-shell-env-state env) 'connected)
+       (not (t3-shell-env-handshake-in-flight env))))
+
 (defun t3-shell-env-by-url (url)
   "Return the environment for server URL, or nil."
   (gethash (t3-shell--environment-key url) t3-shell--environments))
@@ -1219,8 +1224,15 @@ Stock's \"Retry now\" on its reconnecting banner."
   "Read an environment with PROMPT; return it.
 A single candidate is returned directly.  Use ENVIRONMENTS if supplied."
   (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
-         (choices (mapcar (lambda (env) (cons (format "%s (%s)" (t3-shell-env-label env) (t3-shell-env-state env)) env))
-                          envs)))
+         (labels (mapcar (lambda (env) (format "%s (%s)" (t3-shell-env-label env) (t3-shell-env-state env)))
+                         envs))
+         (choices (cl-mapcar (lambda (env label)
+                               ;; Nicknames need not be unique across machines.
+                               (cons (if (member label (cdr (member label labels)))
+                                         (format "%s [%s]" label (t3-shell-env-url env))
+                                       label)
+                                     env))
+                             envs labels)))
     (cond ((null choices) (user-error "No T3 environment; run `t3-shell-connect' or set `t3-shell-servers'"))
           ((null (cdr choices)) (cdar choices))
           (t (cdr (assoc (completing-read prompt choices nil t) choices))))))

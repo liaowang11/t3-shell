@@ -808,6 +808,11 @@ a message."
 
 (add-hook 't3-shell-client-event-functions #'t3-shell--on-event)
 (add-hook 't3-shell-client-state-functions #'t3-shell--on-state)
+;; Connecting is autoloaded independently of this library.  Catch up if its
+;; final handshake event has already passed.  The generation guard in
+;; `t3-shell--on-state' keeps the initial refresh once per connection.
+(dolist (env (t3-shell-connected-environments))
+  (when (t3-shell-env-ready-p env) (t3-shell--on-state env)))
 
 (provide 't3-shell-session)
 ;;; t3-shell-session.el ends here
