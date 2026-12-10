@@ -409,8 +409,7 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
                                  (t3-shell-switch--read prompt scope))
                              (t3-shell-switch--read prompt scope)))))))))
     (if (and (t3-shell-buffers) (or (not project-only) (t3-shell-switch--current-project)))
-        (progn (t3-shell-connect-configured nil t)
-               (funcall read-and-switch nil))
+        (funcall read-and-switch nil)
       (t3-shell--ensure-connected read-and-switch))))
 
 ;;;###autoload

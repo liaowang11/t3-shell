@@ -627,7 +627,6 @@ sets it off, and a folded header ends in \" ⋯\"."
       (with-current-buffer buffer
         (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
-      (t3-shell-connect-configured nil t)
       (let ((window (display-buffer-in-side-window
                      buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
                               (preserve-size . (t . nil))

@@ -1456,10 +1456,9 @@ The thread is created on the first prompt.  DISPLAY pops to it."
     (cdr (assoc (completing-read "Project: " choices nil t) choices))))
 
 (defun t3-shell--ensure-connected (callback &optional allow-unloaded)
-  "Start configured servers and call CALLBACK with environments ready to use.
+  "Call CALLBACK with environments ready to use.
 Normally wait for project data from at least one server.  With ALLOW-UNLOADED,
-a completed handshake is enough.  Pass nil if the initial connections fail."
-  (t3-shell-connect-configured nil t)
+a completed handshake is enough.  Pass nil if no connection succeeds."
   (let (watching result)
     (cl-labels
         ((check (&optional _env)
@@ -1503,7 +1502,7 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
     (t3-shell--ensure-connected
      (lambda (envs)
        (if (null envs)
-           (message "T3 Shell: no connected server; set `t3-shell-servers' or run `t3-shell-connect'")
+           (message "T3 Shell: no connected server; run M-x t3-shell-connect-configured or M-x t3-shell-connect")
          (let* ((env (t3-shell--environment-for-directory directory envs))
                 (project (or (cdr (t3-shell-project-for-directory directory env))
                              (and t3-shell-default-project-function

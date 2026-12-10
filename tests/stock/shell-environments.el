@@ -17,6 +17,9 @@
      (unwind-protect
          (progn
            (save-window-excursion (t3-shell-sidebar))
+           (when (t3-shell-environments)
+             (error "Opening the sidebar started a connection"))
+           (call-interactively #'t3-shell-connect-configured)
            (let ((default-directory (file-name-as-directory (getenv "T3_TEST_FIRST")))
                  (t3-shell-session-strategy 'new))
              (t3-shell)
@@ -28,8 +31,12 @@
            (kill-buffer (car (t3-shell-buffers))))
        (when-let* ((offline (t3-shell-env-by-url offline-url))) (t3-shell-disconnect offline))
        (delete-process listener))
+     (setq t3-shell-servers (cdr t3-shell-servers))
      (push `(:url ,second-url :name "second" :token-file ,(getenv "T3_TEST_SECOND_TOKEN_FILE")) t3-shell-servers)
      (let ((index (save-window-excursion (t3-shell-projects-index))))
+       (when (t3-shell-env-by-url second-url)
+         (error "Opening the project index started a connection"))
+       (call-interactively #'t3-shell-connect-configured)
        (t3-shell-test-wait
         "both stock servers in the open project index"
         (lambda ()

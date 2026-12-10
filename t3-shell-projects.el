@@ -293,7 +293,6 @@ a space."
       (unless (derived-mode-p 't3-shell-projects-mode) (t3-shell-projects-mode))
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-projects--on-rows-changed)
       (t3-shell-projects--fetch))
-    (t3-shell-connect-configured nil t)
     (pop-to-buffer buffer)
     buffer))
 

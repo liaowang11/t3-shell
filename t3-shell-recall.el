@@ -274,7 +274,6 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 
 (defun t3-shell-recall--read-query ()
   "Interactive arguments of the recall commands: (QUERY SCOPE)."
-  (t3-shell-connect-configured nil t)
   (let ((scope (and current-prefix-arg (or (t3-shell-recall--current-project)
                                            (user-error "Not in a T3 Shell with a project")))))
     (list (read-string (if scope "Recall in this project: " "Recall: ")) scope)))

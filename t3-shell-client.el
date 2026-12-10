@@ -112,8 +112,8 @@ structures (backtraces, inspectors) never show a token.")
   url name process (pending (make-hash-table :test #'eql)) (next-id 0)
   ;; Fragments of a not-yet-complete NDJSON line, newest first.
   fragments (state 'disconnected) message id
-  ;; Connection intent and per-session opt-out from automatic startup.
-  wanted auto-disabled (attempt 0) reconnect-timer stderr (stderr-tail "")
+  ;; Whether the user wants this environment connected (drives reconnect).
+  wanted (attempt 0) reconnect-timer stderr (stderr-tail "")
   ;; Connect handshake coordination and auth-failure suppression.
   handshake-in-flight (connect-generation 0) auth-failed
   ;; Authentication method (`bearer' or `pairing') and optional client label.
@@ -472,7 +472,6 @@ local or cached helper exists."
       (cond
        ((equal code "incompatible_descriptor")
         (setf (t3-shell-env-wanted env) nil
-              (t3-shell-env-last-error-code env) code
               stop-helper t
               notify-msg (format "T3 Shell: %s" message)))
        ((t3-shell--auth-failure-p message code)
@@ -920,7 +919,6 @@ Calls CALLBACK with (ENV ERROR) when settled.  Returns ENV."
                               t3-shell--environments))))
         (t3-shell--switch-auth-mode env 'pairing)
         (setf (t3-shell-env-wanted env) t
-              (t3-shell-env-auto-disabled env) nil
               (t3-shell-env-auth-failed env) nil)
         (when name (setf (t3-shell-env-name env) name))
         (when client-label (setf (t3-shell-env-client-label env) client-label))
@@ -1015,7 +1013,6 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
                      (t3-shell--stop-helper rpc-env))
                    (t3-shell--switch-auth-mode env 'pairing)
                    (setf (t3-shell-env-wanted env) t
-                         (t3-shell-env-auto-disabled env) nil
                          (t3-shell-env-auth-failed env) nil)
                    (when resolved-name (setf (t3-shell-env-name env) resolved-name))
                    (when resolved-label (setf (t3-shell-env-client-label env) resolved-label))
@@ -1033,8 +1030,7 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
 CALLBACK gets (REMOVED ERROR)."
   (interactive (list (t3-shell-read-environment "Unpair T3 server: ")))
   (let ((url (t3-shell-env-url env)))
-    (setf (t3-shell-env-wanted env) nil
-          (t3-shell-env-auto-disabled env) t)
+    (setf (t3-shell-env-wanted env) nil)
     (t3-shell--cancel-reconnect env)
     (t3-shell--start-helper env)
     (t3-shell--pairing-request
@@ -1083,7 +1079,6 @@ When called interactively, prompts for pairing or bearer authentication."
     (t3-shell--switch-auth-mode env 'bearer)
     (puthash url token t3-shell--tokens)
     (setf (t3-shell-env-wanted env) t
-          (t3-shell-env-auto-disabled env) nil
           (t3-shell-env-auth-failed env) nil)
     (when token-source (setf (t3-shell-env-token-source env) token-source))
     (when name (setf (t3-shell-env-name env) name))
@@ -1098,19 +1093,18 @@ When called interactively, prompts for pairing or bearer authentication."
         (t3-shell--connect env callback)))
     env))
 
-(defun t3-shell-connect-configured (&optional callback automatic)
-  "Connect every server in `t3-shell-servers' that is not connected yet.
-CALLBACK runs once with the list of connected environments.
-AUTOMATIC skips credential prompts, stopped servers, and scheduled retries."
+;;;###autoload
+(defun t3-shell-connect-configured (&optional callback)
+  "Start background connections to every server in `t3-shell-servers'.
+Skip servers already connected or connecting.  Use saved credentials.
+CALLBACK receives the connected environments when this batch settles."
+  (interactive)
+  (when (and (called-interactively-p 'interactive) (null t3-shell-servers))
+    (user-error "No T3 servers configured; set `t3-shell-servers'"))
   (let ((servers (seq-remove
                   (lambda (server)
                     (when-let* ((env (t3-shell-env-by-url (plist-get server :url))))
-                      (or (memq (t3-shell-env-state env) '(connected connecting))
-                          (and automatic
-                               (or (t3-shell-env-auto-disabled env)
-                                   (t3-shell-env-auth-failed env)
-                                   (equal (t3-shell-env-last-error-code env) "incompatible_descriptor")
-                                   (timerp (t3-shell-env-reconnect-timer env)))))))
+                      (memq (t3-shell-env-state env) '(connected connecting))))
                   (cl-remove-duplicates t3-shell-servers :test #'equal :from-end t
                                         :key (lambda (server)
                                                (t3-shell--environment-key (plist-get server :url))))))
@@ -1126,9 +1120,7 @@ AUTOMATIC skips credential prompts, stopped servers, and scheduled retries."
                        (unless settled
                          (setq settled t)
                          (let ((e (or env (t3-shell-env-by-url url))))
-                           (when (and failure
-                                      (not (and e (or (t3-shell-env-auth-failed e)
-                                                      (and automatic (t3-shell-env-auto-disabled e))))))
+                           (when (and failure (not (and e (t3-shell-env-auth-failed e))))
                              (message "T3 Shell: %s: %s" (or name url) failure)))
                          (when (and (zerop (cl-decf left)) callback)
                            (funcall callback (t3-shell-connected-environments)))))))
@@ -1139,7 +1131,7 @@ AUTOMATIC skips credential prompts, stopped servers, and scheduled retries."
                   (t3-shell--connect-paired url name done (plist-get server :client-label))
                 (let ((origin (t3-shell--bare-origin url)))
                   (if (and origin (t3-shell--http-allowed-p origin (eq t (plist-get server :allow-http))))
-                      (if-let* ((token (t3-shell-string (string-trim (or (t3-shell--server-token server automatic) "")))))
+                      (if-let* ((token (t3-shell-string (string-trim (or (t3-shell--server-token server t) "")))))
                           ;; The helper validates the descriptor before authenticating.
                           (t3-shell--connect-bearer origin token name done server)
                         (funcall done nil "No saved token; configure a token source or run M-x t3-shell-connect"))
@@ -1151,8 +1143,7 @@ AUTOMATIC skips credential prompts, stopped servers, and scheduled retries."
 (defun t3-shell-disconnect (env)
   "Disconnect ENV and stop its helper."
   (interactive (list (t3-shell-read-environment "Disconnect: ")))
-  (setf (t3-shell-env-wanted env) nil
-        (t3-shell-env-auto-disabled env) t)
+  (setf (t3-shell-env-wanted env) nil)
   (t3-shell--stop-helper env))
 
 ;;;###autoload
