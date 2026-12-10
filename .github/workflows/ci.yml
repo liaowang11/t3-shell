@@ -27,10 +27,9 @@ jobs:
           - label: helper (v0.1.14 source)
             tag: v0.1.14
             rev: c0eed7328db2609e5a535be704e90638aef1c111
-          - label: helper (v0.1.15 source)
-            tag: v0.1.15
-            rev: 4a68c84103da3859d8b363a009216590b1b795ed
-            pnpm: 12.26.0
+          - label: helper (v0.1.11 source)
+            tag: v0.1.11
+            rev: 59651c1761f6c63e9b6056839067066968e6a406
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -64,9 +63,6 @@ jobs:
           git -C /tmp/t3code fetch --depth 1 origin "$rev"
           git -C /tmp/t3code checkout --detach FETCH_HEAD
       - name: Install upstream client-runtime dependencies
-        run: |
-          npm install -g pnpm@${{ matrix.pnpm || '12.14.0' }}
-          cd /tmp/t3code
-          pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts
+        run: scripts/install-t3-runtime /tmp/t3code
       - name: Typecheck, build and exercise the helper
         run: scripts/check-helper /tmp/t3code

@@ -79,8 +79,7 @@ jobs:
             git -C /tmp/t3code remote add origin "https://github.com/${repo}.git" &&
             git -C /tmp/t3code fetch --depth 1 origin "$rev" &&
             git -C /tmp/t3code checkout --detach FETCH_HEAD &&
-            npm install -g pnpm@12.14.0 &&
-            (cd /tmp/t3code && pnpm --filter @t3tools/client-runtime... install --frozen-lockfile --ignore-scripts) &&
+            scripts/install-t3-runtime /tmp/t3code &&
             npm ci &&
             scripts/check-helper /tmp/t3code &&
             scripts/check-elisp

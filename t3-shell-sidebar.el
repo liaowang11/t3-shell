@@ -18,6 +18,7 @@
 (require 'subr-x)
 (require 'text-property-search)
 (require 't3-shell)
+(require 't3-shell-connections)
 (require 't3-shell-recall)
 
 (defgroup t3-shell-sidebar nil
@@ -507,11 +508,11 @@ sets it off, and a folded header ends in \" ⋯\"."
     (setq t3-shell-sidebar--marks (seq-filter (lambda (key) (member key live)) t3-shell-sidebar--marks))
     (erase-buffer)
     (if (null (t3-shell-connected-environments))
-        (insert (propertize (if (seq-some (lambda (env) (eq (t3-shell-env-state env) 'connecting))
-                                         (t3-shell-environments))
-                                "  Connecting to T3 servers…\n"
-                              "  Not connected to a T3 server.\n")
-                            'face 't3-shell-dim))
+        (progn
+          (insert (propertize "  No connected server. RET: connect or pair\n"
+                              'face 't3-shell-dim 't3-shell-connection-row '(nil)))
+          (t3-shell-connections--insert (and t3-shell-sidebar--scope
+                                             (delete-dups (mapcar #'car t3-shell-sidebar--scope)))))
       (when (null entries)
         (insert (propertize (if t3-shell-sidebar--filter "  No thread matches the filter.\n" "  No threads yet.\n")
                             'face 't3-shell-dim)))
@@ -564,6 +565,7 @@ sets it off, and a folded header ends in \" ⋯\"."
 
 (defvar-keymap t3-shell-sidebar-mode-map
   :doc "Keymap for `t3-shell-sidebar-mode'."
+  "@" #'t3-shell-connections
   "RET" #'t3-shell-sidebar-activate
   "<mouse-1>" #'t3-shell-sidebar-activate
   "O" #'t3-shell-sidebar-open-other-window
@@ -675,7 +677,8 @@ sets it off, and a folded header ends in \" ⋯\"."
 
 (defun t3-shell-sidebar--item-start-p (pos)
   "Whether POS starts a section or project header, or a thread row."
-  (or (t3-shell-sidebar--row-start-p pos)
+  (or (get-text-property pos 't3-shell-connection-row)
+      (t3-shell-sidebar--row-start-p pos)
       (and (get-text-property pos 't3-shell-sidebar-group)
            (or (= pos (point-min))
                (not (equal (get-text-property pos 't3-shell-sidebar-group)
@@ -766,9 +769,11 @@ words, each of which must be in the title, the detail line or the project."
 (defun t3-shell-sidebar-activate ()
   "Open the thread at point in the main window, or fold the section at point."
   (interactive)
-  (if (get-text-property (line-beginning-position) 't3-shell-sidebar-group)
-      (t3-shell-sidebar-toggle-group)
-    (t3-shell-sidebar--open-entry (t3-shell-sidebar--entry))))
+  (cond ((get-text-property (line-beginning-position) 't3-shell-connection-row)
+         (t3-shell-connections--activate))
+        ((get-text-property (line-beginning-position) 't3-shell-sidebar-group)
+         (t3-shell-sidebar-toggle-group))
+        (t (t3-shell-sidebar--open-entry (t3-shell-sidebar--entry)))))
 
 (defun t3-shell-sidebar-open-other-window ()
   "Open the thread at point in another window."
