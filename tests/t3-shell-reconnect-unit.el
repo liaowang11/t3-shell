@@ -471,3 +471,36 @@
       (should (equal (reverse requests)
                      (list (cons origin t) (cons origin t) (cons origin t)
                            (cons other nil) (cons origin nil)))))))
+
+(ert-deftest t3-shell-configured-terminal-descriptor-preserves-reason-through-process-exit ()
+  ;; Exercise the configured command, NDJSON filter, pending callback, and real
+  ;; process sentinel without any HTTP server. The helper wire test covers HTTP.
+  (let* ((url "https://descriptor.example")
+         (reason "No T3 environment descriptor at this origin (HTTP 404). Check the server URL, then retry.")
+         (t3-shell-servers (list (list :url url :name "PN50" :token (lambda () "fixture-only"))))
+         (t3-shell-helper-command
+          (list "sh" "-c" (concat "read request; printf '%s\\n' "
+                                 (shell-quote-argument (json-serialize
+                                                        `((event . "connection") (state . "disconnected")
+                                                          (code . "incompatible_descriptor") (message . ,reason))))
+                                 "; cat >/dev/null")))
+         (t3-shell--environments (make-hash-table :test #'equal))
+         (t3-shell--tokens (make-hash-table :test #'equal))
+         (t3-shell-client-state-functions nil) env done)
+    (unwind-protect
+        (progn
+          (cl-letf (((symbol-function 't3-shell--schedule-reconnect)
+                     (lambda (_) (ert-fail "Terminal descriptor scheduled a retry"))))
+            (dotimes (_ 2) ; the second attempt is explicitly requested
+              (setq done nil)
+              (t3-shell-connect-configured (lambda (_) (setq done t)))
+              (setq env (t3-shell-env-by-url url))
+              (let ((deadline (+ 5 (float-time))))
+                (while (and (not done) (< (float-time) deadline)) (accept-process-output nil 0.05)))
+              (should done)
+              (should (equal reason (t3-shell-env-message env)))
+              (should-not (t3-shell-env-wanted env))
+              (should-not (t3-shell-env-auth-failed env))
+              (should-not (t3-shell-env-reconnect-timer env))))
+          (should (= 2 (t3-shell-env-connect-generation env))))
+      (when env (t3-shell--stop-helper env)))))

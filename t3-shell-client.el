@@ -473,7 +473,7 @@ local or cached helper exists."
        ((equal code "incompatible_descriptor")
         (setf (t3-shell-env-wanted env) nil
               stop-helper t
-              notify-msg (format "T3 Shell: %s" message)))
+              notify-msg (format "T3 Shell (%s): %s" (t3-shell-env-label env) (t3-shell-env-message env))))
        ((t3-shell--auth-failure-p message code)
           (if (or (eq (t3-shell-env-auth-mode env) 'pairing)
                   (member code '("re-pair" "unpaired" "env_mismatch" "clock_skew" "unsupported_server" "unsupported_helper")))
@@ -570,7 +570,8 @@ PROCESS's utf-8-unix decoder handles multibyte characters across CHUNKs."
         (let* ((tail (t3-shell--format-stderr-tail env))
                (suffix (if tail (format ": %s" tail) ""))
                (preserved (and (eq (t3-shell-env-state env) 'disconnected)
-                               (t3-shell-env-auth-failed env)
+                               ;; A terminal handshake stops its helper; retain the reason.
+                               (or (not (t3-shell-env-wanted env)) (t3-shell-env-auth-failed env))
                                (t3-shell-env-message env))))
           (t3-shell--fail-pending env (or preserved
                                          (format "The T3 helper stopped (%s); an unacknowledged request may have run%s"
@@ -1163,7 +1164,10 @@ CALLBACK receives the connected environments when this batch settles."
                        (unless settled
                          (setq settled t)
                          (let ((e (or env (t3-shell-env-by-url url))))
-                           (when (and failure (not (and e (t3-shell-env-auth-failed e))))
+                           (when (and failure
+                                      (not (and e (or (t3-shell-env-auth-failed e)
+                                                      (and (not (t3-shell-env-wanted e))
+                                                           (equal failure (t3-shell-env-message e)))))))
                              (message "T3 Shell: %s: %s" (or name url) failure)))
                          (when (and (zerop (cl-decf left)) callback)
                            (funcall callback (t3-shell-connected-environments)))))))
