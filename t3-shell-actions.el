@@ -16,6 +16,7 @@
 (autoload 't3-shell-projects-index "t3-shell-projects" nil t)
 (autoload 't3-shell-sidebar-jump-to-attention "t3-shell-sidebar" nil t)
 (autoload 't3-shell-recall-reader "t3-shell-recall" nil t)
+(declare-function t3-shell-sidebar--open-entry "t3-shell-sidebar")
 (declare-function t3-shell-sidebar--entry-at-point "t3-shell-sidebar")
 (declare-function t3-shell-projects--members "t3-shell-projects")
 (defvar t3-shell-viewport--shell)
@@ -96,10 +97,54 @@
     (pop-to-buffer shell t3-shell-display-action)
     (t3-shell-jump-to-request)))
 
+(defun t3-shell-actions--child-parent ()
+  "Return the displayed parent (ENV . ID); never infer it from a title or marks."
+  (if-let* ((s (t3-shell-actions--session)) (id (t3-shell-session-thread-id s)))
+      (and (or (null (t3-shell-session-env-id s))
+               (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))
+           (cons (t3-shell-session-env s) id))
+    (when-let* (((derived-mode-p 't3-shell-sidebar-mode)) (entry (t3-shell-sidebar--entry-at-point)))
+      (cons (car entry) (alist-get 'id (cdr entry))))))
+
+(defun t3-shell-actions--waiting-children ()
+  (when-let* ((parent (t3-shell-actions--child-parent))
+              ((t3-shell-env-ready-p (car parent))))
+    (seq-filter (lambda (child) (t3-shell-env-ready-p (car child)))
+                (t3-shell-child-inputs (car parent) (cdr parent)))))
+
+(defun t3-shell-actions--child-key (entry)
+  (pcase-let ((`(,env . ,row) entry))
+    (list (t3-shell-env-url env) (t3-shell-env-id env) (alist-get 'id row)
+          (alist-get 'id (alist-get 'pendingRuntimeRequest row)) (t3-shell--request-kind row))))
+
+;;;###autoload
+(defun t3-shell-open-waiting-child ()
+  "Open the exact child waiting on you.  This does not answer or approve it."
+  (interactive)
+  (let* ((parent (t3-shell-actions--child-parent))
+         (parent-key (and parent (list (t3-shell-env-url (car parent)) (t3-shell-env-id (car parent)) (cdr parent))))
+         (choices (mapcar (lambda (entry) (cons (t3-shell-child-attention-label entry t)
+                                               (t3-shell-actions--child-key entry)))
+                          (t3-shell-actions--waiting-children)))
+         (key (cond ((null choices) (user-error "No connected child of this thread is waiting"))
+                    ((not (cdr choices)) (cdar choices))
+                    (t (cdr (assoc (completing-read "Open waiting child (no response sent): " choices nil t)
+                                   choices)))))
+         (now (t3-shell-actions--child-parent))
+         (entry (and now (equal parent-key (list (t3-shell-env-url (car now)) (t3-shell-env-id (car now)) (cdr now)))
+                     (seq-find (lambda (child) (equal key (t3-shell-actions--child-key child)))
+                               (t3-shell-actions--waiting-children)))))
+    (unless entry (user-error "That child request changed; reopen Actions"))
+    (if (derived-mode-p 't3-shell-sidebar-mode)
+        (t3-shell-sidebar--open-entry entry)
+      (t3-shell-open-thread (car entry) (alist-get 'id (cdr entry)) t))))
+
 (defun t3-shell-actions--choices ()
   "List (LABEL COMMAND [SHORTCUT-COMMAND]) choices, with safe navigation first."
   (let ((s (t3-shell-actions--session)))
     (append
+     (when (t3-shell-actions--waiting-children)
+       '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
      (when (and s (t3-shell-actions--waiting-p s)
                 (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
        '(("Inspect pending request in owning shell" t3-shell-actions--inspect-in-shell)))

@@ -273,6 +273,7 @@ The shell prompt and the viewport compose page use the same attachment controls:
 either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `a`, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss).
+A delegated approval names the child thread and host that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit
 key will do. To queue by default and steer with `M-RET`, set
