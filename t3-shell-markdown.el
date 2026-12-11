@@ -1076,10 +1076,11 @@ scrolls to the id (handleMarkdownFragmentClick)."
       (when-let* ((window (get-buffer-window)))
         (set-window-point window target)))))
 
-(defun t3-shell-markdown-file-position (dest)
+(defun t3-shell-markdown-file-position (dest &optional with-suffix)
   "(PATH LINE COLUMN END-LINE) for file link DEST, or nil when DEST is no file link.
 Positions come from `:LINE[:COLUMN]', `:LINE-END' or `#LLINE[CCOL][-LEND]';
-editor URLs (vscode://file/...) give their path; percent escapes are decoded."
+editor URLs (vscode://file/...) give their path; percent escapes are decoded.
+With WITH-SUFFIX, append the original position suffix, including any end column."
   (let ((dest (or (when-let* ((path (t3-shell-markdown--editor-file-path dest))) path)
                   (and (string-match "\\`file://\\(.*\\)\\'" dest) (match-string 1 dest))
                   dest)))
@@ -1091,8 +1092,10 @@ editor URLs (vscode://file/...) give their path; percent escapes are decoded."
                             eos)
                         dest)
       (let* ((numbers (mapcar (lambda (n) (and (match-string n dest) (string-to-number (match-string n dest)))) '(2 3 4)))
-             (path (match-string 1 dest)))
-        (cons (decode-coding-string (url-unhex-string path) 'utf-8) numbers)))))
+             (path (match-string 1 dest))
+             (suffix (and with-suffix (substring dest (match-end 1)))))
+        (cons (decode-coding-string (url-unhex-string path) 'utf-8)
+              (if with-suffix (append numbers (list suffix)) numbers))))))
 
 (defun t3-shell-markdown--workspace-file-link-p (dest path)
   "Non-nil if file link DEST names a decoded workspace-relative PATH.
@@ -1111,28 +1114,31 @@ consulting the Emacs host's file system."
          (not (string-match-p "\\`\\(?:[~/\\\\]\\|[a-z][a-z0-9+.-]*:\\)" path))
          (not (member ".." (split-string path "[/\\\\]+"))))))
 
-(defun t3-shell-markdown-open-destination (dest directory &optional resolve-file)
+(defun t3-shell-markdown-open-destination (dest directory &optional resolve-file unmapped)
   "Open link DEST; relative file paths resolve against DIRECTORY.
 If RESOLVE-FILE is non-nil, use it only for decoded, workspace-relative
 file names.  Reject other file targets instead of opening them elsewhere.
-Web links do not invoke RESOLVE-FILE."
+If RESOLVE-FILE returns nil, call UNMAPPED with the validated PATH and its
+original position suffix, without opening a file.  Web links use neither."
   (cond
    ((string-match-p "\\`\\(https?\\|mailto\\):" dest) (browse-url dest))
    ((or resolve-file (t3-shell-markdown--editor-file-path dest)
         (not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*:[^0-9]" dest))
         (string-prefix-p "file:" dest))
-    (pcase-let* ((`(,path ,line ,column ,end) (t3-shell-markdown-file-position dest))
+    (pcase-let* ((`(,path ,line ,column ,end ,suffix) (t3-shell-markdown-file-position dest t))
                  (file (if (not resolve-file) (expand-file-name path directory)
                          (unless (t3-shell-markdown--workspace-file-link-p dest path)
                            (user-error "Remote file links must be relative to the T3 workspace"))
                          (funcall resolve-file path))))
-      (unless (file-exists-p file) (user-error "No such file: %s" file))
-      (find-file-other-window file)
-      (when line
-        (goto-char (point-min))
-        (forward-line (1- line))
-        (when column (move-to-column (1- column)))
-        (when (and end (> end line)) (message "Lines %d–%d" line end)))))
+      (if (not file)
+          (if unmapped (funcall unmapped path suffix) (user-error "No file mapping for this link"))
+        (unless (file-exists-p file) (user-error "No such file: %s" file))
+        (find-file-other-window file)
+        (when line
+          (goto-char (point-min))
+          (forward-line (1- line))
+          (when column (move-to-column (1- column)))
+          (when (and end (> end line)) (message "Lines %d–%d" line end))))))
    (t (browse-url dest))))
 
 (declare-function url-unhex-string "url-util")

@@ -1342,27 +1342,64 @@ decoded once, relative to WORKSPACE and without any parent components.
 Return an absolute Emacs file name (such as a TRAMP name or a file in an
 explicitly shared checkout) or nil if no mapping exists.  The function
 chooses the trusted checkout; do not URL-decode PATH again.
-Without a mapping, remote file links never open a same-named local file."
+Without a mapping, remote file links offer Copy location instead of opening a
+same-named local file."
   :type '(choice (const :tag "No remote file mapping" nil) function)
   :group 't3-shell)
 
-(defun t3-shell--follow-link (dest)
-  (let* ((session t3-shell--session)
-         (env (t3-shell-session-env session)))
-    (if (t3-shell-env-local-p env)
-        (t3-shell-markdown-open-destination dest (t3-shell--directory session))
+(defvar t3-shell--file-link-source-thread nil
+  "Source row under the viewport point while its shell dispatches a link.")
+
+(defun t3-shell--follow-source-link (dest env owner-id source &optional own-session)
+  "Open DEST for SOURCE on ENV, or offer to copy its location.
+OWNER-ID identifies the environment that supplied the text.  OWN-SESSION,
+if given, is the source thread's shell, never merely the displaying shell."
+  (let* ((same-host (and (t3-shell-string owner-id) (not (t3-shell-env-handshake-in-flight env))
+                         (equal owner-id (t3-shell-env-id env))))
+         (session (or own-session (and same-host source (t3-shell-find-session env source))))
+         (thread (and same-host (or (and session (equal owner-id (t3-shell-session-env-id session))
+                                         (t3-shell-session-thread session))
+                                    (t3-shell-row env source))))
+         (project (and thread (t3-shell-project env (alist-get 'projectId thread))))
+         (workspace (or (t3-shell-string (alist-get 'worktreePath thread))
+                        (t3-shell-string (alist-get 'workspaceRoot project))))
+         (local-dir (and same-host (t3-shell-env-local-p env)
+                         (if own-session (t3-shell--directory own-session) workspace))))
+    ;; A shell owns its local default-directory even without a cached project.
+    ;; Readers and inherited rows must not borrow the viewing buffer's directory.
+    (if local-dir
+        (t3-shell-markdown-open-destination dest local-dir)
       (t3-shell-markdown-open-destination
        dest nil
        (lambda (path)
-         (let* ((workspace (or (alist-get 'worktreePath (t3-shell-session-thread session))
-                               (alist-get 'workspaceRoot
-                                          (t3-shell-project env (t3-shell-session-project-id session)))))
-                (file (and t3-shell-remote-file-name-function
-                           (funcall t3-shell-remote-file-name-function env workspace path))))
-           (unless (and (stringp file) (file-name-absolute-p file))
-             (user-error "No file mapping for %s on %s (see t3-shell-remote-file-name-function)"
-                         path (t3-shell-env-label env)))
-           file))))))
+         (when (and same-host (not (t3-shell-env-local-p env)) t3-shell-remote-file-name-function
+                    ;; A shell's own mapping may identify its checkout without
+                    ;; a root. Never pass another thread through a guessed root.
+                    (or workspace own-session))
+           (let ((file (funcall t3-shell-remote-file-name-function env workspace path)))
+             (and (stringp file) (file-name-absolute-p file) file))))
+       (lambda (path suffix)
+         (let* ((origin (t3-shell--url-origin (t3-shell-env-url env)))
+                ;; Never copy credentials, query strings or display names as a host identity.
+                (host (cond ((and origin owner-id) (format "%s [%s]" origin owner-id))
+                            (owner-id) (origin) (t (user-error "No source host for this link")))))
+           (when (equal "Copy location"
+                        (completing-read (format "No file mapping on %s: " host)
+                                         '("Copy location" "Cancel") nil t nil nil "Cancel"))
+             (kill-new (concat "Host: " host
+                               (if workspace (concat "\nWorkspace: " workspace) "")
+                               (if source (concat "\nThread: " source) "")
+                               "\nFile: " path suffix))
+             (message "Copied file location"))))))))
+
+(defun t3-shell--follow-link (dest)
+  (let* ((session t3-shell--session)
+         (id (t3-shell-session-thread-id session))
+         (source (or t3-shell--file-link-source-thread
+                     (t3-shell-get (get-text-property (point) 't3-shell-row) 'sourceThreadId)
+                     id)))
+    (t3-shell--follow-source-link dest (t3-shell-session-env session) (t3-shell-session-env-id session)
+                                source (and (equal id source) session))))
 
 ;;;; Entry points
 

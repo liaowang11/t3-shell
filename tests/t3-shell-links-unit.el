@@ -720,7 +720,10 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
                   ((symbol-function 'browse-url)
                    (lambda (url &rest _) (setq browsed url))))
           (should (file-exists-p local-file))
-          (should-error (t3-shell--follow-link "README.md") :type 'user-error)
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt _options &rest args) (should (equal (nth 4 args) "Cancel")) "Cancel")))
+            (t3-shell--follow-link "README.md"))
+          (should-not kill-ring)
           (should-error (t3-shell--follow-link local-file) :type 'user-error)
           (should-not opened)
           (t3-shell--follow-link "https://example.org/doc")
@@ -765,5 +768,107 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
           (funcall t3-shell-markdown-link-function "https://example.org/docs")
           (should (equal browsed '("https://example.org/docs")))
           (should (equal mapped '("docs/a note.md"))))))))
+
+(ert-deftest t3-shell-unmapped-copy-location-from-shell-viewport-and-reader ()
+  (require 't3-shell-viewport)
+  (require 't3-shell-recall)
+  (t3-shell-links-unit--with-envs
+    (let* ((proj (t3-shell-links-unit--projection
+                  '("m1" "assistant_message" (messageId . "first") (text . "See [Source](src/my%20file.el#L12C4-L15C6)."))))
+           (row (car (alist-get 'visibleTurnItems proj)))
+           (item (alist-get 'item row))
+           (t3-shell-remote-file-name-function (lambda (&rest _) nil))
+           (host "https://build.example.test:4422")
+           (text (concat "Host: " host " [e1]\nWorkspace: /work/feature\nThread: t1\nFile: src/my file.el#L12C4-L15C6"))
+           shell viewport reader)
+      (setf (t3-shell-env-url env) host
+            (t3-shell-env-name env) "worker"
+            (t3-shell-env-name env2) "worker"
+            (alist-get 'worktreePath (alist-get 'thread proj)) "/work/feature")
+      (setq shell (t3-shell-links-unit--shell env "t1" proj)
+            viewport (with-current-buffer shell (t3-shell-viewport-view)))
+      (let ((t3-shell-links-unit--answers
+             `(("thread-transcript" ,(concat "{\"title\":\"Reader\"}\n"
+                                             (json-encode `((sourceThreadId . "t1") (item . ,item))))))))
+        (setq reader (t3-shell-recall-read-thread env "t1")))
+      (unwind-protect
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (prompt options &rest _)
+                       (should (string-search host prompt))
+                       (should-not (string-search "/work/feature" prompt))
+                       (should (member "Cancel" options))
+                       "Copy location"))
+                    ((symbol-function 'find-file-other-window) (lambda (&rest _) (ert-fail "Opened a file")))
+                    ((symbol-function 'browse-url) (lambda (&rest _) (ert-fail "Opened a browser"))))
+            (dolist (buffer (list shell viewport reader))
+              (setq kill-ring nil)
+              (t3-shell-links-unit--goto buffer "Source")
+              (with-current-buffer buffer
+                (call-interactively (or (key-binding (kbd "RET")) (ert-fail "No link activation"))))
+              (should (equal (current-kill 0 t) text))))
+        (when (buffer-live-p viewport) (kill-buffer viewport))
+        (when (buffer-live-p reader) (kill-buffer reader))))))
+
+(ert-deftest t3-shell-unmapped-inherited-row-never-uses-viewing-checkout ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((proj (t3-shell-links-unit--projection
+                  '("m" "assistant_message" (text . "[Source](lib/one.ts:3:8)"))))
+           (parent (car (alist-get 'visibleTurnItems proj)))
+           (t3-shell-remote-file-name-function (lambda (&rest _) (ert-fail "Guessed a checkout"))))
+      (setf (alist-get 'sourceThreadId parent) "unloaded-source"
+            (alist-get 'worktreePath (alist-get 'thread proj)) "/viewing/fork")
+      (let* ((shell (t3-shell-links-unit--shell env "t1" proj))
+             (viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (unwind-protect
+            (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Copy location"))
+                      ((symbol-function 'find-file-other-window) (lambda (&rest _) (ert-fail "Opened a file"))))
+              ;; The origin in the page is not necessarily the row under point in its shell.
+              (with-current-buffer shell (goto-char (point-max)))
+              (dolist (buffer (list viewport shell))
+                (t3-shell-links-unit--goto buffer "Source")
+                (with-current-buffer buffer (call-interactively (key-binding (kbd "RET"))))
+                (should (equal "Host: e1\nThread: unloaded-source\nFile: lib/one.ts:3:8" (current-kill 0 t)))))
+          (when (buffer-live-p viewport) (kill-buffer viewport)))))))
+
+(ert-deftest t3-shell-unmapped-reader-keeps-origin-after-repairing-without-a-shell ()
+  (require 't3-shell-recall)
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-remote-file-name-function (lambda (&rest _) (ert-fail "Used a replacement host")))
+           (t3-shell-links-unit--answers
+            '(("thread-transcript" "{\"title\":\"Copy\"}\n{\"item\":{\"type\":\"assistant_message\",\"text\":\"[Line](src/edit.el:2)\"}}")))
+           (reader (t3-shell-recall-read-thread env "old-thread")))
+      (unwind-protect
+          (progn
+            (setf (t3-shell-env-id env) "new-environment")
+            (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Copy location"))
+                      ((symbol-function 'find-file-other-window) (lambda (&rest _) (ert-fail "Opened a file"))))
+              (t3-shell-links-unit--goto reader "Line")
+              (with-current-buffer reader (call-interactively (key-binding (kbd "RET"))))
+              (should (equal "Host: e1\nThread: old-thread\nFile: src/edit.el:2" (current-kill 0 t)))
+              (should-not t3-shell--sessions)))
+        (when (buffer-live-p reader) (kill-buffer reader))))))
+
+(ert-deftest t3-shell-own-loopback-shell-preserves-local-links-without-a-cached-project ()
+  (t3-shell-links-unit--with-envs
+    (let* ((dir (make-temp-file "t3-local-link-" t))
+           (file (expand-file-name "readme.txt" dir))
+           (proj (t3-shell-links-unit--projection
+                  `("m" "assistant_message" (text . ,(format "[Relative](readme.txt:2) [Absolute](%s:1)" file)))))
+           local opened)
+      (setf (t3-shell-env-url env) "http://127.0.0.1:3773")
+      (unwind-protect
+          (progn
+            (with-temp-file file (insert "one\ntwo\n"))
+            (setq local (t3-shell-links-unit--shell env "t1" proj))
+            (with-current-buffer local
+              (setq default-directory (file-name-as-directory dir))
+              (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Offered to copy a local file")))
+                        ((symbol-function 'find-file-other-window) (lambda (name &rest _) (push name opened))))
+                (dolist (label '("Relative" "Absolute"))
+                  (t3-shell-links-unit--goto local label)
+                  (call-interactively (key-binding (kbd "RET"))))
+                (should (equal (list file file) opened)))))
+        (delete-directory dir t)))))
 
 ;;; t3-shell-links-unit.el ends here

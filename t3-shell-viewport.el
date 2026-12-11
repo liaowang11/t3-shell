@@ -375,11 +375,12 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
 (defun t3-shell-viewport--follow-link (dest)
   (if (string-prefix-p "#" dest)
       (t3-shell-markdown-open-destination dest default-directory)
-    (let ((shell (t3-shell-viewport--live-shell)))
+    (let ((shell (t3-shell-viewport--live-shell))
+          (t3-shell--file-link-source-thread
+           (or (t3-shell-get (get-text-property (point) 't3-shell-row) 'sourceThreadId)
+               (t3-shell-session-thread-id t3-shell-viewport--session))))
       (with-current-buffer shell
-        (funcall (or t3-shell-markdown-link-function
-                     (lambda (d) (t3-shell-markdown-open-destination d default-directory)))
-                 dest)))))
+        (funcall (or t3-shell-markdown-link-function #'t3-shell--follow-link) dest)))))
 
 (defvar-keymap t3-shell-viewport-view-mode-map
   :doc "Keymap for `t3-shell-viewport-view-mode'."
