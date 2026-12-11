@@ -1,7 +1,7 @@
 ;;; t3-shell.el --- An agent-shell style frontend for T3 Code -*- lexical-binding: t; -*-
 
 ;; Author: Liao Wang <lwlw1988@gmail.com>
-;; Version: 0.1.2
+;; Version: 0.1.3
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: tools, ai
 ;; URL: https://github.com/liaowang11/t3-shell
