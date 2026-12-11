@@ -17,6 +17,7 @@
 (require 'url-parse)
 
 (declare-function auth-source-search "auth-source" (&rest spec &key &allow-other-keys))
+(declare-function url-retrieve "url" (url callback &optional cbargs silent inhibit-cookies))
 (declare-function url-retrieve-synchronously "url" (url &optional silent inhibit-cookies timeout))
 (defvar url-http-response-status)
 (defvar url-http-end-of-headers)
@@ -332,35 +333,81 @@ structures (backtraces, inspectors) never show a token.")
           (setq found (downcase (match-string 1 (string-trim line)))))))
     found))
 
-(defun t3-shell--download-bytes (url)
-  "Download URL synchronously and return its raw unibyte body."
-  (unless (fboundp 'url-retrieve-synchronously)
-    (require 'url))
-  (let ((buffer (url-retrieve-synchronously url t t 60)))
-    (unless (buffer-live-p buffer)
-      (error "Failed to download %s" url))
-    (unwind-protect
-        (with-current-buffer buffer
-          (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
-            (unless (eql status 200)
-              (if (eql status 404)
-                  (user-error "No matching release asset at %s; build dist/helper.mjs from the same T3 Shell checkout" url)
-                (error "Download failed for %s (HTTP %s)" url (or status "unknown")))))
-          (goto-char (point-min))
-          ;; `url-http' leaves its header-end marker on the blank line that
-          ;; ends the headers, not on the first body byte.
-          (let ((start (cond
-                        ((and (boundp 'url-http-end-of-headers)
-                              (> url-http-end-of-headers (point-min)))
-                         (goto-char url-http-end-of-headers)
-                         (if (looking-at "\r?\n") (match-end 0) (point)))
-                        ((re-search-forward "\r?\n\r?\n" nil t) (point))
-                        (t (point-min)))))
-            (let ((body (buffer-substring-no-properties start (point-max))))
-              (if (multibyte-string-p body)
-                  (encode-coding-string body 'raw-text)
-                body))))
-      (kill-buffer buffer))))
+(defun t3-shell--download-body (url &optional transport-error)
+  "Return the raw body of URL in the current URL buffer."
+  (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
+    (cond
+     ((eql status 404)
+      (user-error "No matching release asset at %s; build dist/helper.mjs from the same T3 Shell checkout" url))
+     (transport-error (error "Download failed for %s: %s" url (error-message-string transport-error)))
+     ((not (eql status 200))
+      (error "Download failed for %s (HTTP %s)" url (or status "unknown")))))
+  (goto-char (point-min))
+  ;; `url-http' leaves its marker on the blank line ending the headers.
+  (let* ((start (cond
+                 ((and (boundp 'url-http-end-of-headers)
+                       url-http-end-of-headers
+                       (> url-http-end-of-headers (point-min)))
+                  (goto-char url-http-end-of-headers)
+                  (if (looking-at "\r?\n") (match-end 0) (point)))
+                 ((re-search-forward "\r?\n\r?\n" nil t) (point))
+                 (t (point-min))))
+         (body (buffer-substring-no-properties start (point-max))))
+    (if (multibyte-string-p body) (encode-coding-string body 'raw-text) body)))
+
+(defun t3-shell--download-bytes (url callback)
+  "Call CALLBACK with URL's raw body and error, fetching synchronously."
+  (let ((result
+         (condition-case err
+             (progn
+               (unless (fboundp 'url-retrieve-synchronously) (require 'url))
+               (let ((buffer (url-retrieve-synchronously url t t 60)))
+                 (unless (buffer-live-p buffer) (error "Failed to download %s" url))
+                 (unwind-protect
+                     (cons (with-current-buffer buffer (t3-shell--download-body url)) nil)
+                   (kill-buffer buffer))))
+           (error (cons nil err)))))
+    (funcall callback (car result) (cdr result))))
+
+(defun t3-shell--download-bytes-async (url callback)
+  "Call CALLBACK with URL's raw body and error when the download finishes."
+  (let (buffer timer done)
+    (cl-labels ((finish (bytes err)
+                  (unless done
+                    (setq done t)
+                    (when timer (cancel-timer timer))
+                    (funcall callback bytes err))))
+      (condition-case err
+          (progn
+            (unless (fboundp 'url-retrieve) (require 'url))
+            (setq buffer
+                  (url-retrieve
+                   url
+                   (lambda (status)
+                     (let ((response (current-buffer)))
+                       ;; Let url-http finish processing the current response
+                       ;; before starting the next request.
+                       (run-at-time
+                        0 nil
+                        (lambda ()
+                          (let ((result
+                                 (unwind-protect
+                                     (unless done
+                                       (condition-case err
+                                           (cons (with-current-buffer response
+                                                   (t3-shell--download-body url (plist-get status :error))) nil)
+                                         (error (cons nil err))))
+                                   (when (buffer-live-p response) (kill-buffer response))
+                                   (when (buffer-live-p buffer) (kill-buffer buffer)))))
+                            (unless done (finish (car result) (cdr result))))))))
+                   nil t t))
+            (unless done
+              (setq timer
+                    (run-at-time 60 nil
+                                 (lambda ()
+                                   (finish nil (list 'error (format "Timed out downloading %s" url)))
+                                   (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+        (error (finish nil err))))))
 
 (defun t3-shell--write-binary-file (file bytes)
   "Atomically write unibyte BYTES to FILE."
@@ -380,35 +427,65 @@ structures (backtraces, inspectors) never show a token.")
       (when (file-exists-p tmp)
         (delete-file tmp)))))
 
+(defun t3-shell--install-helper (version target download finish)
+  "Verify and install VERSION to TARGET using DOWNLOAD, then call FINISH."
+  (let ((base (format "%s/v%s/" (string-remove-suffix "/" t3-shell-release-base-url) version)))
+    (cl-labels ((fetch (name use)
+                  (funcall download (concat base name)
+                           (lambda (bytes err)
+                             (if err
+                                 (funcall finish nil err)
+                               (condition-case err
+                                   (funcall use bytes)
+                                 (error (funcall finish nil err))))))))
+      (fetch "SHA256SUMS"
+             (lambda (raw)
+               (let* ((sums (decode-coding-string raw 'utf-8))
+                      (expected (or (t3-shell--parse-sha256sums sums "helper.mjs")
+                                    (error "SHA256SUMS for v%s does not list helper.mjs" version))))
+                 (fetch "helper.mjs"
+                        (lambda (bytes)
+                          (let ((actual (secure-hash 'sha256 bytes)))
+                            (unless (equal actual expected)
+                              (error "Checksum mismatch for helper.mjs v%s (expected %s, got %s)"
+                                     version expected actual)))
+                          (t3-shell--write-binary-file target bytes)
+                          (funcall download (concat base "T3-LICENSE")
+                                   (lambda (license err)
+                                     (unless err
+                                       (ignore-errors
+                                         (let ((digest (t3-shell--parse-sha256sums sums "T3-LICENSE")))
+                                           (when (or (null digest) (equal (secure-hash 'sha256 license) digest))
+                                             (t3-shell--write-binary-file
+                                              (expand-file-name "T3-LICENSE" (file-name-directory target))
+                                              license)))))
+                                     (funcall finish target nil)))))))))))
+
 ;;;###autoload
-(defun t3-shell-install-helper (&optional version force)
+(defun t3-shell-install-helper (&optional version force callback)
   "Download and verify the prebuilt T3 helper for VERSION from GitHub Releases.
-With FORCE (prefix argument), overwrite an existing cached helper."
-  (interactive (list nil (or current-prefix-arg
-                             (file-exists-p (t3-shell--cached-helper-path)))))
+Interactively, reinstall in the background and report the result.  From
+Lisp, reuse the cache unless FORCE is non-nil.  With CALLBACK, download
+in the background and call it with (PATH ERROR); otherwise return the
+installed path synchronously or signal an error."
+  (interactive
+   (list nil t (lambda (_path err)
+                 (when err
+                   (message "T3 Shell: helper installation failed: %s" (error-message-string err))))))
   (let* ((ver (or version t3-shell-version))
-         (target (t3-shell--cached-helper-path ver)))
-    (if (and (file-exists-p target) (not force))
-        target
-      (let* ((base (format "%s/v%s" (string-remove-suffix "/" t3-shell-release-base-url) ver))
-             (sums-raw (t3-shell--download-bytes (concat base "/SHA256SUMS")))
-             (sums (decode-coding-string sums-raw 'utf-8))
-             (expected (or (t3-shell--parse-sha256sums sums "helper.mjs")
-                           (error "SHA256SUMS for v%s does not list helper.mjs" ver)))
-             (bytes (t3-shell--download-bytes (concat base "/helper.mjs")))
-             (actual (downcase (secure-hash 'sha256 bytes))))
-        (unless (equal actual expected)
-          (error "Checksum mismatch for helper.mjs v%s (expected %s, got %s)" ver expected actual))
-        (t3-shell--write-binary-file target bytes)
-        (ignore-errors
-          (let* ((lic-bytes (t3-shell--download-bytes (concat base "/T3-LICENSE")))
-                 (lic-expected (t3-shell--parse-sha256sums sums "T3-LICENSE")))
-            (when (or (null lic-expected)
-                      (equal (downcase (secure-hash 'sha256 lic-bytes)) lic-expected))
-              (t3-shell--write-binary-file (expand-file-name "T3-LICENSE" (file-name-directory target))
-                                           lic-bytes))))
-        (message "T3 Shell: installed helper v%s to %s" ver target)
-        target))))
+         (target (t3-shell--cached-helper-path ver))
+         result failure)
+    (if (and (not force) (file-exists-p target))
+        (if callback (funcall callback target nil) target)
+      (when callback (message "T3 Shell: downloading helper v%s…" ver))
+      (t3-shell--install-helper
+       ver target (if callback #'t3-shell--download-bytes-async #'t3-shell--download-bytes)
+       (lambda (path err)
+         (when path (message "T3 Shell: installed helper v%s to %s" ver path))
+         (if callback (funcall callback path err)
+           (setq result path failure err))))
+      (when failure (signal (car failure) (cdr failure)))
+      result)))
 
 (defun t3-shell--resolve-helper-command (&optional allow-install)
   "Return the command list to start the T3 helper.

@@ -147,6 +147,8 @@ For a **tagged release**, use that tag for both the Emacs package and the prebui
 M-x t3-shell-install-helper
 ```
 
+The command downloads in the background and reports success or failure in the echo area. Wait for confirmation before connecting with the new helper.
+
 Or build `dist/helper.mjs` from source against the T3 Code revision pinned in `t3code.lock.json`:
 
 ```sh
