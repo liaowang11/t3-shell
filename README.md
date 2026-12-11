@@ -141,7 +141,7 @@ By default, T3 Shell looks for the helper in this order:
 3. A locally built `dist/helper.mjs` beside `t3-shell-client.el`
 4. A cached helper downloaded by `M-x t3-shell-install-helper` (SHA-256 verified against the matching GitHub Release)
 
-For a **tagged release**, use that tag for both the Emacs package and the prebuilt helper. [T3 Shell v0.1.2](https://github.com/liaowang11/t3-shell/releases/tag/v0.1.2) ships a helper pinned to T3 Code v0.1.15. **For untagged revisions of main, build the helper from the same checkout**, since the package version may not change between releases.
+For a **tagged release**, use that tag for both the Emacs package and the prebuilt helper. [T3 Shell v0.1.3](https://github.com/liaowang11/t3-shell/releases/tag/v0.1.3) ships a helper pinned to T3 Code v0.1.15. **For untagged revisions of main, build the helper from the same checkout**, since the package version may not change between releases.
 
 ```elisp
 M-x t3-shell-install-helper

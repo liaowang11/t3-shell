@@ -27,7 +27,7 @@
   :group 'applications
   :prefix "t3-shell-")
 
-(defconst t3-shell-version "0.1.2"
+(defconst t3-shell-version "0.1.3"
   "Version of T3 Shell.")
 
 (defconst t3-shell--directory
