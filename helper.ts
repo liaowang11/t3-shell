@@ -250,11 +250,19 @@ const shellProviderUpdatedPayload = ServerProviderUpdatedPayload.mapFields((fiel
 // Effect RPC validates the wire shape before its decoding fallback runs. Project
 // out server-only configuration here, before newer variants reach that codec.
 const shellServerSettings = ServerSettings.mapFields(({ usageLimitSources, ...fields }) => fields);
+const shellManagedPolicy = Schema.Struct({
+  limits: Schema.optionalKey(
+    Schema.Struct({
+      linkedEnvironments: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+});
 const shellServerConfig = ServerConfig.mapFields((fields) => ({
   environment: fields.environment,
   scratchWorkspaceRoot: fields.scratchWorkspaceRoot,
   newProjectsRoot: fields.newProjectsRoot,
   secretRequestReferences: fields.secretRequestReferences,
+  managedPolicy: Schema.optionalKey(shellManagedPolicy),
   settings: shellServerSettings,
   providers: shellServerProviders,
 }));
@@ -270,7 +278,16 @@ const shellServerConfigEvent = Schema.Union([
   })),
   Schema.Struct({
     version: Schema.Literal(1),
-    type: Schema.Literals(["keybindingsUpdated", "settingsUpdated", "environmentThemesUpdated", "usageLimitSourcesUpdated"]),
+    type: Schema.Literals([
+      "keybindingsUpdated",
+      "settingsUpdated",
+      "settingsPatched",
+      "environmentThemesUpdated",
+      "usageLimitSourcesUpdated",
+      "hostPressureUpdated",
+      "discoveryUpdated",
+      "checkStampsUpdated",
+    ]),
   }),
 ]);
 
@@ -1447,7 +1464,7 @@ async function readableThreadEnvironments(session: ConnectedSession, ids: Iterab
   const allowed = new Set<EnvironmentId>([session.environmentId!]);
   if (![...ids].some((id) => !allowed.has(id))) return allowed;
   const config = await readServerConfig(session);
-  if (config.environment.capabilities.peerLinks === true && config.settings.linkedEnvironmentsEnabled) {
+  if (config.environment.capabilities.peerLinks === true && config.managedPolicy?.limits?.linkedEnvironments !== false) {
     const listed = await runRpc(session, session.client[WS_METHODS.peerLinksList]({}))
       .catch(() => null);
     for (const peer of listed?.links ?? []) if (peer.status !== "expired") allowed.add(peer.environmentId);
@@ -2865,7 +2882,13 @@ async function handle(method: unknown, params: Params) {
       const provider = result.providers.find((entry) => entry.instanceId === instanceId);
       const snapshot = provider?.workspaceSnapshots?.find((entry) => entry.cwd === cwd);
       const skills = dedupeProviderSkillsByName((snapshot?.skills ?? provider?.skills ?? []).filter(isProviderSkillUserInvocable));
-      const slashCommands = getProviderSlashCommandsForSlashMenu(snapshot?.slashCommands ?? provider?.slashCommands ?? [], skills);
+      const slashCommands = provider
+        ? getProviderSlashCommandsForSlashMenu(
+            snapshot?.slashCommands ?? provider.slashCommands ?? [],
+            skills,
+            provider.driver,
+          )
+        : [];
       return { cwd, pending: snapshot?.slashCommandsPending === true,
         slashCommands: slashCommands.map(({ name, description, input }) => ({ name, description: description ?? null,
           hint: input?.hint ?? null })),

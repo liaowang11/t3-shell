@@ -1,6 +1,6 @@
 # T3 Shell secret and link request cards. The scripted agent asks for two secrets (one saved,
 # one declined) and for two machine links (one declined, one linked by address to a second stock
-# server 50 ports up, using a peer pairing code that server mints). Links are on in both servers.
+# server 50 ports up, using a peer pairing code that server mints).
 source "$(dirname "${BASH_SOURCE[0]}")/fake-provider.sh"
 git init -q -b main project
 (cd project && echo readme > README.md && git add . && git commit -qm init)
@@ -25,10 +25,6 @@ cat > fake-script.json <<'JSON'
                    "input": { "reason": "Link the fixture peer server.", "hint": "peer" } },
       "afterTool": "LINK-PEER-ASKED" } ] }
 JSON
-links_on() {  # BASE_DIR: turn linked environments on in that server's settings
-  node -e 'const fs = require("fs"); const f = process.argv[1]; const s = JSON.parse(fs.readFileSync(f, "utf8"));
-    s.linkedEnvironmentsEnabled = true; fs.writeFileSync(f, JSON.stringify(s, null, 2));' "$1/userdata/settings.json"
-}
 fake_provider_start fake-script.json
 main_fake=$(env | grep '^T3_TEST_FAKE')
 mkdir -p peer-cwd peer-home
@@ -36,8 +32,6 @@ peer_port=$((port + 50))
 printf '{"default": "Peer reply.", "rules": []}\n' > peer-script.json
 fake_provider_start peer-script.json "$FIXTURE/peer-home"
 while IFS='=' read -r name value; do export "$name=$value"; done <<< "$main_fake"   # the main server's fake log
-links_on "$FIXTURE/t3-home"
-links_on "$FIXTURE/peer-home"
 "${t3[@]}" auth session issue --base-dir "$FIXTURE/peer-home" --ttl 1h --token-only > "$FIXTURE/peer-token" 2>/dev/null
 chmod 600 "$FIXTURE/peer-token"
 (cd "$FIXTURE/peer-cwd" && T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=false exec "${t3[@]}" --no-browser --host 127.0.0.1 \

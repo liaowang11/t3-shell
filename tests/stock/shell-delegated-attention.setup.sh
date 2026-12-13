@@ -1,4 +1,4 @@
-# T3 Shell delegated attention (`delegatedFrom`). Two stock servers with linked environments on:
+# T3 Shell delegated attention (`delegatedFrom`). Two stock servers:
 # the main one, and a peer (port + 50) with its own checkout and scripted fake provider. The main
 # agent links the peer through a link card (address and a peer pairing code the peer mints), then
 # calls delegate_task with target.environmentId = the peer; the scenario writes that rule once it
@@ -17,10 +17,6 @@ cat > fake-script.json <<'JSON'
                    "input": { "reason": "Link the fixture peer server.", "hint": "peer" } },
       "afterTool": "LINK-PEER-ASKED" } ] }
 JSON
-links_on() {  # BASE_DIR: turn linked environments on in that server's settings
-  node -e 'const fs = require("fs"); const f = process.argv[1]; const s = JSON.parse(fs.readFileSync(f, "utf8"));
-    s.linkedEnvironmentsEnabled = true; fs.writeFileSync(f, JSON.stringify(s, null, 2));' "$1/userdata/settings.json"
-}
 fake_provider_start fake-script.json
 main_fake=$(env | grep '^T3_TEST_FAKE')
 mkdir -p peer-home
@@ -35,8 +31,6 @@ JSON
 fake_provider_start peer-script.json "$FIXTURE/peer-home"
 peer_log=$T3_TEST_FAKE_ANTHROPIC_LOG
 while IFS='=' read -r name value; do export "$name=$value"; done <<< "$main_fake"   # the main server's fake
-links_on "$FIXTURE/t3-home"
-links_on "$FIXTURE/peer-home"
 "${t3[@]}" auth session issue --base-dir "$FIXTURE/peer-home" --ttl 1h --token-only > "$FIXTURE/peer-token" 2>/dev/null
 chmod 600 "$FIXTURE/peer-token"
 (cd "$FIXTURE/peer-project" && exec "${t3[@]}" --no-browser --host 127.0.0.1 --port "$peer_port" \

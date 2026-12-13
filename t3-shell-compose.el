@@ -289,8 +289,9 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                    (when t3-shell-skills-in-slash-menu
                      (mapcar (lambda (s) (list (alist-get 'name s) (t3-shell-string (alist-get 'description s)) 'skill))
                              (alist-get 'skills provider))))))
-    ;; One entry per name; the earlier (built-in) one wins.
-    (cl-remove-duplicates entries :key #'car :test #'equal :from-end t)))
+    ;; One entry per name (case-insensitive, trimmed): built-in > provider > skill.
+    (cl-remove-duplicates entries :key (lambda (e) (downcase (string-trim (car e))))
+                          :test #'equal :from-end t)))
 
 (defun t3-shell-compose--slash-capf (session start)
   (let* ((entries (t3-shell-compose--slash-entries session start)))
