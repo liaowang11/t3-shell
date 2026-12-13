@@ -10,6 +10,14 @@ export function promptLinkAdapter(here, upstream) {
   throw new Error('Unsupported upstream prompt-link API; update the source compatibility adapter.');
 }
 
+export function providerSkillsAdapter(here, upstream) {
+  const source = readFileSync(path.join(upstream, 'packages/client-runtime/src/providerSkills.ts'), 'utf8');
+  const match = /^export function getProviderSlashCommandsForSlashMenu\(([\s\S]*?)\):/m.exec(source);
+  if (!match) throw new Error('Unsupported upstream provider-skills API; update the source compatibility adapter.');
+  if (/\bdriver\s*:/.test(match[1])) return path.join(here, 'provider-skills-driver.ts');
+  return path.join(here, 'provider-skills-legacy.ts');
+}
+
 // Resolve runtime exports once so the compiler and bundler use the same source.
 export function runtimeAliases(here, upstream) {
   const runtime = path.join(upstream, 'packages/client-runtime');
@@ -24,6 +32,7 @@ export function runtimeAliases(here, upstream) {
   return {
     ...aliases,
     '@t3-shell/prompt-links': promptLinkAdapter(here, upstream),
+    '@t3-shell/provider-skills': providerSkillsAdapter(here, upstream),
     '@t3tools/client-runtime/state/threadInbox': path.resolve(runtime, 'src/state/threadInbox.ts'),
     '@t3tools/provider-core/modelShortName': path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts'),
   };

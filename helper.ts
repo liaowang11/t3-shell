@@ -118,7 +118,7 @@ import { foldSearchQuery, PALETTE_THREAD_LIMIT, rankMessageMatches, rankSearchIt
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
-import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
+import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3-shell/provider-skills";
 import { secretRequestLink, secretRequestSources, secretRequestReference } from "@t3tools/client-runtime/secret-request";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { presentThreadShell, type PendingSubagentRequest } from "@t3tools/client-runtime/state/models";
