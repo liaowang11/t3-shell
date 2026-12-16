@@ -1,11 +1,16 @@
-// The real helper connects to the existing loopback RPC peer. None of these
-// operations may ask for a mutation or consult the Emacs machine's filesystem.
+// Review stays read-only. Git writes go only to the loopback RPC peer, in
+// the checkout and on the branch confirmed for this open thread.
 import assert from "node:assert/strict";
 
 export function reviewCheckoutFixture(template) {
   const threadId = "review-worktree", checkout = "/remote/worktrees/feature";
   const projection = { ...template, thread: { ...template.thread, id: threadId, worktreePath: checkout } };
   let state, reads;
+  const writes = [];
+  const file = { path: "a, b.txt", insertions: 3, deletions: 1 };
+  const git = { isRepo: true, isDefaultRef: false, hasPrimaryRemote: true, refName: "feature",
+    hasWorkingTreeChanges: true, workingTree: { rootPath: checkout, files: [file], insertions: 3, deletions: 1 },
+    hasUpstream: true, aheadCount: 2, behindCount: 0, pr: null };
   return {
     respond(frame, emit, reply) {
       if (frame.tag === "orchestration.subscribeThread" && frame.payload.threadId === threadId) {
@@ -23,7 +28,33 @@ export function reviewCheckoutFixture(template) {
         case "orchestration.getArchivedShellSnapshot":
           reply({ snapshotSequence: 1, schemaVersion: 1, projects: [], threads: [] });
           break;
+        case "git.runStackedAction": {
+          const { action, actionId, cwd } = frame.payload;
+          assert.match(state, /^git/);
+          writes.push(frame.payload);
+          const base = { actionId, cwd, action };
+          const result = { action, branch: { status: "skipped_not_requested" },
+            commit: action.startsWith("commit") ? { status: "created", commitSha: "1234abcd" } : { status: "skipped_not_requested" },
+            push: { status: action === "commit" ? "skipped_not_requested" : "pushed" },
+            pr: { status: "skipped_not_requested" }, toast: { title: "Done", cta: { kind: "none" } } };
+          const end = state === "git-failed" ? { ...base, kind: "action_failed", phase: "push", message: "private raw diagnostic" }
+            : { ...base, kind: "action_finished", result };
+          emit({ _tag: "Chunk", requestId: frame.id, values: [{ ...base, kind: "action_started", phases: ["push"] },
+            ...(state === "git-interrupted" ? [] : [end])] });
+          reply(null);
+          break;
+        }
+        case "vcs.pull":
+          assert.equal(state, "git");
+          writes.push(frame.payload);
+          reply({ status: "pulled", refName: "feature", upstreamRef: "origin/feature" });
+          break;
         case "vcs.refreshStatus":
+          if (state.startsWith("git")) {
+            assert.deepEqual(frame.payload, { cwd: checkout });
+            reply(git);
+            break;
+          }
           assert.deepEqual(frame.payload, { cwd: checkout, localOnly: true });
           reply({ isRepo: true, isDefaultRef: false, hasPrimaryRemote: false, refName: "feature",
             hasWorkingTreeChanges: state === "dirty", workingTree: { rootPath: state === "unknown" ? "/wrong/root" : checkout,
@@ -39,8 +70,12 @@ export function reviewCheckoutFixture(template) {
       return true;
     },
     async verify(request) {
-      assert.equal((await request("open", { threadId, keep: true })).error, undefined);
       const call = (method, path = checkout) => request(method, { threadId, checkout: path });
+      state = "git";
+      reads = [];
+      const [opened, early] = await Promise.all([request("open", { threadId, keep: true }), call("git-status")]);
+      assert.equal(opened.error, undefined, opened.error);
+      assert.equal(early.result?.refName, "feature", early.error);
       reads = [];
       state = "dirty";
       try {
@@ -57,6 +92,49 @@ export function reviewCheckoutFixture(template) {
           assert.equal(checked.result.status, state);
           assert.equal(reads.includes("vcs.refreshStatus"), state !== "shared");
         }
+        state = "git";
+        const operate = (info, action, extra = {}) => request("git-action", { threadId, checkout, action,
+          revision: info.revision, expectedBranch: info.refName, ...extra });
+        const first = await call("git-status");
+        assert.equal(first.error, undefined, first.error);
+        assert.equal(first.result.refName, "feature");
+        assert.ok(first.result.actions.includes("push"));
+        assert.match((await call("git-status", "/unrelated")).error, /checkout changed/i);
+        git.refName = "replaced";
+        assert.match((await operate(first.result, "push")).error, /changed/i);
+        git.refName = "feature";
+        const selection = { filePaths: [file.path], commitMessage: "Save selected file" };
+        assert.match((await operate(first.result, "commit", { ...selection, filePaths: [] })).error, /select/i);
+        assert.match((await operate(first.result, "commit", { ...selection, filePaths: ["other"] })).error, /select/i);
+        assert.match((await operate(first.result, "push", selection)).error, /commit/i);
+        assert.equal(writes.length, 0);
+        const pushed = await operate(first.result, "push");
+        assert.equal(pushed.error, undefined, pushed.error);
+        assert.equal(pushed.result.push.status, "pushed");
+        assert.equal(writes[0].action, "push");
+        assert.equal(writes[0].cwd, checkout);
+        assert.equal(writes[0].filePaths, undefined);
+        assert.equal(writes[0].commitMessage, undefined);
+        if (writes[0].expectedBranch !== undefined) assert.equal(writes[0].expectedBranch, "feature");
+        assert.equal((await operate(first.result, "commit", selection)).result.commit.commitSha, "1234abcd");
+        assert.deepEqual(writes[1].filePaths, [file.path]);
+        assert.equal(writes[1].commitMessage, selection.commitMessage);
+        state = "git-interrupted";
+        assert.match((await operate(first.result, "push")).error, /confirm/i);
+        state = "git-failed";
+        const failed = await operate(first.result, "commit_push", selection);
+        assert.match(failed.error, /push/i);
+        assert.doesNotMatch(failed.error, /private raw diagnostic/);
+        assert.equal(writes.length, 4, "never retry an uncertain Git write");
+        state = "git";
+        git.aheadCount = 0;
+        git.behindCount = 2;
+        git.hasWorkingTreeChanges = false;
+        git.workingTree = { rootPath: checkout, files: [], insertions: 0, deletions: 0 };
+        const behind = (await call("git-status")).result;
+        assert.deepEqual(behind.actions, ["pull"]);
+        assert.equal((await operate(behind, "pull")).result.status, "pulled");
+        assert.deepEqual(writes[4], { cwd: checkout });
       } finally {
         state = null;
         await request("close", { threadId });

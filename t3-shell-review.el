@@ -8,6 +8,7 @@
 
 (require 't3-shell)
 (require 't3-shell-lifecycle)
+(autoload 't3-shell-git "t3-shell-git" nil t)
 
 (defun t3-shell-review--latest-checkpoint (session)
   "Return the latest recorded, reviewable checkpoint in SESSION's thread."
@@ -81,7 +82,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
                         (t3-shell-session-title session) id (or cwd "unknown")
                         (if branch (format "  [%s]" branch) "")))
          (choices `(("Close without changes" . close)
-                    ,@(when cwd '(("View uncommitted checkout diff" . diff)))
+                    ,@(when cwd '(("View uncommitted checkout diff" . diff) ("Git status and actions" . git)))
                     ,@(when cp `((,(format "View recorded checkpoint (turn %s)" (alist-get 'appRunOrdinal cp)) . checkpoint)))
                     ,@(when (and url (string-match-p "\\`https?://" url))
                         `((,(format "Open pull request %s" (t3-shell-pull-request-label pr)) . pr)))
@@ -104,6 +105,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
                      (equal host (t3-shell-env-id env)) (equal cwd (t3-shell--context-workspace session)))
           (user-error "The thread or checkout changed. Reopen Review work"))
         (pcase choice
+          ('git (t3-shell-git))
           ('diff (t3-shell-review--checkout session title cwd "review-checkout-diff"))
           ('cleanup (t3-shell-review--checkout session title cwd "review-worktree-cleanup"))
           ('checkpoint (t3-shell-lifecycle--checkpoint-diff session id (alist-get 'runId cp)))

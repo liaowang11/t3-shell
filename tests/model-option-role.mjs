@@ -674,6 +674,7 @@ try {
   assert.equal(prPrompt.error, undefined, prPrompt.error);
   assert.equal(prPrompt.result.prompt.text, "https://github.com/acme/sample/pull/42");
 
+  permissions = ["source-control:write", "orchestration:read"];
   await rewind.verify(request);
   assert.equal(rewindContext?.usedTokens, 24000);
   assert.equal(rewindContext?.usedPercentage, 25);

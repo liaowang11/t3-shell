@@ -3,7 +3,7 @@ import { inboxOrder } from "@t3-shell/inbox-order";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
-import { createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
+import { createHash, createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, posix, win32 } from "node:path";
@@ -30,6 +30,7 @@ import {
   AuthMcpClientAccess,
   AuthSessionState,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   AuthProvidersManageScope,
   requiredScopesForServerSettingsPatch,
   AuthSourceControlWriteScope,
@@ -107,6 +108,7 @@ import {
   ThreadId,
   WsRpcGroup,
   EnvironmentId,
+  GitStackedAction,
   type PeerLinkRequestAnswerInput,
   OrchestrationV2Command,
   type ComposerContextRecord,
@@ -417,6 +419,7 @@ interface Session {
   olderSettled?: OrchestrationV2OlderSettledThreads | undefined;
   olderCountsDirty?: boolean;
   settledPage?: SettledPageState;
+  gitWrites?: Set<string>;
   watchingClones?: boolean;
   cloneFrame?: object;
   client?: Client;
@@ -2524,6 +2527,82 @@ function providerRevision(provider: ShellServerProvider) {
   return JSON.stringify([provider.instanceId, provider.driver, provider.displayName, provider.enabled]);
 }
 
+async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd: string) {
+  const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd }),
+    "Could not refresh this checkout's Git status on the server.");
+  if (!("isRepo" in status) || !status.isRepo) throw new HelperError("This checkout has no Git repository.");
+  const { refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
+    hasWorkingTreeChanges, workingTree, pr } = status;
+  const actions: Array<GitStackedAction | "pull"> = [];
+  const complete = !("filesOmitted" in workingTree && workingTree.filesOmitted) &&
+    (!("fileCount" in workingTree) || workingTree.fileCount === undefined || workingTree.files.length === workingTree.fileCount);
+  const canCommit = hasWorkingTreeChanges && complete && workingTree.files.length > 0 &&
+    workingTree.rootPath !== undefined && normalizeProjectPathForComparison(workingTree.rootPath) === normalizeProjectPathForComparison(cwd);
+  if (refName) {
+    if (canCommit) actions.push("commit");
+    if (hasUpstream && behindCount > 0 && !aheadCount && !hasWorkingTreeChanges) actions.push("pull");
+    if ((hasUpstream || hasPrimaryRemote) && !behindCount) {
+      if (aheadCount > 0) actions.push("push");
+      if (canCommit) actions.push("commit_push");
+      if (!isDefaultRef && pr?.state !== "open") {
+        if ((aheadOfDefaultCount ?? aheadCount) > 0) actions.push("create_pr");
+        if (canCommit) actions.push("commit_push_pr");
+      }
+    }
+  }
+  // Keep the receipt small even for checkouts with thousands of changed files.
+  const revision = createHash("sha256").update(JSON.stringify([threadId, cwd, refName, isDefaultRef, hasUpstream,
+    hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount, hasWorkingTreeChanges, workingTree,
+    pr?.number, pr?.state, "refsDigest" in status ? status.refsDigest : null])).digest("hex");
+  return { refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
+    hasWorkingTreeChanges, workingTree, pr, revision, actions };
+}
+
+async function runGitAction(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
+  const action = stringParam(params, "action");
+  if (action !== "pull" && !Schema.is(GitStackedAction)(action)) throw new HelperError("Unknown Git action.");
+  const auth = await readAuthSession(session);
+  if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope) ||
+      ((action === "create_pr" || action === "commit_push_pr") && !sessionGrantsScope(auth, AuthOrchestrationReadScope))) {
+    throw new HelperError("The T3 session does not have permission for this Git action.");
+  }
+  const status = await checkoutStatus(session, threadId, cwd);
+  const { refName } = status;
+  if (!refName || refName !== params.expectedBranch || params.revision !== status.revision ||
+      !status.actions.includes(action) || selectedThreadWorkspace(session, threadId) !== cwd) {
+    throw new HelperError("The checkout, branch or Git status changed. Refresh and review it again.");
+  }
+  const failed = "Git did not confirm completion. Check the branch and remote before trying again.";
+  if (action === "pull") return runRpc(session, session.client[WS_METHODS.vcsPull]({ cwd }), failed);
+  let commit;
+  if (action.startsWith("commit")) {
+    const paths = params.filePaths;
+    const available = new Set(status.workingTree.files.map(file => file.path));
+    if (!Array.isArray(paths) || !paths.length || paths.some(path => !available.has(path)) || new Set(paths).size !== paths.length) {
+      throw new HelperError("Select one or more current files to commit.");
+    }
+    const commitMessage = stringParam(params, "commitMessage").trim();
+    if (commitMessage.length > 10_000) throw new HelperError("The commit message exceeds 10,000 characters.");
+    commit = { filePaths: paths, commitMessage };
+  } else if (params.filePaths !== undefined || params.commitMessage !== undefined) {
+    throw new HelperError("This action does not commit files.");
+  }
+  const actionId = randomUUID();
+  const input = { actionId, cwd, action, expectedBranch: refName, ...commit, threadId,
+    projectId: selectedThread(session, threadId).projection.thread.projectId };
+  const last = await Effect.runPromise(session.client[WS_METHODS.gitRunStackedAction](input).pipe(Stream.runLast),
+    { signal: rpcSignal(session, 120_000) }).catch(() => { throw new HelperError(failed); });
+  const event = Option.getOrUndefined(last);
+  if (!event || event.actionId !== actionId || event.cwd !== cwd || event.action !== action) throw new HelperError(failed);
+  if (event.kind === "action_failed") {
+    throw new HelperError("Git failed" + (event.phase ? " during " + event.phase : "") +
+      ". Earlier steps may have completed. Check the branch and remote before retrying.");
+  }
+  if (event.kind !== "action_finished" || event.result.action !== action) throw new HelperError(failed);
+  const { branch, commit: committed, push, pr } = event.result;
+  return { branch, commit: committed, push, pr };
+}
+
 async function scheduledTasks(session: ConnectedSession) {
   const snapshot = await runRpc(session, session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.runHead),
     "T3 could not list scheduled tasks. Check the server and session permissions.");
@@ -3604,14 +3683,31 @@ async function handle(method: unknown, params: Params) {
       return [JSON.stringify({ title, threadId, environmentId: session.environmentId, updatedAt }),
         ...items.map((row) => JSON.stringify(row))].join("\n") + "\n";
     }
+    case "git-status":
+    case "git-action":
     case "review-checkout-diff":
     case "review-worktree-cleanup": {
       // Resolve this on the owning server. The path from the review menu is an
       // assertion against a stale selection, never the cwd of an arbitrary query.
       const session = attached();
       const threadId = ThreadId.make(stringParam(params, "threadId"));
+      // The shell can already display its cached row while the full thread opens.
+      // Only read-only views may wait for that subscription to synchronize.
+      if (method !== "git-action") {
+        const opening = session.openings.get(threadId);
+        if (opening) await opening.initial.promise;
+      }
       const cwd = selectedThreadWorkspace(session, threadId);
       if (cwd !== params.checkout) throw new HelperError("The checkout changed. Reopen Review work.");
+      if (method === "git-status") return checkoutStatus(session, threadId, cwd);
+      if (method === "git-action") {
+        const writes = session.gitWrites ??= new Set();
+        const key = normalizeProjectPathForComparison(cwd);
+        if (writes.has(key)) throw new HelperError("A Git action is already in progress in this checkout.");
+        writes.add(key);
+        try { return await runGitAction(session, threadId, cwd, params); }
+        finally { writes.delete(key); }
+      }
       if (method === "review-checkout-diff") {
         const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind: "working-tree" }),
           "Could not read the current checkout diff on this server.");

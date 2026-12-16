@@ -223,6 +223,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials. |
 | `M-x t3-shell-connections` | Check each host, connect, retry, pair or inspect diagnostics. |
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`). |
+| `M-x t3-shell-git` | Review Git status on the thread’s server. `d` shows the diff, `m` marks files, `a` chooses an action. Confirm commits, pushes, fast-forward pulls and PR creation separately. Push alone leaves uncommitted changes alone. |
 | `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. |
 
