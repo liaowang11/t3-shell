@@ -782,6 +782,9 @@ sets it off, and a folded header ends in \" ⋯\"."
   "V" #'t3-shell-sidebar-toggle-layout
   "W" #'t3-shell-sidebar-toggle-working
   "G" #'t3-shell-sidebar-group-threads
+  "C-c g" #'t3-shell-sidebar-group-threads
+  "C-c v" #'t3-shell-sidebar-toggle-layout
+  "C-c w" #'t3-shell-sidebar-toggle-working
   "f" #'t3-shell-sidebar-filter
   "g" #'t3-shell-sidebar-refresh
   "c" #'t3-shell-sidebar-new

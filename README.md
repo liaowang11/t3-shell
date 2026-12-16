@@ -34,7 +34,7 @@ The desktop app, the web app and T3 Shell read the same server, so a thread star
 
 - **A shell per thread.** Send, steer a busy run, queue behind it, stop it. Pick the model, effort, access and interaction mode from the header. Complete `@files`, `/commands` and skills. Attach files and pasted images.
 - **Requests inline.** Approve, decline or always allow a tool call with one key, or type feedback to decline. Answer agent questions with digits. A subagent's approval surfaces in its parent's shell.
-- **A sidebar that sorts by attention.** Pinned, Needs input, Completed, Working, Snoozed, Settled. Subagents and delegated tasks nest under their parent. Mark rows for bulk pin, settle, snooze, archive or delete, and undo within 5 seconds.
+- **A shared inbox.** Named groups, pinned threads, optional Working, Snoozed and Settled across all connected servers. Switch to separate Needs input and Completed sections with `V`. Expand children with `TAB`. Mark rows for bulk pin, settle, snooze, archive or delete, and undo within 5 seconds.
 - **Thread lifecycle.** Fork at any message, open side chats and merge back, rewind (with or without file restore), switch branches and worktrees, export a checkpoint patch or plan.
 - **Projects and history.** Every project and checkout on every connected server. Add, clone (by URL or from GitHub), import Claude, Codex and ACP sessions. Search message history across threads and servers; read a thread without opening it.
 - **Emacs-native.** Org links and bookmarks to threads and messages, a page-per-interaction viewport, a jump history, Consult and Embark integration, and OSC program status for terminal hosts.
@@ -289,6 +289,8 @@ are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
 
 In the sidebar, child rows start collapsed. `TAB` on a parent expands or hides its children, one level at a time. On a heading it folds or expands the section or project. `Shift-TAB` folds all visible groups, then expands them on the next press. Settled combines all connected servers, most recently settled first. The count includes older threads on the server. The first ten parents appear initially. Press `]` or `RET` on **Show more** for the next 25. Children follow their parent, indented two spaces per level, and do not use a slot on the page. The age shows time since the last user message, falling back to the last thread update.
+
+Use `G` to group marked threads, move them between named groups or remove them. On a group heading, `.` or `G` offers group actions across connected servers. Membership syncs with T3 when thread groups are enabled. In Evil normal and motion states use `C-c g`, `C-c v` and `C-c w` for group actions, layout and Working. Set `t3-shell-sidebar-layout` to `sections` to start with the split view.
 
 `RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
 
