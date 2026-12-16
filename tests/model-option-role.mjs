@@ -270,6 +270,11 @@ function buildServerConfig(legacy = legacyRolesOnly) {
   };
 }
 
+const scheduled = { id: "task-fixture", title: "Daily job", prompt: "Check changes", enabled: false,
+  schedule: { type: "fixed_time", timeOfDay: "08:15", weekdays: [1, 2] }, projectId: PROJECT_ID, threadId: null,
+  workspaceStrategy: { type: "root" }, modelSelection: { instanceId: "codex", model: "fixture" },
+  runtimeMode: "approval-required", interactionMode: "default", createdBy: "user", creationSource: "web",
+  createdAt: NOW, updatedAt: NOW, nextRunAt: null, lastRunAt: null, lastRunStatus: "never", lastRunError: null, runCount: 0 };
 let rewindContext;
 let groupCommand;
 let configStreamSocket;
@@ -377,6 +382,17 @@ server.on("upgrade", (req, socket) => {
           requestId: frame.id,
           values: [{ version: 1, type: "snapshot", config: buildServerConfig(false) }],
         });
+        break;
+      case "scheduledTasks.subscribe": {
+        wsSend(socket, { _tag: "Chunk", requestId: frame.id, values: [{ timeZone: "Asia/Hong_Kong", tasks: [scheduled] }] });
+        break;
+      }
+      case "scheduledTasks.upsert":
+        assert.equal(frame.payload.requireExisting, true);
+        assert.equal(frame.payload.title, "Updated job");
+        assert.equal(frame.payload.id, scheduled.id);
+        assert.equal(frame.payload.enabled, false);
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: { task: { ...scheduled, title: frame.payload.title } } } });
         break;
       case "issues.list": {
         assert.equal(frame.payload.involvement, "assigned");
@@ -553,6 +569,14 @@ try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 
+  const tasks = await request("scheduled-tasks");
+  assert.equal(tasks.error, undefined, tasks.error);
+  assert.equal(tasks.result.timeZone, "Asia/Hong_Kong");
+  const job = tasks.result.tasks[0];
+  assert.equal(job.title, "Daily job");
+  const update = { id: job.id, revision: job.updatedAt, value: { ...JSON.parse(job.edit), title: "Updated job" } };
+  assert.match((await request("scheduled-save", { ...update, revision: "stale" })).error, /changed/i);
+  assert.equal((await request("scheduled-save", update)).result.title, "Updated job");
   const issues = await request("issue-list", { state: "open", involvement: "assigned" });
   assert.equal(issues.error, undefined, issues.error);
   assert.equal(issues.result.entries[0].displayKey, "ENG-44");

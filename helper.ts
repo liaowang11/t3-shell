@@ -80,6 +80,8 @@ import {
   SelectProviderOptionDescriptor,
   ServerConfig,
   UsageSummaryInput,
+  ScheduledTaskUpsertInput,
+  type ScheduledTask,
   PullRequestListInput,
   PullRequestRef,
   PullRequestActionInput,
@@ -405,6 +407,7 @@ interface Session {
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
   issues?: boolean;
+  scheduling?: { once: boolean; modes: boolean; gate: boolean };
   threadGroups?: boolean;
   groupsEnabled?: boolean;
   shellOlderSettled?: boolean;
@@ -762,6 +765,9 @@ async function prepareSocket(session: Session): Promise<string> {
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.issues = descriptor.capabilities.issues === true;
+  session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
+    modes: descriptor.capabilities.scheduledTaskThreadModes === true,
+    gate: "scheduledTaskGateScripts" in descriptor.capabilities && descriptor.capabilities.scheduledTaskGateScripts === true };
   session.threadGroups = "group" in OrchestrationV2ThreadLaunchInput.fields &&
     "threadGroups" in descriptor.capabilities && descriptor.capabilities.threadGroups === true;
 
@@ -2476,6 +2482,22 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
   }
 }
 
+async function scheduledTasks(session: ConnectedSession) {
+  const snapshot = await runRpc(session, session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.runHead),
+    "T3 could not list scheduled tasks. Check the server and session permissions.");
+  if (Option.isNone(snapshot)) throw new HelperError("The scheduled task stream ended before its first update.");
+  return snapshot.value;
+}
+
+function scheduledView(task: ScheduledTask) {
+  // An endpoint URL is a webhook credential. Never put it in the task buffer.
+  const { webhook, id, updatedAt, createdAt, lastRunAt, nextRunAt, lastRunStatus, lastRunError,
+    runCount, blockedByPolicy, createdBy, creationSource, ...editable } = task;
+  return { id, updatedAt, lastRunAt, nextRunAt, lastRunStatus, lastRunError, runCount, blockedByPolicy,
+    title: task.title, projectId: task.projectId, schedule: task.schedule, enabled: task.enabled,
+    threadId: task.threadId, edit: JSON.stringify(editable) };
+}
+
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect": {
@@ -2602,6 +2624,46 @@ async function handle(method: unknown, params: Params) {
           physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
+    }
+    case "scheduled-tasks": {
+      const result = await scheduledTasks(attached());
+      return { tasks: result.tasks.map(scheduledView), timeZone: result.timeZone };
+    }
+    case "scheduled-save":
+    case "scheduled-enable":
+    case "scheduled-delete":
+    case "scheduled-run": {
+      const session = attached();
+      const id = params.id;
+      const existing = id == null ? undefined : (await scheduledTasks(session)).tasks.find(task => task.id === id);
+      if ((id != null || method !== "scheduled-save") && (!existing || existing.updatedAt !== params.revision)) {
+        throw new HelperError("This scheduled task changed or was deleted. Refresh before editing.");
+      }
+      const failed = "The task change was not acknowledged. Refresh before retrying.";
+      if (method === "scheduled-save") {
+        if (!params.value || typeof params.value !== "object" || Array.isArray(params.value)) throw new HelperError("Expected a task object.");
+        if ("id" in params.value || "commandId" in params.value || "requireExisting" in params.value) {
+          throw new HelperError("Task identity is fixed by the editor.");
+        }
+        const input = Schema.decodeUnknownSync(ScheduledTaskUpsertInput)({ ...params.value,
+          commandId: CommandId.make(randomUUID()), ...(existing && { id: existing.id, requireExisting: true }) },
+          { onExcessProperty: "error" });
+        if (input.schedule.type === "once" && !session.scheduling?.once) throw new HelperError("One-time tasks are unavailable here.");
+        if (input.threadMode && !session.scheduling?.modes) throw new HelperError("Thread modes are unavailable here.");
+        if ("gateScript" in input && !session.scheduling?.gate) throw new HelperError("Gate scripts are unavailable here.");
+        requireProject(session, input.projectId);
+        return scheduledView((await runRpc(session, session.client[WS_METHODS.scheduledTasksUpsert](input), failed)).task);
+      }
+      if (!existing) throw new HelperError("Select an existing task.");
+      const target = { id: existing.id };
+      if (method === "scheduled-delete") return runRpc(session, session.client[WS_METHODS.scheduledTasksDelete](target), failed);
+      if (existing.blockedByPolicy && (method === "scheduled-run" || params.enabled === true)) throw new HelperError(existing.blockedByPolicy);
+      if (method === "scheduled-run") {
+        return scheduledView((await runRpc(session, session.client[WS_METHODS.scheduledTasksRunNow](target), failed)).task);
+      }
+      if (typeof params.enabled !== "boolean") throw new HelperError("Select enabled or disabled.");
+      return scheduledView((await runRpc(session, session.client[WS_METHODS.scheduledTasksSetEnabled]({
+        ...target, enabled: params.enabled }), failed)).task);
     }
     case "issue-list":
     case "issue-detail":
