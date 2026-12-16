@@ -155,6 +155,8 @@
                ("Run or edit project scripts" t3-shell-project-scripts)
                ("Open terminal in checkout" t3-shell-terminal)
                ("Preview in system browser" t3-shell-browser)))
+     (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+       '(("Dictate into draft" t3-shell-dictate)))
      (when (t3-shell-actions--waiting-children)
        '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
      (when (and s (t3-shell-actions--waiting-p s)

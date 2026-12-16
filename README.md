@@ -268,6 +268,7 @@ In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 | `C-c C-c` | Stop the run. |
 | `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. |
 | `C-c C-f`, `C-c C-y`, `C-c C-d` | Attach a file, paste an image, remove an attachment. `@` completes workspace files; `/` completes commands and skills. |
+| `C-c m` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c m` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next sent prompt; search them. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. |
 | `C-c C-e` | Load earlier history. |

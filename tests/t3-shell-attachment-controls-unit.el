@@ -4,6 +4,7 @@
 (require 'dnd)
 (require 'url-util)
 (require 't3-shell-viewport)
+(require 't3-shell-voice)
 
 (defmacro t3-shell-attachment-test--each-composer (&rest body)
   "Run BODY in a fresh shell and again in its viewport composer."
@@ -47,6 +48,36 @@
   ;; Exercise Emacs's dispatch, not just T3's drop callback.
   (should (eq 'private (dnd-handle-multiple-urls
                         (selected-window) (list (url-encode-url (concat "file://" source))) 'copy))))
+
+(ert-deftest t3-shell-dictation-inserts-only-into-the-original-composer ()
+  (t3-shell-attachment-test--each-composer
+    (goto-char (point-max))
+    (insert "Review ")
+    (let ((t3-shell-voice-command '("sh" "-c" "printf 'one line\\n'; printf 'diagnostic' >&2")))
+      (t3-shell-attachment-test--key "C-c m" 't3-shell-dictate)
+      (while t3-shell-voice--process (accept-process-output nil 0.02))
+      (should (equal "Review one line" (t3-shell--input)))
+      (let ((t3-shell-voice-command '("sh" "-c" "read line; printf 'late result'")))
+        (t3-shell-dictate)
+        (t3-shell--set-input "replacement")
+        (t3-shell-dictate)
+        (while t3-shell-voice--process (accept-process-output nil 0.02))
+        (should (equal "replacement" (t3-shell--input)))
+        (should (equal "late result" t3-shell-voice--pending))
+        (goto-char (point-max))
+        (t3-shell-insert-transcript)
+        (should (equal "replacement late result" (t3-shell--input)))))))
+
+(ert-deftest t3-shell-dictation-disabled-and-cancel-leave-the-draft-alone ()
+  (t3-shell-attachment-test--each-composer
+    (let ((t3-shell-voice-command nil))
+      (should-error (t3-shell-dictate) :type 'user-error))
+    (let ((t3-shell-voice-command '("sh" "-c" "read line; printf cancelled")))
+      (goto-char (point-max)) (insert "Draft")
+      (t3-shell-dictate)
+      (t3-shell-dictate t)
+      (should (equal "Draft" (t3-shell--input)))
+      (should-not t3-shell-voice--pending))))
 
 (ert-deftest t3-shell-attachment-controls-stage-and-remove-in-both-composers ()
   (t3-shell-attachment-test--each-composer

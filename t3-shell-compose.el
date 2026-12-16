@@ -42,6 +42,15 @@
   "Prompt composition in T3 Shell."
   :group 't3-shell)
 
+(defcustom t3-shell-voice-command nil
+  "Local dictation program and its arguments as a list of strings.
+The program records audio and prints only the transcript on standard
+output. It may finish by itself or wait for EOF to end recording."
+  :type '(choice (const :tag "Disabled" nil) (repeat string))
+  :risky t)
+
+(autoload 't3-shell-dictate "t3-shell-voice" nil t)
+
 (defcustom t3-shell-skills-in-slash-menu t
   "Non-nil means `/' also offers the provider's skills.
 This is like the stock composer's default."
@@ -384,6 +393,7 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 
 (defun t3-shell-compose-bind-attachment-keys (map)
   "Add the common attachment commands to composer keymap MAP."
+  (define-key map (kbd "C-c m") #'t3-shell-dictate)
   (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
   (define-key map (kbd "C-c C-y") #'t3-shell-paste-image)
   (define-key map (kbd "C-c C-d") #'t3-shell-detach))
