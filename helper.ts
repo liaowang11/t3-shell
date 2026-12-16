@@ -2627,6 +2627,25 @@ async function handle(method: unknown, params: Params) {
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
     }
+    case "previews": {
+      const session = attached();
+      const projectId = optionalProjectId(params);
+      const choices = new Map<string, string>();
+      if (projectId) {
+        const { settings } = await readServerConfig(session);
+        for (const script of resolveProjectScripts(settings, requireProject(session, projectId))) {
+          if (script.previewUrl) choices.set(script.previewUrl, script.name);
+        }
+      }
+      const snapshot = await runRpc(session, session.client[WS_METHODS.subscribeDiscoveredLocalServers]({}).pipe(Stream.runHead),
+        "Could not discover preview servers. Use a prefix argument to enter a URL.");
+      for (const server of Option.getOrUndefined(snapshot)?.servers ?? []) {
+        const owner = server.agent?.threadId ?? server.terminal?.threadId;
+        if (owner && owner !== params.threadId) continue;
+        if (!choices.has(server.url)) choices.set(server.url, server.processName ?? "Local server");
+      }
+      return Array.from(choices, ([url, name]) => ({ url, name }));
+    }
     case "project-scripts":
     case "project-scripts-save": {
       const session = attached();

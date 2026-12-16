@@ -14,6 +14,21 @@
     (setf (t3-shell-env-id env) "replacement")
     (should-error (t3-shell-tools--directory session) :type 'user-error)))
 
+(ert-deftest t3-shell-preview-never-assumes-remote-loopback-is-local ()
+  (let* ((env (t3-shell-env--make :url "https://builder.invalid" :name "builder" :id "remote" :state 'connected))
+         (session (t3-shell-session--make :env env :env-id "remote" :thread-id "th"
+                                          :projection `((thread (worktreePath . "/project")))))
+         (t3-shell-remote-file-name-function (lambda (_ _ _) "/ssh:builder:/project/"))
+         (count 0))
+    (cl-letf (((symbol-function 'read-string) (lambda (prompt &rest _)
+                                               (should (string-search "builder" prompt))
+                                               (cl-incf count) "http://localhost:4555/")))
+      (should (equal "http://localhost:4555/" (t3-shell-tools--preview-url session "http://localhost:3000/")))
+      (should (equal "https://example.org/app" (t3-shell-tools--preview-url session "https://example.org/app")))
+      (should-error (t3-shell-tools--preview-url session "file:///tmp/log") :type 'user-error)
+      (should-error (t3-shell-tools--preview-url session "https://user:password@example.org") :type 'user-error)
+      (should (= 1 count)))))
+
 (ert-deftest t3-shell-terminal-stays-in-own-checkout-and-reuses-its-process ()
   (let* ((root (make-temp-file "t3-terminal" t))
          (env (t3-shell-env--make :url "http://localhost:5544" :id "local" :state 'connected))

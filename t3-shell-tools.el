@@ -4,6 +4,7 @@
 (require 't3-shell-dashboard)
 (require 'compile)
 (require 'shell)
+(require 'browse-url)
 
 (defun t3-shell-tools--host (session)
   "Require the original connected host of SESSION."
@@ -85,6 +86,41 @@
       (let ((buffer (shell (generate-new-buffer-name name))))
         (with-current-buffer buffer (setq t3-shell-tools--terminal-key key))
         buffer))))
+
+(defun t3-shell-tools--preview-url (session address)
+  "Resolve ADDRESS for the system browser without confusing two hosts."
+  (let* ((env (t3-shell-tools--host session))
+         (workspace (t3-shell--context-workspace session))
+         (mapped (and workspace t3-shell-remote-file-name-function
+                      (funcall t3-shell-remote-file-name-function env workspace ".")))
+         (url (if (and (not (t3-shell-env-local-p env))
+                       (not (and mapped (file-name-absolute-p mapped) (not (file-remote-p mapped))))
+                       (or (t3-shell--loopback-url-p address)
+                           (member (url-host (url-generic-parse-url address)) '("0.0.0.0" "[::]"))))
+                  (read-string (format "%s is local to %s. Enter a forwarded or reachable URL: "
+                                       address (t3-shell-env-display-label env)))
+                address)))
+    (unless (and (t3-shell--url-origin url) (not (url-user (url-generic-parse-url url)))
+                 (not (string-match-p "[[:space:][:cntrl:]]" url)))
+      (user-error "Enter an HTTP or HTTPS address without embedded credentials"))
+    url))
+
+;;;###autoload
+(defun t3-shell-browser (&optional manual)
+  "Open a project preview in the system browser. With MANUAL, enter a URL."
+  (interactive "P")
+  (let* ((session (t3-shell-current-session)) (env (t3-shell-tools--host session))
+         (project (t3-shell-session-project-id session))
+         (rows (unless manual
+                 (t3-shell-request-sync env "previews"
+                                        `((threadId . ,(t3-shell-session-thread-id session))
+                                          ,@(when project `((projectId . ,project)))) 20)))
+         (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'name row) (alist-get 'url row))
+                                              (alist-get 'url row))) rows))
+         (choice (and choices (completing-read (format "Preview on %s: " (t3-shell-env-label env))
+                                                (append (mapcar #'car choices) '("Enter URL…")) nil t)))
+         (url (or (cdr (assoc choice choices)) (read-string "Preview URL: "))))
+    (browse-url-default-browser (t3-shell-tools--preview-url session url))))
 
 (provide 't3-shell-tools)
 ;;; t3-shell-tools.el ends here

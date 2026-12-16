@@ -386,6 +386,15 @@ server.on("upgrade", (req, socket) => {
           values: [{ version: 1, type: "snapshot", config: buildServerConfig(false) }],
         });
         break;
+      case "subscribeDiscoveredLocalServers": {
+        wsSend(socket, { _tag: "Chunk", requestId: frame.id, values: [{ scannedAt: NOW, servers: [
+          { host: "localhost", port: 3000, url: "http://localhost:3000", processName: "vite", pid: 15,
+            terminal: { threadId: "th", terminalId: "term" } },
+          { host: "localhost", port: 3001, url: "http://localhost:3001", processName: "vite", pid: 16,
+            terminal: { threadId: "other", terminalId: "term" } },
+        ] }] });
+        break;
+      }
       case "scheduledTasks.subscribe": {
         wsSend(socket, { _tag: "Chunk", requestId: frame.id, values: [{ timeZone: "Asia/Hong_Kong", tasks: [scheduled] }] });
         break;
@@ -572,6 +581,9 @@ try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 
+  const previews = await request("previews", { threadId: "th", projectId: PROJECT_ID });
+  assert.equal(previews.error, undefined, previews.error);
+  assert.deepEqual(previews.result.map(p => p.url), ["http://localhost:3000"]);
   const scripts = await request("project-scripts", { projectId: PROJECT_ID });
   assert.equal(scripts.error, undefined, scripts.error);
   assert.equal(scripts.result.scripts[0].command, "npm run check");
