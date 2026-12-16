@@ -14,6 +14,32 @@
     (setf (t3-shell-env-id env) "replacement")
     (should-error (t3-shell-tools--directory session) :type 'user-error)))
 
+(ert-deftest t3-shell-terminal-stays-in-own-checkout-and-reuses-its-process ()
+  (let* ((root (make-temp-file "t3-terminal" t))
+         (env (t3-shell-env--make :url "http://localhost:5544" :id "local" :state 'connected))
+         (session (t3-shell-session--make :env env :env-id "local" :thread-id "th"
+                                          :projection `((thread (worktreePath . ,root) (projectId . "p")))))
+         (explicit-shell-file-name "/bin/sh") (shell-file-name "/bin/sh") buffer)
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-buffer
+            (setq-local t3-shell--session session)
+            (setq buffer (save-current-buffer (t3-shell-terminal)))
+            (let ((process (get-buffer-process buffer)))
+              (should (process-live-p process))
+              (process-send-string process "pwd > terminal-path\n")
+              (let ((deadline (+ 3 (float-time))))
+                (while (and (< (float-time) deadline) (not (file-exists-p (expand-file-name "terminal-path" root))))
+                  (accept-process-output process 0.05)))
+              (with-temp-buffer
+                (insert-file-contents (expand-file-name "terminal-path" root))
+                (should (file-equal-p root (string-trim (buffer-string)))))
+              (should (eq process (get-buffer-process (t3-shell-terminal)))))))
+      (when (buffer-live-p buffer)
+        (when-let* ((proc (get-buffer-process buffer))) (delete-process proc))
+        (kill-buffer buffer))
+      (delete-directory root t))))
+
 (ert-deftest t3-shell-project-script-runs-in-worktree-with-root-and-worktree ()
   (let* ((root (make-temp-file "t3-tool" t)) (tree (expand-file-name "checkout" root))
          (env (t3-shell-env--make :url "http://localhost:5544" :id "local" :state 'connected))

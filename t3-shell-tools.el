@@ -3,6 +3,7 @@
 ;;; Code:
 (require 't3-shell-dashboard)
 (require 'compile)
+(require 'shell)
 
 (defun t3-shell-tools--host (session)
   "Require the original connected host of SESSION."
@@ -64,6 +65,26 @@
             (setq text (json-serialize (vconcat (json-parse-string text) (vector item))))))
         (t3-shell-dashboard-edit (t3-shell-tools--host session) (concat "scripts for " (t3-shell-project-name env id))
                                  text "project-scripts-save" `((projectId . ,id) (revision . ,(alist-get 'revision result))))))))
+
+(defvar-local t3-shell-tools--terminal-key nil)
+
+;;;###autoload
+(defun t3-shell-terminal (&optional fresh)
+  "Open an Emacs shell at this thread's checkout. With FRESH, start another."
+  (interactive "P")
+  (let* ((session (t3-shell-current-session)) (env (t3-shell-tools--host session))
+         (default-directory (t3-shell-tools--directory session))
+         (key (list (t3-shell-env-id env) (t3-shell-env-url env)
+                    (or (t3-shell-session-thread-id session) (t3-shell-session-buffer session)) default-directory))
+         (live (unless fresh
+                 (seq-find (lambda (b) (and (equal key (buffer-local-value 't3-shell-tools--terminal-key b))
+                                            (process-live-p (get-buffer-process b)))) (buffer-list))))
+         (name (format "*T3 Terminal · %s · %s*" (t3-shell-env-label env) (t3-shell-session-title session))))
+    (unless (or live (file-directory-p default-directory)) (user-error "Checkout does not exist"))
+    (if live (progn (pop-to-buffer live) live)
+      (let ((buffer (shell (generate-new-buffer-name name))))
+        (with-current-buffer buffer (setq t3-shell-tools--terminal-key key))
+        buffer))))
 
 (provide 't3-shell-tools)
 ;;; t3-shell-tools.el ends here

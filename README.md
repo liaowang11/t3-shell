@@ -211,6 +211,9 @@ Optional integrations (opt-in):
 | `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. |
 | `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]`. Open details with `RET`. Confirm comments with `c` or state changes with `s`. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |
+| `M-x t3-shell-scheduled-tasks` | List tasks and server time zone. `n` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r` or delete with `d`. |
+| `M-x t3-shell-project-scripts` | Add or edit scripts for the selected project. Confirm the displayed command and checkout to run a script in an Emacs compilation buffer. |
+| `M-x t3-shell-terminal` | Open or reuse an Emacs shell for the current thread and checkout. `C-u` starts another shell. Remote directories use `t3-shell-remote-file-name-function` with path `.` for both scripts and terminals. |
 | `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model, `r` changes the date range. A plus sign marks partial pricing. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. |
 | `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
