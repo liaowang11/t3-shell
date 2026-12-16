@@ -432,7 +432,7 @@ SECTION-OF maps row keys of the listed entries to their own sections."
   "Face for the unread count in a header.")
 (defface t3-shell-sidebar-section-attention '((t :inherit (bold warning)))
   "Face for the Needs input header.")
-(defface t3-shell-sidebar-section-working '((t :inherit (bold ansi-color-blue) :background unspecified))
+(defface t3-shell-sidebar-section-working '((t :inherit (bold link) :underline nil))
   "Face for the Working header.")
 (defface t3-shell-sidebar-section-idle '((t :inherit (bold success)))
   "Face for the Completed header.")
@@ -590,6 +590,8 @@ sets it off, and a folded header ends in \" ⋯\"."
   "j" #'t3-shell-sidebar-next-attention
   "TAB" #'t3-shell-sidebar-toggle-group
   "<tab>" #'t3-shell-sidebar-toggle-group
+  "<backtab>" #'t3-shell-sidebar-cycle-all
+  "S-TAB" #'t3-shell-sidebar-cycle-all
   "=" #'t3-shell-sidebar-toggle-view
   "f" #'t3-shell-sidebar-filter
   "g" #'t3-shell-sidebar-refresh
@@ -727,21 +729,36 @@ Headers are stops too, so a folded section can be reached and unfolded."
       (unless found (scan (point-min) start)))
     (if found (goto-char found) (message "No thread needs you"))))
 
+(defun t3-shell-sidebar--goto-header ()
+  "Move to the current group's header and return its key."
+  (beginning-of-line)
+  (while (and (not (bobp)) (not (get-text-property (point) 't3-shell-sidebar-group)))
+    (forward-line -1))
+  (or (get-text-property (point) 't3-shell-sidebar-group)
+      (user-error "No section here")))
+
 (defun t3-shell-sidebar-toggle-group ()
   "Fold or unfold the section or project at point."
   (interactive)
-  (let ((key (or (get-text-property (line-beginning-position) 't3-shell-sidebar-group)
-                 (save-excursion
-                   (while (and (not (bobp)) (not (get-text-property (point) 't3-shell-sidebar-group)))
-                     (forward-line -1))
-                   (get-text-property (point) 't3-shell-sidebar-group)))))
-    (unless key (user-error "No section here"))
+  (let ((key (t3-shell-sidebar--goto-header)))
     (setq t3-shell-sidebar--folded
           (if (member key t3-shell-sidebar--folded) (delete key t3-shell-sidebar--folded) (cons key t3-shell-sidebar--folded)))
-    (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (when-let* ((match (text-property-search-forward 't3-shell-sidebar-group key #'equal)))
-      (goto-char (prop-match-beginning match)))))
+    (t3-shell-sidebar-render)))
+
+(defun t3-shell-sidebar-cycle-all ()
+  "Fold all visible groups, or expand them if all are folded."
+  (interactive)
+  (t3-shell-sidebar--goto-header)
+  (let (keys match)
+    (save-excursion
+      (goto-char (point-min))
+      (while (setq match (text-property-search-forward 't3-shell-sidebar-group))
+        (push (prop-match-value match) keys)))
+    (setq t3-shell-sidebar--folded
+          (if (seq-every-p (lambda (key) (member key t3-shell-sidebar--folded)) keys)
+              (seq-difference t3-shell-sidebar--folded keys)
+            (cl-union keys t3-shell-sidebar--folded :test #'equal))))
+  (t3-shell-sidebar-render))
 
 (defun t3-shell-sidebar-toggle-view ()
   "Switch between agent-view sections and projects."

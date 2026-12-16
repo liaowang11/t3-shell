@@ -1067,6 +1067,43 @@
         (should (equal "" (t3-shell-sidebar--mode-line-text)))
         (should (= 2 count-calls))))))
 
+(ert-deftest t3-shell-sidebar-working-heading-keeps-the-window-background ()
+  (require 'ansi-color)
+  ;; Batch frames lack theme colors.  Reproduce a theme with solid ANSI swatches.
+  (let ((face (t3-shell-sidebar--section-face 'working))
+        (blue-fg (face-attribute 'ansi-color-blue :foreground))
+        (blue-bg (face-attribute 'ansi-color-blue :background))
+        (link-fg (face-attribute 'link :foreground)))
+    (unwind-protect
+        (progn
+          (set-face-attribute 'ansi-color-blue nil :foreground "blue" :background "blue")
+          (set-face-attribute 'link nil :foreground "blue")
+          (should (face-foreground face nil t))
+          (should-not (face-background face nil t)))
+      (set-face-attribute 'ansi-color-blue nil :foreground blue-fg :background blue-bg)
+      (set-face-attribute 'link nil :foreground link-fg))))
+
+(ert-deftest t3-shell-sidebar-backtab-cycles-visible-groups ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First thread" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Second thread" 'shelf "settled"))
+    (setq t3-shell-sidebar--folded '(pinned))
+    (t3-shell-sidebar-render)
+    (search-forward "Second thread")
+    (let ((cycle (key-binding (kbd "<backtab>"))))
+      (call-interactively cycle)
+      (should (looking-at "Settled"))
+      (should-not (string-search "thread" (buffer-string)))
+      (t3-shell-sidebar-toggle-view)
+      (should (string-search "First thread" (buffer-string)))
+      (call-interactively cycle)
+      (should-not (string-search "thread" (buffer-string)))
+      (t3-shell-sidebar-toggle-view)
+      (should-not (string-search "thread" (buffer-string)))
+      (call-interactively cycle)
+      (should (string-search "First thread" (buffer-string)))
+      (should (string-search "Second thread" (buffer-string))))))
+
 (ert-deftest t3-shell-sidebar-tab-keeps-point-on-the-same-header ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
