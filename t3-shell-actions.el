@@ -13,6 +13,7 @@
   (autoload 't3-shell-connections "t3-shell-connections" nil t))
 (autoload 't3-shell-switch "t3-shell-switch" nil t)
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
+(autoload 't3-shell-settings "t3-shell-settings" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
@@ -203,7 +204,8 @@
        ("Browse pull requests" t3-shell-pull-requests)
        ("Browse issues" t3-shell-issues)
        ("Manage scheduled tasks" t3-shell-scheduled-tasks)
-       ("Inspect usage and account limits" t3-shell-usage))
+       ("Inspect usage and account limits" t3-shell-usage)
+       ("Manage providers and server settings" t3-shell-settings))
      (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
      '(("Connect to a server" t3-shell-connect)))))
 

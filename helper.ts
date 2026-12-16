@@ -30,6 +30,7 @@ import {
   AuthMcpClientAccess,
   AuthSessionState,
   AuthOrchestrationOperateScope,
+  AuthProvidersManageScope,
   requiredScopesForServerSettingsPatch,
   AuthSourceControlWriteScope,
   AuthWebSocketTicketResult,
@@ -2484,6 +2485,45 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
   }
 }
 
+// Only these settings may cross the helper boundary. Provider environments,
+// driver configuration and credential maps stay on the T3 side of the editor.
+const preferences = [
+  ["New threads", "defaultModelSelection", "Default model", "model"],
+  ["New threads", "fallbackModelSelection", "Fallback model", "model"],
+  ["New threads", "defaultRuntimeMode", "Permissions", "choice", RuntimeMode.literals],
+  ["New threads", "defaultThreadEnvMode", "Checkout", "nullable", ["local", "worktree"]],
+  ["New threads", "responseStreamingMode", "Streaming", "choice", ["turn", "paragraph"]],
+  ["New threads", "promptSuggestionsEnabled", "Prompt suggestions"],
+  ["Sidebar", "threadGroupsEnabled", "Named thread groups"],
+  ["Sidebar", "sidebarAutoSettleAfterDays", "Auto-settle after days", "days"],
+  ["Sidebar", "sidebarAutoSettleOnMerge", "Settle on merge"],
+  ["Sidebar", "sidebarAutoSettleKeepPullRequests", "Keep open pull requests"],
+  ["Sidebar", "snoozeLimitedThreads", "Snooze rate-limited threads"],
+  ["Sidebar", "autoResumeLimitedThreads", "Resume after a rate limit"],
+  ["Source control", "newWorktreesStartFromOrigin", "Start worktrees from origin"],
+  ["Source control", "worktreeSubmodules", "Worktree submodules", "nullable", ["recursive", "top-level", "none"]],
+  ["Source control", "defaultAutoPull", "Auto-pull"],
+  ["Source control", "pullRequestMergeMethod", "Merge method", "nullable", ["merge", "squash", "rebase", "fast-forward"]],
+  ["Source control", "reviewGuidesEnabled", "Review guides"],
+  ["Server", "enableProviderUpdateChecks", "Check for provider updates"],
+  ["Server", "continueThreadsAfterServerUpdate", "Continue after server updates"],
+  ["Server", "keepAwakeWhileAgentsWork", "Stay awake while agents work"],
+] as const;
+
+type PreferencesConfig = Awaited<ReturnType<typeof readServerConfig>>;
+function preferenceRows(config: PreferencesConfig, groups: boolean) {
+  const settings: Record<string, unknown> = config.settings;
+  return preferences.flatMap(([section, key, label, kind = "toggle", choices]) => {
+    if (!Object.hasOwn(settings, key) || (key === "threadGroupsEnabled" && !groups)) return [];
+    const value = settings[key];
+    return [{ section, key, label, value, revision: JSON.stringify(value), kind, choices }];
+  });
+}
+
+function providerRevision(provider: ShellServerProvider) {
+  return JSON.stringify([provider.instanceId, provider.driver, provider.displayName, provider.enabled]);
+}
+
 async function scheduledTasks(session: ConnectedSession) {
   const snapshot = await runRpc(session, session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.runHead),
     "T3 could not list scheduled tasks. Check the server and session permissions.");
@@ -2626,6 +2666,65 @@ async function handle(method: unknown, params: Params) {
           physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
+    }
+    case "preferences":
+    case "preference-save":
+    case "provider-enable": {
+      const session = attached();
+      const config = await readServerConfig(session);
+      const settings = preferenceRows(config, session.threadGroups === true);
+      if (method === "preferences") return {
+        settings,
+        providers: config.providers.map(provider => ({
+          instanceId: provider.instanceId, displayName: provider.displayName, enabled: provider.enabled,
+          installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status,
+          revision: providerRevision(provider),
+          models: provider.models.map(model => ({ name: model.name, model: model.slug })),
+        })),
+      };
+      const auth = await readAuthSession(session);
+      const failure = "T3 did not confirm the change. Refresh settings before retrying.";
+      if (method === "provider-enable") {
+        const provider = config.providers.find(item => item.instanceId === params.instanceId);
+        if (!provider || params.revision !== providerRevision(provider)) {
+          throw new HelperError("The provider changed. Refresh settings first.");
+        }
+        if (!auth || !sessionGrantsScope(auth, AuthProvidersManageScope)) {
+          throw new HelperError("This session lacks permission to manage providers.");
+        }
+        if (typeof params.enabled !== "boolean") throw new HelperError("Choose enabled or disabled.");
+        const { instanceId, driver } = provider;
+        const current = Object.hasOwn(config.settings.providerInstances, instanceId)
+          ? config.settings.providerInstances[instanceId] : undefined;
+        if (current && current.driver !== driver) throw new HelperError("The provider driver changed. Refresh settings first.");
+        const instance = { ...current, driver, enabled: params.enabled };
+        // Some drivers also store the switch inside their opaque configuration.
+        if (instance.config && typeof instance.config === "object" && "enabled" in instance.config &&
+            typeof instance.config.enabled === "boolean") {
+          instance.config = { ...instance.config, enabled: params.enabled };
+        }
+        if (params.enabled && !resolveProjectProviderInstanceEnabled({
+          providerInstances: { [instanceId]: instance }, projectSettingsOverrides: {},
+        }, null, instanceId)) throw new HelperError("This driver cannot be enabled here.");
+        await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch: {},
+          providerInstanceMutation: { operation: "upsert", instanceId, instance } }), failure);
+      } else {
+        const row = settings.find(item => item.key === params.key);
+        if (!row) throw new HelperError("Unsupported server preference.");
+        if (params.revision !== row.revision) throw new HelperError("The setting changed. Refresh settings first.");
+        if (params.value === undefined) throw new HelperError("Missing preference value.");
+        let patch;
+        try {
+          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)({ [row.key]: params.value }, { onExcessProperty: "error" });
+        } catch {
+          throw new HelperError("Invalid value for " + row.label + ".");
+        }
+        if (!auth || requiredScopesForServerSettingsPatch(patch).some(scope => !sessionGrantsScope(auth, scope))) {
+          throw new HelperError("This session lacks permission to change this setting.");
+        }
+        await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }), failure);
+      }
+      return null;
     }
     case "previews": {
       const session = attached();

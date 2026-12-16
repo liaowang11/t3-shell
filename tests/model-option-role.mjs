@@ -267,7 +267,8 @@ function buildServerConfig(legacy = legacyRolesOnly) {
       defaultThreadEnvMode: "worktree",
       newWorktreesStartFromOrigin: false,
       providerInstances: {
-        antigravity: { driver: "antigravity", enabled: true },
+        antigravity: { driver: "antigravity", enabled: true, config: { binaryPath: "/private/provider/path" },
+          environment: [{ name: "SENSITIVE", value: "", valueRedacted: true, sensitive: true }] },
       },
     },
   };
@@ -284,8 +285,15 @@ let configStreamSocket;
 let configStreamRequestId;
 const sockets = new Set();
 let descriptorStatus = 200;
+let permissions = ["settings:write", "providers:manage"];
+const settingWrites = [];
 
 const server = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/api/auth/session") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ authenticated: true, auth: buildServerConfig().auth, permissions }));
+    return;
+  }
   if (req.method === "POST" && req.url === "/api/attachments/upload/note") {
     req.resume();
     req.on("end", () => res.writeHead(204).end());
@@ -454,6 +462,10 @@ server.on("upgrade", (req, socket) => {
         } } });
         break;
       }
+      case "server.updateSettings":
+        settingWrites.push(frame.payload);
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: buildServerConfig().settings } });
+        break;
       case "server.getConfig":
         wsSend(socket, {
           _tag: "Exit",
@@ -580,6 +592,31 @@ try {
   descriptorStatus = 200;
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
+
+  const prefs = await request("preferences");
+  assert.equal(prefs.error, undefined, prefs.error);
+  assert.doesNotMatch(JSON.stringify(prefs.result), /private\/provider|SENSITIVE|projectSettingsOverrides/);
+  const instance = prefs.result.providers.find(p => p.instanceId === "antigravity");
+  assert.equal(instance.auth, "authenticated");
+  assert.ok(instance.models.some(m => m.model === "gemini-4-carbon"));
+  const workspace = prefs.result.settings.find(s => s.key === "defaultThreadEnvMode");
+  assert.equal(workspace.value, "worktree");
+  const preference = { key: workspace.key, revision: workspace.revision, value: "local" };
+  assert.match((await request("preference-save", { ...preference, revision: "stale" })).error, /changed/i);
+  assert.match((await request("preference-save", { ...preference, key: "secretProviders" })).error, /unsupported/i);
+  assert.match((await request("preference-save", { ...preference, value: "invalid" })).error, /invalid/i);
+  const providerToggle = { instanceId: instance.instanceId, revision: instance.revision, enabled: false };
+  permissions = [];
+  assert.match((await request("preference-save", preference)).error, /permission/i);
+  assert.match((await request("provider-enable", providerToggle)).error, /permission/i);
+  permissions = ["settings:write", "providers:manage"];
+  assert.match((await request("provider-enable", { ...providerToggle, revision: "stale" })).error, /changed/i);
+  assert.equal(settingWrites.length, 0);
+  assert.equal((await request("preference-save", preference)).error, undefined);
+  assert.deepEqual(settingWrites[0], { patch: { defaultThreadEnvMode: "local" } });
+  assert.equal((await request("provider-enable", providerToggle)).error, undefined);
+  assert.deepEqual(settingWrites[1], { patch: {}, providerInstanceMutation: { operation: "upsert",
+    instanceId: "antigravity", instance: { ...buildServerConfig().settings.providerInstances.antigravity, enabled: false } } });
 
   const previews = await request("previews", { threadId: "th", projectId: PROJECT_ID });
   assert.equal(previews.error, undefined, previews.error);
