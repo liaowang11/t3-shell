@@ -1,5 +1,6 @@
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "@t3-shell/inbox-order";
+import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
@@ -950,6 +951,25 @@ function runSocket(session: Session, url: string) {
 
 const toolDisplayCache = new WeakMap<OrchestrationV2TurnItem, "result" | "failure" | "normal">();
 
+function threadProgress(projection: OrchestrationV2ThreadProjection) {
+  const { thread, providerThreads, providerTurns, runs, attempts, plans, visibleTurnItems } = projection;
+  const active = providerThreads.find(row => row.id === thread.activeProviderThreadId);
+  const discarded = new Set(runs.filter(run => run.status === "rolled_back").map(run => run.id));
+  const removed = new Set(attempts.filter(attempt => discarded.has(attempt.runId)).map(attempt => attempt.id));
+  const turns = providerTurns.filter(turn => (!active || turn.providerThreadId === active.id) &&
+    (turn.runAttemptId === null || !removed.has(turn.runAttemptId)));
+  const usage = latestProviderTurnTokenUsage(turns, projection, active);
+  const contextWindow = deriveLatestContextWindowSnapshot(visibleTurnItems, usage, active);
+  const plan = plans.findLast(p => p.kind === "todo_list" && p.status !== "superseded" &&
+    (p.runId === null || !discarded.has(p.runId)));
+  const item = visibleTurnItems.findLast(({ item }) => item.type === "todo_list" &&
+    (item.runId === null || !discarded.has(item.runId)) &&
+    (plan ? item.planId === plan.id : !plans.some(p => p.id === item.planId && p.status === "superseded")))?.item;
+  const tasks = plan?.kind === "todo_list" && !plan.detailInTurnItem && plan.steps.length ? plan.steps :
+    item?.type === "todo_list" ? item.steps : undefined;
+  return { contextWindow, tasks };
+}
+
 function projectedToolDisplay(projection: OrchestrationV2ThreadProjection) {
   const results: string[] = [];
   const failures: string[] = [];
@@ -1004,7 +1024,8 @@ function publishDetail(session: Session, detail: Detail): Effect.Effect<void> {
     }
     // Read the current projection at publication time so reconnect cannot publish behind the live tail.
     const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
-      projection: { ...jsonObject(encodeProjection(projection)), ...projectedToolDisplay(projection) }, history: detail.history });
+      projection: { ...jsonObject(encodeProjection(projection)), ...projectedToolDisplay(projection),
+        ...threadProgress(projection) }, history: detail.history });
     // Respect pipe backpressure before accepting more RPC stream items.
     const { promise, resolve } = Promise.withResolvers<void>();
     stdout.write(`${line}\n`, () => resolve());

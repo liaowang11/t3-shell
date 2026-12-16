@@ -51,8 +51,33 @@
                                           collect `((sourceItemId . ,(format "s%d" n)) (item . ,item))))))
     session))
 
-;; The header names things as stock's composer does: provider, model short name with its
-;; reasoning level, interaction mode, permission mode.
+(ert-deftest t3-shell-context-and-tasks-stay-current-in-panel ()
+  (let* ((t3-shell--sessions nil)
+         (session (t3-shell-unit--session nil))
+         (projection (t3-shell-session-projection session))
+         (buffer (t3-shell--session-buffer session)))
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (setf (alist-get 'contextWindow projection) '((usedTokens . 24000) (maxTokens . 96000) (usedPercentage . 25))
+                (alist-get 'tasks projection) '(((text . "Inspect") (status . "completed")) ((text . "Test") (status . "running"))))
+          (setf (t3-shell-session-projection session) projection)
+          (should (string-search "1/2" (t3-shell--header-line)))
+          (should (string-search "25%" (t3-shell--header-line)))
+          (call-interactively (key-binding (kbd "C-c i")))
+          (let ((panel (get-buffer "*T3 Details*")))
+            (should (eq 'right (window-parameter (get-buffer-window panel) 'window-side)))
+            (should (string-search "Test" (with-current-buffer panel (buffer-string))))
+            (setf (alist-get 'tasks projection) '(((text . "Reviewed") (status . "completed"))))
+            (t3-shell--emit "projection" session)
+            (should (string-search "Reviewed" (with-current-buffer panel (buffer-string))))
+            (should-not (string-search "Inspect" (with-current-buffer panel (buffer-string))))
+            (t3-shell-details)
+            (should-not (get-buffer-window panel))))
+      (when (get-buffer "*T3 Details*") (kill-buffer "*T3 Details*"))
+      (kill-buffer buffer))))
+
+;; The header names the provider, model, reasoning level, interaction and permission modes.
 (ert-deftest t3-shell-header-uses-stock-labels ()
   (let* ((session (t3-shell-unit--session nil))
          (buffer (t3-shell--session-buffer session)))

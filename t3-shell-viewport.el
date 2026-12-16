@@ -404,6 +404,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   "C-c C-c" #'t3-shell-viewport-interrupt
   "C-c C-o" #'t3-shell-viewport-toggle
   "C-c ." #'t3-shell-actions
+  "C-c i" #'t3-shell-details
   "?" #'t3-shell-viewport-help)
 
 (define-derived-mode t3-shell-viewport-view-mode special-mode "T3 Viewport"
@@ -428,6 +429,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
     (let ((sep (propertize " ➤ " 'face 't3-shell-dim)))
       (concat " " (propertize (if (derived-mode-p 't3-shell-viewport-compose-mode) "Compose" "View") 'face 'bold)
               sep (t3-shell--header-child-inputs session)
+              (t3-shell--progress-label session)
               (if (derived-mode-p 't3-shell-viewport-compose-mode)
                       (concat "To: " (t3-shell--destination-label session))
                     (t3-shell-session-title session))
@@ -614,6 +616,7 @@ With mouse EVENT, run the button at the click."
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
     (t3-shell-compose-bind-attachment-keys map)
     (define-key map (kbd "C-c .") #'t3-shell-actions)
+    (define-key map (kbd "C-c i") #'t3-shell-details)
     (define-key map (kbd "C-c ?") #'t3-shell-viewport-help)
     map)
   "Keymap for `t3-shell-viewport-compose-mode'.")

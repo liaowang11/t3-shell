@@ -269,6 +269,7 @@ In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. |
+| `C-c i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its host, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
 | `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), checkpoint patch (`c`), export plan (`e`). |
 

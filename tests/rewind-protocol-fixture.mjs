@@ -24,6 +24,7 @@ const projection = {
     providerThreadId: provider, userMessageId: messageId, rootNodeId: null, activeAttemptId: null,
     status: "completed", requestedAt: now, startedAt: now, completedAt: now, checkpointId: null, contextHandoffId: null }],
   providerThreads: [{ ...times, id: provider, driver: "codex", providerInstanceId: "codex",
+    contextUsage: { usedTokens: 24000, maxTokens: 96000 },
     providerSessionId: "ps-rewind", appThreadId: threadId, ownerNodeId: null, nativeThreadRef: null,
     nativeConversationHeadRef: null, status: "idle", firstRunOrdinal: 1, lastRunOrdinal: 1, handoffIds: [], forkedFrom: null }],
   checkpoints: [{ id: "baseline", threadId, scopeId: "scope", runId, nodeId: "node", parentCheckpointId: null,

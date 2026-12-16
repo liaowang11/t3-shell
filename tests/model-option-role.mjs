@@ -270,6 +270,7 @@ function buildServerConfig(legacy = legacyRolesOnly) {
   };
 }
 
+let rewindContext;
 let groupCommand;
 let configStreamSocket;
 let configStreamRequestId;
@@ -446,6 +447,7 @@ let sequence = 0;
 
 createInterface({ input: helper.stdout }).on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.event === "thread" && message.threadId === "thread-rewind") rewindContext = message.projection.contextWindow;
   if (message.event === "provider-banners") {
     latestBanners = message.banners;
   }
@@ -528,6 +530,8 @@ try {
   assert.equal(prPrompt.result.prompt.text, "https://github.com/acme/sample/pull/42");
 
   await rewind.verify(request);
+  assert.equal(rewindContext?.usedTokens, 24000);
+  assert.equal(rewindContext?.usedPercentage, 25);
   const previous = { id: "g1", name: "Inbox" };
   const group = { id: "g2", name: "Documentation" };
   const moved = await request("thread-organize", { action: "group", threadId: "thread-rewind", group, expectedGroup: previous });

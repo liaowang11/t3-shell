@@ -259,8 +259,9 @@ The newest comes first."
   "ROW's project, branch and linked pull request, as stock's row shows them."
   (let ((branch (t3-shell-string (alist-get 'branch row)))
         (pr (t3-shell-sidebar--pull-request row)))
-    (concat (t3-shell-sidebar--project-label env row) (if branch (concat " · " branch) "")
-            (if pr (format " · #%s" (alist-get 'number pr)) ""))))
+    (string-join (delq nil (list (t3-shell-sidebar--project-label env row)
+                                 branch (and pr (format "#%s" (alist-get 'number pr)))
+                                 (t3-shell-string (alist-get 'providerInstanceId row)))) " · ")))
 
 (defun t3-shell-sidebar--in-scope-p (entry)
   (or (null t3-shell-sidebar--scope)
@@ -384,10 +385,13 @@ instance; `:project' is in the project group's or the checkout's name; each
            (lines (list head)))
       (when (and detail (not (string-empty-p detail)))
         (push (propertize (concat pad (t3-shell-sidebar--fit detail (- width (length pad)))) 'face 't3-shell-sidebar-detail) lines))
-      (when (and project-line (not quiet))
-        (push (propertize (concat pad (t3-shell-sidebar--fit (t3-shell-sidebar--project-line env row) (- width (length pad))))
-                          'face 't3-shell-sidebar-detail)
-              lines))
+      (let ((metadata (and project-line (t3-shell-sidebar--project-line env row))))
+        (when metadata
+          (put-text-property 0 (length head) 'help-echo metadata head)
+          (unless quiet
+            (push (propertize (concat pad (t3-shell-sidebar--fit metadata (- width (length pad))))
+                              'face 't3-shell-sidebar-detail 'help-echo metadata)
+                  lines))))
       ;; One entry object per row: `--row-start-p' tells rows apart by `eq'.
       (let ((entry (cons env row)))
         ;; The newline too, so a row's lines form one run of the property.

@@ -112,6 +112,16 @@ Neither preset changes an idle submission, request answer or explicit command."
   :type '(choice (const :tag "None" nil) function)
   :group 't3-shell)
 
+(autoload 't3-shell-details "t3-shell-details" nil t)
+(defvar t3-shell-viewport--session)
+
+(defun t3-shell-current-session ()
+  "Current thread or draft in a shell or either viewport."
+  (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+           (bound-and-true-p t3-shell-viewport--session))
+      (bound-and-true-p t3-shell--session)
+      (user-error "Open a T3 shell or viewport first")))
+
 (defvar-local t3-shell--session nil "This buffer's session.")
 (defvar-local t3-shell--input-start nil "Marker at the start of the input text.")
 (defvar-local t3-shell--input-ring nil "Previously sent prompts.")
@@ -145,6 +155,7 @@ Neither preset changes an idle submission, request answer or explicit command."
     (define-key map (kbd "C-c M-y") #'t3-shell-links-yank)
     (define-key map (kbd "C-c C-l") #'t3-shell-rerender)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
+    (define-key map (kbd "C-c i") #'t3-shell-details)
     (define-key map (kbd "C-c M-v") #'t3-shell-set-tool-visibility)
     (define-key map (kbd "C-c M-s") #'t3-shell-stash)
     (define-key map (kbd "C-c C-u") #'t3-shell-command-output)
@@ -536,6 +547,22 @@ PR-LABEL, when present, is the linked pull request next to its branch."
             (t3-shell--one-line (t3-shell-session-title session))
             (when (and detail where path) (concat " · " (t3-shell--one-line path))))))
 
+(defun t3-shell--progress-label (session)
+  "Compact progress for SESSION, using only the current projection."
+  (let* ((projection (t3-shell-session-projection session))
+         (steps (alist-get 'tasks projection))
+         (context (alist-get 'contextWindow projection))
+         (percent (alist-get 'usedPercentage context))
+         (used (alist-get 'usedTokens context)))
+    (when (or steps used)
+      (t3-shell--header-segment
+       (concat (when steps (format "Tasks %d/%d  "
+                                   (seq-count (lambda (s) (equal "completed" (alist-get 'status s))) steps)
+                                   (length steps)))
+               (cond (percent (format "Context %d%%  " (round percent)))
+                     (used (format "%d tokens  " used))))
+       #'t3-shell-details "Show thread details (C-c i)"))))
+
 (defun t3-shell--header-line ()
   (when-let* ((session t3-shell--session))
     (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
@@ -548,6 +575,7 @@ PR-LABEL, when present, is the linked pull request next to its branch."
               ;; First, so a narrow window still shows that a child waits.
               (t3-shell--header-child-inputs session)
               (t3-shell--header-delegator session)
+              (t3-shell--progress-label session)
               (propertize (concat "To: " (t3-shell--destination-label session nil pr-label)) 'face 'bold)
               sep (propertize (t3-shell--provider-label model) 'face 'bold)
               sep (t3-shell--header-segment (t3-shell--model-label model) #'t3-shell-set-model "Change model (C-c C-v)")
