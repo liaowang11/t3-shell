@@ -25,10 +25,15 @@
   (let* ((label (t3-shell-env-display-label env t))
          (buffer (get-buffer-create (format "*T3 %s · %s*" title label))))
     (with-current-buffer buffer
-      (unless (derived-mode-p mode) (funcall mode))
+      (unless (and (derived-mode-p mode) (eq env t3-shell-dashboard--env)
+                   (equal (t3-shell-env-id env) t3-shell-dashboard--id))
+        ;; A new server at the same URL must never inherit the old rows, marks or actions.
+        (let ((inhibit-read-only t)) (erase-buffer))
+        (funcall mode))
       (setq t3-shell-dashboard--env env t3-shell-dashboard--id (t3-shell-env-id env)
             t3-shell-dashboard--refresh refresh
-            header-line-format (list (propertize (concat " " title "  ") 'face 'bold) label "    g refresh   q close"))
+            header-line-format (list (propertize (concat " " title "  ") 'face 'bold) label
+                                     (if (bound-and-true-p evil-local-mode) "    g r refresh" "    g refresh") "   q close"))
       (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-dashboard-refresh))))
     (pop-to-buffer buffer)
     buffer))
@@ -44,7 +49,8 @@
      (lambda (result failure)
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
-           (when (and (eq env t3-shell-dashboard--env) (= generation t3-shell-dashboard--generation))
+           (when (and (eq env t3-shell-dashboard--env) (equal id t3-shell-dashboard--id)
+                      (= generation t3-shell-dashboard--generation))
              (setq mode-line-process nil)
              (force-mode-line-update)
              (if-let* ((error-text (or failure (unless (equal id (t3-shell-env-id env)) "Server identity changed"))))

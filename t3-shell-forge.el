@@ -242,6 +242,7 @@
   "RET" #'t3-shell-forge-detail "b" #'t3-shell-forge-browse "]" #'t3-shell-forge-next-page)
 (define-derived-mode t3-shell-forge-mode special-mode "T3 Tracker"
   "Search and browse a server's project trackers.")
+(t3-shell--evil-panel-keys t3-shell-forge-mode-map "RET" "/" "f" "b" "]")
 
 (defvar-keymap t3-shell-forge-detail-mode-map
   "]" #'t3-shell-forge-more-comments
@@ -250,6 +251,7 @@
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
   "Review an item, post comments and change its state with confirmation."
   (setq-local word-wrap t))
+(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "c" "s" "b" "]")
 
 ;;;###autoload
 (defun t3-shell-pull-requests (env)

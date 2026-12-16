@@ -197,8 +197,10 @@
   "s" #'t3-shell-details-stop-agent
   "C-c i" #'kill-current-buffer
   "TAB" #'forward-button
+  "<tab>" #'forward-button
   "<backtab>" #'backward-button
   "g" #'t3-shell-details--render)
+(t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "q" "TAB" "<tab>" "<backtab>")
 
 (define-derived-mode t3-shell-details-mode special-mode "T3 Details"
   "Live status, checkout, tasks and context for the current thread."

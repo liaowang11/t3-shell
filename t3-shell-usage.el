@@ -56,7 +56,7 @@
         (let ((percent (alist-get 'usedPercent window)) (reset (t3-shell-time (alist-get 'resetsAt window))))
           (insert (format "  %-20s  %3d%% used%s\n" (alist-get 'label window) (round percent)
                           (if reset (format-time-string "  resets %b %d %H:%M" reset) ""))))))
-    (insert (propertize "\nd day/model   r date range   g refresh\n" 'face 'shadow))
+    (insert (propertize "\nd day/model   r date range\n" 'face 'shadow))
     (goto-char (point-min)) (forward-line (1- line))))
 
 (defun t3-shell-usage-refresh ()
@@ -84,6 +84,7 @@
   "g" #'t3-shell-usage-refresh "d" #'t3-shell-usage-toggle-days "r" #'t3-shell-usage-range)
 (define-derived-mode t3-shell-usage-mode special-mode "T3 Usage"
   "Usage totals and limits for one server.")
+(t3-shell--evil-panel-keys t3-shell-usage-mode-map "d" "r")
 
 ;;;###autoload
 (defun t3-shell-usage (env)

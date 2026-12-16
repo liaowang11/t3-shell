@@ -123,6 +123,7 @@
   "g" #'t3-shell-dashboard-refresh "C" #'t3-shell-settings-customize)
 (define-derived-mode t3-shell-settings-mode special-mode "T3 Settings"
   "Inspect providers and edit defaults on a single T3 server.")
+(t3-shell--evil-panel-keys t3-shell-settings-mode-map "RET" "C" "r")
 
 ;;;###autoload
 (defun t3-shell-settings (env)

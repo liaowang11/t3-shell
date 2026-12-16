@@ -2,6 +2,22 @@
 (require 'ert)
 (require 't3-shell-scheduled)
 
+(ert-deftest t3-shell-dashboard-reopening-a-replaced-server-drops-stale-actions ()
+  (let* ((env (t3-shell-env--make :url "https://old.invalid" :name "Host" :id "first" :state 'connected))
+         (title "Isolated task test") buffer)
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (setq buffer (t3-shell-dashboard-open env title #'t3-shell-scheduled-mode #'t3-shell-scheduled--refresh))
+            (let ((inhibit-read-only t))
+              (insert (propertize "Old task" 't3-shell-task '((id . "old")))) (goto-char (point-min)))
+            (setf (t3-shell-env-id env) "replacement")
+            (t3-shell-dashboard-open env title #'t3-shell-scheduled-mode #'t3-shell-scheduled--refresh)
+            (should-error (t3-shell-scheduled--task) :type 'user-error)
+            (should-not (string-search "Old task" (buffer-string)))
+            (should (equal "replacement" (t3-shell-env-id (t3-shell-dashboard-host)))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
 (ert-deftest t3-shell-scheduled-confirms-specific-host-and-task ()
   (with-temp-buffer
     (t3-shell-scheduled-mode)

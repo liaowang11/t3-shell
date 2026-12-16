@@ -25,6 +25,7 @@
 (require 'subr-x)
 (require 'ring)
 (require 'project)
+(require 'transient)
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-markdown)
@@ -1652,6 +1653,14 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
     (t3-shell-ui-sync-evil-overlay)))
 
+(defun t3-shell--evil-panel-keys (map &rest keys)
+  "Make a read-only panel's KEYS available in Evil normal and motion states.
+Use g r for refresh so g remains a navigation prefix."
+  (with-eval-after-load 'evil
+    (dolist (key (cons "g" keys))
+      (evil-define-key* '(normal motion) map (kbd (if (equal key "g") "g r" key))
+                        (lookup-key map (kbd key))))))
+
 (defun t3-shell-evil-setup ()
   "Configure Evil modal safety and g-prefixed keys for T3 Shell buffers."
   (interactive)
@@ -1881,12 +1890,12 @@ reviewable draft, use `t3-shell-stage-region' instead."
   (interactive "r\nsPrompt (optional): ")
   (t3-shell--put-editor-context beg end t target t prompt))
 
-(when (require 'transient nil t)
-  (transient-define-prefix t3-shell-help-menu ()
+(transient-define-prefix t3-shell-help-menu ()
     "T3 Shell keybindings."
     [["Compose & Send"
       ("RET" "Submit (primary action)" t3-shell-return)
       ("M-RET" "Submit (alternate action)" t3-shell-alternate-return)
+      ("C-c m" "Dictate into draft" t3-shell-dictate)
       ("C-c C-f" "Attach file" t3-shell-attach-file)
       ("C-c C-y" "Paste image" t3-shell-paste-image)
       ("C-c C-d" "Detach" t3-shell-detach)
@@ -1896,6 +1905,7 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
       ("C-c C-a" "Jump to request" t3-shell-jump-to-request)
       ("C-c C-o" "Toggle viewport" t3-shell-viewport-toggle)
+      ("C-c i" "Thread details" t3-shell-details)
       ("C-c /" "Find in thread" t3-shell-find)
       ("C-c C-e" "Load earlier" t3-shell-load-earlier)]
      ["Model, Requests & Tools"
@@ -1906,19 +1916,19 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c C-q" "Manage queue" t3-shell-queue)
       ("C-c C-c" "Interrupt / reject" t3-shell-interrupt)]
      ["Links & Workspace"
+      ("C-c ." "Actions" t3-shell-actions)
       ("C-c C-w" "Links menu" t3-shell-links-menu)
       ("C-c M-s" "Stash menu" t3-shell-stash)
       ("C-c C-u" "Command output" t3-shell-command-output)
       ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
       ("C-c C-x" "Thread map" t3-shell-thread-map)
-      ("C-c C-l" "Rerender" t3-shell-rerender)]]))
+      ("C-c C-l" "Rerender" t3-shell-rerender)]])
 
 (defun t3-shell-help (&optional raw)
   "Show T3 Shell's Transient menu, or full keymap with prefix RAW."
   (interactive "P")
-  (if (and (not raw) (fboundp 't3-shell-help-menu))
-      (call-interactively #'t3-shell-help-menu)
-    (describe-keymap 't3-shell-mode-map)))
+  (if raw (describe-keymap 't3-shell-mode-map)
+    (call-interactively #'t3-shell-help-menu)))
 
 (provide 't3-shell)
 ;;; t3-shell.el ends here

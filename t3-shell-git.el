@@ -124,7 +124,7 @@
          (target t3-shell-git--target) (branch (alist-get 'refName status))
          (choices (seq-filter (lambda (entry) (member (cdr entry) (alist-get 'actions status))) t3-shell-git--actions)))
     (when t3-shell-git--busy (user-error "A Git action is in progress"))
-    (unless choices (user-error "No Git action available. Refresh with g or review the checkout"))
+    (unless choices (user-error "No Git action available. Refresh or review the checkout"))
     (let* ((label (completing-read "Git action: " (cons '("Cancel") choices) nil t nil nil "Cancel"))
            (action (or (cdr (assoc label choices)) (user-error "Cancelled")))
            (commit (string-prefix-p "commit" action))
@@ -164,6 +164,7 @@
   "a" #'t3-shell-git-action "o" #'t3-shell-git-open-pr "g" #'t3-shell-dashboard-refresh)
 (define-derived-mode t3-shell-git-mode special-mode "T3 Git"
   "Inspect Git status and confirm actions on a T3 checkout.")
+(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "o" "d")
 
 ;;;###autoload
 (defun t3-shell-git ()

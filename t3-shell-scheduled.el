@@ -116,6 +116,7 @@
   "d" #'t3-shell-scheduled-delete)
 (define-derived-mode t3-shell-scheduled-mode special-mode "T3 Tasks"
   "Manage scheduled tasks for one T3 server.")
+(t3-shell--evil-panel-keys t3-shell-scheduled-mode-map "RET" "n" "e" "r" "d" "o")
 
 ;;;###autoload
 (defun t3-shell-scheduled-tasks (env)
