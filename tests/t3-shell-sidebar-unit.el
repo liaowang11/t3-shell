@@ -770,6 +770,48 @@
        (t3-shell-sidebar-mode)
        ,@body)))
 
+(ert-deftest t3-shell-sidebar-hides-moved-copies-only-when-the-destination-is-listed ()
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "source" "Old copy" 'handoff '((state . "departed") (environmentId . "q") (threadId . "dest")))
+            (t3-shell-sidebar-unit--row "dest" "Same ID on source"))
+      (list (t3-shell-sidebar-unit--row "dest" "Continuation" 'shelf "settled"))
+    (t3-shell-sidebar-render)
+    (should (string-search "Continuation" (buffer-string)))
+    (should (string-search "Same ID on source" (buffer-string)))
+    (should-not (string-search "Old copy" (buffer-string)))
+    (setq t3-shell-sidebar--scope '(("main" . "p1")))
+    (t3-shell-sidebar-render)
+    (should (string-search "Old copy" (buffer-string)))
+    (setq t3-shell-sidebar--scope nil)
+    (setf (t3-shell-env-state peer) 'disconnected)
+    (t3-shell-sidebar-render)
+    (should (string-search "Old copy" (buffer-string)))))
+
+(ert-deftest t3-shell-sidebar-missing-parent-does-not-inflate-settled-or-hide-a-delegation ()
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "a" "Standalone" 'shelf "settled")
+            (t3-shell-sidebar-unit--row "b" "Orphan" 'shelf "settled"
+                                        'lineage '((relationshipToParent . "subagent") (parentThreadId . "missing")))
+            (t3-shell-sidebar-unit--row "c" "Nested" 'shelf "settled" 'lineage '((sideChat . t) (parentThreadId . "b")))
+            (t3-shell-sidebar-unit--row "d" "Step" 'shelf "settled" 'lineage '((workflowStep . t))))
+      (list (t3-shell-sidebar-unit--row "remote" "Delegated" 'shelf "settled"
+                                        'delegatedFrom '((environmentId . "m") (threadId . "unavailable"))))
+    (t3-shell-sidebar-render)
+    (should (string-search "Settled · 2" (buffer-string)))
+    (should (string-search "Delegated" (buffer-string)))
+    (should-not (string-match-p "Orphan\\|Nested\\|Step" (buffer-string)))
+    ;; Explicit search remains a path to a child whose parent isn't loaded.
+    (t3-shell-sidebar-filter "name:Orphan")
+    (should (string-search "Orphan" (buffer-string)))
+    (setq t3-shell-sidebar--older (list (cons main (t3-shell-sidebar-unit--row "missing" "Ancestor" 'shelf "settled"))))
+    (t3-shell-sidebar-filter "")
+    (should (string-search "Settled · 3" (buffer-string)))
+    (should-not (string-search "Orphan" (buffer-string)))
+    (goto-char (point-min)) (search-forward "Ancestor")
+    (call-interactively (key-binding (kbd "TAB")))
+    (should (string-search "Orphan" (buffer-string)))
+    (should-not (string-search "Nested" (buffer-string)))))
+
 (ert-deftest t3-shell-sidebar-inbox-groups-fold-independently-of-sections ()
   (t3-shell-sidebar-unit--with-two
       (list (t3-shell-sidebar-unit--row "p" "Pinned one" 'shelf "pinned" 'group '((id . "g") (name . "Review")))

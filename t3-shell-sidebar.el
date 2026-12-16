@@ -286,16 +286,42 @@ The newest comes first."
     (max 0 (- (cl-loop for env in (t3-shell-connected-environments) sum (t3-shell-sidebar--older-count env))
               (seq-count #'t3-shell-sidebar--paged-p t3-shell-sidebar--older)))))
 
+(defun t3-shell-sidebar--listed-families (entries)
+  "Remove superseded copies and unlisted families from scoped ENTRIES.
+A side chat or subagent waits for its parent to load.  A delegated task
+stays reachable when its parent server or thread is missing."
+  (let ((rows (make-hash-table :test #'equal)) (hidden (make-hash-table :test #'eq)))
+    (dolist (entry entries)
+      (puthash (t3-shell-sidebar--key (car entry) (cdr entry)) entry rows))
+    (dolist (entry entries)
+      (when-let* ((move (alist-get 'handoff (cdr entry)))
+                  ((equal "departed" (alist-get 'state move)))
+                  (target (t3-shell-env-by-id (alist-get 'environmentId move)))
+                  ((gethash (cons (t3-shell-env-url target) (alist-get 'threadId move)) rows)))
+        (puthash entry t hidden)))
+    (cl-labels ((listed (entry)
+                  (let ((lineage (alist-get 'lineage (cdr entry))))
+                    (cond ((gethash entry hidden) nil)
+                          ((t3-shell-truthy (alist-get 'workflowStep lineage)) nil)
+                          ((or (t3-shell-truthy (alist-get 'sideChat lineage))
+                               (equal (alist-get 'relationshipToParent lineage) "subagent"))
+                           ;; Mark before descending to stop a broken lineage cycle.
+                           (puthash entry t hidden)
+                           (when-let* ((parent (gethash (t3-shell-sidebar--parent entry) rows))
+                                       ((listed parent)))
+                             (remhash entry hidden) t))
+                          (t t)))))
+      (seq-filter #'listed entries))))
+
 (defun t3-shell-sidebar--entries ()
-  "Visible (ENV . ROW) entries in T3's order, archived threads left out.
-A scoped buffer lists its checkouts' threads, then the older settled ones paged
-in."
+  "Scoped live and paged rows, including children for TAB expansion.
+Explicit filters can find a child even when its parent is unavailable."
   (let* ((live (seq-filter #'t3-shell-sidebar--in-scope-p (t3-shell-all-rows)))
          (older (seq-filter #'t3-shell-sidebar--paged-p t3-shell-sidebar--older))
          (out (seq-remove (lambda (entry) (equal (alist-get 'shelf (cdr entry)) "archive")) (append live older))))
     (if-let* ((filter (t3-shell-sidebar-filter-parse t3-shell-sidebar--filter)))
         (seq-filter (lambda (entry) (t3-shell-sidebar--filter-match-p filter entry)) out)
-      out)))
+      (t3-shell-sidebar--listed-families out))))
 
 ;;;; Filter
 
@@ -766,7 +792,7 @@ sets it off, and a folded header ends in \" ⋯\"."
   :doc "Keymap for `t3-shell-sidebar-mode'."
   "@" #'t3-shell-connections
   "C-c u" #'t3-shell-usage
-  "C-c p" #'t3-shell-pull-requests
+  "C-c P" #'t3-shell-pull-requests
   "C-c i" #'t3-shell-issues
   "C-c ." #'t3-shell-actions
   "RET" #'t3-shell-sidebar-activate
@@ -1908,9 +1934,8 @@ RET there opens it."
 
 (defun t3-shell-sidebar-need-you-count ()
   "How many listed threads on every connected server wait for you."
-  (seq-count (lambda (entry) (and (not (equal (alist-get 'shelf (cdr entry)) "archive"))
-                                  (t3-shell-sidebar--counts-p entry)))
-             (t3-shell-all-rows)))
+  (let ((t3-shell-sidebar--scope nil) (t3-shell-sidebar--filter nil) (t3-shell-sidebar--older nil))
+    (seq-count #'t3-shell-sidebar--counts-p (t3-shell-sidebar--entries))))
 
 (defvar t3-shell-sidebar--mode-line-cache nil
   "Cached (ROWS-VERSION . STRING) for `t3-shell-sidebar--mode-line-text'.")
