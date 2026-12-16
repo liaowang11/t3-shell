@@ -260,6 +260,9 @@ function buildServerConfig(legacy = legacyRolesOnly) {
         fixture: { kind: "http", label: "Fixture", url: "http://127.0.0.1:9/usage", enabled: false },
       } }),
       threadGroupsEnabled: true,
+      projectSettingsOverrides: { [PROJECT_ID]: { defaultProjectScripts: [
+        { id: "check", name: "Check", command: "npm run check", icon: "test", runOnWorktreeCreate: false },
+      ] } },
       defaultRuntimeMode: "approval-required",
       defaultThreadEnvMode: "worktree",
       newWorktreesStartFromOrigin: false,
@@ -569,6 +572,10 @@ try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 
+  const scripts = await request("project-scripts", { projectId: PROJECT_ID });
+  assert.equal(scripts.error, undefined, scripts.error);
+  assert.equal(scripts.result.scripts[0].command, "npm run check");
+  assert.match((await request("project-scripts-save", { projectId: PROJECT_ID, revision: "old", value: [] })).error, /changed/i);
   const tasks = await request("scheduled-tasks");
   assert.equal(tasks.error, undefined, tasks.error);
   assert.equal(tasks.result.timeZone, "Asia/Hong_Kong");

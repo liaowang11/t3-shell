@@ -16,6 +16,7 @@
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
+(autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-recall "t3-shell-recall" nil t)
 (autoload 't3-shell-projects-index "t3-shell-projects" nil t)
 (autoload 't3-shell-sidebar-jump-to-attention "t3-shell-sidebar" nil t)
@@ -148,7 +149,8 @@
   (let ((s (t3-shell-actions--session)))
     (append
      (when s '(("Toggle live thread details" t3-shell-details)
-               ("Inspect subagents and child threads" t3-shell-subagents)))
+               ("Inspect subagents and child threads" t3-shell-subagents)
+               ("Run or edit project scripts" t3-shell-project-scripts)))
      (when (t3-shell-actions--waiting-children)
        '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
      (when (and s (t3-shell-actions--waiting-p s)

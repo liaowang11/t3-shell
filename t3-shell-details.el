@@ -9,6 +9,7 @@
 (require 't3-shell)
 (require 'button)
 (autoload 't3-shell-review-work "t3-shell-review" nil t)
+(autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 
 (defconst t3-shell-details--name "*T3 Details*")
 (defvar-local t3-shell-details--session nil)
@@ -135,6 +136,8 @@
         (when model
           (t3-shell-details--field "Provider" (t3-shell--provider-label model))
           (t3-shell-details--field "Model" (t3-shell--model-label model)))
+        (when (t3-shell-session-project-id session)
+          (t3-shell-details--button "Project scripts" #'t3-shell-project-scripts))
         (when pr (t3-shell-details--button (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request))
         (when (t3-shell-session-thread-id session)
           (t3-shell-details--button "Review changes" #'t3-shell-review-work))

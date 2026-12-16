@@ -51,6 +51,7 @@ import {
   ExecutionEnvironmentDescriptor,
   MessageId,
   ProjectId,
+  ProjectScript,
   OrchestrationProjectShell,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2TurnItemJson,
@@ -120,6 +121,7 @@ import {
 } from "@t3tools/contracts";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
 import { resolveNewThreadEnvMode, resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
+import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
 import { createAssistantTextSelector, parseAssistantCitationHref, serializeAssistantCitation, splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { parseMarkdownFileLink } from "@t3tools/shared/markdownLinks";
@@ -2624,6 +2626,29 @@ async function handle(method: unknown, params: Params) {
           physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
+    }
+    case "project-scripts":
+    case "project-scripts-save": {
+      const session = attached();
+      const id = ProjectId.make(stringParam(params, "projectId"));
+      const project = requireProject(session, id);
+      const { settings } = await readServerConfig(session);
+      const scripts = resolveProjectScripts(settings, project);
+      const current = settings.projectSettingsOverrides[id] ?? {};
+      const revision = JSON.stringify([scripts, current]);
+      if (method === "project-scripts") return { scripts, revision, edit: JSON.stringify(scripts) };
+      if (params.revision !== revision) throw new HelperError("Project scripts or overrides changed. Reopen the editor.");
+      const updated = Schema.decodeUnknownSync(Schema.Array(ProjectScript))(params.value, { onExcessProperty: "error" });
+      if (new Set(updated.map(item => item.id)).size !== updated.length) throw new HelperError("Use a different ID for each script.");
+      const patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)({
+        projectSettingsOverrides: { [id]: { ...current, defaultProjectScripts: updated } },
+      }, { onExcessProperty: "error" });
+      const auth = await readAuthSession(session);
+      if (!auth || requiredScopesForServerSettingsPatch(patch).some(scope => !sessionGrantsScope(auth, scope))) {
+        throw new HelperError("The T3 session does not permit saving scripts.");
+      }
+      await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }), "T3 could not save project scripts.");
+      return null;
     }
     case "scheduled-tasks": {
       const result = await scheduledTasks(attached());

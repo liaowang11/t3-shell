@@ -1,0 +1,69 @@
+;;; t3-shell-tools.el --- Checkout tools in Emacs -*- lexical-binding: t; -*-
+
+;;; Code:
+(require 't3-shell-dashboard)
+(require 'compile)
+
+(defun t3-shell-tools--host (session)
+  "Require the original connected host of SESSION."
+  (let ((env (t3-shell-session-env session)))
+    (unless (and (t3-shell-env-ready-p env) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
+      (user-error "Reconnect to the thread's original server first"))
+    env))
+
+(defun t3-shell-tools--directory (session &optional root)
+  "Resolve SESSION's checkout or project ROOT through its trusted link mapping."
+  (let* ((env (t3-shell-tools--host session))
+         (workspace (or root (t3-shell--context-workspace session) (user-error "No checkout yet")))
+         (path (if (t3-shell-env-local-p env) workspace
+                 (and t3-shell-remote-file-name-function
+                      (funcall t3-shell-remote-file-name-function env workspace ".")))))
+    (unless (and path (file-name-absolute-p path))
+      (user-error "Set t3-shell-remote-file-name-function to map %s on %s" workspace (t3-shell-env-label env)))
+    (file-name-as-directory (expand-file-name path))))
+
+(defun t3-shell-tools--run-script (session script)
+  "Run SCRIPT only in the explicitly confirmed checkout of SESSION."
+  (let* ((env (t3-shell-tools--host session))
+         (project (t3-shell-project env (t3-shell-session-project-id session)))
+         (root (or (alist-get 'workspaceRoot project) (user-error "No project root")))
+         (default-directory (t3-shell-tools--directory session))
+         (directory (directory-file-name default-directory))
+         (project-dir (directory-file-name (t3-shell-tools--directory session root)))
+         (command (alist-get 'command script))
+         (name (format "*T3 Script · %s · %s*" (t3-shell-env-label env) (alist-get 'name script)))
+         (compilation-environment
+          (cons (concat "T3CODE_PROJECT_ROOT=" (file-local-name project-dir))
+                (cons (if (equal project-dir directory) "T3CODE_WORKTREE_PATH"
+                        (concat "T3CODE_WORKTREE_PATH=" (file-local-name directory)))
+                      compilation-environment))))
+    (unless (yes-or-no-p (format "Run in %s on %s?\n%s\n" directory (t3-shell-env-display-label env) command))
+      (user-error "Script cancelled"))
+    (unless (equal default-directory (t3-shell-tools--directory session)) (user-error "Checkout changed"))
+    (unless (file-directory-p default-directory) (user-error "Checkout does not exist"))
+    (compilation-start command 'compilation-mode (lambda (_) (generate-new-buffer-name name)))))
+
+;;;###autoload
+(defun t3-shell-project-scripts ()
+  "Run, add or edit T3 project scripts for this thread's checkout."
+  (interactive)
+  (let* ((session (t3-shell-current-session)) (env (t3-shell-tools--host session))
+         (id (or (t3-shell-session-project-id session) (user-error "Choose a project first")))
+         (result (t3-shell-request-sync env "project-scripts" `((projectId . ,id)) 15))
+         (scripts (alist-get 'scripts result))
+         (choices (mapcar (lambda (s) (cons (format "%s  [%s]" (alist-get 'name s) (alist-get 'id s)) s)) scripts))
+         (action (completing-read "Project script: " (append (mapcar #'car choices) '("Add script…" "Edit scripts…")) nil t)))
+    (unless (equal id (t3-shell-session-project-id session)) (user-error "Project changed"))
+    (if-let* ((script (cdr (assoc action choices))))
+        (t3-shell-tools--run-script session script)
+      (let ((text (alist-get 'edit result)))
+        (when (equal action "Add script…")
+          (let* ((name (read-string "Name: ")) (command (read-string "Command: "))
+                 (item `((id . ,(secure-hash 'sha1 (format "%s%s" name (current-time))))
+                         (name . ,name) (command . ,command) (icon . "play") (runOnWorktreeCreate . :false))))
+            (setq text (json-serialize (vconcat (json-parse-string text) (vector item))))))
+        (t3-shell-dashboard-edit (t3-shell-tools--host session) (concat "scripts for " (t3-shell-project-name env id))
+                                 text "project-scripts-save" `((projectId . ,id) (revision . ,(alist-get 'revision result))))))))
+
+(provide 't3-shell-tools)
+;;; t3-shell-tools.el ends here
