@@ -758,6 +758,21 @@
        (t3-shell-sidebar-mode)
        ,@body)))
 
+(ert-deftest t3-shell-sidebar-settled-interleaves-servers-and-pages ()
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "z" "First host" 'shelf "settled" 'settledAt "2026-10-02T00:00:00.001Z")
+            (t3-shell-sidebar-unit--row "l" "Last" 'shelf "settled" 'settledAt "2026-10-01T00:00:00Z"))
+      (list (t3-shell-sidebar-unit--row "n" "Newest" 'shelf "settled" 'settledAt "2026-10-02T00:00:00.002Z")
+            (t3-shell-sidebar-unit--row "a" "Same time" 'shelf "settled" 'settledAt "2026-10-02T00:00:00.001Z"))
+    (setq t3-shell-sidebar--older
+          (list (cons peer (t3-shell-sidebar-unit--row "o" "Older" 'shelf "settled"
+                                                     'latestUserMessageAt "2026-10-01T01:00:00Z"
+                                                     'latestRunCompletedAt "2026-10-02T00:00:00Z"))))
+    (t3-shell-sidebar-render)
+    (should (equal '("n" "a" "z" "o" "l")
+                   (mapcar (lambda (p) (alist-get 'id (cdr (get-text-property p 't3-shell-sidebar-row))))
+                           (t3-shell-sidebar--row-starts))))))
+
 (defun t3-shell-sidebar-unit--task (request &rest fields)
   "A peer row delegated from main's thread P, asking REQUEST (a pendingRuntimeRequest or nil)."
   (apply #'t3-shell-sidebar-unit--row "t" "Peer task"

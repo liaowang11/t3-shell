@@ -398,6 +398,18 @@ SECTION-OF maps row keys of the listed entries to their own sections."
              (when (gethash parent section-of) (setq key parent))))
     (gethash key section-of)))
 
+(defun t3-shell-sidebar--settled-key (entry)
+  "Sort ENTRY by settlement time across servers, then by thread ID.
+For older records without a settlement time use the last message or run."
+  (let* ((row (cdr entry))
+         (time (or (t3-shell-time (alist-get 'settledAt row))
+                   (cl-loop for field in '(latestUserMessageAt latestRunRequestedAt
+                                           latestRunStartedAt latestRunCompletedAt)
+                            for date = (t3-shell-time (alist-get field row))
+                            when date maximize (float-time date))
+                   (t3-shell-time (alist-get 'updatedAt row)) 0)))
+    (list (- (float-time time)) (alist-get 'id row) (t3-shell-env-url (car entry)))))
+
 (defun t3-shell-sidebar--groups (entries)
   "ENTRIES grouped for the current view: a list of (KEY LABEL ENTRIES)."
   (if (eq t3-shell-sidebar--view 'projects)
@@ -422,7 +434,9 @@ SECTION-OF maps row keys of the listed entries to their own sections."
                                    (t3-shell-sidebar-section (cdr entry))) members)))
         (cl-loop for (key . label) in t3-shell-sidebar--sections
                  for rows = (gethash key members)
-                 when rows collect (list key label rows))))))
+                 when rows collect (list key label (if (eq key 'settled)
+                                                       (sort rows :key #'t3-shell-sidebar--settled-key :in-place t)
+                                                     rows)))))))
 
 (defface t3-shell-sidebar-header-count '((t :inherit shadow :weight normal))
   "Face for the counts that follow a section's or project's label.")
