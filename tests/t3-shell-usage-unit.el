@@ -1,0 +1,22 @@
+;;; t3-shell-usage-unit.el --- Usage accounting -*- lexical-binding: t; -*-
+(require 'ert)
+(require 't3-shell-usage)
+
+(ert-deftest t3-shell-usage-cache-input-and-reasoning-are-counted-once ()
+  (let* ((bucket '((provider . "codex") (model . "example") (day . "2026-12-06")
+                   (costUsd . 0.12) (cacheSavingsUsd . 0.04) (unpricedRecords . 1)
+                   (totals (uncachedInputTokens . 12) (cachedInputTokens . 7) (cacheCreationTokens . 1)
+                           (outputTokens . 10) (reasoningTokens . 9))))
+         (result `((buckets . (,bucket ,bucket)) (sinceDay . "2026-12-06") (untilDay . "2026-12-07")
+                   (timeZone . "UTC") (pricing (status . "cached"))
+                   (limits . (((name . "Plus") (windows . (((label . "Weekly") (usedPercent . 70))))))))))
+    (with-temp-buffer
+      (t3-shell-usage-mode)
+      (t3-shell-usage--render result)
+      (let ((text (buffer-string)))
+        (should (string-search "40 input" text))
+        (should (string-search "20 output" text))
+        (should (string-search "$0.24" text))
+        (should (string-search "2 unpriced" text))
+        (should (string-search "Weekly" text))
+        (should (string-search "70%" text))))))

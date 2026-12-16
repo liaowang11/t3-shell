@@ -79,6 +79,7 @@ import {
   RuntimeMode,
   SelectProviderOptionDescriptor,
   ServerConfig,
+  UsageSummaryInput,
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
@@ -2588,6 +2589,26 @@ async function handle(method: unknown, params: Params) {
           physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
+    }
+    case "usage": {
+      const session = attached();
+      const input = Schema.decodeUnknownSync(UsageSummaryInput)({
+        sinceDay: stringParam(params, "sinceDay"), untilDay: stringParam(params, "untilDay"),
+        timeZone: params.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+        resolution: "day", awaitRefresh: true,
+      });
+      const [summary, config] = await Promise.all([
+        runRpc(session, session.client[WS_METHODS.serverGetUsageSummary](input), "T3 could not read usage for this date range."),
+        readServerConfig(session),
+      ]);
+      const limits = config.providers.flatMap(provider => {
+        const usage = provider.usageLimits;
+        if (!usage) return [];
+        return [{ name: provider.displayName || provider.instanceId, windows: usage.windows,
+          unavailable: usage.unavailable, needsUsageAccess: "needsUsageAccess" in usage && usage.needsUsageAccess,
+          zeroSpendCap: "zeroSpendCap" in usage && usage.zeroSpendCap }];
+      });
+      return { ...summary, limits };
     }
     case "project-settings":
     case "project-settings-preflight":

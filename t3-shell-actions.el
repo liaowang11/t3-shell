@@ -12,6 +12,7 @@
 (when (locate-library "t3-shell-connections")
   (autoload 't3-shell-connections "t3-shell-connections" nil t))
 (autoload 't3-shell-switch "t3-shell-switch" nil t)
+(autoload 't3-shell-usage "t3-shell-usage" nil t)
 (autoload 't3-shell-recall "t3-shell-recall" nil t)
 (autoload 't3-shell-projects-index "t3-shell-projects" nil t)
 (autoload 't3-shell-sidebar-jump-to-attention "t3-shell-sidebar" nil t)
@@ -186,7 +187,8 @@
        ("Search messages and open a live thread" t3-shell-recall)
        ("Search messages and read a transcript" t3-shell-recall-read)
        ("Needs input: open a waiting thread" t3-shell-sidebar-jump-to-attention)
-       ("Browse projects and checkouts" t3-shell-projects-index))
+       ("Browse projects and checkouts" t3-shell-projects-index)
+       ("Inspect usage and account limits" t3-shell-usage))
      (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
      '(("Connect to a server" t3-shell-connect)))))
 

@@ -378,6 +378,19 @@ server.on("upgrade", (req, socket) => {
           values: [{ version: 1, type: "snapshot", config: buildServerConfig(false) }],
         });
         break;
+      case "server.getUsageSummary": {
+        assert.equal(frame.payload.timeZone, "UTC");
+        const { sinceDay, untilDay } = frame.payload;
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: {
+          contractVersion: 6, readAt: NOW, sinceDay, untilDay, timeZone: "UTC", scanDurationMs: 10,
+          pricing: { status: "fresh", source: "test", fetchedAt: NOW, knownModels: 1 }, sources: [],
+          buckets: [{ day: sinceDay, provider: "codex", model: "sample", costSource: "modelPriced",
+            totals: { uncachedInputTokens: 12, cachedInputTokens: 7, cacheCreationTokens: 1,
+                      outputTokens: 10, reasoningTokens: 9 }, costUsd: 0.12, cacheSavingsUsd: 0.02,
+            records: 4, unpricedRecords: 0, sessions: 2 }],
+        } } });
+        break;
+      }
       case "server.getConfig":
         wsSend(socket, {
           _tag: "Exit",
@@ -505,6 +518,10 @@ try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 
+  const usage = await request("usage", { sinceDay: "2026-12-01", untilDay: "2026-12-08", timeZone: "UTC" });
+  assert.equal(usage.error, undefined, usage.error);
+  assert.equal(usage.result.buckets[0].totals.cachedInputTokens, 7);
+  assert.equal(usage.result.buckets[0].costUsd, 0.12);
   const live = await request("threads", { archived: false, olderPages: 0 });
   assert.equal(live.error, undefined, live.error);
   assert.equal(live.result.more, true);
