@@ -60,6 +60,7 @@ import {
   sessionGrantsScope,
   repositoryGroupingKeyOf,
   isListedThreadLineage,
+  isOlderSettledThreadShell,
   isProviderNativeSubagentThread,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_HEADER,
@@ -392,6 +393,7 @@ interface Session {
   threadAutoSettleOptOut?: boolean;
   shellOlderSettled?: boolean;
   olderSettled?: OrchestrationV2OlderSettledThreads | undefined;
+  olderCountsDirty?: boolean;
   settledPage?: SettledPageState;
   watchingClones?: boolean;
   cloneFrame?: object;
@@ -794,6 +796,7 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
     }
     session.rows.clear();
     session.olderSettled = item.snapshot.olderSettled;
+    session.olderCountsDirty = session.olderSettled !== undefined && session.olderSettled.asOfSequence !== item.snapshot.snapshotSequence;
     const previousProjects = new Map(session.projects);
     session.projects.clear();
     for (const project of item.snapshot.projects) session.projects.set(project.id, retainProjectIdentity(previousProjects.get(project.id), project));
@@ -810,6 +813,15 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
     }
     if (item.kind === "thread.updated") {
       const previous = session.rows.get(item.thread.id);
+      if (session.olderSettled) {
+        const before = Date.parse(session.olderSettled.before);
+        // A newly delivered pre-cut thread may have just left the omitted set.
+        if (previous === undefined ? DateTime.toEpochMillis(item.thread.createdAt) < before :
+            previous.row.projectId !== item.thread.projectId ||
+            isOlderSettledThreadShell(previous.row, before) !== isOlderSettledThreadShell(item.thread, before)) {
+          session.olderCountsDirty = true;
+        }
+      }
       putRow(session, item.location, item.thread);
       if (session.connected && (previous?.row.projectId !== item.thread.projectId ||
           previous.location !== item.location || previous.row.title !== item.thread.title ||
@@ -829,6 +841,7 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
     if (item.kind === "thread.removed") {
       const previous = session.rows.get(item.threadId);
       if (previous?.location === item.location) session.rows.delete(item.threadId);
+      if (session.olderSettled) session.olderCountsDirty = true;
       rowsChanged(session);
       if (session.connected && (previous?.location === item.location || session.settledPage?.rows.has(item.threadId))) {
         emit({ event: "project-navigation-changed" });
@@ -2766,8 +2779,18 @@ async function handle(method: unknown, params: Params) {
         : await runRpc(session, session.client[rpc.getArchivedShellSnapshot]({}),
           "T3 could not read archived threads.");
       const olderPages = typeof params.olderPages === "number" ? params.olderPages : undefined;
+      if (session.olderSettled && session.olderCountsDirty) {
+        const snapshot = session.olderSettled;
+        const page = await runRpc(session, session.client[rpc.getOlderSettledThreads]({
+          before: { settledAt: snapshot.before }, limit: 0,
+        }), "T3 could not refresh older settled counts.");
+        if (session.olderSettled === snapshot) {
+          session.olderSettled = { before: snapshot.before, counts: page.counts, asOfSequence: page.snapshotSequence };
+          session.olderCountsDirty = session.shellSequence > page.snapshotSequence;
+        }
+      }
       const cut = session.olderSettled;
-      let more = cut?.counts.some(({ projectId, count }) => (filter === undefined || projectId === filter) && count > 0) ?? false;
+      let more = cut !== undefined;
       let older: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
       const wanted = olderPages ?? Infinity;
       if (cut !== undefined && more && wanted > 0) {
@@ -2828,7 +2851,19 @@ async function handle(method: unknown, params: Params) {
           wokeAt: threadWakeAt(row, environmentId, clock), unread: hasUnseenCompletion(row),
           attention: local === "approval" || child === "approval" ? "approval" : local ?? child ?? null };
       });
-      return olderPages === undefined ? threads : { threads, more: filter !== undefined && more };
+      if (olderPages === undefined) return threads;
+      if (!cut) return { threads, more: false };
+      // Counts cover *all* eligible rows, including older rows sent with the shell.
+      const before = Date.parse(cut.before);
+      const remaining = new Map(cut.counts.map(({ projectId, count }) => [projectId, count]));
+      for (const row of rows) {
+        if (!seen.has(row.id) && isOlderSettledThreadShell(row, before)) {
+          remaining.set(row.projectId, (remaining.get(row.projectId) ?? 0) - 1);
+        }
+      }
+      const counts = Array.from(remaining, ([projectId, count]) => ({ projectId, count }))
+        .filter(({ projectId, count }) => count > 0 && (filter === undefined || filter === projectId));
+      return { threads, more: more && counts.length > 0, olderSettled: { before: cut.before, counts } };
     }
     case "search": {
       const session = attached();

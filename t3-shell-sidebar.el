@@ -250,15 +250,31 @@ The newest comes first."
   (or (null t3-shell-sidebar--scope)
       (member (cons (t3-shell-env-url (car entry)) (alist-get 'projectId (cdr entry))) t3-shell-sidebar--scope)))
 
+(defun t3-shell-sidebar--older-count (env)
+  "Number of Settled threads on ENV in scope outside its live snapshot."
+  (cl-loop for item in (alist-get 'counts (gethash env t3-shell--older-settled))
+           when (or (null t3-shell-sidebar--scope)
+                    (member (cons (t3-shell-env-url env) (alist-get 'projectId item)) t3-shell-sidebar--scope))
+           sum (alist-get 'count item)))
+
+(defun t3-shell-sidebar--paged-p (entry)
+  "Whether ENTRY still belongs to this sidebar and is absent from live rows."
+  (and (eq (t3-shell-env-state (car entry)) 'connected)
+       (t3-shell-sidebar--in-scope-p entry)
+       (not (t3-shell-row (car entry) (alist-get 'id (cdr entry))))))
+
+(defun t3-shell-sidebar--unloaded ()
+  "Number of Settled threads still missing from this view."
+  (if t3-shell-sidebar--filter 0
+    (max 0 (- (cl-loop for env in (t3-shell-connected-environments) sum (t3-shell-sidebar--older-count env))
+              (seq-count #'t3-shell-sidebar--paged-p t3-shell-sidebar--older)))))
+
 (defun t3-shell-sidebar--entries ()
   "Visible (ENV . ROW) entries in T3's order, archived threads left out.
 A scoped buffer lists its checkouts' threads, then the older settled ones paged
 in."
   (let* ((live (seq-filter #'t3-shell-sidebar--in-scope-p (t3-shell-all-rows)))
-         (keys (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) live))
-         (older (seq-filter (lambda (e) (and (t3-shell-sidebar--in-scope-p e)
-                                             (not (member (t3-shell-sidebar--key (car e) (cdr e)) keys))))
-                            t3-shell-sidebar--older))
+         (older (seq-filter #'t3-shell-sidebar--paged-p t3-shell-sidebar--older))
          (out (seq-remove (lambda (entry) (equal (alist-get 'shelf (cdr entry)) "archive")) (append live older))))
     (if-let* ((filter (t3-shell-sidebar-filter-parse t3-shell-sidebar--filter)))
         (seq-filter (lambda (entry) (t3-shell-sidebar--filter-match-p filter entry)) out)
@@ -434,7 +450,8 @@ For older records without a settlement time use the last message or run."
                                    (t3-shell-sidebar-section (cdr entry))) members)))
         (cl-loop for (key . label) in t3-shell-sidebar--sections
                  for rows = (gethash key members)
-                 when rows collect (list key label (if (eq key 'settled)
+                 when (or rows (and (eq key 'settled) (> (t3-shell-sidebar--unloaded) 0)))
+                 collect (list key label (if (eq key 'settled)
                                                        (sort rows :key #'t3-shell-sidebar--settled-key :in-place t)
                                                      rows)))))))
 
@@ -472,10 +489,14 @@ sets it off, and a folded header ends in \" ⋯\"."
   (let* ((unread (seq-count (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
                                              (t3-shell-truthy (alist-get 'unread (cdr e)))))
                             entries))
+         (count (if (eq key 'settled)
+                    (+ (seq-count (lambda (entry) (not (t3-shell-sidebar--listed-parent-p entry))) entries)
+                       (t3-shell-sidebar--unloaded))
+                  (length entries)))
          (folded (member key t3-shell-sidebar--folded))
          (count-face 't3-shell-sidebar-header-count)
          (text (concat (propertize label 'face (t3-shell-sidebar--section-face key))
-                       (propertize (format " · %d" (length entries)) 'face count-face)
+                       (propertize (format " · %d" count) 'face count-face)
                        (when (> unread 0)
                          (concat (propertize " · " 'face count-face)
                                  (propertize (format "• %d" unread) 'face 't3-shell-sidebar-header-unread)))
@@ -532,7 +553,7 @@ sets it off, and a folded header ends in \" ⋯\"."
                               'face 't3-shell-dim 't3-shell-connection-row '(nil)))
           (t3-shell-connections--insert (and t3-shell-sidebar--scope
                                              (delete-dups (mapcar #'car t3-shell-sidebar--scope)))))
-      (when (null entries)
+      (when (and (null entries) (zerop (t3-shell-sidebar--unloaded)))
         (insert (propertize (if t3-shell-sidebar--filter "  No thread matches the filter.\n" "  No threads yet.\n")
                             'face 't3-shell-dim)))
       (dolist (group (t3-shell-sidebar--groups entries))

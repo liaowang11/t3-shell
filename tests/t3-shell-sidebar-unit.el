@@ -758,6 +758,25 @@
        (t3-shell-sidebar-mode)
        ,@body)))
 
+(ert-deftest t3-shell-sidebar-counts-unloaded-once-in-each-scope ()
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "a" "Recent" 'shelf "settled")
+            (t3-shell-sidebar-unit--row "s" "Child" 'shelf "settled" 'lineage '((parentThreadId . "a") (sideChat . t))))
+      nil
+    (puthash main '((counts . (((projectId . "p1") (count . 40)) ((projectId . "p2") (count . 4))))) t3-shell--older-settled)
+    (puthash peer '((counts . (((projectId . "p1") (count . 20))))) t3-shell--older-settled)
+    (setq t3-shell-sidebar--older (list (cons main (t3-shell-sidebar-unit--row "old" "Prior" 'shelf "settled"))))
+    (t3-shell-sidebar-render)
+    (should (string-search "Settled · 65" (buffer-string)))
+    (setq t3-shell-sidebar--scope '(("main" . "p1")))
+    (t3-shell-sidebar-render)
+    (should (string-search "Settled · 41" (buffer-string)))
+    (t3-shell-sidebar-filter "Recent")
+    (should (string-match-p "^Settled · 1$" (buffer-string)))
+    (setq t3-shell-sidebar--scope '(("peer" . "p1")))
+    (t3-shell-sidebar-filter "")
+    (should (string-search "Settled · 20" (buffer-string)))))
+
 (ert-deftest t3-shell-sidebar-settled-interleaves-servers-and-pages ()
   (t3-shell-sidebar-unit--with-two
       (list (t3-shell-sidebar-unit--row "z" "First host" 'shelf "settled" 'settledAt "2026-10-02T00:00:00.001Z")

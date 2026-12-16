@@ -48,6 +48,8 @@
   "Environment URL -> hash table of thread id -> row alist.")
 (defvar t3-shell--row-order (make-hash-table :test #'equal)
   "Environment URL -> thread ids in T3's navigator order.")
+(defvar t3-shell--older-settled (make-hash-table :test #'eq :weakness 'key)
+  "Environment to older Settled cutoff and per-project counts absent from live rows.")
 (defvar t3-shell--projects (make-hash-table :test #'equal)
   "Environment URL -> list of project alists.")
 (defvar t3-shell--projects-loaded (make-hash-table :test #'equal)
@@ -223,6 +225,7 @@ Stock's sidebar setting does the same."
             (remhash url t3-shell--row-refresh)
             (unless proj-failure (puthash url t t3-shell--projects-loaded))
             (unless failure
+              (puthash env (alist-get 'olderSettled result) t3-shell--older-settled)
               (t3-shell--apply-rows env (t3-shell--thread-rows result)))
             (let ((err (or failure proj-failure)))
               (t3-shell--run-refresh-callbacks (plist-get current :callbacks) err))
@@ -777,6 +780,7 @@ a message."
       (remhash url t3-shell--projects-loaded)
       (remhash url t3-shell--refreshed-generation)
       (remhash url t3-shell--provider-banners)
+      (remhash env t3-shell--older-settled)
       ;; Its delegated tasks no longer flag threads on the servers still connected.
       (t3-shell--roll-up-delegated)
       (t3-shell--sync-child-details)

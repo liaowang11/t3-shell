@@ -83,7 +83,7 @@ const environment = {
   platform: { os: "darwin", arch: "arm64" },
   serverVersion: "0.1.14",
   orchestrationProtocolVersion: 2,
-  capabilities: { repositoryIdentity: false },
+  capabilities: { repositoryIdentity: false, shellOlderSettled: true },
 };
 
 function baseProvider(index, driver, overrides = {}) {
@@ -340,6 +340,7 @@ server.on("upgrade", (req, socket) => {
             snapshot: {
               schemaVersion: 1,
               snapshotSequence: 1,
+              olderSettled: { before: NOW, asOfSequence: 1, counts: [{ projectId: PROJECT_ID, count: 31 }] },
               threads: [],
               archivedThreads: [],
               projects: [{
@@ -494,6 +495,11 @@ try {
   descriptorStatus = 200;
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
+
+  const live = await request("threads", { archived: false, olderPages: 0 });
+  assert.equal(live.error, undefined, live.error);
+  assert.equal(live.result.more, true);
+  assert.deepEqual(live.result.olderSettled.counts, [{ projectId: PROJECT_ID, count: 31 }]);
 
   // Exercise actual bundled prompt-link parsing on every supported source API.
   // The fixture does not clone, host a repository, or contact GitHub.
