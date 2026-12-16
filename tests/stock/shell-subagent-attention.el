@@ -41,6 +41,8 @@
      (princ "Child B's approval flagged Child A and the parent.\n")
      ;; Sidebar: one family under Needs input, children nested, stock's wording, counted once.
      (t3-sidebar-test-wait-section sidebar "nest: approval" 'attention)
+     (dolist (title '("nest: approval" "Child A"))
+       (t3-sidebar-test-in sidebar title #'t3-shell-sidebar-toggle-group))
      (dolist (title '("Child A" "Child B"))
        (unless (eq 'attention (t3-sidebar-test-section sidebar title)) (error "%s left its family" title)))
      (unless (< (t3-nest-test-indent sidebar "nest: approval") (t3-nest-test-indent sidebar "Child A")
@@ -92,6 +94,8 @@
          (when (alist-get 'attention parent) (error "The question flagged the parent: %S" (alist-get 'attention parent)))
          (when (alist-get 'attention (t3-nest-test-row env "Child QA")) (error "The question flagged Child QA")))
        (when (eq 'attention (t3-sidebar-test-section sidebar "nest: question")) (error "The question parent is under Needs input"))
+       (dolist (title '("nest: question" "Child QA"))
+         (t3-sidebar-test-in sidebar title #'t3-shell-sidebar-toggle-group))
        (unless (eq (t3-sidebar-test-section sidebar "nest: question") (t3-sidebar-test-section sidebar "Child QB"))
          (error "Child QB left its family"))
        (when (string-search "need you" (with-current-buffer sidebar header-line-format))

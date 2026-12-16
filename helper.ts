@@ -357,7 +357,7 @@ interface Detail {
   keep: boolean;
 }
 interface SettledPageState {
-  readonly project: ProjectId;
+  readonly project: ProjectId | undefined;
   readonly sequence: number;
   readonly rows: Map<ThreadId, OrchestrationV2ThreadShell>;
   before: OrchestrationV2OlderSettledCursor;
@@ -2792,6 +2792,7 @@ async function handle(method: unknown, params: Params) {
       const cut = session.olderSettled;
       let more = cut !== undefined;
       let older: Map<ThreadId, OrchestrationV2ThreadShell> | undefined;
+      let cursor: OrchestrationV2OlderSettledCursor | undefined;
       const wanted = olderPages ?? Infinity;
       if (cut !== undefined && more && wanted > 0) {
         const pageSize = 25;
@@ -2799,8 +2800,8 @@ async function handle(method: unknown, params: Params) {
         const sequence = session.shellSequence;
         const cached = session.settledPage;
         // Explicit completion still lists all threads; only the navigator is bounded.
-        const canCache = olderPages !== undefined && filter !== undefined;
-        const state: Omit<SettledPageState, "project"> = canCache && cached?.project === filter && cached.sequence === sequence && cached.pages <= wanted
+        const canCache = olderPages !== undefined;
+        const state: Omit<SettledPageState, "project"> = canCache && cached && cached.project === filter && cached.sequence === sequence && cached.pages <= wanted
           ? cached : { sequence, rows: new Map<ThreadId, OrchestrationV2ThreadShell>(),
             before: { settledAt: cut.before }, pages: 0, more };
         while (state.pages < wanted && state.more) {
@@ -2818,6 +2819,7 @@ async function handle(method: unknown, params: Params) {
         if (canCache && session.shellSequence === sequence) session.settledPage = { ...state, project: filter };
         older = state.rows;
         more = state.more;
+        if (more) cursor = state.before;
       }
       const rows = [];
       const seen = new Set<ThreadId>();
@@ -2863,7 +2865,7 @@ async function handle(method: unknown, params: Params) {
       }
       const counts = Array.from(remaining, ([projectId, count]) => ({ projectId, count }))
         .filter(({ projectId, count }) => count > 0 && (filter === undefined || filter === projectId));
-      return { threads, more: more && counts.length > 0, olderSettled: { before: cut.before, counts } };
+      return { threads, more: more && counts.length > 0, olderSettled: { before: cut.before, counts, cursor } };
     }
     case "search": {
       const session = attached();

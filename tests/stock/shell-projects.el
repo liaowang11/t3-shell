@@ -156,10 +156,9 @@
          (t3-shell-test-wait "both members" (lambda () (and (t3-projects-test-listed scoped member-one)
                                                             (t3-projects-test-listed scoped member-two)))
                              30)
-         (when (or (t3-projects-test-listed scoped unrelated-thread) (t3-projects-test-listed scoped old))
-           (error "The group listed an unrelated or unpaged thread"))
-         (t3-shell-test-wait "the older-page hint" (lambda () (buffer-local-value 't3-shell-sidebar--more scoped)) 20)
-         (with-current-buffer scoped (t3-shell-sidebar-load-older))
+         (when (t3-projects-test-listed scoped unrelated-thread)
+           (error "The group listed an unrelated thread"))
+         ;; The first ten Settled parents load automatically, including the older member.
          (t3-shell-test-wait "the older member" (lambda () (t3-projects-test-listed scoped old)) 30)
          (when (t3-projects-test-listed scoped foreign-old) (error "Paging the group listed an unrelated settled thread"))
          (t3-stock-snap "02-group-threads" :path "/")

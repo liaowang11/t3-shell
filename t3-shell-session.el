@@ -49,7 +49,7 @@
 (defvar t3-shell--row-order (make-hash-table :test #'equal)
   "Environment URL -> thread ids in T3's navigator order.")
 (defvar t3-shell--older-settled (make-hash-table :test #'eq :weakness 'key)
-  "Environment to older Settled cutoff and per-project counts absent from live rows.")
+  "Environment to Settled cutoff and counts missing from live rows.")
 (defvar t3-shell--projects (make-hash-table :test #'equal)
   "Environment URL -> list of project alists.")
 (defvar t3-shell--projects-loaded (make-hash-table :test #'equal)

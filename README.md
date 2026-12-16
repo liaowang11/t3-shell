@@ -288,7 +288,7 @@ newline there. Idle primary submission, queued edits and request responses
 are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
 
-In the sidebar, `TAB` folds or expands the current section or project. `Shift-TAB` folds all visible groups, then expands them on the next press. Settled combines all connected servers, most recently settled first. Children follow their parent, indented two spaces per level. The age shows time since the last user message, falling back to the last thread update.
+In the sidebar, child rows start collapsed. `TAB` on a parent expands or hides its children, one level at a time. On a heading it folds or expands the section or project. `Shift-TAB` folds all visible groups, then expands them on the next press. Settled combines all connected servers, most recently settled first. The count includes older threads on the server. The first ten parents appear initially. Press `]` or `RET` on **Show more** for the next 25. Children follow their parent, indented two spaces per level, and do not use a slot on the page. The age shows time since the last user message, falling back to the last thread update.
 
 `RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
 

@@ -76,6 +76,7 @@
      ;; Sidebar: the task sits under its delegator in Needs input; the family needs you once.
      (let ((sidebar (t3-shell-sidebar)))
        (t3-sidebar-test-wait-section sidebar "Delegator" 'attention)
+       (t3-sidebar-test-in sidebar "Delegator" #'t3-shell-sidebar-toggle-group)
        (unless (eq 'attention (t3-sidebar-test-section sidebar "Peer task")) (error "The task left its delegator's section"))
        (unless (< (t3-dlg-test-indent sidebar "Delegator") (t3-dlg-test-indent sidebar "Peer task"))
          (error "The task is not nested: %S" (with-current-buffer sidebar (buffer-string))))

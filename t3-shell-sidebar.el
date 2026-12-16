@@ -66,7 +66,13 @@ Settled.")
   "The checkouts this buffer lists, as ((URL . PROJECT-ID) ...).
 Nil means every thread.")
 (defvar-local t3-shell-sidebar--older nil "Older settled (ENV . ROW) entries paged in for the scope.")
-(defvar-local t3-shell-sidebar--older-pages 0 "How many pages of older settled threads to show.")
+(defvar-local t3-shell-sidebar--older-pages 0 "Number of older pages requested from each server.")
+(defvar-local t3-shell-sidebar--settled-limit 10 "Number of top-level Settled threads to show.")
+(defvar-local t3-shell-sidebar--page-snapshot nil "Server identities and older row counts of the last page.")
+(defvar-local t3-shell-sidebar--frontiers nil "Settle time and ID below which each scope may have unloaded rows.")
+(defvar-local t3-shell-sidebar--loading nil "Non-nil while fetching older threads.")
+(defvar-local t3-shell-sidebar--page-error nil "Error from the last older page request.")
+(defvar-local t3-shell-sidebar--expanded nil "Keys of parents showing their immediate children.")
 (defvar-local t3-shell-sidebar--more nil "Non-nil when T3 has older settled threads beyond those shown.")
 (defvar t3-shell-sidebar--wake-timer nil)
 
@@ -338,12 +344,14 @@ instance; `:project' is in the project group's or the checkout's name; each
 (defun t3-shell-sidebar--fit (text width)
   (if (<= (string-width text) width) text (truncate-string-to-width text width nil nil "…")))
 
-(defun t3-shell-sidebar--row-lines (env row width depth project-line)
+(defun t3-shell-sidebar--row-lines (env row width depth project-line &optional children)
   "Lines for ROW at WIDTH, indented by DEPTH; PROJECT-LINE adds its project."
   (let* ((key (t3-shell-sidebar--key env row))
          (indent (make-string (* 2 depth) ?\s))
          (marked (member key t3-shell-sidebar--marks))
-         (prefix (concat indent (if marked (propertize "*" 'face 't3-shell-sidebar-marked) " ")
+         (prefix (concat indent (cond (marked (propertize "*" 'face 't3-shell-sidebar-marked))
+                                      (children (if (member key t3-shell-sidebar--expanded) "▾" "▸"))
+                                      (t " "))
                          (t3-shell-sidebar--glyph row) " "))
          (quiet (t3-shell-sidebar--quiet-p row))
          (label (and (not quiet) (t3-shell-sidebar-status-label row)))
@@ -373,7 +381,9 @@ instance; `:project' is in the project group's or the checkout's name; each
       ;; One entry object per row: `--row-start-p' tells rows apart by `eq'.
       (let ((entry (cons env row)))
         ;; The newline too, so a row's lines form one run of the property.
-        (mapcar (lambda (line) (propertize (concat line "\n") 't3-shell-sidebar-row entry)) (nreverse lines))))))
+        (mapcar (lambda (line) (propertize (concat line "\n") 't3-shell-sidebar-row entry
+                                           't3-shell-sidebar-children children))
+                (nreverse lines))))))
 
 (defun t3-shell-sidebar--nest (entries)
   "ENTRIES as a list of (ENTRY . DEPTH), children after their parents.
@@ -400,6 +410,23 @@ both are listed."
             (walk entry 0))))
       ;; A lineage cycle has no root; list its rows rather than lose them.
       (dolist (entry entries) (walk entry 0)))
+    (nreverse out)))
+
+(defun t3-shell-sidebar--visible-items (nested limit)
+  "Return (ENTRY DEPTH HAS-CHILDREN) in outline order for NESTED.
+LIMIT counts parents only.  Expanding a family never pushes a parent off a page."
+  (let (out hidden-depth)
+    (while nested
+      (pcase-let* ((`(,entry . ,depth) (pop nested))
+                   (children (and nested (> (cdar nested) depth))))
+        (when (and hidden-depth (<= depth hidden-depth)) (setq hidden-depth nil))
+        (unless hidden-depth
+          (when (and limit (zerop depth)) (cl-decf limit))
+          (if (and limit (< limit 0)) (setq nested nil)
+            (push (list entry depth children) out)
+            (when (and children (not (member (t3-shell-sidebar--key (car entry) (cdr entry))
+                                             t3-shell-sidebar--expanded)))
+              (setq hidden-depth depth))))))
     (nreverse out)))
 
 (defun t3-shell-sidebar--root-section (entry section-of)
@@ -482,17 +509,13 @@ For older records without a settlement time use the last message or run."
     ('settled 't3-shell-sidebar-section-settled)
     (_ 't3-shell-sidebar-section)))
 
-(defun t3-shell-sidebar--header (key label entries)
+(defun t3-shell-sidebar--header (key label entries count)
   "The header line for KEY, as agent-shell-vertico's sidebar draws one.
 There is no fold triangle: the label is in its state's colour, the rule under it
 sets it off, and a folded header ends in \" ⋯\"."
   (let* ((unread (seq-count (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
                                              (t3-shell-truthy (alist-get 'unread (cdr e)))))
                             entries))
-         (count (if (eq key 'settled)
-                    (+ (seq-count (lambda (entry) (not (t3-shell-sidebar--listed-parent-p entry))) entries)
-                       (t3-shell-sidebar--unloaded))
-                  (length entries)))
          (folded (member key t3-shell-sidebar--folded))
          (count-face 't3-shell-sidebar-header-count)
          (text (concat (propertize label 'face (t3-shell-sidebar--section-face key))
@@ -512,9 +535,8 @@ sets it off, and a folded header ends in \" ⋯\"."
                             nil text)
     (propertize text 't3-shell-sidebar-group key)))
 
-(defun t3-shell-sidebar--header-line ()
-  (let* ((entries (t3-shell-sidebar--entries))
-         (need (seq-count #'t3-shell-sidebar--counts-p entries))
+(defun t3-shell-sidebar--header-line (entries)
+  (let* ((need (seq-count #'t3-shell-sidebar--counts-p entries))
          (working (seq-count (lambda (e) (and (eq 'working (t3-shell-sidebar-section (cdr e)))
                                               (not (t3-shell-sidebar--listed-parent-p e))))
                              entries)))
@@ -534,6 +556,59 @@ sets it off, and a folded header ends in \" ⋯\"."
   (let ((window (get-buffer-window (current-buffer))))
     (max 20 (1- (if window (window-max-chars-per-line window) t3-shell-sidebar-width)))))
 
+(defun t3-shell-sidebar--frontier ()
+  "Highest older cursor across the current view, or nil when exhausted."
+  (unless t3-shell-sidebar--filter
+    (let ((cursors (if (> t3-shell-sidebar--older-pages 0) t3-shell-sidebar--frontiers
+                     (cl-loop for env in (t3-shell-connected-environments)
+                              for before = (alist-get 'before (gethash env t3-shell--older-settled))
+                              when (and before (> (t3-shell-sidebar--older-count env) 0))
+                              collect (list before nil)))))
+      (car (sort cursors :key (lambda (cursor) (list (- (float-time (t3-shell-time (car cursor))))
+                                                    (or (cadr cursor) (string #x10ffff)))))))))
+
+(defun t3-shell-sidebar--listed-count (nested frontier)
+  "Count parents in NESTED guaranteed to precede every row below FRONTIER."
+  (let ((before (and frontier (t3-shell-time (car frontier))))
+        (id (cadr frontier)))
+    (cl-loop for ((_env . row) . depth) in nested
+             when (and (zerop depth)
+                       (or (not before)
+                           (let ((date (t3-shell-time (alist-get 'settledAt row))))
+                             (or (not date) (time-less-p before date)
+                                 (and (time-equal-p before date)
+                                      (or (not id) (not (string< id (alist-get 'id row)))))))))
+             count t)))
+
+(defun t3-shell-sidebar--insert-group (group width)
+  "Insert GROUP at WIDTH and return whether another Settled page is needed."
+  (pcase-let* ((`(,key ,label ,members) group)
+               (settled (eq key 'settled))
+               (nested (t3-shell-sidebar--nest members))
+               (roots (seq-count (lambda (item) (zerop (cdr item))) nested))
+               (total (+ roots (if settled (t3-shell-sidebar--unloaded) 0)))
+               (frontier (and settled (t3-shell-sidebar--frontier)))
+               (listed (if frontier (t3-shell-sidebar--listed-count nested frontier) roots))
+               (limit (and settled (min listed t3-shell-sidebar--settled-limit)))
+               (hidden (- total (or limit roots)))
+               (open (not (member key t3-shell-sidebar--folded))))
+    (insert (t3-shell-sidebar--header key label members total))
+    (when settled (setq t3-shell-sidebar--more (> hidden 0)))
+    (when open
+      (dolist (item (t3-shell-sidebar--visible-items nested limit))
+        (pcase-let ((`((,env . ,row) ,depth ,children) item))
+          (dolist (line (t3-shell-sidebar--row-lines env row width depth
+                                                   (eq t3-shell-sidebar--view 'sections) children))
+            (insert line))))
+      (when (and settled (> hidden 0))
+        (insert (propertize (cond (t3-shell-sidebar--page-error "  Retry loading older threads\n")
+                                  (t3-shell-sidebar--loading "  Loading older threads…\n")
+                                  (t (format "  Show %d more\n" (min 25 hidden))))
+                            't3-shell-sidebar-more t 'face 'link 'mouse-face 'highlight
+                            'help-echo (or t3-shell-sidebar--page-error "Load older settled threads")))))
+    (insert "\n")
+    (and open frontier (< listed t3-shell-sidebar--settled-limit) (> hidden 0))))
+
 (defun t3-shell-sidebar-render ()
   "Redraw the sidebar buffer, keeping point on the same row."
   (let* ((inhibit-read-only t)
@@ -543,6 +618,7 @@ sets it off, and a folded header ends in \" ⋯\"."
          (line (count-lines (point-min) (line-beginning-position)))
          (width (t3-shell-sidebar--width))
          (entries (t3-shell-sidebar--entries))
+         (fetch nil)
          (live (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) entries)))
     ;; Marks on rows that went away (deleted, archived, filtered out) no longer apply.
     (setq t3-shell-sidebar--marks (seq-filter (lambda (key) (member key live)) t3-shell-sidebar--marks))
@@ -556,16 +632,10 @@ sets it off, and a folded header ends in \" ⋯\"."
       (when (and (null entries) (zerop (t3-shell-sidebar--unloaded)))
         (insert (propertize (if t3-shell-sidebar--filter "  No thread matches the filter.\n" "  No threads yet.\n")
                             'face 't3-shell-dim)))
+      (setq t3-shell-sidebar--more (> (t3-shell-sidebar--unloaded) 0))
       (dolist (group (t3-shell-sidebar--groups entries))
-        (pcase-let ((`(,key ,label ,members) group))
-          (insert (t3-shell-sidebar--header key label members))
-          (unless (member key t3-shell-sidebar--folded)
-            (dolist (item (t3-shell-sidebar--nest members))
-              (dolist (text (t3-shell-sidebar--row-lines (caar item) (cdar item) width (cdr item)
-                                                         (eq t3-shell-sidebar--view 'sections)))
-                (insert text))))
-          (insert "\n"))))
-    (setq header-line-format (t3-shell-sidebar--header-line))
+        (when (t3-shell-sidebar--insert-group group width) (setq fetch t))))
+    (setq header-line-format (t3-shell-sidebar--header-line entries))
     (goto-char (point-min))
     (let ((row (and at-key (text-property-search-forward
                             't3-shell-sidebar-row at-key
@@ -575,7 +645,10 @@ sets it off, and a folded header ends in \" ⋯\"."
       (cond (row (goto-char (prop-match-beginning row)))
             (group (goto-char (prop-match-beginning group)))
             (t (goto-char (point-min)) (forward-line line))))
-    (t3-shell-sidebar--schedule-wake)))
+    (t3-shell-sidebar--schedule-wake)
+    (when (and fetch (not t3-shell-sidebar--loading) (not t3-shell-sidebar--page-error))
+      (cl-incf t3-shell-sidebar--older-pages)
+      (t3-shell-sidebar--fetch-older))))
 
 (defun t3-shell-sidebar--refresh-buffer ()
   "Redraw every sidebar buffer, scoped ones included."
@@ -660,6 +733,14 @@ sets it off, and a folded header ends in \" ⋯\"."
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-sidebar-refresh))))
 
 (defun t3-shell-sidebar--on-rows-changed ()
+  (dolist (buffer (buffer-list))
+    (when (eq (buffer-local-value 'major-mode buffer) 't3-shell-sidebar-mode)
+      (with-current-buffer buffer
+        (when (and (> t3-shell-sidebar--older-pages 0)
+                   (not (equal t3-shell-sidebar--page-snapshot (t3-shell-sidebar--snapshot))))
+          (let ((limit t3-shell-sidebar--settled-limit))
+            (t3-shell-sidebar--reset-pages)
+            (setq t3-shell-sidebar--settled-limit limit))))))
   (t3-shell-sidebar--refresh-buffer))
 
 ;;;###autoload
@@ -721,6 +802,7 @@ sets it off, and a folded header ends in \" ⋯\"."
 (defun t3-shell-sidebar--item-start-p (pos)
   "Whether POS starts a section or project header, or a thread row."
   (or (get-text-property pos 't3-shell-connection-row)
+      (get-text-property pos 't3-shell-sidebar-more)
       (t3-shell-sidebar--row-start-p pos)
       (and (get-text-property pos 't3-shell-sidebar-group)
            (or (= pos (point-min))
@@ -773,12 +855,19 @@ Headers are stops too, so a folded section can be reached and unfolded."
       (user-error "No section here")))
 
 (defun t3-shell-sidebar-toggle-group ()
-  "Fold or unfold the section or project at point."
+  "Toggle the children of a parent, or the section or project at point."
   (interactive)
-  (let ((key (t3-shell-sidebar--goto-header)))
-    (setq t3-shell-sidebar--folded
-          (if (member key t3-shell-sidebar--folded) (delete key t3-shell-sidebar--folded) (cons key t3-shell-sidebar--folded)))
-    (t3-shell-sidebar-render)))
+  (if (get-text-property (line-beginning-position) 't3-shell-sidebar-children)
+      (pcase-let* ((`(,env . ,row) (t3-shell-sidebar--entry))
+                   (key (t3-shell-sidebar--key env row)))
+        (setq t3-shell-sidebar--expanded
+              (if (member key t3-shell-sidebar--expanded) (delete key t3-shell-sidebar--expanded)
+                (cons key t3-shell-sidebar--expanded))))
+    (let ((key (t3-shell-sidebar--goto-header)))
+      (setq t3-shell-sidebar--folded
+            (if (member key t3-shell-sidebar--folded) (delete key t3-shell-sidebar--folded)
+              (cons key t3-shell-sidebar--folded)))))
+  (t3-shell-sidebar-render))
 
 (defun t3-shell-sidebar-cycle-all ()
   "Fold all visible groups, or expand them if all are folded."
@@ -827,7 +916,9 @@ words, each of which must be in the title, the detail line or the project."
 (defun t3-shell-sidebar-activate ()
   "Open the thread at point in the main window, or fold the section at point."
   (interactive)
-  (cond ((get-text-property (line-beginning-position) 't3-shell-connection-row)
+  (cond ((get-text-property (line-beginning-position) 't3-shell-sidebar-more)
+         (t3-shell-sidebar-load-older))
+        ((get-text-property (line-beginning-position) 't3-shell-connection-row)
          (t3-shell-connections--activate))
         ((get-text-property (line-beginning-position) 't3-shell-sidebar-group)
          (t3-shell-sidebar-toggle-group))
@@ -918,11 +1009,28 @@ message, paging history in as needed."
         (t3-shell-recall-open env id message query)))))
 
 (defun t3-shell-sidebar-load-older ()
-  "Page in another page of the scope's older settled threads."
+  "Show the next 25 Settled threads across all servers in this view."
   (interactive)
-  (unless t3-shell-sidebar--scope (user-error "Older settled threads page in a project view; open one from `t3-shell-projects-index'"))
-  (cl-incf t3-shell-sidebar--older-pages)
-  (t3-shell-sidebar--fetch-older))
+  (unless t3-shell-sidebar--page-error (cl-incf t3-shell-sidebar--settled-limit 25))
+  (setq t3-shell-sidebar--folded (delq 'settled t3-shell-sidebar--folded))
+  (if (or t3-shell-sidebar--page-error (eq t3-shell-sidebar--view 'projects)
+          (and t3-shell-sidebar--scope (zerop t3-shell-sidebar--older-pages)))
+      (progn
+        (unless t3-shell-sidebar--page-error (cl-incf t3-shell-sidebar--older-pages))
+        (t3-shell-sidebar--fetch-older))
+    (t3-shell-sidebar-render)))
+
+(defun t3-shell-sidebar--snapshot ()
+  (cl-loop for env in (t3-shell-connected-environments)
+           collect (list (t3-shell-env-id env) (t3-shell-env-connect-generation env)
+                         (gethash env t3-shell--older-settled))))
+
+(defun t3-shell-sidebar--reset-pages ()
+  "Discard paged rows and outstanding requests when the scope changes."
+  (cl-incf t3-shell-sidebar--page-generation)
+  (setq t3-shell-sidebar--loading nil t3-shell-sidebar--page-error nil
+        t3-shell-sidebar--older nil t3-shell-sidebar--older-pages 0
+        t3-shell-sidebar--frontiers nil t3-shell-sidebar--settled-limit 10))
 
 (defun t3-shell-sidebar--fetch-older ()
   "Fetch the scope's older settled pages into this buffer."
@@ -930,27 +1038,39 @@ message, paging history in as needed."
          (generation (cl-incf t3-shell-sidebar--page-generation))
          (scope (copy-tree t3-shell-sidebar--scope))
          (pages t3-shell-sidebar--older-pages)
-         (left (length scope))
-         older more)
+         (targets (or scope (mapcar (lambda (env) (cons (t3-shell-env-url env) nil))
+                                    (t3-shell-connected-environments))))
+         (left (length targets))
+         older error-text frontiers)
+    (setq t3-shell-sidebar--loading (and targets t) t3-shell-sidebar--page-error nil
+          t3-shell-sidebar--page-snapshot (t3-shell-sidebar--snapshot))
     (cl-labels ((finish ()
                   (when (and (zerop (cl-decf left)) (buffer-live-p buffer))
                     (with-current-buffer buffer
                       (when (and (= generation t3-shell-sidebar--page-generation)
-                                 (equal scope t3-shell-sidebar--scope)
-                                 (= pages t3-shell-sidebar--older-pages))
-                        (setq t3-shell-sidebar--older (nreverse older) t3-shell-sidebar--more more)
-                        (t3-shell-sidebar--refresh-buffer))))))
-      (dolist (key scope)
-        (if-let* ((env (t3-shell-env-by-url (car key))))
-            (t3-shell-request
-             env "threads" `((projectId . ,(cdr key)) (archived . :false) (olderPages . ,pages))
-             (lambda (result failure)
-               (unless failure
-                 (when (t3-shell-truthy (alist-get 'more result)) (setq more t))
-                 (let ((live (t3-shell-rows env)))
-                   (dolist (row (append (alist-get 'threads result) nil))
-                     (unless (gethash (alist-get 'id row) live) (push (cons env row) older)))))
-               (finish)))
+                                 (equal scope t3-shell-sidebar--scope))
+                        (setq t3-shell-sidebar--loading nil t3-shell-sidebar--page-error error-text)
+                        (if error-text (message "T3: %s" error-text)
+                          (setq t3-shell-sidebar--older (nreverse older)
+                                t3-shell-sidebar--frontiers frontiers))
+                        (t3-shell-sidebar-render))))))
+      (dolist (key targets)
+        (if-let* ((env (t3-shell-env-by-url (car key)))
+                  ((eq (t3-shell-env-state env) 'connected)))
+            (let ((id (t3-shell-env-id env)))
+              (t3-shell-request
+               env "threads" `(,@(and (cdr key) `((projectId . ,(cdr key))))
+                               (archived . :false) (olderPages . ,pages)
+                               (workingShelf . ,(if t3-shell-working-shelf t :false)))
+               (lambda (result failure)
+                 (cond (failure (setq error-text failure))
+                       ((equal id (t3-shell-env-id env))
+                        (when-let* (((t3-shell-truthy (alist-get 'more result)))
+                                    (cursor (t3-shell-get result 'olderSettled 'cursor)))
+                          (push (list (alist-get 'settledAt cursor) (alist-get 'threadId cursor)) frontiers))
+                        (dolist (row (append (alist-get 'threads result) nil))
+                          (unless (t3-shell-row env (alist-get 'id row)) (push (cons env row) older)))))
+                 (finish))))
           (finish))))))
 
 ;;;###autoload
@@ -960,10 +1080,10 @@ SCOPE is ((URL . PROJECT-ID) ...)."
   (let ((buffer (get-buffer-create (format "*T3 Group: %s*" label))))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode))
-      (setq t3-shell-sidebar--scope scope t3-shell-sidebar--older nil t3-shell-sidebar--older-pages 0)
+      (setq t3-shell-sidebar--scope scope)
+      (t3-shell-sidebar--reset-pages)
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
-      (t3-shell-sidebar-render)
-      (t3-shell-sidebar--fetch-older))
+      (t3-shell-sidebar-render))
     buffer))
 
 ;;;; Marks
@@ -1215,18 +1335,17 @@ This is stock's Filter by PROJECT; again shows all."
   (interactive)
   (cond
    (t3-shell-sidebar--project-filter
-    (setq t3-shell-sidebar--project-filter nil t3-shell-sidebar--scope nil
-          t3-shell-sidebar--older nil t3-shell-sidebar--older-pages 0 t3-shell-sidebar--more nil)
+    (setq t3-shell-sidebar--project-filter nil t3-shell-sidebar--scope nil)
+    (t3-shell-sidebar--reset-pages)
     (t3-shell-sidebar-render)
     (message "Showing all projects"))
    (t3-shell-sidebar--scope (user-error "This list already shows one project group"))
    (t (let* ((entry (t3-shell-sidebar--entry))
              (label (t3-shell-sidebar-group-label (car entry) (alist-get 'projectId (cdr entry)))))
         (setq t3-shell-sidebar--project-filter label
-              t3-shell-sidebar--scope (t3-shell-sidebar--group-scope (car entry) (alist-get 'projectId (cdr entry)))
-              t3-shell-sidebar--older nil t3-shell-sidebar--older-pages 0)
+              t3-shell-sidebar--scope (t3-shell-sidebar--group-scope (car entry) (alist-get 'projectId (cdr entry))))
+        (t3-shell-sidebar--reset-pages)
         (t3-shell-sidebar-render)
-        (t3-shell-sidebar--fetch-older)
         (message "Filtered by %s" label)))))
 
 (defun t3-shell-sidebar-find (query)
@@ -1565,7 +1684,10 @@ Folded sections are included."
                     (get-buffer t3-shell-sidebar--buffer-name))))
     (with-current-buffer (or buffer (current-buffer))
       (let ((t3-shell-sidebar--view (if buffer t3-shell-sidebar--view 'sections)))
-        (mapcan (lambda (group) (mapcar #'car (t3-shell-sidebar--nest (nth 2 group))))
+        (mapcan (lambda (group)
+                  (mapcar #'car (t3-shell-sidebar--visible-items
+                                 (t3-shell-sidebar--nest (nth 2 group))
+                                 (and (eq (car group) 'settled) t3-shell-sidebar--settled-limit))))
                 (t3-shell-sidebar--groups (t3-shell-sidebar--entries)))))))
 
 ;;;###autoload
