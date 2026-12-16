@@ -80,6 +80,10 @@ import {
   SelectProviderOptionDescriptor,
   ServerConfig,
   UsageSummaryInput,
+  PullRequestListInput,
+  PullRequestRef,
+  PullRequestActionInput,
+  PullRequestCommentInput,
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
@@ -394,6 +398,7 @@ interface Session {
   projectOrganization?: boolean;
   freshContext?: boolean;
   threadAutoSettleOptOut?: boolean;
+  pullRequests?: boolean;
   threadGroups?: boolean;
   groupsEnabled?: boolean;
   shellOlderSettled?: boolean;
@@ -749,6 +754,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.freshContext = descriptor.capabilities.freshContext === true;
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
+  session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.threadGroups = "group" in OrchestrationV2ThreadLaunchInput.fields &&
     "threadGroups" in descriptor.capabilities && descriptor.capabilities.threadGroups === true;
 
@@ -2589,6 +2595,38 @@ async function handle(method: unknown, params: Params) {
           physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
+    }
+    case "pr-list":
+    case "pr-detail":
+    case "pr-comment":
+    case "pr-action": {
+      const session = attached();
+      if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
+      if (method === "pr-list") {
+        const input = Schema.decodeUnknownSync(PullRequestListInput)(params);
+        return runRpc(session, session.client[WS_METHODS.pullRequestsList](input), "Could not list pull requests on this server.");
+      }
+      const ref = Schema.decodeUnknownSync(PullRequestRef)(params);
+      if (method === "pr-detail") {
+        const detail = await runRpc(session, session.client[WS_METHODS.pullRequestsDetail](ref), "Could not read this pull request.");
+        const activity = await runRpc(session, session.client[WS_METHODS.pullRequestsActivity](ref)).catch(() => null);
+        return { ...detail, comments: activity?.comments, commentsUnavailable: !activity,
+          commentsTruncated: activity?.commentsTruncated, reviewThreads: activity?.reviewThreads };
+      }
+      if (method === "pr-comment") {
+        const input = Schema.decodeUnknownSync(PullRequestCommentInput)({ ...ref, body: stringParam(params, "body") });
+        await runRpc(session, session.client[WS_METHODS.pullRequestsComment](input),
+          "Comment not acknowledged. Refresh before trying again.");
+      } else {
+        const action = stringParam(params, "action");
+        if (!["merge", "ready", "draft", "close", "reopen"].includes(action)) throw new HelperError("Unknown pull request action.");
+        if (action === "merge" && !params.expectedHeadSha) throw new HelperError("Refresh to review the current head before merging.");
+        const input = Schema.decodeUnknownSync(PullRequestActionInput)({ ...ref, action,
+          ...(action === "merge" ? { mergeMethod: stringParam(params, "mergeMethod"), expectedHeadSha: params.expectedHeadSha } : {}) });
+        await runRpc(session, session.client[WS_METHODS.pullRequestsRunAction](input),
+          "Pull request change not acknowledged. Refresh to check permissions, state and head.");
+      }
+      return null;
     }
     case "usage": {
       const session = attached();

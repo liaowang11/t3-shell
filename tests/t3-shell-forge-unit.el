@@ -1,0 +1,38 @@
+;;; t3-shell-forge-unit.el --- Dashboard regression tests -*- lexical-binding: t; -*-
+(require 'ert)
+(require 't3-shell-forge)
+
+(ert-deftest t3-shell-forge-merge-pins-reviewed-head-and-refuses-lost-permissions ()
+  (with-temp-buffer
+    (t3-shell-forge-detail-mode)
+    (setq t3-shell-dashboard--env (t3-shell-env--make :url "unit" :id "one" :state 'connected)
+          t3-shell-dashboard--id "one" t3-shell-forge--kind 'pr
+          t3-shell-forge--ref '((host . "example.org") (repository . "one/repo") (number . 2) (projectId . "p"))
+          t3-shell-forge--detail '((title . "Review this") (state . "open") (headSha . "abc123")
+                                   (url . "https://example.org/one/repo/pull/2")
+                                   (capabilities (actions . ("merge" "close")) (mergeMethods . ("merge" "squash")))
+                                   (viewerPermissions (actions . ("merge"))) (mergeCapabilities (squash . t))))
+    (let (writes)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))
+                ((symbol-function 'completing-read) (lambda (_ choices &rest _) (car choices)))
+                ((symbol-function 't3-shell-request) (lambda (_ method params &rest _) (push (cons method params) writes))))
+        (t3-shell-forge-change-state)
+        (should (equal (caar writes) "pr-action"))
+        (should (equal (alist-get 'expectedHeadSha (cdar writes)) "abc123"))
+        (should (equal (alist-get 'mergeMethod (cdar writes)) "squash"))
+        (setf (alist-get 'actions (alist-get 'viewerPermissions t3-shell-forge--detail)) nil)
+        (should-error (t3-shell-forge-change-state) :type 'user-error)
+        (should (= 1 (length writes)))))))
+
+(ert-deftest t3-shell-forge-pages-sort-across-repositories-without-duplicates ()
+  (with-temp-buffer
+    (t3-shell-forge-mode)
+    (setq t3-shell-forge--kind 'pr)
+    (let ((old '((projectId . "p1") (repository . "one/repo") (host . "example.org") (number . 2)
+                 (state . "open") (title . "Older") (updatedAt . "2026-10-10T00:00:00Z")))
+          (new '((projectId . "p2") (repository . "two/repo") (host . "example.org") (number . 2)
+                 (state . "open") (title . "Newer") (updatedAt . "2026-11-10T00:00:00Z"))))
+      (t3-shell-forge--list `((entries . (,old))) nil)
+      (t3-shell-forge--list `((entries . (,old ,new))) t)
+      (should (< (string-search "Newer" (buffer-string)) (string-search "Older" (buffer-string))))
+      (should (= 2 (length t3-shell-forge--rows))))))

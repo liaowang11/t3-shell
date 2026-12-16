@@ -83,7 +83,7 @@ const environment = {
   platform: { os: "darwin", arch: "arm64" },
   serverVersion: "0.1.14",
   orchestrationProtocolVersion: 2,
-  capabilities: { repositoryIdentity: false, shellOlderSettled: true, threadGroups: true },
+  capabilities: { repositoryIdentity: false, shellOlderSettled: true, threadGroups: true, pullRequests: true, issues: true },
 };
 
 function baseProvider(index, driver, overrides = {}) {
@@ -378,6 +378,25 @@ server.on("upgrade", (req, socket) => {
           values: [{ version: 1, type: "snapshot", config: buildServerConfig(false) }],
         });
         break;
+      case "pullRequests.list": {
+        assert.equal(frame.payload.state, "open");
+        assert.equal(frame.payload.query, "sample");
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: {
+          providers: [], viewers: {}, errors: [], truncated: true, nextCursors: { "github.com org/repo": "next" },
+          entries: [{ projectId: PROJECT_ID, projectTitle: "Example", provider: "github", host: "github.com",
+            repository: "org/repo", number: 12, title: "Sample", url: "https://github.com/org/repo/pull/12",
+            author: null, headBranch: "feature", baseBranch: "main", state: "open", isDraft: false,
+            mergeability: "mergeable", additions: 2, deletions: 3, createdAt: NOW, updatedAt: NOW,
+            viewerReviewRequested: true, labels: [] }],
+        } } });
+        break;
+      }
+      case "pullRequests.runAction":
+        assert.equal(frame.payload.expectedHeadSha, "reviewed");
+        assert.equal(frame.payload.number, 12);
+        assert.equal(frame.payload.mergeMethod, "squash");
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: null } });
+        break;
       case "server.getUsageSummary": {
         assert.equal(frame.payload.timeZone, "UTC");
         const { sinceDay, untilDay } = frame.payload;
@@ -518,6 +537,13 @@ try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 
+  const pulls = await request("pr-list", { state: "open", query: "sample" });
+  assert.equal(pulls.error, undefined, pulls.error);
+  assert.equal(pulls.result.entries[0].title, "Sample");
+  assert.equal(pulls.result.nextCursors["github.com org/repo"], "next");
+  const merge = { projectId: PROJECT_ID, host: "github.com", repository: "org/repo", number: 12, action: "merge", mergeMethod: "squash" };
+  assert.match((await request("pr-action", merge)).error, /head/i);
+  assert.equal((await request("pr-action", { ...merge, expectedHeadSha: "reviewed" })).error, undefined);
   const usage = await request("usage", { sinceDay: "2026-12-01", untilDay: "2026-12-08", timeZone: "UTC" });
   assert.equal(usage.error, undefined, usage.error);
   assert.equal(usage.result.buckets[0].totals.cachedInputTokens, 7);
