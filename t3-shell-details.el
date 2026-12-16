@@ -33,6 +33,76 @@
                (with-current-buffer (t3-shell-session-buffer session) (call-interactively command))))
     (insert "\n")))
 
+(defun t3-shell-details--agents (session)
+  "Join projected agents to their exact child rows, including remote tasks."
+  (let* ((env (t3-shell-session-env session))
+         (children (gethash (cons (t3-shell-env-url env) (t3-shell-session-thread-id session))
+                            (t3-shell--children-by-parent)))
+         (seen (make-hash-table :test #'equal)) records)
+    (dolist (agent (alist-get 'subagents (t3-shell-session-projection session)))
+      (let* ((remote (alist-get 'remoteChild agent))
+             (host (if remote (alist-get 'environmentId remote) (t3-shell-session-env-id session)))
+             (child (or (alist-get 'threadId remote) (alist-get 'childThreadId agent)))
+             (owner (and host (t3-shell-env-by-id host)))
+             (row (and owner child (t3-shell-row owner child))))
+        (when child (puthash (cons host child) t seen))
+        (push (list host child agent row) records)))
+    (dolist (entry children)
+      (let ((host (t3-shell-env-id (car entry))) (child (alist-get 'id (cdr entry))))
+        (unless (or (gethash (cons host child) seen) (equal (alist-get 'shelf (cdr entry)) "archive"))
+          (push (list host child nil (cdr entry)) records))))
+    (nreverse records)))
+
+(defun t3-shell-details--insert-agents (agents)
+  (let ((start (point)))
+    (t3-shell-details--heading (format "Subagents & children · %d" (length agents)))
+    (put-text-property start (point) 't3-shell-agents-heading t))
+  (when agents (insert (propertize "RET inspect   s stop agent\n" 'face 'shadow)))
+  (dolist (record agents)
+    (pcase-let* ((`(,host ,child ,agent ,row) record)
+                 (owner (and host (t3-shell-env-by-id host)))
+                 (name (or (alist-get 'title row) (alist-get 'title agent) (alist-get 'id agent) child))
+                 (status (or (alist-get 'attention row) (alist-get 'status agent) (alist-get 'status row) "idle"))
+                 (pos (point)))
+      (insert (propertize (t3-shell--one-line name) 'face 'link) " @ "
+              (if owner (t3-shell-env-display-label owner) (or host "unavailable")) "\n  "
+              (propertize status 'face (if (alist-get 'attention row) 'warning 'shadow))
+              (if-let* ((model (or (alist-get 'executedModel agent) (alist-get 'model agent))))
+                  (concat " · " model) "") "\n")
+      (when-let* ((progress (t3-shell-string (alist-get 'progress agent))))
+        (insert "  " (t3-shell--one-line progress) "\n"))
+      (put-text-property pos (point) 't3-shell-agent record))))
+
+(defun t3-shell-details-open-child ()
+  "Open the exact child thread at point, or inspect a provider-native task."
+  (interactive)
+  (if-let* ((button (button-at (point)))) (button-activate button)
+    (pcase-let* ((`(,host ,child ,agent ,_) (or (get-text-property (point) 't3-shell-agent)
+                                               (user-error "Move to a subagent")))
+                 (owner (and host (t3-shell-env-by-id host))))
+      (if child
+          (progn
+            (unless (and owner (t3-shell-env-ready-p owner)) (user-error "Reconnect the child's server first"))
+            (when-let* ((window (seq-find (lambda (w) (not (window-parameter w 'window-side))) (window-list))))
+              (select-window window))
+            (t3-shell-open-thread owner child t))
+        (with-help-window "*T3 Agent*"
+          (dolist (field '(title status prompt progress result))
+            (when-let* ((text (t3-shell-string (alist-get field agent))))
+              (princ (format "%s\n%s\n\n" (capitalize (symbol-name field)) text)))))))))
+
+(defun t3-shell-details-stop-agent ()
+  "Stop only the selected running task, after confirmation."
+  (interactive)
+  (let* ((session t3-shell-details--session)
+         (agent (nth 2 (get-text-property (point) 't3-shell-agent))))
+    (unless (and (alist-get 'runId agent) (member (alist-get 'status agent) '("running" "waiting" "pending")))
+      (user-error "Move to a running subagent"))
+    (when (yes-or-no-p (format "Stop %s in %s? " (or (alist-get 'title agent) (alist-get 'id agent))
+                               (t3-shell-session-title session)))
+      (t3-shell-session-call session "stop-subagent"
+                             `((subagentId . ,(alist-get 'id agent)) (runId . ,(alist-get 'runId agent)))))))
+
 (defun t3-shell-details--render ()
   "Update this panel, keeping point stable across streaming updates."
   (interactive)
@@ -41,6 +111,7 @@
          (thread (t3-shell-session-thread session))
          (projection (t3-shell-session-projection session))
          (model (car (t3-shell--settings session)))
+         (agents (t3-shell-details--agents session))
          (steps (alist-get 'tasks projection))
          (usage (alist-get 'contextWindow projection))
          (pr (t3-shell--pull-request session))
@@ -49,7 +120,7 @@
          (project (t3-shell-project-name env (t3-shell-session-project-id session)))
          (group (or (t3-shell-get thread 'group 'name) (t3-shell-get (plist-get (t3-shell-session-draft session) :group) 'name)))
          (state (list title project workspace (t3-shell-env-state env) (t3-shell-session-status session)
-                      (alist-get 'branch thread) model group steps usage pr (t3-shell-session-thread-id session))))
+                      (alist-get 'branch thread) model group steps usage pr agents (t3-shell-session-thread-id session))))
     (unless (equal state t3-shell-details--content)
       (let ((inhibit-read-only t) (line (line-number-at-pos)))
         (erase-buffer)
@@ -83,6 +154,7 @@
                       ("running" (propertize "[>] " 'face 'warning))
                       (_ "[ ] "))
                     (t3-shell--one-line (alist-get 'text step)) "\n")))
+        (t3-shell-details--insert-agents agents)
         (goto-char (point-min))
         (forward-line (1- line))
         (setq t3-shell-details--content state)))))
@@ -114,6 +186,8 @@
 
 (defvar-keymap t3-shell-details-mode-map
   "q" #'kill-current-buffer
+  "RET" #'t3-shell-details-open-child
+  "s" #'t3-shell-details-stop-agent
   "C-c i" #'kill-current-buffer
   "TAB" #'forward-button
   "<backtab>" #'backward-button
@@ -141,6 +215,18 @@
         (setq t3-shell-details--session session t3-shell-details--content nil)
         (t3-shell-details--render))
       (display-buffer-in-side-window panel '((side . right) (slot . 0) (window-width . 38))))))
+
+;;;###autoload
+(defun t3-shell-subagents ()
+  "Focus the subagent list in the live thread panel."
+  (interactive)
+  (let ((panel (get-buffer t3-shell-details--name)))
+    (unless (and panel (get-buffer-window panel)
+                 (eq (buffer-local-value 't3-shell-details--session panel) (t3-shell-current-session)))
+      (t3-shell-details))
+    (select-window (get-buffer-window t3-shell-details--name))
+    (goto-char (or (text-property-any (point-min) (point-max) 't3-shell-agents-heading t) (point-min)))
+    (forward-line 1)))
 
 (provide 't3-shell-details)
 ;;; t3-shell-details.el ends here

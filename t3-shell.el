@@ -113,6 +113,7 @@ Neither preset changes an idle submission, request answer or explicit command."
   :group 't3-shell)
 
 (autoload 't3-shell-details "t3-shell-details" nil t)
+(autoload 't3-shell-subagents "t3-shell-details" nil t)
 (defvar t3-shell-viewport--session)
 
 (defun t3-shell-current-session ()

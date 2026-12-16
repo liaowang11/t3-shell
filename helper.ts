@@ -3924,6 +3924,16 @@ async function handle(method: unknown, params: Params) {
             ? [] : [queuedPromptChoice(run.id, message)];
         });
     }
+    case "stop-subagent": {
+      const session = attached();
+      const { id, projection } = selectedThread(session, stringParam(params, "threadId"));
+      const agent = projection.subagents.find(agent => agent.id === params.subagentId && agent.runId === params.runId);
+      if (!agent?.runId || !["running", "waiting", "pending"].includes(agent.status)) {
+        throw new HelperError("That subagent is no longer running.");
+      }
+      return dispatch(session, { type: "subagent.stop", commandId: CommandId.make(randomUUID()),
+        threadId: id, runId: agent.runId, subagentId: agent.id });
+    }
     case "stop": {
       const session = attached();
       const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);

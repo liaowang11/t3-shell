@@ -549,6 +549,8 @@ try {
   await rewind.verify(request);
   assert.equal(rewindContext?.usedTokens, 24000);
   assert.equal(rewindContext?.usedPercentage, 25);
+  const stopped = await request("stop-subagent", { threadId: "thread-rewind", subagentId: "gone", runId: "old" });
+  assert.match(stopped.error, /not open|no longer running/i);
   const previous = { id: "g1", name: "Inbox" };
   const group = { id: "g2", name: "Documentation" };
   const moved = await request("thread-organize", { action: "group", threadId: "thread-rewind", group, expectedGroup: previous });

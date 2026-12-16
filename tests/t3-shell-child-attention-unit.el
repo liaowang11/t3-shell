@@ -53,6 +53,19 @@
            (dolist (s (list p sa sb))
              (when (t3-shell-session-live-p s) (kill-buffer (t3-shell-session-buffer s)))))))))
 
+(ert-deftest t3-shell-subagents-routes-to-exact-host-and-keeps-draft ()
+  (t3-attn--with-hosts
+    (t3-shell--set-input "stay here")
+    (setq calls nil)
+    (t3-shell-subagents)
+    (should (derived-mode-p 't3-shell-details-mode))
+    (should (search-forward "https://beta.invalid" nil t))
+    (beginning-of-line)
+    (t3-shell-details-open-child)
+    (should (eq sb (t3-shell-buffer-session (window-buffer))))
+    (should (equal "stay here" (with-current-buffer shell (t3-shell--input))))
+    (should-not calls)))
+
 (ert-deftest t3-shell-child-attention-names-owners-and-keeps-parent-draft ()
   (t3-attn--with-hosts
     (t3-shell--set-input "parent draft")
