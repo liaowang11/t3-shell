@@ -16,13 +16,18 @@
 
 (defun t3-shell-forge--reference (row)
   "The exact target on its original host, independent of its display label."
-  (mapcar (lambda (key) (assq key row)) '(projectId host repository number)))
+  (mapcar (lambda (key) (assq key row))
+          (if (eq t3-shell-forge--kind 'pr) '(projectId host repository number) '(projectId host tracker scope key))))
 
 (defun t3-shell-forge--label (row)
-  (format "%s #%d" (alist-get 'repository row) (alist-get 'number row)))
+  (if (eq t3-shell-forge--kind 'pr)
+      (format "%s #%d" (alist-get 'repository row) (alist-get 'number row))
+    (format "%s %s" (alist-get 'scope row) (alist-get 'displayKey row))))
 
 (defun t3-shell-forge--state-label (row)
-  (if (t3-shell-truthy (alist-get 'isDraft row)) "draft" (alist-get 'state row)))
+  (cond ((eq t3-shell-forge--kind 'issue) (t3-shell-get row 'state 'name))
+        ((t3-shell-truthy (alist-get 'isDraft row)) "draft")
+        (t (alist-get 'state row))))
 
 (defun t3-shell-forge--list (result append-page)
   "Merge RESULT into this query when APPEND-PAGE is non-nil."
@@ -83,8 +88,11 @@
 (defun t3-shell-forge-filter ()
   "Filter by state and involvement."
   (interactive)
-  (let ((state (completing-read "State: " '("open" "closed" "merged" "all") nil t nil nil t3-shell-forge--state))
-        (who (completing-read "Involvement: " '("all" "reviewing" "authored") nil t nil nil t3-shell-forge--involvement)))
+  (let* ((pr (eq t3-shell-forge--kind 'pr))
+         (state (completing-read "State: " (if pr '("open" "closed" "merged" "all") '("open" "closed" "all"))
+                                 nil t nil nil t3-shell-forge--state))
+         (who (completing-read "Involvement: " (if pr '("all" "reviewing" "authored") '("all" "assigned" "authored" "mentioned"))
+                               nil t nil nil t3-shell-forge--involvement)))
     (setq t3-shell-forge--state state t3-shell-forge--involvement who t3-shell-forge--cursors nil)
     (t3-shell-forge--fetch)))
 
@@ -110,19 +118,36 @@
     (insert (propertize (t3-shell--one-line (alist-get 'title detail)) 'face 'bold) "\n"
             (t3-shell-forge--state-label detail) " · " (alist-get 'url detail) "\n"
             (propertize "c comment   s change state   b browser   q back\n" 'face 'shadow))
-    (insert (format "%s → %s   +%d −%d   %s\n" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
-                    (alist-get 'additions detail) (alist-get 'deletions detail) (alist-get 'mergeability detail)))
+    (if (eq t3-shell-forge--kind 'pr)
+        (insert (format "%s → %s   +%d −%d   %s\n" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
+                        (alist-get 'additions detail) (alist-get 'deletions detail) (alist-get 'mergeability detail)))
+      (insert "Assignees  " (mapconcat (lambda (a) (alist-get 'login a)) (alist-get 'assignees detail) ", ") "\n"))
+    (when-let* ((labels (alist-get 'labels detail)))
+      (insert "Labels  " (mapconcat (lambda (l) (alist-get 'name l)) labels ", ") "\n"))
     (when-let* ((sha (alist-get 'headSha detail))) (insert "Head  " sha "\n"))
     (dolist (check (alist-get 'checks detail))
       (insert (format "  %-14s %s\n" (alist-get 'status check) (alist-get 'name check))))
     (insert "\n" (t3-shell-markdown-render (alist-get 'body detail)) "\n")
     (when (t3-shell-truthy (alist-get 'commentsUnavailable detail)) (insert "Comments unavailable.\n"))
+    (when (alist-get 'commentsCursor detail) (insert "] Load older comments\n"))
     (dolist (comment (alist-get 'comments detail)) (t3-shell-forge--insert-comment comment))
     (dolist (thread (alist-get 'reviewThreads detail))
       (insert "\n" (propertize (or (alist-get 'path thread) "Review") 'face 'bold) "\n")
       (dolist (comment (alist-get 'comments thread)) (t3-shell-forge--insert-comment comment)))
     (when (t3-shell-truthy (alist-get 'commentsTruncated detail)) (insert "Some comments are only available in the browser.\n"))
     (goto-char (point-min))))
+
+(defun t3-shell-forge-more-comments ()
+  "Read the next page of older issue comments."
+  (interactive)
+  (let* ((detail t3-shell-forge--detail) (cursor (alist-get 'commentsCursor detail)))
+    (unless cursor (user-error "No more comments"))
+    (t3-shell-dashboard-read
+     "issue-comments" (cons (cons 'cursor cursor) t3-shell-forge--ref)
+     (lambda (page)
+       (setf (alist-get 'commentsCursor detail) (alist-get 'nextCursor page)
+             (alist-get 'comments detail) (append (alist-get 'comments page) (alist-get 'comments detail)))
+       (t3-shell-forge--render detail)))))
 
 (defun t3-shell-forge--reload ()
   (t3-shell-dashboard-read (format "%s-detail" t3-shell-forge--kind) t3-shell-forge--ref #'t3-shell-forge--render))
@@ -134,6 +159,9 @@
          (kind t3-shell-forge--kind) (source (current-buffer))
          (title (format "%s · %s" (alist-get 'host row) (t3-shell-forge--label row))))
     (t3-shell-dashboard-open (t3-shell-dashboard-host) title #'t3-shell-forge-detail-mode #'t3-shell-forge--reload)
+    (unless (equal ref t3-shell-forge--ref)
+      (setq t3-shell-forge--detail nil)
+      (let ((inhibit-read-only t)) (erase-buffer)))
     (setq t3-shell-forge--ref ref t3-shell-forge--kind kind t3-shell-forge--source source)
     (t3-shell-forge--reload)))
 
@@ -162,17 +190,34 @@
   "Compose and confirm a comment on this item."
   (interactive)
   (let ((detail t3-shell-forge--detail))
-    (unless (and (t3-shell-truthy (t3-shell-get detail 'capabilities 'comment))
+    (unless (and (or (eq t3-shell-forge--kind 'pr) (t3-shell-truthy (alist-get 'writable detail)))
+                 (t3-shell-truthy (t3-shell-get detail 'capabilities 'comment))
                  (t3-shell-truthy (t3-shell-get detail 'viewerPermissions 'comment)))
       (user-error "Comments unavailable for this account"))
-    (let ((body (read-string "Comment: ")))
+    (let ((audience (and (t3-shell-truthy (alist-get 'commentAudiences detail))
+                         (completing-read "Audience: " '("internal" "public") nil t nil nil "internal")))
+          (body (read-string "Comment: ")))
       (when (string-blank-p body) (user-error "Empty comment"))
       (unless (eq detail t3-shell-forge--detail) (user-error "Review the updated item first"))
-      (t3-shell-forge--write "pr-comment" `((body . ,body)) (concat "Post comment\n" body)))))
+      (t3-shell-forge--write (format "%s-comment" t3-shell-forge--kind)
+                             `((body . ,body) ,@(when audience `((audience . ,audience))))
+                             (format "Post %s comment\n%s" (or audience "tracker") body)))))
 
 (defun t3-shell-forge-change-state ()
   "Choose a permitted state change. Merges require a reviewed head commit."
   (interactive)
+  (if (eq t3-shell-forge--kind 'pr) (t3-shell-forge--pr-state)
+    (let* ((detail t3-shell-forge--detail)
+           (states (remove (t3-shell-get detail 'state 'name)
+                           (mapcar (lambda (s) (alist-get 'name s)) (alist-get 'states detail)))))
+      (unless (and states (t3-shell-truthy (alist-get 'writable detail))
+                   (t3-shell-truthy (t3-shell-get detail 'viewerPermissions 'setState)))
+        (user-error "No permitted issue state changes"))
+      (let ((name (completing-read "New state: " states nil t)))
+        (unless (eq detail t3-shell-forge--detail) (user-error "Review the updated issue first"))
+        (t3-shell-forge--write "issue-state" `((state . ,name)) (concat "Move to " name))))))
+
+(defun t3-shell-forge--pr-state ()
   (let* ((detail t3-shell-forge--detail)
          (allowed (seq-intersection (t3-shell-get detail 'capabilities 'actions)
                                     (t3-shell-get detail 'viewerPermissions 'actions)))
@@ -199,6 +244,7 @@
   "Search and browse a server's project trackers.")
 
 (defvar-keymap t3-shell-forge-detail-mode-map
+  "]" #'t3-shell-forge-more-comments
   "g" #'t3-shell-dashboard-refresh "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
   "b" #'t3-shell-forge-browse)
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
@@ -210,6 +256,14 @@
   "List pull requests from ENV's projects."
   (interactive (list (t3-shell-read-environment "Pull requests on: " t)))
   (t3-shell-dashboard-open env "Pull requests" #'t3-shell-forge-mode #'t3-shell-forge--fetch)
+  (t3-shell-forge--fetch))
+
+;;;###autoload
+(defun t3-shell-issues (env)
+  "List issues from the trackers configured on ENV."
+  (interactive (list (t3-shell-read-environment "Issues on: " t)))
+  (t3-shell-dashboard-open env "Issues" #'t3-shell-forge-mode #'t3-shell-forge--fetch)
+  (setq t3-shell-forge--kind 'issue)
   (t3-shell-forge--fetch))
 
 (provide 't3-shell-forge)

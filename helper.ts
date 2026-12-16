@@ -84,6 +84,11 @@ import {
   PullRequestRef,
   PullRequestActionInput,
   PullRequestCommentInput,
+  IssueListInput,
+  IssueRef,
+  IssueCommentsPageInput,
+  IssueCommentInput,
+  IssueSetStateInput,
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
@@ -399,6 +404,7 @@ interface Session {
   freshContext?: boolean;
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
+  issues?: boolean;
   threadGroups?: boolean;
   groupsEnabled?: boolean;
   shellOlderSettled?: boolean;
@@ -755,6 +761,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
+  session.issues = descriptor.capabilities.issues === true;
   session.threadGroups = "group" in OrchestrationV2ThreadLaunchInput.fields &&
     "threadGroups" in descriptor.capabilities && descriptor.capabilities.threadGroups === true;
 
@@ -2595,6 +2602,36 @@ async function handle(method: unknown, params: Params) {
           physicalKey: derivePhysicalProjectKeyFromPath(environmentId, project.workspaceRoot),
           groupKey: projectGroupKey(project, environmentId, scratch, grouping) };
       });
+    }
+    case "issue-list":
+    case "issue-detail":
+    case "issue-comments":
+    case "issue-state":
+    case "issue-comment": {
+      const session = attached();
+      if (!session.issues) throw new HelperError("This server does not support issues.");
+      if (method === "issue-list") {
+        const input = Schema.decodeUnknownSync(IssueListInput)(params);
+        return runRpc(session, session.client[WS_METHODS.issuesList](input), "Could not list issues on this server.");
+      }
+      const ref = Schema.decodeUnknownSync(IssueRef)(params);
+      if (method === "issue-detail") {
+        const input = { ...ref, refresh: true };
+        return runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue.");
+      }
+      if (method === "issue-comments") {
+        const input = Schema.decodeUnknownSync(IssueCommentsPageInput)(params);
+        return runRpc(session, session.client[WS_METHODS.issuesComments](input), "Could not load older comments.");
+      }
+      if (method === "issue-comment") {
+        const input = Schema.decodeUnknownSync(IssueCommentInput)({ ...ref, body: stringParam(params, "body"),
+          ...(params.audience === undefined ? {} : { audience: params.audience }) }, { onExcessProperty: "error" });
+        await runRpc(session, session.client[WS_METHODS.issuesComment](input), "Comment not acknowledged. Refresh before trying again.");
+      } else {
+        const input = Schema.decodeUnknownSync(IssueSetStateInput)(params);
+        await runRpc(session, session.client[WS_METHODS.issuesSetState](input), "Issue change not acknowledged. Refresh before trying again.");
+      }
+      return null;
     }
     case "pr-list":
     case "pr-detail":

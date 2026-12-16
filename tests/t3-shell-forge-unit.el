@@ -24,6 +24,32 @@
         (should-error (t3-shell-forge-change-state) :type 'user-error)
         (should (= 1 (length writes)))))))
 
+(ert-deftest t3-shell-issues-keeps-native-key-and-confirms-audience ()
+  (with-temp-buffer
+    (t3-shell-forge-detail-mode)
+    (let ((issue '((projectId . "p") (host . "jira.invalid") (tracker . "jira") (scope . "ENG")
+                   (key . "12019") (displayKey . "ENG-44") (title . "Fix build") (writable . t)
+                   (url . "https://jira.invalid/ENG-44") (commentAudiences . t) (state (name . "Open"))
+                   (states . (((name . "Open")) ((name . "In review")))) (capabilities (comment . t))
+                   (viewerPermissions (comment . t) (setState . t)))) writes)
+      (setq t3-shell-dashboard--env (t3-shell-env--make :url "unit" :id "one" :state 'connected)
+            t3-shell-dashboard--id "one" t3-shell-forge--kind 'issue t3-shell-forge--detail issue
+            t3-shell-forge--ref (t3-shell-forge--reference issue))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (text) (should (string-search "ENG-44" text)) t))
+                ((symbol-function 'read-string) (lambda (&rest _) "Draft comment"))
+                ((symbol-function 'completing-read) (lambda (_ choices &rest _) (car choices)))
+                ((symbol-function 't3-shell-request) (lambda (_ method params &rest _) (push (cons method params) writes))))
+        (t3-shell-forge-comment)
+        (should (equal "issue-comment" (caar writes)))
+        (should (equal "12019" (alist-get 'key (cdar writes))))
+        (should (equal "internal" (alist-get 'audience (cdar writes))))
+        (setq t3-shell-forge--writing nil)
+        (t3-shell-forge-change-state)
+        (should (equal "In review" (alist-get 'state (cdar writes))))
+        (setf (alist-get 'writable issue) :false)
+        (should-error (t3-shell-forge-comment) :type 'user-error)
+        (should (= 2 (length writes)))))))
+
 (ert-deftest t3-shell-forge-pages-sort-across-repositories-without-duplicates ()
   (with-temp-buffer
     (t3-shell-forge-mode)

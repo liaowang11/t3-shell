@@ -378,6 +378,22 @@ server.on("upgrade", (req, socket) => {
           values: [{ version: 1, type: "snapshot", config: buildServerConfig(false) }],
         });
         break;
+      case "issues.list": {
+        assert.equal(frame.payload.involvement, "assigned");
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: {
+          viewers: {}, trackers: [], nextCursors: {}, errors: [], entries: [{ projectId: PROJECT_ID,
+            projectTitle: "Sample", tracker: "jira", scope: "ENG", key: "12019", displayKey: "ENG-44",
+            host: "jira.invalid", title: "Build", url: "https://jira.invalid/ENG-44", author: null,
+            state: { category: "open", name: "Open" }, createdAt: NOW, updatedAt: NOW, closedAt: null,
+            labels: [], assignees: [], commentCount: 0 }],
+        } } });
+        break;
+      }
+      case "issues.setState":
+        assert.equal(frame.payload.key, "12019");
+        assert.equal(frame.payload.state, "In review");
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: null } });
+        break;
       case "pullRequests.list": {
         assert.equal(frame.payload.state, "open");
         assert.equal(frame.payload.query, "sample");
@@ -537,6 +553,12 @@ try {
   const connected = await request("connect", { url: origin, token: TOKEN });
   assert.equal(connected.result?.environmentId, ENVIRONMENT_ID, connected.error);
 
+  const issues = await request("issue-list", { state: "open", involvement: "assigned" });
+  assert.equal(issues.error, undefined, issues.error);
+  assert.equal(issues.result.entries[0].displayKey, "ENG-44");
+  const movedIssue = await request("issue-state", { tracker: "jira", scope: "ENG", host: "jira.invalid",
+    projectId: PROJECT_ID, key: issues.result.entries[0].key, state: "In review" });
+  assert.equal(movedIssue.error, undefined, movedIssue.error);
   const pulls = await request("pr-list", { state: "open", query: "sample" });
   assert.equal(pulls.error, undefined, pulls.error);
   assert.equal(pulls.result.entries[0].title, "Sample");

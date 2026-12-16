@@ -209,6 +209,7 @@ Optional integrations (opt-in):
 | --- | --- |
 | `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. |
 | `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. |
+| `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]`. Open details with `RET`. Confirm comments with `c` or state changes with `s`. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |
 | `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model, `r` changes the date range. A plus sign marks partial pricing. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. |

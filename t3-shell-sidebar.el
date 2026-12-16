@@ -760,12 +760,14 @@ sets it off, and a folded header ends in \" ⋯\"."
 
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
+(autoload 't3-shell-issues "t3-shell-forge" nil t)
 
 (defvar-keymap t3-shell-sidebar-mode-map
   :doc "Keymap for `t3-shell-sidebar-mode'."
   "@" #'t3-shell-connections
   "C-c u" #'t3-shell-usage
   "C-c p" #'t3-shell-pull-requests
+  "C-c i" #'t3-shell-issues
   "C-c ." #'t3-shell-actions
   "RET" #'t3-shell-sidebar-activate
   "<mouse-1>" #'t3-shell-sidebar-activate
