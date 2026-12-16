@@ -25,6 +25,10 @@
   "Agent-view sidebar for T3 Shell."
   :group 't3-shell)
 
+(defcustom t3-shell-sidebar-layout 'inbox
+  "Initial sidebar layout.  Use V to switch without changing this setting."
+  :type '(choice (const inbox) (const sections)))
+
 (defcustom t3-shell-sidebar-width 42
   "Width of the sidebar window."
   :type 'integer)
@@ -46,7 +50,7 @@
 
 (defconst t3-shell-sidebar--sections
   '((pinned . "Pinned") (attention . "Needs input") (idle . "Completed")
-    (working . "Working") (snoozed . "Snoozed") (settled . "Settled"))
+    (inbox . "Inbox") (working . "Working") (snoozed . "Snoozed") (settled . "Settled"))
   "Sections in display order.
 agent-shell-vertico's names; stock's order, where the Working shelf sits below
 the active threads (here Needs input and Completed) and above Snoozed and
@@ -54,7 +58,12 @@ Settled.")
 
 (defconst t3-shell-sidebar--buffer-name "*T3 Sidebar*")
 
-(defvar-local t3-shell-sidebar--view 'sections "`sections' or `projects'.")
+(defvar-local t3-shell-sidebar--view 'sections "Sections or projects view.")
+(defvar-local t3-shell-sidebar--layout nil "Local override of `t3-shell-sidebar-layout'.")
+(defvar-local t3-shell-sidebar--group-toggles nil "Named groups whose default expansion is inverted.")
+
+(defun t3-shell-sidebar--inbox-p ()
+  (eq (or t3-shell-sidebar--layout t3-shell-sidebar-layout) 'inbox))
 (defvar-local t3-shell-sidebar--folded nil "Folded section symbols or project keys.")
 (defvar-local t3-shell-sidebar--page-generation 0 "Latest older-page request in this buffer.")
 (defvar-local t3-shell-sidebar--marks nil "Marked rows as (URL . THREAD-ID).")
@@ -89,7 +98,8 @@ As in Claude Code, the first match wins."
           ((equal shelf "snoozed") 'snoozed)
           ((equal shelf "settled") 'settled)
           ((t3-shell-sidebar-needs-you-p row) 'attention)
-          ((or (equal shelf "working") (eq status 'working)) 'working)
+          ((and t3-shell-working-shelf (not (alist-get 'group row))
+                (or (equal shelf "working") (eq status 'working))) 'working)
           (t 'idle))))
 
 (defun t3-shell-sidebar-needs-you-p (row)
@@ -453,6 +463,23 @@ For older records without a settlement time use the last message or run."
                    (t3-shell-time (alist-get 'updatedAt row)) 0)))
     (list (- (float-time time)) (alist-get 'id row) (t3-shell-env-url (car entry)))))
 
+(defun t3-shell-sidebar--ordered (key rows)
+  "Merge each server's ROWS in shelf KEY order."
+  (pcase key
+    ('settled (sort rows :key #'t3-shell-sidebar--settled-key :in-place t))
+    ('snoozed (sort rows :key (lambda (e) (or (alist-get 'snoozedUntil (cdr e)) "")) :in-place t))
+    ('working (sort rows :key (lambda (e)
+                               (let ((row (cdr e)))
+                                 (or (alist-get 'latestUserAuthoredMessageAt row)
+                                     (alist-get 'latestRunRequestedAt row) (alist-get 'createdAt row) "")))
+                    :reverse t :in-place t))
+    ((or 'inbox 'pinned 'attention 'idle)
+     (let ((field (if (eq key 'pinned) 'pinOrderKey 'inboxOrderKey)))
+       (if (cdr (t3-shell-connected-environments))
+           (sort rows :key (lambda (e) (or (alist-get field (cdr e)) "~")) :in-place t)
+         rows)))
+    (_ rows)))
+
 (defun t3-shell-sidebar--groups (entries)
   "ENTRIES grouped for the current view: a list of (KEY LABEL ENTRIES)."
   (if (eq t3-shell-sidebar--view 'projects)
@@ -468,9 +495,19 @@ For older records without a settlement time use the last message or run."
               (push (list key (t3-shell-sidebar--project-label (car entry) (cdr entry)) (list entry)) groups))))
         (sort (nreverse groups) (lambda (a b) (string< (downcase (nth 1 a)) (downcase (nth 1 b))))))
     ;; A child goes with its top ancestor's section, so families stay together.
-    (let ((section-of (make-hash-table :test #'equal)))
+    (let ((section-of (make-hash-table :test #'equal))
+          (pinned (make-hash-table :test #'equal)))
       (dolist (entry entries)
-        (puthash (t3-shell-sidebar--key (car entry) (cdr entry)) (t3-shell-sidebar-section (cdr entry)) section-of))
+        (when-let* ((id (t3-shell-get (cdr entry) 'group 'id))
+                    ((equal (alist-get 'shelf (cdr entry)) "pinned")))
+          (puthash id t pinned)))
+      (dolist (entry entries)
+        (let* ((row (cdr entry)) (section (t3-shell-sidebar-section row))
+               (key (cond ((not (memq section '(idle attention))) section)
+                          ((gethash (t3-shell-get row 'group 'id) pinned) 'pinned)
+                          ((t3-shell-sidebar--inbox-p) 'inbox)
+                          (t section))))
+          (puthash (t3-shell-sidebar--key (car entry) row) key section-of)))
       (let ((members (make-hash-table :test #'eq)))
         (dolist (entry (reverse entries))
           (push entry (gethash (or (t3-shell-sidebar--root-section entry section-of)
@@ -478,9 +515,7 @@ For older records without a settlement time use the last message or run."
         (cl-loop for (key . label) in t3-shell-sidebar--sections
                  for rows = (gethash key members)
                  when (or rows (and (eq key 'settled) (> (t3-shell-sidebar--unloaded) 0)))
-                 collect (list key label (if (eq key 'settled)
-                                                       (sort rows :key #'t3-shell-sidebar--settled-key :in-place t)
-                                                     rows)))))))
+                 collect (list key label (t3-shell-sidebar--ordered key rows)))))))
 
 (defface t3-shell-sidebar-header-count '((t :inherit shadow :weight normal))
   "Face for the counts that follow a section's or project's label.")
@@ -580,6 +615,50 @@ sets it off, and a folded header ends in \" ⋯\"."
                                       (or (not id) (not (string< id (alist-get 'id row)))))))))
              count t)))
 
+(defun t3-shell-sidebar--blocks (items key)
+  "Collect visible ITEMS into named groups, keeping each family together."
+  (let ((groups (make-hash-table :test #'equal)) blocks current)
+    (dolist (item items)
+      (when (zerop (cadr item))
+        (let* ((group (alist-get 'group (cdar item))) (id (alist-get 'id group)))
+          (setq current (and id (gethash id groups)))
+          (unless current
+            (setq current (list group))
+            (push current blocks)
+            (when id (puthash id current groups)))))
+      (push item (cdr current)))
+    (dolist (block blocks) (setcdr block (nreverse (cdr block))))
+    (setq blocks (nreverse blocks))
+    (if (and (> (hash-table-count groups) 0) (memq key '(inbox idle attention snoozed)))
+        (sort blocks :key (lambda (block) (if (car block) 0 1)) :in-place t)
+      blocks)))
+
+(defun t3-shell-sidebar--insert-block (block key width members)
+  "Insert a named group or one ungrouped family from BLOCK."
+  (let* ((group (car block)) (items (cdr block))
+         (id (alist-get 'id group))
+         (token (cons key id))
+         (closed (and id (not t3-shell-sidebar--filter)
+                      (if (memq key '(snoozed settled))
+                          (not (member token t3-shell-sidebar--group-toggles))
+                        (member token t3-shell-sidebar--group-toggles)))))
+    (when id
+      (let* ((count (seq-count (lambda (item) (zerop (cadr item))) items))
+             (partial (and (eq key 'settled)
+                           (> (seq-count (lambda (e) (equal id (t3-shell-get (cdr e) 'group 'id))) members) count)))
+             (waiting (seq-some (lambda (item) (t3-shell-sidebar-needs-you-p (cdar item))) items)))
+        (insert (propertize (format " %s %s · %d%s%s\n" (if closed "▸" "▾") (alist-get 'name group)
+                                    count (if partial "+" "") (if waiting " · Needs input" ""))
+                            'face (if waiting 't3-shell-sidebar-section-attention 'bold)
+                            't3-shell-sidebar-thread-group token 't3-shell-sidebar-members (mapcar #'car items)
+                            'mouse-face 'highlight 'help-echo "TAB folds the group.  . opens group actions."))))
+    (unless closed
+      (dolist (item items)
+        (pcase-let ((`((,env . ,row) ,depth ,children) item))
+          (dolist (line (t3-shell-sidebar--row-lines env row width (+ depth (if id 1 0))
+                                                   (eq t3-shell-sidebar--view 'sections) children))
+            (insert line)))))))
+
 (defun t3-shell-sidebar--insert-group (group width)
   "Insert GROUP at WIDTH and return whether another Settled page is needed."
   (pcase-let* ((`(,key ,label ,members) group)
@@ -595,11 +674,8 @@ sets it off, and a folded header ends in \" ⋯\"."
     (insert (t3-shell-sidebar--header key label members total))
     (when settled (setq t3-shell-sidebar--more (> hidden 0)))
     (when open
-      (dolist (item (t3-shell-sidebar--visible-items nested limit))
-        (pcase-let ((`((,env . ,row) ,depth ,children) item))
-          (dolist (line (t3-shell-sidebar--row-lines env row width depth
-                                                   (eq t3-shell-sidebar--view 'sections) children))
-            (insert line))))
+      (dolist (block (t3-shell-sidebar--blocks (t3-shell-sidebar--visible-items nested limit) key))
+        (t3-shell-sidebar--insert-block block key width members))
       (when (and settled (> hidden 0))
         (insert (propertize (cond (t3-shell-sidebar--page-error "  Retry loading older threads\n")
                                   (t3-shell-sidebar--loading "  Loading older threads…\n")
@@ -614,7 +690,9 @@ sets it off, and a folded header ends in \" ⋯\"."
   (let* ((inhibit-read-only t)
          (at (t3-shell-sidebar--entry-at-point))
          (at-key (and at (t3-shell-sidebar--key (car at) (cdr at))))
-         (at-group (get-text-property (line-beginning-position) 't3-shell-sidebar-group))
+         (group-prop (if (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
+                         't3-shell-sidebar-thread-group 't3-shell-sidebar-group))
+         (at-group (get-text-property (line-beginning-position) group-prop))
          (line (count-lines (point-min) (line-beginning-position)))
          (width (t3-shell-sidebar--width))
          (entries (t3-shell-sidebar--entries))
@@ -641,7 +719,7 @@ sets it off, and a folded header ends in \" ⋯\"."
                             't3-shell-sidebar-row at-key
                             (lambda (key entry) (and entry (equal key (t3-shell-sidebar--key (car entry) (cdr entry))))))))
           (group (and (not at-key) at-group
-                      (save-excursion (text-property-search-forward 't3-shell-sidebar-group at-group #'equal)))))
+                      (save-excursion (text-property-search-forward group-prop at-group #'equal)))))
       (cond (row (goto-char (prop-match-beginning row)))
             (group (goto-char (prop-match-beginning group)))
             (t (goto-char (point-min)) (forward-line line))))
@@ -701,6 +779,9 @@ sets it off, and a folded header ends in \" ⋯\"."
   "<backtab>" #'t3-shell-sidebar-cycle-all
   "S-TAB" #'t3-shell-sidebar-cycle-all
   "=" #'t3-shell-sidebar-toggle-view
+  "V" #'t3-shell-sidebar-toggle-layout
+  "W" #'t3-shell-sidebar-toggle-working
+  "G" #'t3-shell-sidebar-group-threads
   "f" #'t3-shell-sidebar-filter
   "g" #'t3-shell-sidebar-refresh
   "c" #'t3-shell-sidebar-new
@@ -803,6 +884,7 @@ sets it off, and a folded header ends in \" ⋯\"."
   "Whether POS starts a section or project header, or a thread row."
   (or (get-text-property pos 't3-shell-connection-row)
       (get-text-property pos 't3-shell-sidebar-more)
+      (get-text-property pos 't3-shell-sidebar-thread-group)
       (t3-shell-sidebar--row-start-p pos)
       (and (get-text-property pos 't3-shell-sidebar-group)
            (or (= pos (point-min))
@@ -857,16 +939,23 @@ Headers are stops too, so a folded section can be reached and unfolded."
 (defun t3-shell-sidebar-toggle-group ()
   "Toggle the children of a parent, or the section or project at point."
   (interactive)
-  (if (get-text-property (line-beginning-position) 't3-shell-sidebar-children)
-      (pcase-let* ((`(,env . ,row) (t3-shell-sidebar--entry))
-                   (key (t3-shell-sidebar--key env row)))
-        (setq t3-shell-sidebar--expanded
-              (if (member key t3-shell-sidebar--expanded) (delete key t3-shell-sidebar--expanded)
-                (cons key t3-shell-sidebar--expanded))))
+  (cond
+   ((get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
+    (let ((key (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)))
+      (setq t3-shell-sidebar--group-toggles
+            (if (member key t3-shell-sidebar--group-toggles) (delete key t3-shell-sidebar--group-toggles)
+              (cons key t3-shell-sidebar--group-toggles)))))
+   ((get-text-property (line-beginning-position) 't3-shell-sidebar-children)
+    (pcase-let* ((`(,env . ,row) (t3-shell-sidebar--entry))
+                 (key (t3-shell-sidebar--key env row)))
+      (setq t3-shell-sidebar--expanded
+            (if (member key t3-shell-sidebar--expanded) (delete key t3-shell-sidebar--expanded)
+              (cons key t3-shell-sidebar--expanded)))))
+   (t
     (let ((key (t3-shell-sidebar--goto-header)))
       (setq t3-shell-sidebar--folded
             (if (member key t3-shell-sidebar--folded) (delete key t3-shell-sidebar--folded)
-              (cons key t3-shell-sidebar--folded)))))
+              (cons key t3-shell-sidebar--folded))))))
   (t3-shell-sidebar-render))
 
 (defun t3-shell-sidebar-cycle-all ()
@@ -883,6 +972,19 @@ Headers are stops too, so a folded section can be reached and unfolded."
               (seq-difference t3-shell-sidebar--folded keys)
             (cl-union keys t3-shell-sidebar--folded :test #'equal))))
   (t3-shell-sidebar-render))
+
+(defun t3-shell-sidebar-toggle-layout ()
+  "Switch between one Inbox and separate Needs input and Completed sections."
+  (interactive)
+  (setq t3-shell-sidebar--layout (if (t3-shell-sidebar--inbox-p) 'sections 'inbox)
+        t3-shell-sidebar--view 'sections)
+  (t3-shell-sidebar-render))
+
+(defun t3-shell-sidebar-toggle-working ()
+  "Toggle the Working section on all connected servers for this Emacs session."
+  (interactive)
+  (setq t3-shell-working-shelf (not t3-shell-working-shelf))
+  (t3-shell-sidebar-refresh))
 
 (defun t3-shell-sidebar-toggle-view ()
   "Switch between agent-view sections and projects."
@@ -920,7 +1022,8 @@ words, each of which must be in the title, the detail line or the project."
          (t3-shell-sidebar-load-older))
         ((get-text-property (line-beginning-position) 't3-shell-connection-row)
          (t3-shell-connections--activate))
-        ((get-text-property (line-beginning-position) 't3-shell-sidebar-group)
+        ((or (get-text-property (line-beginning-position) 't3-shell-sidebar-group)
+             (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group))
          (t3-shell-sidebar-toggle-group))
         (t (t3-shell-sidebar--open-entry (t3-shell-sidebar--entry)))))
 
@@ -1378,6 +1481,9 @@ another server that delegated it (stock's Delegated from row)."
     (unless parent (user-error "%s has no source thread" (t3-shell-sidebar--title row)))
     (t3-shell-sidebar--open-entry (cons env (or (t3-shell-row env parent) `((id . ,parent)))))))
 
+(autoload 't3-shell-sidebar-group-threads "t3-shell-groups" nil t)
+(autoload 't3-shell-sidebar-group-menu "t3-shell-groups" nil t)
+
 (defun t3-shell-sidebar--menu-items (entry)
   "Stock's thread menu (threadActionMenu.logic) for ENTRY: (LABEL . COMMAND) pairs."
   (let* ((row (cdr entry))
@@ -1392,6 +1498,9 @@ another server that delegated it (stock's Delegated from row)."
                 (cond ((equal shelf "snoozed") (cons "Wake thread" #'t3-shell-sidebar-snooze))
                       ((t3-shell-truthy (alist-get 'canSnooze row)) (cons "Snooze" #'t3-shell-sidebar-snooze)))
                 (and (t3-shell-sidebar-woke-p row) (cons "Dismiss Woke" #'t3-shell-sidebar-dismiss-wake))
+                (and (t3-shell-truthy (alist-get 'canGroup row))
+                     (cons (if (alist-get 'group row) "Move to group…" "Add to group…")
+                           #'t3-shell-sidebar-group-threads))
                 (cons "Rename thread" #'t3-shell-sidebar-rename)
                 (cons "Regenerate title" #'t3-shell-sidebar-regenerate-title)
                 (cons "Mark unread" #'t3-shell-sidebar-mark-unread)
@@ -1407,11 +1516,13 @@ another server that delegated it (stock's Delegated from row)."
 With a click EVENT, the thread at the click."
   (interactive (list last-nonmenu-event))
   (when (mouse-event-p event) (mouse-set-point event))
-  (let* ((entry (t3-shell-sidebar--entry))
-         (items (t3-shell-sidebar--menu-items entry))
-         (choice (completing-read "Thread action: " (mapcar #'car items) nil t))
-         (t3-shell-sidebar--menu-entry entry))
-    (call-interactively (cdr (assoc choice items)))))
+  (if (get-text-property (point) 't3-shell-sidebar-thread-group)
+      (t3-shell-sidebar-group-menu)
+    (let* ((entry (t3-shell-sidebar--entry))
+           (items (t3-shell-sidebar--menu-items entry))
+           (choice (completing-read "Thread action: " (mapcar #'car items) nil t))
+           (t3-shell-sidebar--menu-entry entry))
+      (call-interactively (cdr (assoc choice items))))))
 
 ;;;; Peek
 
@@ -1685,9 +1796,11 @@ Folded sections are included."
     (with-current-buffer (or buffer (current-buffer))
       (let ((t3-shell-sidebar--view (if buffer t3-shell-sidebar--view 'sections)))
         (mapcan (lambda (group)
-                  (mapcar #'car (t3-shell-sidebar--visible-items
-                                 (t3-shell-sidebar--nest (nth 2 group))
-                                 (and (eq (car group) 'settled) t3-shell-sidebar--settled-limit))))
+                  (let ((items (t3-shell-sidebar--visible-items
+                                (t3-shell-sidebar--nest (nth 2 group))
+                                (and (eq (car group) 'settled) t3-shell-sidebar--settled-limit))))
+                    (mapcan (lambda (block) (mapcar #'car (cdr block)))
+                            (t3-shell-sidebar--blocks items (car group)))))
                 (t3-shell-sidebar--groups (t3-shell-sidebar--entries)))))))
 
 ;;;###autoload

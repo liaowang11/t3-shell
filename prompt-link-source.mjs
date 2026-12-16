@@ -32,6 +32,9 @@ export function runtimeAliases(here, upstream) {
   return {
     ...aliases,
     '@t3-shell/prompt-links': promptLinkAdapter(here, upstream),
+    '@t3-shell/inbox-order': path.join(here,
+      readFileSync(path.join(runtime, 'src/state/threadSort.ts'), 'utf8').includes('export function activeSortKeys')
+        ? 'inbox-order.ts' : 'inbox-order-legacy.ts'),
     '@t3-shell/provider-skills': providerSkillsAdapter(here, upstream),
     '@t3tools/client-runtime/state/threadInbox': path.resolve(runtime, 'src/state/threadInbox.ts'),
     '@t3tools/provider-core/modelShortName': path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts'),

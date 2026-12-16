@@ -83,7 +83,7 @@ const environment = {
   platform: { os: "darwin", arch: "arm64" },
   serverVersion: "0.1.14",
   orchestrationProtocolVersion: 2,
-  capabilities: { repositoryIdentity: false, shellOlderSettled: true },
+  capabilities: { repositoryIdentity: false, shellOlderSettled: true, threadGroups: true },
 };
 
 function baseProvider(index, driver, overrides = {}) {
@@ -259,6 +259,7 @@ function buildServerConfig(legacy = legacyRolesOnly) {
       ...(!legacy && { usageLimitSources: {
         fixture: { kind: "http", label: "Fixture", url: "http://127.0.0.1:9/usage", enabled: false },
       } }),
+      threadGroupsEnabled: true,
       defaultRuntimeMode: "approval-required",
       defaultThreadEnvMode: "worktree",
       newWorktreesStartFromOrigin: false,
@@ -269,6 +270,7 @@ function buildServerConfig(legacy = legacyRolesOnly) {
   };
 }
 
+let groupCommand;
 let configStreamSocket;
 let configStreamRequestId;
 const sockets = new Set();
@@ -329,6 +331,11 @@ server.on("upgrade", (req, socket) => {
       return;
     }
     if (frame._tag !== "Request") return;
+    if (frame.tag === "orchestration.dispatchCommand" && frame.payload.type === "thread.group.set") {
+      groupCommand = frame.payload;
+      wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: { sequence: 5 } } });
+      return;
+    }
     if (rewind.respond(frame, (value) => wsSend(socket, value))) return;
     switch (frame.tag) {
       case "orchestration.subscribeShell":
@@ -521,6 +528,20 @@ try {
   assert.equal(prPrompt.result.prompt.text, "https://github.com/acme/sample/pull/42");
 
   await rewind.verify(request);
+  const previous = { id: "g1", name: "Inbox" };
+  const group = { id: "g2", name: "Documentation" };
+  const moved = await request("thread-organize", { action: "group", threadId: "thread-rewind", group, expectedGroup: previous });
+  if (connected.result.capabilities.threadGroups) {
+    assert.equal(moved.error, undefined, moved.error);
+    assert.deepEqual(groupCommand.expectedGroup, previous);
+    assert.deepEqual(groupCommand.group, group);
+    assert.equal(groupCommand.threadId, "thread-rewind");
+    assert.equal((await request("thread-organize", { action: "group", threadId: "thread-rewind", group: null, expectedGroup: group })).error, undefined);
+    assert.equal(groupCommand.group, null);
+  } else {
+    assert.match(moved.error, /does not support thread groups/i);
+    assert.equal(groupCommand, undefined);
+  }
 
   const legacyOptions = await request("launch-options", { projectId: PROJECT_ID });
   assert.equal(legacyOptions.error, undefined, "Legacy descriptors must still decode");

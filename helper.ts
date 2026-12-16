@@ -1,4 +1,5 @@
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
+import { inboxOrder } from "@t3-shell/inbox-order";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import { createPrivateKey, type KeyObject, randomUUID } from "node:crypto";
@@ -92,7 +93,7 @@ import {
   WsRpcGroup,
   EnvironmentId,
   type PeerLinkRequestAnswerInput,
-  type OrchestrationV2Command,
+  OrchestrationV2Command,
   type ComposerContextRecord,
   type OrchestrationV2OlderSettledCursor,
   type OrchestrationV2OlderSettledThreads,
@@ -391,6 +392,8 @@ interface Session {
   projectOrganization?: boolean;
   freshContext?: boolean;
   threadAutoSettleOptOut?: boolean;
+  threadGroups?: boolean;
+  groupsEnabled?: boolean;
   shellOlderSettled?: boolean;
   olderSettled?: OrchestrationV2OlderSettledThreads | undefined;
   olderCountsDirty?: boolean;
@@ -744,6 +747,8 @@ async function prepareSocket(session: Session): Promise<string> {
   session.freshContext = descriptor.capabilities.freshContext === true;
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
+  session.threadGroups = "group" in OrchestrationV2ThreadLaunchInput.fields &&
+    "threadGroups" in descriptor.capabilities && descriptor.capabilities.threadGroups === true;
 
   const result = await fetchTicket(session);
   const wsTicket = Redacted.value(result.ticket);
@@ -910,6 +915,12 @@ function runSocket(session: Session, url: string) {
     let banners: ReadonlyArray<NonNullable<ReturnType<typeof providerBanner>>> = [];
     yield* client[WS_METHODS.subscribeServerConfig]({ workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true }).pipe(
       Stream.runForEach((event) => Effect.sync(() => {
+        if (event.type === "snapshot") {
+          session.groupsEnabled = session.threadGroups && "threadGroupsEnabled" in event.config.settings &&
+            event.config.settings.threadGroupsEnabled === true;
+        } else if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
+          rowsChanged(session);
+        }
         const providers = event.type === "snapshot" ? event.config.providers
           : event.type === "providerStatuses" ? event.payload.providers : undefined;
         if (providers === undefined) return;
@@ -1220,9 +1231,9 @@ async function connect(origin: string, auth: SessionAuth) {
     if (detail !== undefined) {
       await Effect.runPromise(publishDetail(session, detail));
       if (active !== session) throw new HelperError("The connection attempt was cancelled.");
-      return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext }, ...helperMeta() };
+      return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups }, ...helperMeta() };
     }
-    return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext }, ...helperMeta() };
+    return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups }, ...helperMeta() };
   } catch (error) {
     const reason = message(error, "Could not synchronize with T3.");
     const code = errorCode(error);
@@ -1322,6 +1333,8 @@ function runRpc<A, E>(session: Session, request: Effect.Effect<A, E>, failure?: 
 async function readServerConfig(session: ConnectedSession) {
   const config = await runRpc(session, session.client[WS_METHODS.serverGetConfig]({}),
     "Could not read the T3 environment configuration.");
+  session.groupsEnabled = session.threadGroups && "threadGroupsEnabled" in config.settings &&
+    config.settings.threadGroupsEnabled === true;
   // The pinned project/model settings functions accept full ServerSettings.
   return { ...config, settings: { ...config.settings, usageLimitSources: {} } };
 }
@@ -1735,6 +1748,7 @@ function withFastModeDefault(models: readonly { instanceId: string; model: strin
 async function launchThread(session: ConnectedSession, params: Params) {
   const requestedProject = optionalProjectId(params);
   const { defaults, isRepo, refs, models } = await launchOptions(session, requestedProject);
+  if (params.group != null && !session.groupsEnabled) throw new HelperError("Thread groups are disabled on this server.");
   const explicitTitle = typeof params.title === "string" ? params.title.trim() : "";
   const text = typeof params.text === "string" ? params.text : "";
   const files = Array.isArray(params.files) ? params.files : [];
@@ -1767,6 +1781,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
       threadId: ThreadId.make(randomUUID()),
       projectId: requestedProject ?? ProjectId.make("scratch"),
       creationSource: "web",
+      ...(params.group == null ? {} : { group: params.group }),
       title: explicitTitle || deriveThreadTitleSeed({ text: typedText,
         attachments: files.map((file) => attachmentSeed(file)) }),
       generateTitle: explicitTitle === "" && hasMessage,
@@ -1954,6 +1969,7 @@ function addChildAttention(session: Session, row: OrchestrationV2ThreadShell, pa
 }
 
 type NavigatorClock = {
+  groupsEnabled?: boolean;
   now: string; childAttention?: ReadonlyMap<ThreadId, PendingSubagentRequest>;
   /** Stock's Working shelf (on by default): placement and return times from its tracker. */
   working?: { isWorking: (row: OrchestrationV2ThreadShell) => boolean; returnedAt: (row: OrchestrationV2ThreadShell) => number | undefined };
@@ -1963,7 +1979,7 @@ type NavigatorClock = {
 // refreshes the navigator when a finished thread's grace period ends.
 function navigatorClock(session: Session, childAttention: Map<ThreadId, PendingSubagentRequest>, workingShelf: boolean): NavigatorClock {
   const environmentId = session.environmentId!;
-  const clock: NavigatorClock = { now: new Date().toISOString(), childAttention };
+  const clock: NavigatorClock = { now: new Date().toISOString(), childAttention, groupsEnabled: session.groupsEnabled };
   if (!session.inbox) {
     const inbox = createInboxReturnTracker();
     inbox.subscribe(() => { if (session.connected && active === session) emit({ event: "project-navigation-changed" }); });
@@ -1999,7 +2015,7 @@ function threadShelf(row: OrchestrationV2ThreadShell, environmentId: Environment
   if (row.snoozedUntil != null && effectiveSnoozed(
     presentThreadShell(environmentId, row, clock.childAttention?.get(row.id)), clock)) return "snoozed";
   if (row.settledAt != null) return "settled";
-  return clock.working?.isWorking(row) ? "working" : "active";
+  return clock.working?.isWorking(row) && !(clock.groupsEnabled && "group" in row && row.group) ? "working" : "active";
 }
 
 function orderedProjectThreads(threads: readonly OrchestrationV2ThreadShell[], environmentId: EnvironmentId, clock: NavigatorClock) {
@@ -2840,13 +2856,18 @@ async function handle(method: unknown, params: Params) {
       }
       const environmentId = session.environmentId!;
       const clock = navigatorClock(session, childAttention, params.workingShelf !== false);
+      const activeRows = rows.filter(row => threadShelf(row, environmentId, clock) === "active").map(row =>
+        ({ ...presentThreadShell(environmentId, row, childAttention.get(row.id)), row }));
+      const keys = inboxOrder(activeRows, clock.working && (item => clock.working!.returnedAt(item.row)));
+      const order = new Map(activeRows.map(item => [item.id, keys.get(item)]));
       const threads = orderedProjectThreads(rows, environmentId, clock).map((row) => {
         const local = requestAttention(row);
         const child = childAttention.get(row.id);
         const shelf = threadShelf(row, environmentId, clock);
         return { ...jsonObject(encodeThreadRow(row)),
+          ...(session.groupsEnabled ? { canGroup: isListedThreadLineage(row.lineage) } : { group: null }),
           ...(session.threadAutoSettleOptOut ? { canSetAutoSettle: true } : {}),
-          location: seen.has(row.id) ? "archive" : "active", shelf,
+          location: seen.has(row.id) ? "archive" : "active", shelf, inboxOrderKey: order.get(row.id),
           // Stock hides bulk Snooze unless every selected thread passes canSnooze.
           canSnooze: canSnooze(presentThreadShell(environmentId, row, child), clock),
           projectActivity: (shelf === "active" || shelf === "working") && isListedThreadLineage(row.lineage) ? projectActivity(row, child) : ProjectActivity.None,
@@ -3634,6 +3655,14 @@ async function handle(method: unknown, params: Params) {
         case "move-down": return moveThread(session, threadId, 1, params.workingShelf !== false);
         case "settle": return undoable(session, "settle", threadId, () => dispatch(session, { ...target, type: "thread.settle" }));
         case "unsettle": return dispatch(session, { ...target, type: "thread.unsettle", reason: "user" });
+        case "group": {
+          if (!session.threadGroups) throw new HelperError("This T3 server or helper does not support thread groups.");
+          if (!session.groupsEnabled) throw new HelperError("Enable thread groups in the server settings first.");
+          if (params.expectedGroup === undefined) throw new HelperError("Refresh the group before changing its members.");
+          const command = Schema.decodeUnknownSync(OrchestrationV2Command)({ ...target,
+            type: "thread.group.set", group: params.group, expectedGroup: params.expectedGroup });
+          return dispatch(session, command);
+        }
         case "auto-settle": {
           if (!session.threadAutoSettleOptOut) throw new HelperError("This T3 server does not support per-thread auto-settle settings.");
           if (typeof params.enabled !== "boolean") throw new HelperError("Choose a per-thread auto-settle setting.");

@@ -2,6 +2,7 @@
 ;; emacs -Q --batch -L . -l tests/t3-shell-sidebar-unit.el -f ert-run-tests-batch-and-exit
 (require 'ert)
 (require 't3-shell-sidebar)
+(require 't3-shell-groups)
 
 (defun t3-shell-sidebar-unit--row (id title &rest fields)
   ;; FIELDS come first, so they win over the defaults in `alist-get'.
@@ -64,7 +65,7 @@
             (t3-shell-sidebar-unit--row "e" "Broke" 'status "failed" 'lastError "HTTP 400")
             (t3-shell-sidebar-unit--row "f" "Later" 'shelf "snoozed" 'snoozedUntil "2099-01-01T09:00:00Z")
             (t3-shell-sidebar-unit--row "g" "Gone" 'shelf "archive"))
-    (t3-shell-sidebar-render)
+    (t3-shell-sidebar-toggle-layout)
     (should-not (string-search "Side of done" (buffer-string)))
     (search-forward "Done one")
     (call-interactively (key-binding (kbd "TAB")))
@@ -168,7 +169,7 @@
             (t3-shell-sidebar-unit--row "c" "Parked" 'shelf "settled"))
     (t3-shell-sidebar-render)
     (let ((text (buffer-string)))
-      (should (< (string-search "Completed" text) (string-search "Working" text) (string-search "Settled" text)))
+      (should (< (string-search "Inbox" text) (string-search "Working" text) (string-search "Settled" text)))
       (should (string-match-p "Runs +Working$" text)))))
 
 ;; Snoozed and settled rows are one quiet line each, as stock's shelves draw them.
@@ -695,7 +696,7 @@
               (o (seq-position lines "Other" (lambda (s l) (string-search l s)))))
           (should (< p a b))
           (should (< (string-search "Child A" (nth a lines)) (string-search "Child B" (nth b lines))))
-          ;; Other is in Completed, below the family in Needs input.
+          ;; The next inbox thread follows the whole family.
           (should (< b o)))
         ;; Stock lists only the parent, so the family needs you once.
         (should (string-search "1 need you" header-line-format))
@@ -768,6 +769,53 @@
      (with-temp-buffer
        (t3-shell-sidebar-mode)
        ,@body)))
+
+(ert-deftest t3-shell-sidebar-inbox-groups-fold-independently-of-sections ()
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "p" "Pinned one" 'shelf "pinned" 'group '((id . "g") (name . "Review")))
+            (t3-shell-sidebar-unit--row "a" "Ungrouped")
+            (t3-shell-sidebar-unit--row "b" "Attention" 'attention "approval"))
+      (list (t3-shell-sidebar-unit--row "q" "Running member" 'shelf "working" 'group '((id . "g") (name . "Review")))
+            (t3-shell-sidebar-unit--row "s" "Settled member" 'shelf "settled" 'group '((id . "g") (name . "Review"))))
+    (t3-shell-sidebar-render)
+    (should (string-search "Inbox · 2" (buffer-string)))
+    (should-not (string-search "Working ·" (buffer-string)))
+    (search-forward "Review · 2")
+    (t3-shell-sidebar-toggle-group)
+    (should (looking-at-p ".*Review"))
+    (should-not (string-search "Running member" (buffer-string)))
+    (t3-shell-sidebar-toggle-group)
+    (should (search-forward "Running member" nil t))
+    (should (< (point) (save-excursion (search-forward "Inbox"))))
+    (should-not (string-search "Settled member" (buffer-string)))
+    (search-forward "Review · 1")
+    (t3-shell-sidebar-toggle-group)
+    (should (string-search "Settled member" (buffer-string)))
+    (t3-shell-sidebar-cycle-all)
+    (t3-shell-sidebar-cycle-all)
+    (should (string-search "Running member" (buffer-string)))
+    (should (string-search "Settled member" (buffer-string)))))
+
+(ert-deftest t3-shell-sidebar-disabled-working-keeps-runs-in-inbox ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "r" "Run" 'activityRunStatus "running"))
+    (let ((t3-shell-working-shelf nil))
+      (t3-shell-sidebar-render)
+      (should (string-search "Inbox · 1" (buffer-string)))
+      (should (string-match-p "Run +Working$" (buffer-string)))
+      (should-not (string-search "Working ·" (buffer-string))))))
+
+(ert-deftest t3-shell-sidebar-group-change-carries-preconditions ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'group '((id . "A") (name . "Same")))
+            (t3-shell-sidebar-unit--row "b" "Two" 'canGroup t))
+    (setq t3-shell-sidebar--marks '(("unit" . "a") ("unit" . "b")))
+    (let* ((new '((id . "B") (name . "Same")))
+           (calls (t3-shell-sidebar-unit--calls
+                   (t3-shell-sidebar--set-thread-group (t3-shell-sidebar--targets) new))))
+      (should (equal new (alist-get 'group (nth 2 (assoc "b" calls)))))
+      (should (eq :null (alist-get 'expectedGroup (nth 2 (assoc "b" calls)))))
+      (should (equal "A" (t3-shell-get (nth 2 (assoc "a" calls)) 'expectedGroup 'id))))))
 
 (ert-deftest t3-shell-sidebar-settled-paginates-roots-and-keeps-marks ()
   (t3-shell-sidebar-unit--with-rows
@@ -1211,7 +1259,7 @@
       (list (t3-shell-sidebar-unit--row "a" "Pinned one" 'shelf "pinned")
             (t3-shell-sidebar-unit--row "b" "Done b")
             (t3-shell-sidebar-unit--row "c" "Done c"))
-    (setq t3-shell-sidebar--folded '(idle))
+    (setq t3-shell-sidebar--folded '(inbox))
     (t3-shell-sidebar-render)
     (goto-char (point-min))
     (let (stops)
@@ -1219,7 +1267,7 @@
         (t3-shell-sidebar-next-row)
         (push (buffer-substring-no-properties (line-beginning-position) (line-end-position)) stops))
       (should (string-search "Pinned one" (nth 1 stops)))
-      (should (string-match-p "\\`Completed · 2 ⋯" (nth 0 stops)))
+      (should (string-match-p "\\`Inbox · 2 ⋯" (nth 0 stops)))
       ;; Backwards reaches them too, and TAB unfolds the section from its header.
       (t3-shell-sidebar-previous-row)
       (should (string-search "Pinned one" (buffer-substring (line-beginning-position) (line-end-position))))

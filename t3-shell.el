@@ -947,6 +947,7 @@ MODE is nil, \"steer\" or \"queue\"."
                    ,@(when-let* ((m (plist-get draft :model-selection))) `((modelSelection . ,(t3-shell--json-selection m))))
                    ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
                    ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
+                   ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
                    ,@(when-let* ((w (plist-get draft :workspace-strategy))) `((workspaceStrategy . ,w)))
                    ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
     (setf (t3-shell-session-failure session) nil)

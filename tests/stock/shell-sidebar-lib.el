@@ -2,6 +2,8 @@
 ;; Not a scenario: run-all.sh skips files ending in -lib.el.
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
 (require 't3-shell-sidebar)
+;; Scenarios below exercise the split attention/completed layout.
+(setq t3-shell-sidebar-layout 'sections)
 
 (defun t3-sidebar-test-goto (sidebar title)
   "Put point on the sidebar row titled TITLE; return the position or nil."
