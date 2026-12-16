@@ -145,11 +145,11 @@
                            30)
        (let ((cells (t3-projects-test-cells index group)))
          (unless (equal "second, stock" (aref cells 4)) (error "Group servers: %S" (aref cells 4)))
-         (t3-shell-test-wait "two group threads" (lambda () (equal "2" (aref (t3-projects-test-cells index group) 1))) 30))
+         (t3-shell-test-wait "two recent threads and one older thread" (lambda () (equal "3" (aref (t3-projects-test-cells index group) 1))) 30))
        (when (equal group (t3-projects-test-group-of index first-url unrelated-id)) (error "The unrelated project joined the group"))
-       (princ "The index grouped both servers' checkouts and the subdirectory into one row (3 checkouts, 2 threads); the unrelated project stayed apart.\n")
+       (princ "The index grouped both servers' checkouts and the subdirectory into one row (3 checkouts, 3 threads); the unrelated project stayed apart.\n")
        (t3-stock-snap "01-index" :path "/")
-       ;; RET: the group's threads on both servers, not the unrelated one; ] pages in the old member.
+       ;; RET includes the older member of the group and excludes the unrelated project.
        (t3-projects-test-in index group #'t3-shell-projects-open)
        (let ((scoped (window-buffer)))
          (unless (with-current-buffer scoped (derived-mode-p 't3-shell-sidebar-mode)) (error "RET did not open a scoped thread list"))
@@ -162,7 +162,7 @@
          (t3-shell-test-wait "the older member" (lambda () (t3-projects-test-listed scoped old)) 30)
          (when (t3-projects-test-listed scoped foreign-old) (error "Paging the group listed an unrelated settled thread"))
          (t3-stock-snap "02-group-threads" :path "/")
-         (princ "RET listed the group's threads on both servers; ] paged in its older settled member only.\n")
+         (princ "RET listed both servers and loaded only the group's older settled member.\n")
          ;; RET on the second server's thread opens it; c starts a draft in a chosen checkout.
          (with-current-buffer scoped
            (goto-char (prop-match-beginning (t3-projects-test-listed scoped member-two)))
@@ -220,7 +220,7 @@
          (t3-shell-test-wait "Working" (lambda () (equal "Working" (funcall activity))) 60)
          (t3-stock-snap "03-working" :path "/")
          (t3-shell-test-wait "Unread" (lambda () (equal "Unread" (funcall activity))) 60)
-         (unless (equal "3" (aref (t3-projects-test-cells index group) 1)) (error "The run did not count as a group thread"))
+         (unless (equal "4" (aref (t3-projects-test-cells index group) 1)) (error "The run did not count as a group thread"))
          ;; The checkouts view puts the activity on the checkout that ran, and nowhere else.
          (with-current-buffer index (t3-shell-projects-toggle-checkouts))
          (let ((cell (lambda (url id) (substring-no-properties (aref (t3-projects-test-cells index (list 'checkout url id)) 3)))))
@@ -233,7 +233,7 @@
          ;; activity; the unrelated project goes.
          (with-current-buffer index (t3-shell-projects-filter "^sub "))
          (let ((cells (t3-projects-test-cells index group)))
-           (unless (and cells (equal "3" (aref cells 1)) (equal "Unread" (substring-no-properties (aref cells 3)))
+           (unless (and cells (equal "4" (aref cells 1)) (equal "Unread" (substring-no-properties (aref cells 3)))
                         (not (t3-projects-test-group-of-listed index first-url unrelated-id)))
              (error "Filtering by a member checkout gave %S" (buffer-local-value 'tabulated-list-entries index))))
          (with-current-buffer index (t3-shell-projects-filter ""))

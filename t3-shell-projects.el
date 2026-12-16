@@ -5,7 +5,7 @@
 ;; `t3-shell-projects-index' lists T3 projects on every connected server.  Checkouts of one
 ;; repository form a logical group across servers, as in the stock sidebar; T3 computes
 ;; each checkout's group key from the grouping preferences sent with the request.  A row
-;; shows its checkouts, live threads and the strongest activity among them (Attention,
+;; shows its checkouts, thread count and the strongest activity among them (Attention,
 ;; Failed, Unread, Working).  RET opens the group as a scoped sidebar (older settled threads
 ;; page in with `]'); C-u RET lists several groups together.  The manual order and the grouping
 ;; preferences are Customize state.  `S' edits a project's T3 overrides as JSON: on a group row,
@@ -180,13 +180,15 @@ Saved manual order first, then pinned, then by name, scratch last."
   (mapcar (lambda (e) (cons (t3-shell-env-url (car e)) (alist-get 'id (cdr e)))) entries))
 
 (defun t3-shell-projects--thread-stats (entries)
-  "(COUNT . ACTIVITY) over the live, listed threads of checkout ENTRIES."
-  (let ((scope (t3-shell-projects--scope entries)) (count 0) (activity 0))
-    (dolist (row (t3-shell-all-rows))
-      (when (and (member (cons (t3-shell-env-url (car row)) (alist-get 'projectId (cdr row))) scope)
-                 (not (equal (alist-get 'shelf (cdr row)) "archive")))
+  "Count the families listed by ENTRIES' scoped sidebar and their peak activity.
+Older Settled counts exclude live rows, so no page fetch is needed."
+  (let* ((t3-shell-sidebar--scope (t3-shell-projects--scope entries))
+         (t3-shell-sidebar--filter nil) (t3-shell-sidebar--older nil)
+         (count (t3-shell-sidebar--unloaded)) (activity 0))
+    (pcase-dolist (`((,_env . ,row) . ,depth) (t3-shell-sidebar--nest (t3-shell-sidebar--entries)))
+      (when (zerop depth)
         (cl-incf count)
-        (setq activity (max activity (or (alist-get 'projectActivity (cdr row)) 0)))))
+        (setq activity (max activity (or (alist-get 'projectActivity row) 0)))))
     (cons count activity)))
 
 ;;;; Rendering
