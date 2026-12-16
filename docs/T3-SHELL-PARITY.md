@@ -2,7 +2,7 @@
 
 One row per feature: every row of the old PARITY.md matrix (deleted at M8), every old-UI scenario,
 every DESIGN feature.
-Reference: stock T3 Code v0.1.11 (`59651c1`). The **desktop reference** is the stock web client
+The original screenshot pairs use stock T3 Code v0.1.11 (`59651c1`). The [Nightly workflows](#nightly-workflows) table covers the newer commands and their verification separately. The **desktop reference** is the stock web client
 served by the same disposable server a scenario drives. The desktop app renders this same client:
 it serves `apps/server/dist/client` (stock `apps/desktop/src/app/DesktopEnvironment.ts:211`,
 `DesktopApp.ts:189`) through its app protocol and loads it in the main window
@@ -18,6 +18,23 @@ cannot build (named); **out** = outside T3 Shell's scope (reason given).
 
 Shots live in `docs/screenshots/parity/SCENARIO/`. "Checked" notes say what the pair agrees on
 and what differs by design.
+
+## Nightly workflows
+
+The default sidebar is now Inbox. Older screenshots show the optional split view. The table lists the checks available for each workflow. A fixture exercises the client protocol locally. It does not exercise a hosted tracker or a real account.
+
+| Workflow | Checks | Behavior and limits |
+| --- | --- | --- |
+| Inbox, named groups and Working | Sidebar ERT, helper fixture | Groups sync when enabled on T3. Group actions can span hosts and require confirmation. Switch to separate Needs input and Completed sections with `C-c v`. |
+| Settled and project counts | Sidebar and projects ERT, `shell-projects` | Counts include unloaded history. Settled combines hosts by settlement time and pages by parent, first ten and then 25 at a time. |
+| Child rows and subagents | Sidebar and child attention ERT, `shell-subagent-attention`, `shell-delegated-attention` | Children start hidden. `TAB` toggles one family. The details panel can inspect children on their own hosts and stop an individual running agent. |
+| Thread details and usage | Shell and usage ERT, helper fixture | `C-c i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
+| Pull requests and issues | Forge ERT, helper fixture | Browse, filter, comment and change state. Merges require the reviewed head. Available actions depend on the tracker and server permissions. |
+| Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. |
+| Scripts, terminals and previews | Tools ERT, helper fixture | Run scripts and shells in the mapped checkout. Use the system browser for previews. Remote loopback can require port forwarding. |
+| Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
+| Provider and server preferences | Settings ERT, helper fixture, `shell-git` | Inspect and refresh providers, enable or disable them and change server defaults. Installation and authentication stay in T3 Code. |
+| Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 
 ## Shell buffer (M2)
 
@@ -92,7 +109,7 @@ and what differs by design.
 
 | Feature | Scenario / test | Shots | Status | Note |
 | --- | --- | --- | --- | --- |
-| Sections, attention, open/peek, marks, pin, settle, snooze, unread, rename, archive, delete, undo | shell-sidebar | 01–04 | done | Checked: Approval/Done labels, compact settled/snoozed rows, `1h` to wake, "No threads yet". By design: Needs input/Completed split (stock: one active list), status glyph and detail line, empty sections hidden (stock: "Settled 0") |
+| Sections, attention, open/peek, marks, pin, settle, snooze, unread, rename, archive, delete, undo | shell-sidebar | 01–04 | done | Checked: Approval/Done labels, compact settled/snoozed rows, `1h` to wake, "No threads yet". The screenshot uses the split layout. Inbox combines these sections. Both layouts keep the status glyph and detail line and hide empty sections. |
 | Working shelf, presets, bulk wake/snooze/unpin/retitle, Woke | shell-sidebar-shelf | 01–04 | done | Checked: Working shelf and label, Snoozed order and `1h`, Woke, retitled titles. Shelf off: `t3-shell-working-shelf` (stock setting) passes `workingShelf`; the off case has no stock run |
 | Early wake, child attention, child wake, Dismiss Woke | shell-sidebar-attention | 01–03 | done | Checked: Failed while unseen then none, Input on the parent only, Snoozed Unrelated. By design: side chats listed under parents |
 | Nested subagent attention (T3 `delegate_task` children) | shell-subagent-attention, ERT | 01–02 | done | pair checked: a grandchild's approval flags child and parent ("Subagent needs approval"), answered from the parent's "Approval needed from Child B" card; a question flags no one, as stock; card at the end of the transcript, stock's in the composer |
@@ -131,9 +148,7 @@ and what differs by design.
 
 ## Outside T3 Shell's scope
 
-The mission is the three workflow families (project-aware navigation, thread creation, paginated
-history) plus the agent-shell-style shell. These desktop surfaces have no T3 Shell equivalent by
-design: integrated terminal (`terminal.md`; Emacs has its own), voice input, settings pages
-(appearance, keybindings, providers, secrets stores, devices, usage, diagnostics), in-app
-browser, snap-shot, guest links, mobile notifications, issues/pull-requests/triage pages,
-scheduled tasks, background service, updates.
+Emacs manages appearance and keybindings. T3 Code handles provider installation and sign-in,
+secret stores, devices, guest links, mobile notifications, background service and updates.
+The Emacs workflows use an Emacs shell, the system browser and a configurable dictation
+command. They do not embed the desktop terminal, browser or speech engine.

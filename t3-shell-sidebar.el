@@ -2,9 +2,9 @@
 
 ;;; Commentary:
 
-;; A side window listing every thread on every connected T3 server, in the agent-view
-;; sections of agent-shell-vertico's sidebar (Pinned, Needs input, Working, Completed,
-;; Snoozed, Settled) or grouped by project.  It reads only the session layer's rows: T3 owns
+;; A side window listing threads across connected T3 servers.  The Inbox combines
+;; Needs input and Completed.  The split layout and project view stay available.
+;; TAB expands a family, named group or section.  T3 owns
 ;; pin, snooze, settle, unread and their order, and the helper computes each row's shelf,
 ;; attention and wake time as the stock sidebar does.  Actions go to T3 through
 ;; `t3-shell-thread-call' and apply to the marked rows, or the row at point.

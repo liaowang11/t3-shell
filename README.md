@@ -18,7 +18,7 @@
 <p align="center">
   <img alt="Emacs 30.1+" src="https://img.shields.io/badge/Emacs-30.1%2B-7F5AB6?logo=gnuemacs&logoColor=white">
   <img alt="Node 24.10+" src="https://img.shields.io/badge/Node-24.10%2B-339933?logo=nodedotjs&logoColor=white">
-  <img alt="T3 Code source pin v0.1.15" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.15-111111">
+  <img alt="T3 Code source pin v0.1.16" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.16-111111">
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
 </p>
 
@@ -35,6 +35,8 @@ The desktop app, the web app and T3 Shell read the same server, so a thread star
 - **A shell per thread.** Send, steer a busy run, queue behind it, stop it. Pick the model, effort, access and interaction mode from the header. Complete `@files`, `/commands` and skills. Attach files and pasted images.
 - **Requests inline.** Approve, decline or always allow a tool call with one key, or type feedback to decline. Answer agent questions with digits. A subagent's approval surfaces in its parent's shell.
 - **A shared inbox.** Named groups, pinned threads, optional Working, Snoozed and Settled across all connected servers. Switch to separate Needs input and Completed sections with `V`. Expand children with `TAB`. Mark rows for bulk pin, settle, snooze, archive or delete, and undo within 5 seconds.
+- **Thread details.** Follow tasks, context use and subagents in a side window. Open a shell, run project scripts or preview a development server from the thread’s checkout.
+- **Server dashboards.** Review Git changes, pull requests and issues. Inspect usage, manage scheduled tasks and edit provider and project defaults.
 - **Thread lifecycle.** Fork at any message, open side chats and merge back, rewind (with or without file restore), switch branches and worktrees, export a checkpoint patch or plan.
 - **Projects and history.** Every project and checkout on every connected server. Add, clone (by URL or from GitHub), import Claude, Codex and ACP sessions. Search message history across threads and servers; read a thread without opening it.
 - **Emacs-native.** Org links and bookmarks to threads and messages, a page-per-interaction viewport, a jump history, Consult and Embark integration, and OSC program status for terminal hosts.
@@ -51,7 +53,9 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 ## Status
 
-This checkout builds against **T3 Code v0.1.15** (`4a68c84`), as recorded in [`t3code.lock.json`](t3code.lock.json). CI checks the current pin and older v0.1.11 and v0.1.14 sources with synthetic peers; these checks alone are not proof of stock-server interoperability. Every feature in the [parity ledger](docs/T3-SHELL-PARITY.md) is asserted by a scenario against a real stock server or by a unit test, and most come with a screenshot pair: Emacs next to the stock web client (the same bundle the desktop app loads) at the same moment. T3 Connect relay discovery is not supported yet. Terminal, voice, settings pages, the in-app browser and the issue/PR triage pages are out of scope.
+This checkout builds against **T3 Code v0.1.16** (`64fe9a6`), as recorded in [`t3code.lock.json`](t3code.lock.json). CI also checks v0.1.11 and v0.1.14 sources with synthetic peers. The [parity ledger](docs/T3-SHELL-PARITY.md) distinguishes stock-server scenarios from unit tests and lists the desktop features that use Emacs equivalents. Older screenshots show the split sidebar layout.
+
+Use the helper from the same checkout as the Emacs package. Available operations depend on server capabilities, account permissions and tracker access. T3 Connect relay discovery remains unsupported.
 
 T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper binaries for each release tag.
 
@@ -141,7 +145,7 @@ By default, T3 Shell looks for the helper in this order:
 3. A locally built `dist/helper.mjs` beside `t3-shell-client.el`
 4. A cached helper downloaded by `M-x t3-shell-install-helper` (SHA-256 verified against the matching GitHub Release)
 
-For a **tagged release**, use that tag for both the Emacs package and the prebuilt helper. [T3 Shell v0.1.3](https://github.com/liaowang11/t3-shell/releases/tag/v0.1.3) ships a helper pinned to T3 Code v0.1.15. **For untagged revisions of main, build the helper from the same checkout**, since the package version may not change between releases.
+For a **tagged release**, use that tag for both the Emacs package and the prebuilt helper. [T3 Shell v0.1.3](https://github.com/liaowang11/t3-shell/releases/tag/v0.1.3) ships a helper pinned to T3 Code v0.1.15. **For untagged revisions, build the helper from the same checkout**, since the package version may not change between releases.
 
 ```elisp
 M-x t3-shell-install-helper
@@ -153,7 +157,7 @@ Or build `dist/helper.mjs` from source against the T3 Code revision pinned in `t
 
 ```sh
 cd /path/to/t3-shell
-git clone --depth 1 --branch v0.1.15 https://github.com/pingdotgg/t3code.git /path/to/t3code
+git clone --depth 1 --branch v0.1.16 https://github.com/pingdotgg/t3code.git /path/to/t3code
 scripts/install-t3-runtime /path/to/t3code
 npm ci
 npm run typecheck -- /path/to/t3code
@@ -175,7 +179,7 @@ The build refuses any other T3 Code revision (pass `--allow-mismatch` only in a 
 If you already have a running T3 server, use that environment rather than starting another one. To start a fresh local server against the current source pin, with a provider already signed in on that machine:
 
 ```sh
-npx --yes t3@0.1.15 --no-browser --host 127.0.0.1 --port 3773 \
+npx --yes t3@0.1.16 --no-browser --host 127.0.0.1 --port 3773 \
   --auto-bootstrap-project-from-cwd /path/to/project
 ```
 
@@ -185,7 +189,7 @@ Or for bearer auth, issue a short-lived client token in another terminal on the 
 
 ```sh
 (umask 077 && mkdir -p ~/.config/t3 &&
- npx --yes t3@0.1.15 auth session issue --scope orchestration:read \
+ npx --yes t3@0.1.16 auth session issue --scope orchestration:read \
    --scope orchestration:operate --ttl 1h --token-only > ~/.config/t3/local.token)
 ```
 
@@ -223,7 +227,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials. |
 | `M-x t3-shell-connections` | Check each host, connect, retry, pair or inspect diagnostics. |
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`). |
-| `M-x t3-shell-git` | Review Git status on the thread’s server. `d` shows the diff, `m` marks files, `a` chooses an action. Confirm commits, pushes, fast-forward pulls and PR creation separately. Push alone leaves uncommitted changes alone. |
+| `M-x t3-shell-git` | Review Git status on the thread’s server. `d` shows the diff, `m` marks files, `a` chooses an action. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |
 | `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. |
 
@@ -299,11 +303,24 @@ newline there. Idle primary submission, queued edits and request responses
 are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
 
-In the sidebar, child rows start collapsed. `TAB` on a parent expands or hides its children, one level at a time. On a heading it folds or expands the section or project. `Shift-TAB` folds all visible groups, then expands them on the next press. Settled combines all connected servers, most recently settled first. The count includes older threads on the server. The first ten parents appear initially. Press `]` or `RET` on **Show more** for the next 25. Children follow their parent, indented two spaces per level, and do not use a slot on the page. The age shows time since the last user message, falling back to the last thread update.
+### Sidebar
 
-Use `G` to group marked threads, move them between named groups or remove them. On a group heading, `.` or `G` offers group actions across connected servers. Membership syncs with T3 when thread groups are enabled. In Evil normal and motion states use `C-c g`, `C-c v` and `C-c w` for group actions, layout and Working. Set `t3-shell-sidebar-layout` to `sections` to start with the split view.
+Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
 
-`RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
+**Settled** combines all connected servers, most recently settled first. The displayed age measures time since the last user message or thread update. Both Settled and the project index include older threads outside the loaded page and count each family once. Settled starts with ten parents. Press `]` or `RET` on **Show 25 more** to see the next page. Expanding children keeps every parent on the page.
+
+Press `C-c g` on a thread to group it or the marked threads. On a named group heading, the same key opens group actions. Changes to the whole group include members outside the current filter or page on connected servers. Check the count before confirming. Membership syncs with T3 when the server enables named groups.
+
+| Sidebar key | Action |
+| --- | --- |
+| `C-c v` | Switch between Inbox and separate Needs input and Completed sections. Set `t3-shell-sidebar-layout` to `sections` to start split. |
+| `C-c w` | Toggle Working for this session. Grouped threads stay with their group. |
+| `C-c P`, `C-c i`, `C-c u` | Open pull requests, issues or usage. |
+| `f`, `/`, `s` | Filter loaded rows, find in the current thread or search titles and messages across the scope. |
+
+With T3 Shell’s built-in Evil bindings, use `g j` for the next request, `g k` to delete, `g f` to filter and `g s` to search. Dashboards use `g r` to refresh in Evil and `g` in standard Emacs.
+
+In the standard Emacs keymap, `RET` opens a thread, `.` opens its menu, `m` marks rows for bulk actions, `P`/`e`/`z`/`A`/`k` pin, settle, snooze, archive and delete, `U` (or `undo`) restores the last action within 5 seconds, `s` searches, and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
 
 With Consult installed, `(require 't3-shell-consult)` and `t3-shell-consult-setup` remap `consult-line` and `consult-imenu` in shell buffers.
 
@@ -314,7 +331,7 @@ The shipped helper uses the upstream checkout pinned in `t3code.lock.json`. The 
 | CI target | What it checks |
 |---|---|
 | Emacs 30.1 | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
-| Node 24 + pinned v0.1.15 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
+| Node 24 + pinned v0.1.16 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
 | Node 24 + v0.1.11 (`59651c1`) and v0.1.14 (`c0eed73`) sources | The same checks against each candidate in its own isolated job. This does not change the release pin. |
 
 After building `dist/helper.mjs` as above, run the helper checks with:
