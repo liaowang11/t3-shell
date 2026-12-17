@@ -180,5 +180,69 @@
     (should (equal "notes.md:2" (t3-shell-markdown-unit--link out "Open")))
     (should (t3-shell-markdown-unit--plain out "https://x.y/z"))))
 
+(ert-deftest t3-shell-markdown-blocks-after-formatted-paragraph ()
+  (pcase-dolist (`(,source ,expected)
+                 '(("1. **First**" "1. First") ("- [x] Done" "☑ Done")
+                   ("> Quote" "▎ Quote") ("## Heading" "Heading")
+                   ("[^a]: Note" "[a]: Note")))
+    (should (equal (concat "Intro\n" expected "\n")
+                   (t3-shell-markdown-render (concat "**Intro**\n" source))))))
+
+(ert-deftest t3-shell-markdown-heading-hashes ()
+  (let ((out (t3-shell-markdown-render "  ## C# ##\n# F#")))
+    (should (equal out "C#\nF#\n"))
+    (should (equal "c" (get-text-property 0 't3-shell-markdown-anchor out)))))
+
+(ert-deftest t3-shell-markdown-fence-indent-and-line-endings ()
+  (let ((out (t3-shell-markdown-render "  ~~~\r\n a\r\n   b\r\n  ~~~\r\nEnd")))
+    (should (equal "a\n b\nEnd\n" out))
+    (should (equal "a\n b" (get-text-property 0 't3-shell-code out)))))
+
+(ert-deftest t3-shell-markdown-fence-only-selects-configured-modes ()
+  (let (called)
+    (cl-letf (((symbol-function 't3-test-global-mode) (lambda () (setq called t))))
+      (should (equal "t3-test-global\nx\n"
+                     (t3-shell-markdown-render "```t3-test-global\nx\n```")))
+      (should-not called)
+      (should (eq 'emacs-lisp-mode (t3-shell-markdown--mode "elisp"))))))
+
+(ert-deftest t3-shell-markdown-definition-after-code ()
+  (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
+    (should (equal "doc\nx\n" out))
+    (should (equal "notes.md" (t3-shell-markdown-unit--link out "doc")))))
+
+(ert-deftest t3-shell-markdown-table-code-and-column-count ()
+  (let ((out (t3-shell-markdown-render "a | b\n--|--\n``x|y`` | z")))
+    (should (equal '(("a" "b") ("x|y" "z")) (get-text-property 0 't3-shell-table out))))
+  (should (equal "a | b\n-|-|-\n" (t3-shell-markdown-render "a | b\n-|-|-"))))
+
+(ert-deftest t3-shell-markdown-literal-delimiters ()
+  (dolist (text '("foo__bar__baz" "a **partial" "a ~~partial" "*unfinished" "a * b * c" "*one_" "x ** y"))
+    (should (equal text (t3-shell-markdown-inline text))))
+  (let ((out (t3-shell-markdown-inline "**a *b* c** ~~d~~")))
+    (should (equal "a b c d" out))
+    (should (memq 'bold (get-text-property 2 'face out)))
+    (should (memq 'italic (get-text-property 2 'face out)))
+    (should (member '(:strike-through t) (get-text-property 6 'face out)))))
+
+(ert-deftest t3-shell-markdown-prompt-code-spacing ()
+  (should (equal "`` a ``" (t3-shell-markdown-inline "`` a ``" nil t)))
+  (should (equal "a b" (t3-shell-markdown-inline "`a\nb`"))))
+
+(ert-deftest t3-shell-markdown-consecutive-prose-paths ()
+  (let ((out (t3-shell-markdown-render "/tmp/a_b.txt /tmp/c_d.txt")))
+    (should (equal "a_b.txt c_d.txt\n" out))
+    (should (equal "/tmp/c_d.txt" (t3-shell-markdown-unit--link out "c_d.txt")))))
+
+(ert-deftest t3-shell-markdown-underscore-email ()
+  (let ((out (t3-shell-markdown-render "To first_last@example.org.")))
+    (should (equal "To first_last@example.org.\n" out))
+    (should (equal "mailto:first_last@example.org" (t3-shell-markdown-unit--link out "first_last")))))
+
+(ert-deftest t3-shell-markdown-escaped-destination-and-code-label ()
+  (let ((out (t3-shell-markdown-render "[use `]`](https://example.org/?a=1&amp;b=2)")))
+    (should (equal "use ]\n" out))
+    (should (equal "https://example.org/?a=1&b=2" (t3-shell-markdown-unit--link out "use")))))
+
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here
