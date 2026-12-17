@@ -31,7 +31,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Thread details and usage | Shell and usage ERT, helper fixture | `C-c i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
 | Pull requests and issues | Forge ERT, helper fixture | Browse, filter, comment and change state. Merges require the reviewed head. Available actions depend on the tracker and server permissions. |
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. |
-| Scripts, terminals and previews | Tools & terminal ERT, helper fixture | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout and previews in the system browser (remote loopback can require port forwarding). |
+| Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
 | Provider and server preferences | Settings ERT, helper fixture, `shell-git` | Inspect and refresh providers, enable or disable them and change server defaults. Installation and authentication stay in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
@@ -151,6 +151,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 Emacs manages appearance and keybindings. T3 Code handles provider installation and sign-in,
 secret stores, devices, guest links, mobile notifications, background service and updates.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
-(falling back to an Emacs `shell`), open previews in the system browser, and invoke a
-configurable local dictation command. They do not embed T3's desktop terminal UI, browser,
-or speech engine.
+(falling back to an Emacs `shell`), open browser previews and signed file-asset previews in
+the system browser, display remote unmapped text files read-only via T3 Code's file RPCs,
+and invoke a configurable local dictation command. They do not embed T3's desktop terminal
+UI, browser, or speech engine.

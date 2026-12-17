@@ -272,17 +272,26 @@ use `(keymap-set prog-mode-map "C-c t" #'t3-shell-stage-region)`; T3 Shell
 doesn't install a global editor key. For immediate submission to an empty
 draft, explicitly run `M-x t3-shell-send-region`.
 
-A remote file link with no mapping offers **Copy location** or **Cancel** in
-the shell, viewport and transcript reader. Copy includes the source host,
-thread, checkout (when known), relative path and any line/column range. It
-doesn’t open a same-named file on the Emacs machine.
-To open them, set `t3-shell-remote-file-name-function` to a function of
+On a remote server, strict in-workspace absolute links (including `file:///`
+URLs) are relativized against the thread's workspace before checking your
+local mapping. Set `t3-shell-remote-file-name-function` to a function of
 `(env workspace path)` that returns the corresponding absolute local or TRAMP
 file name, or nil for an unmapped checkout. The mapper receives only a decoded
-workspace-relative path, with no `..` components in either slash style.
-Absolute paths, file URLs and home-relative paths are not mapped. Choose the
-trusted checkout in the mapper; do not URL-decode the path again. Web links
-need no mapping.
+workspace-relative path, with no `..` components in either slash style; UNC
+paths, non-empty-host `file://` URLs, editor URLs and other custom schemes are
+blocked. Choose the trusted checkout in the mapper; do not URL-decode the
+path again.
+
+When the connected helper supports remote file access (`remoteFileAccess`),
+`RET` opens previewable extensions (`t3-shell-remote-browser-preview-extensions`,
+such as HTML, PDF, images, audio and video) in your system browser via a
+short-lived same-origin `/api/assets/...` URL (falling back to any mapped
+file on failure), opens mapped workspace files in Emacs, and opens unmapped
+workspace files or safe remote host paths (`/tmp/...`, `~/...`) read-only in
+Emacs via T3 Code's `projects.readFile` (`g` refresh, `b` browser preview,
+`w` copy location, `q` quit). Press `C-u RET` to choose explicitly (or copy
+location), and legacy helpers continue offering **Copy location** / **Cancel**
+for unmapped workspace links. Web links need no mapping.
 
 ## Keys
 
