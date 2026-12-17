@@ -123,6 +123,42 @@
             (run-hook-with-args 'window-size-change-functions win)
             (should (t3-viewport-unit--shows buffer "abcdefghijklmnopqrstuvwxyz0123456789"))))))))
 
+(ert-deftest t3-shell-viewport-markdown-details ()
+  (t3-viewport-unit--with-shell
+      (session shell (t3-viewport-unit--items
+                      '(1 "show" "<details>\n<summary>Summary</summary>\n\n- **Body**\n</details>\n<details open><summary>Extra</summary>Visible</details>")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (should (t3-viewport-unit--shows viewport "Summary"))
+        (should-not (t3-viewport-unit--shows viewport "<details"))
+        (should-not (t3-viewport-unit--shows viewport "Body"))
+        (should (t3-viewport-unit--shows viewport "Visible"))
+        (goto-char (point-min))
+        (search-forward "Summary")
+        (t3-shell-viewport-toggle-fold)
+        (should (t3-viewport-unit--shows viewport "• Body"))
+        (search-forward "Extra")
+        (t3-shell-viewport-toggle-fold)
+        (t3-shell-viewport-refresh)
+        (should (t3-viewport-unit--shows viewport "• Body"))
+        (should-not (t3-viewport-unit--shows viewport "Visible"))))))
+
+(ert-deftest t3-shell-viewport-streaming-details ()
+  (let ((start "<details\topen><summary>Output</summary>\n```\n</details>\n```\nWorking"))
+    (t3-viewport-unit--with-shell
+        (session shell (t3-viewport-unit--items (list 1 "show" start)))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (with-current-buffer viewport
+          (should (t3-viewport-unit--shows viewport "Working"))
+          (t3-viewport-unit--project session (t3-viewport-unit--items (list 1 "show" (concat start "\n</details>"))))
+          (goto-char (point-min))
+          (search-forward "Output")
+          (should (t3-viewport-unit--shows viewport "Working"))
+          (should (t3-viewport-unit--shows viewport "</details>"))
+          (t3-shell-viewport-toggle-fold)
+          (should-not (t3-viewport-unit--shows viewport "Working"))
+          (should (t3-viewport-unit--shows viewport "Output")))))))
+
 (ert-deftest t3-shell-viewport-confirms-file-only-draft-discard ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "Hi" "Hello")))
     (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))

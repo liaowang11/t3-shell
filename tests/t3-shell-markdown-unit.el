@@ -264,5 +264,21 @@
   (should (equal '("12345" "abcd" "宽")
                  (t3-shell-markdown--wrap-cell "12345 abcd宽" 5))))
 
+(ert-deftest t3-shell-markdown-file-labels-distinguish-parents ()
+  (let ((out (t3-shell-markdown-render
+              "`modules/home/gui/darwin/aerospace.nix:3:2`\n\n`tests/aerospace.nix:4-7`")))
+    (should (equal "modules/home/gui/darwin/aerospace.nix:3:2"
+                   (t3-shell-markdown-unit--link out "aerospace.nix · gui/darwin · L3:C2")))
+    (should (equal "tests/aerospace.nix:4-7"
+                   (t3-shell-markdown-unit--link out "aerospace.nix · tests · L4–7"))))
+  (should (equal "x.txt · L2 x.txt · L3\n"
+                 (t3-shell-markdown-render "`src/x.txt:2` `src/x.txt:3`"))))
+
+(ert-deftest t3-shell-markdown-nested-lists-and-quoted-blocks ()
+  (let ((out (t3-shell-markdown-render
+              "1. First\n   - **Indented**\n\n> - [x] Done\n> > [Read](notes.md)\n> ```\n> *literal*\n> ```")))
+    (should (equal "1. First\n   ◦ Indented\n\n▎ ☑ Done\n▎ ▎ Read\n▎ *literal*\n" out))
+    (should (equal "notes.md" (t3-shell-markdown-unit--link out "Read")))))
+
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here

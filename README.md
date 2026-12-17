@@ -242,6 +242,16 @@ Optional integrations (opt-in):
 </tr>
 </table>
 
+In the shell or viewport, press `RET` on **Worked for…** to see a completed
+turn's tool calls, plan updates and progress messages. Use `RET` again on a
+group or command for more detail. A `◐` marks mixed outcomes. For example,
+a failed command and a successful retry show both exit codes when expanded.
+Markdown `<details>` sections use the same controls.
+
+Tables fit the narrowest window showing the buffer. Very narrow windows show
+each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to
+copy its unwrapped contents as Markdown, or add `C-u` for CSV.
+
 From an editor buffer, select text and run `M-x t3-shell-stage-region`.
 It appends a file/line reference and the selection to a draft; review it and
 press RET in the shell when ready. A single exact local checkout match is

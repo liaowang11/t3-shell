@@ -413,12 +413,35 @@ Commands such as `/usr/bin/python3 -m venv .venv' are not paths."
                (t3-shell-markdown-file-path-p candidate))
       candidate)))
 
+(defvar t3-shell-markdown--file-groups nil
+  "Automatic file labels grouped by basename in the current message.")
+
+(defun t3-shell-markdown--parent-label (file paths)
+  "Shortest distinctive parent suffix of FILE among PATHS, at least two folders."
+  (let* ((parts (butlast (split-string file "/" t)))
+         (depth (min 2 (length parts)))
+         (suffix (string-join (last parts depth) "/")))
+    (while (and (< depth (length parts))
+                (seq-some (lambda (other)
+                            (and (not (equal file other))
+                                 (equal suffix (string-join (last (butlast (split-string other "/" t)) depth) "/"))))
+                          paths))
+      (setq suffix (string-join (last parts (cl-incf depth)) "/")))
+    (unless (string-empty-p suffix) suffix)))
+
 (defun t3-shell-markdown-file-label (path)
-  "How stock labels a file link it found in text.
-The label is the file's name, then ` · L' and the line."
-  (pcase-let ((`(,file ,line) (or (t3-shell-markdown-file-position path) (list path))))
-    (let ((name (file-name-nondirectory (directory-file-name file))))
-      (concat (if (string-empty-p name) file name) (if line (format " · L%d" line) "")))))
+  "Display PATH with a distinguishing parent and optional line range."
+  (pcase-let* ((`(,file ,line ,column ,end) (t3-shell-markdown-file-position path))
+               (file (directory-file-name (string-replace "\\" "/" file)))
+               (name (file-name-nondirectory file))
+               (paths (when t3-shell-markdown--file-groups
+                        (cl-pushnew file (gethash name t3-shell-markdown--file-groups) :test #'equal))))
+    (string-join (delq nil (list (if (string-empty-p name) file name)
+                                 (and (cdr paths) (t3-shell-markdown--parent-label file paths))
+                                 (cond ((and line end (> end line)) (format "L%d–%d" line end))
+                                       ((and line column) (format "L%d:C%d" line column))
+                                       (line (format "L%d" line)))))
+                 " · ")))
 
 (defun t3-shell-markdown--prose-file-paths (text)
   "(INDEX . PATH) for each complete absolute file path in prose TEXT.
@@ -526,7 +549,7 @@ javascript: or zed: are not."
 (defun t3-shell-markdown--prose-links (text)
   "Return (START LABEL DESTINATION END) for paths and bare emails in TEXT."
   (let ((links (mapcar (lambda (path)
-                         (list (car path) (t3-shell-markdown-file-label (cdr path))
+                         (list (car path) nil
                                (cdr path) (+ (car path) (length (cdr path)))))
                        (t3-shell-markdown--prose-file-paths text)))
         (pos 0))
@@ -583,7 +606,7 @@ and code markers stay as typed (sent prompts)."
                     (while (and prose (<= (caar prose) (or found n)))
                       (pcase-let ((`(,start ,label ,dest ,end) (pop prose)))
                         (when (< pos start) (emit (substring text pos start)))
-                        (save-match-data (emit-link label dest))
+                        (save-match-data (emit-link (or label (t3-shell-markdown-file-label dest)) dest))
                         (setq pos end)
                         (while (and prose (< (caar prose) pos)) (pop prose))
                         (when (and found (< found pos))
@@ -1004,10 +1027,66 @@ A link definition cannot interrupt a paragraph."
                                   '(Lu Ll Lt Lm Lo Mn Mc Me Nd Nl No Pc))))
                       (downcase (string-trim text))))))
 
+(defvar t3-shell-markdown-details-function nil
+  "Function of block path, summary, body and open flag for details sections.")
+
+(defvar t3-shell-markdown--parents nil
+  "Enclosing block line numbers, innermost first.")
+
+(defun t3-shell-markdown--nested (text index indent)
+  "Render TEXT inside block INDEX, reserving INDENT columns."
+  (let ((t3-shell-markdown--parents (cons index t3-shell-markdown--parents))
+        (t3-shell-markdown-table-width (and t3-shell-markdown-table-width
+                                            (max 1 (- t3-shell-markdown-table-width indent)))))
+    (t3-shell-markdown--render text)))
+
+(defconst t3-shell-markdown--details-start
+  (rx bos (* blank) "<details" (group (? (+ blank) "open")) ">" (group (* nonl))))
+
+(defun t3-shell-markdown--details (first rest index)
+  "Read a details block from FIRST and REST at INDEX.
+Return (RENDERED . CONSUMED) or nil for incomplete streamed markup."
+  (when (string-match t3-shell-markdown--details-start first)
+    (let ((open (not (string-empty-p (match-string 1 first))))
+          (line (match-string 2 first)) (depth 1) (consumed 0) fence body)
+      (while (and line (> depth 0))
+        (cond
+         (fence (when (t3-shell-markdown--fence-close-p fence line) (setq fence nil)))
+         ((setq fence (nth 1 (t3-shell-markdown--fence line))))
+         (t
+          (when (string-match-p t3-shell-markdown--details-start line) (cl-incf depth))
+          (when (and (string-match (rx "</details>" (* blank) eos) line)
+                     (zerop (cl-decf depth)))
+            (setq line (substring line 0 (match-beginning 0))))))
+        (push line body)
+        (when (> depth 0) (setq line (pop rest)) (cl-incf consumed)))
+      (when (zerop depth)
+        (let* ((text (string-trim (string-join (nreverse body) "\n")))
+               (summary (if (string-match (rx bos "<summary>" (group (*? anychar)) "</summary>") text)
+                            (prog1 (match-string 1 text) (setq text (string-trim (substring text (match-end 0)))))
+                          "Details"))
+               (rendered (t3-shell-markdown--nested text index 4))
+               (label (t3-shell-markdown-inline summary)))
+          (cons (if t3-shell-markdown-details-function
+                    (funcall t3-shell-markdown-details-function
+                             (cons index t3-shell-markdown--parents) label rendered open)
+                  (concat label "\n" rendered))
+                consumed))))))
+
+(defconst t3-shell-markdown--quote-prefix (rx bos (* blank) ">" (? blank)))
+
 (defun t3-shell-markdown-render (text)
   "Render Markdown TEXT into a propertized string ending in a newline.
 Headings and footnotes carry `t3-shell-markdown-anchor' for fragment links;
 the whole result carries one `t3-shell-markdown-doc' value."
+  ;; Only ambiguous labels require a second layout pass (including table widths).
+  (let* ((t3-shell-markdown--file-groups (make-hash-table :test #'equal))
+         (rendered (t3-shell-markdown--render text)))
+    (if (seq-some #'cdr (hash-table-values t3-shell-markdown--file-groups))
+        (t3-shell-markdown--render text)
+      rendered)))
+
+(defun t3-shell-markdown--render (text)
   (let* ((lines (split-string (or text "") "\r\n?\\|\n"))
          (definitions (t3-shell-markdown--definitions-of lines))
          (t3-shell-markdown--definitions (nth 0 definitions))
@@ -1032,7 +1111,7 @@ the whole result carries one `t3-shell-markdown-doc' value."
                   (push id slugs)
                   id)))
       (while lines
-        (let ((line (pop lines)))
+        (let ((line (pop lines)) details)
           (cl-incf index)
           (cond
            ((memq index skip) (flush))
@@ -1047,6 +1126,24 @@ the whole result carries one `t3-shell-markdown-doc' value."
               (let ((closed nil))
                 (when lines (pop lines) (cl-incf index) (setq closed t))
                 (push (t3-shell-markdown--code-block language (nreverse code) closed) out))))
+           ((and (< (length t3-shell-markdown--parents) 16)
+                 (setq details (t3-shell-markdown--details line lines index)))
+            (flush)
+            (cl-incf index (cdr details))
+            (setq lines (nthcdr (cdr details) lines))
+            (push (car details) out))
+           ((and (< (length t3-shell-markdown--parents) 16)
+                 (string-match t3-shell-markdown--quote-prefix line))
+            (flush)
+            (let ((start index) (quoted (list (substring line (match-end 0)))))
+              (while (and lines (string-match t3-shell-markdown--quote-prefix (car lines)))
+                (push (substring (pop lines) (match-end 0)) quoted)
+                (cl-incf index))
+              (let* ((body (t3-shell-markdown--nested (string-join (nreverse quoted) "\n") start 2))
+                     (prefix (propertize "▎ " 'face 't3-shell-markdown-quote)))
+                (add-face-text-property 0 (length body) 't3-shell-markdown-quote t body)
+                (push (concat prefix (string-replace "\n" (concat "\n" prefix) (string-remove-suffix "\n" body)) "\n")
+                      out))))
            ;; Table: a header row followed by a separator row.
            ((and (string-match-p "|" line) lines (t3-shell-markdown--separator-p (car lines))
                  (= (length (t3-shell-markdown--split-row line))
@@ -1087,7 +1184,7 @@ the whole result carries one `t3-shell-markdown-doc' value."
                    (bullet (cond ((null task) (nth (mod depth 3) '("•" "◦" "▪")))
                                  ((string-match-p "[xX]" task) "☑")
                                  (t "☐"))))
-              (push (concat (make-string (* 2 depth) ?\s)
+              (push (concat (match-string 1 line)
                             (propertize bullet 'face 't3-shell-markdown-bullet) " "
                             (t3-shell-markdown-inline (match-string 4 line)) "\n")
                     out)))
@@ -1095,11 +1192,6 @@ the whole result carries one `t3-shell-markdown-doc' value."
             (flush)
             (push (concat (match-string 1 line) (propertize (match-string 2 line) 'face 't3-shell-markdown-bullet) " "
                           (t3-shell-markdown-inline (match-string 3 line)) "\n")
-                  out))
-           ((string-match "\\`[ \t]*>[ \t]?\\(.*\\)\\'" line)
-            (flush)
-            (push (concat (propertize "▎ " 'face 't3-shell-markdown-quote)
-                          (t3-shell-markdown-inline (match-string 1 line) 't3-shell-markdown-quote) "\n")
                   out))
            ((string-blank-p line)
             (flush)

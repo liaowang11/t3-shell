@@ -1057,19 +1057,27 @@ Link labels can depend on live thread titles: recheck what was actually used."
          (labeler t3-shell-markdown-link-label-function)
          (entry
           (if (and cached (equal text (car cached))
+                   (cl-every (lambda (fold)
+                               (eq (nth 2 fold) (t3-shell-ui--folded-p (car fold) (cadr fold))))
+                             (nth 3 cached))
                    (cl-every (lambda (dep)
                                (equal-including-properties
                                 (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
                              (nth 2 cached)))
               cached
-            (let* (dependencies
+            (let* (dependencies folds
                    (t3-shell-markdown-link-label-function
                     (and labeler (lambda (dest label)
                                    (let ((result (funcall labeler dest label)))
                                      (push (list dest label result) dependencies)
                                      result))))
+                   (t3-shell-markdown-details-function
+                    (lambda (path summary body open)
+                      (let ((key (format "details:%s:%S" id path)))
+                        (push (list key (not open) (t3-shell-ui--folded-p key (not open))) folds)
+                        (t3-shell-ui-fragment key nil summary nil nil body (not open)))))
                    (rendered (t3-shell-markdown-render text)))
-              (list text rendered dependencies)))))
+              (list text rendered dependencies folds)))))
     (puthash id entry next)
     (nth 1 entry)))
 
