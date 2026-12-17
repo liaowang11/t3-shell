@@ -50,12 +50,60 @@
   :type 'directory)
 
 (defcustom t3-shell-auto-install-helper 'ask
-  "Whether to download the T3 helper when no local helper is available.
-`ask' prompts before downloading, t downloads automatically, and nil
-requires running `t3-shell-install-helper' or building from source."
+  "How T3 Shell provisions or updates the helper when missing or stale.
+`ask' prompts with choices to download, build from source, or keep/skip.
+`download' (or t) downloads a verified prebuilt helper automatically.
+`build' (or `compile') builds from source via `scripts/build-helper'.
+`auto' downloads a compatible prebuilt helper and falls back to building.
+nil requires running `t3-shell-install-helper' or `t3-shell-build-helper'
+manually."
   :type '(choice (const :tag "Ask" ask)
-                 (const :tag "Automatically" t)
+                 (const :tag "Download prebuilt helper" download)
+                 (const :tag "Build from source" build)
+                 (const :tag "Auto (download, then build)" auto)
+                 (const :tag "Automatically (download)" t)
                  (const :tag "Never" nil)))
+
+(defconst t3-shell--minimum-helper-protocol 2
+  "Minimum helper protocol version required by this version of T3 Shell.")
+
+(defconst t3-shell--rolling-helper-tag "helper-latest"
+  "Rolling GitHub prerelease tag carrying the latest main helper build.")
+
+(defconst t3-shell--helper-source-files
+  '("build.mjs"
+    "dpop-auth.ts"
+    "helper.ts"
+    "inbox-order-legacy.ts"
+    "inbox-order.ts"
+    "package-lock.json"
+    "package.json"
+    "prompt-link-legacy.ts"
+    "prompt-link-source-control.ts"
+    "prompt-link-source.mjs"
+    "protocol-state.ts"
+    "provider-skills-driver.ts"
+    "provider-skills-legacy.ts"
+    "t3code.lock.json"
+    "terminal-attach-legacy.ts"
+    "terminal-attach.ts"
+    "thread-history.ts")
+  "Sorted list of helper build input files hashed into `helperSourceHash'.")
+
+(defvar t3-shell--install-require-compatible nil
+  "Non-nil when `t3-shell--install-helper' must verify `helper.meta.json'.")
+
+(defvar t3-shell--helper-update-in-flight nil
+  "Non-nil while an async managed helper update is running.")
+
+(defvar t3-shell--helper-update-waiters nil
+  "Waiters queued behind `t3-shell--helper-update-in-flight' as (ENV . FN).")
+
+(defvar t3-shell--helper-update-declined nil
+  "Non-nil after the user kept an existing stale helper during this session.")
+
+(defvar t3-shell--helper-stale-warned nil
+  "Non-nil once a stale-helper warning was shown during this session.")
 
 (defcustom t3-shell-helper-command nil
   "Command that starts the T3 helper, or nil to locate it automatically.
@@ -322,6 +370,76 @@ structures (backtraces, inspectors) never show a token.")
   (expand-file-name (format "v%s/helper.mjs" (or version t3-shell-version))
                     t3-shell-helper-directory))
 
+(defun t3-shell--managed-helper-path ()
+  "Return the managed rolling or source-built helper script path."
+  (expand-file-name "current/helper.mjs" t3-shell-helper-directory))
+
+(defun t3-shell--helper-meta-path (helper-path)
+  "Return sibling `helper.meta.json' path for HELPER-PATH."
+  (expand-file-name "helper.meta.json" (file-name-directory (expand-file-name helper-path))))
+
+(defun t3-shell--read-helper-meta (helper-path)
+  "Read sibling `helper.meta.json' for HELPER-PATH, or return nil."
+  (when-let* ((helper-path)
+              (meta-path (t3-shell--helper-meta-path helper-path))
+              ((file-readable-p meta-path)))
+    (condition-case nil
+        (with-temp-buffer
+          (insert-file-contents meta-path)
+          (let ((parsed (json-parse-buffer :object-type 'alist :null-object nil :false-object :false)))
+            (and (consp parsed) parsed)))
+      (error nil))))
+
+(defun t3-shell--checkout-helper-source-hash (&optional dir)
+  "Return SHA-256 digest of helper build inputs in DIR, or nil when incomplete."
+  (let ((root (or dir (t3-shell--source-directory))))
+    (when (and root
+               (cl-every (lambda (file) (file-readable-p (expand-file-name file root)))
+                         t3-shell--helper-source-files))
+      (with-temp-buffer
+        (set-buffer-multibyte nil)
+        (dolist (file t3-shell--helper-source-files)
+          (insert (encode-coding-string file 'utf-8) "\0")
+          (insert-file-contents-literally (expand-file-name file root))
+          (goto-char (point-max))
+          (insert "\0"))
+        (downcase (secure-hash 'sha256 (buffer-string)))))))
+
+(defun t3-shell--meta-staleness (meta &optional check-source)
+  "Return nil if helper metadata META is fresh, else a staleness symbol.
+Returns `source-changed' or `incompatible'."
+  (if (not (consp meta))
+      'incompatible
+    (let* ((expected-pin (t3-shell--source-helper-pin))
+           (expected-hash (when check-source (t3-shell--checkout-helper-source-hash)))
+           (proto (or (alist-get 'helperProtocol meta) 1))
+           (rev (t3-shell-string (alist-get 't3CodeRev meta)))
+           (source-hash (t3-shell-string (alist-get 'helperSourceHash meta))))
+      (cond
+       ((not (and (integerp proto) (>= proto t3-shell--minimum-helper-protocol)))
+        'incompatible)
+       ((and expected-pin
+             (or (null rev)
+                 (not (string-equal (downcase rev) (downcase (car expected-pin))))))
+        'incompatible)
+       ((and expected-hash (not (equal source-hash expected-hash)))
+        'source-changed)
+       (t nil)))))
+
+(defun t3-shell--helper-staleness (helper-path &optional check-source)
+  "Return nil if HELPER-PATH is fresh, else `source-changed' or `incompatible'."
+  (t3-shell--meta-staleness (t3-shell--read-helper-meta helper-path) check-source))
+
+(defun t3-shell--build-helper-script ()
+  "Return path to `scripts/build-helper' in the source directory, or nil."
+  (seq-find #'file-readable-p
+            (delete-dups
+             (delq nil
+                   (list (when-let* ((src (t3-shell--source-directory)))
+                           (expand-file-name "scripts/build-helper" src))
+                         (when t3-shell--directory
+                           (expand-file-name "scripts/build-helper" t3-shell--directory)))))))
+
 (defun t3-shell--parse-sha256sums (content filename)
   "Return the expected SHA-256 hex digest for FILENAME from CONTENT, or nil."
   (let ((case-fold-search t)
@@ -427,9 +545,15 @@ structures (backtraces, inspectors) never show a token.")
       (when (file-exists-p tmp)
         (delete-file tmp)))))
 
+(defun t3-shell--release-tag-base (version)
+  "Return base GitHub release URL directory for VERSION or rolling tag."
+  (let ((tag (if (string-prefix-p "helper-" version) version (format "v%s" version))))
+    (format "%s/%s/" (string-remove-suffix "/" t3-shell-release-base-url) tag)))
+
 (defun t3-shell--install-helper (version target download finish)
   "Verify and install VERSION to TARGET using DOWNLOAD, then call FINISH."
-  (let ((base (format "%s/v%s/" (string-remove-suffix "/" t3-shell-release-base-url) version)))
+  (let ((base (t3-shell--release-tag-base version))
+        (require-compatible t3-shell--install-require-compatible))
     (cl-labels ((fetch (name use)
                   (funcall download (concat base name)
                            (lambda (bytes err)
@@ -442,75 +566,347 @@ structures (backtraces, inspectors) never show a token.")
              (lambda (raw)
                (let* ((sums (decode-coding-string raw 'utf-8))
                       (expected (or (t3-shell--parse-sha256sums sums "helper.mjs")
-                                    (error "SHA256SUMS for v%s does not list helper.mjs" version))))
-                 (fetch "helper.mjs"
-                        (lambda (bytes)
-                          (let ((actual (secure-hash 'sha256 bytes)))
-                            (unless (equal actual expected)
-                              (error "Checksum mismatch for helper.mjs v%s (expected %s, got %s)"
-                                     version expected actual)))
-                          (t3-shell--write-binary-file target bytes)
-                          (funcall download (concat base "T3-LICENSE")
-                                   (lambda (license err)
-                                     (unless err
-                                       (ignore-errors
-                                         (let ((digest (t3-shell--parse-sha256sums sums "T3-LICENSE")))
-                                           (when (or (null digest) (equal (secure-hash 'sha256 license) digest))
-                                             (t3-shell--write-binary-file
-                                              (expand-file-name "T3-LICENSE" (file-name-directory target))
-                                              license)))))
-                                     (funcall finish target nil)))))))))))
+                                    (error "SHA256SUMS for %s does not list helper.mjs" version)))
+                      (meta-digest (t3-shell--parse-sha256sums sums "helper.meta.json")))
+                 (when (and require-compatible (null meta-digest))
+                   (error "Helper release %s lacks helper.meta.json" version))
+                 (cl-labels
+                     ((install-bundle (meta-bytes)
+                        (fetch "helper.mjs"
+                               (lambda (bytes)
+                                 (let ((actual (secure-hash 'sha256 bytes)))
+                                   (unless (equal actual expected)
+                                     (error "Checksum mismatch for helper.mjs %s (expected %s, got %s)"
+                                            version expected actual)))
+                                 (let ((meta-path (t3-shell--helper-meta-path target)))
+                                   (when (file-exists-p meta-path)
+                                     (delete-file meta-path))
+                                   (t3-shell--write-binary-file target bytes)
+                                   (when meta-bytes
+                                     (t3-shell--write-binary-file meta-path meta-bytes)))
+                                 (funcall download (concat base "T3-LICENSE")
+                                          (lambda (license err)
+                                            (unless err
+                                              (ignore-errors
+                                                (let ((digest (t3-shell--parse-sha256sums sums "T3-LICENSE")))
+                                                  (when (or (null digest) (equal (secure-hash 'sha256 license) digest))
+                                                    (t3-shell--write-binary-file
+                                                     (expand-file-name "T3-LICENSE" (file-name-directory target))
+                                                     license)))))
+                                            (funcall finish target nil)))))))
+                   (if meta-digest
+                       (fetch "helper.meta.json"
+                              (lambda (meta-bytes)
+                                (unless (equal (secure-hash 'sha256 meta-bytes) meta-digest)
+                                  (error "Checksum mismatch for helper.meta.json %s" version))
+                                (let ((meta (condition-case nil
+                                                (json-parse-string (decode-coding-string meta-bytes 'utf-8)
+                                                                   :object-type 'alist
+                                                                   :null-object nil :false-object :false)
+                                              (error nil))))
+                                  (when (and require-compatible
+                                             (eq (t3-shell--meta-staleness meta) 'incompatible))
+                                    (error "Helper release %s is incompatible with this checkout" version)))
+                                (install-bundle meta-bytes)))
+                     (install-bundle nil)))))))))
+
+(defun t3-shell--helper-fallback-eligible-p (err)
+  "Return non-nil when ERR warrants falling back to `helper-latest'."
+  (let ((msg (cond ((stringp err) err)
+                   ((consp err) (error-message-string err)))))
+    (and (stringp msg)
+         (string-match-p
+          "No matching release asset\\|HTTP 404\\|lacks helper\\.meta\\.json\\|is incompatible with this checkout"
+          msg))))
+
+(defun t3-shell--install-managed-helper (download finish)
+  "Download a compatible helper into `t3-shell--managed-helper-path'.
+Tries `t3-shell-version' first and falls back to `t3-shell--rolling-helper-tag'."
+  (let ((target (t3-shell--managed-helper-path)))
+    (let ((t3-shell--install-require-compatible t))
+      (t3-shell--install-helper
+       t3-shell-version target download
+       (lambda (path err)
+         (if path
+             (funcall finish path nil)
+           (if (t3-shell--helper-fallback-eligible-p err)
+               (let ((t3-shell--install-require-compatible t))
+                 (t3-shell--install-helper
+                  t3-shell--rolling-helper-tag target download finish))
+             (funcall finish nil err))))))))
 
 ;;;###autoload
 (defun t3-shell-install-helper (&optional version force callback)
   "Download and verify the prebuilt T3 helper for VERSION from GitHub Releases.
-Interactively, reinstall in the background and report the result.  From
-Lisp, reuse the cache unless FORCE is non-nil.  With CALLBACK, download
-in the background and call it with (PATH ERROR); otherwise return the
-installed path synchronously or signal an error."
+Interactively, reinstall in the background and report the result; with prefix
+arg FORCE, download the rolling `helper-latest' build directly.  From Lisp,
+reuse the cache unless FORCE is non-nil.  With CALLBACK, download in the
+background and call it with (PATH ERROR); otherwise return the installed path
+synchronously or signal an error."
   (interactive
-   (list nil t (lambda (_path err)
-                 (when err
-                   (message "T3 Shell: helper installation failed: %s" (error-message-string err))))))
+   (let ((rolling current-prefix-arg))
+     (list (and rolling t3-shell--rolling-helper-tag)
+           t
+           (lambda (path err)
+             (if err
+                 (message "T3 Shell: helper installation failed: %s" (error-message-string err))
+               (when path (t3-shell--after-helper-updated t)))))))
   (let* ((ver (or version t3-shell-version))
-         (target (t3-shell--cached-helper-path ver))
+         (rolling (equal ver t3-shell--rolling-helper-tag))
+         (target (if rolling (t3-shell--managed-helper-path) (t3-shell--cached-helper-path ver)))
+         (download (if callback #'t3-shell--download-bytes-async #'t3-shell--download-bytes))
          result failure)
     (if (and (not force) (file-exists-p target))
         (if callback (funcall callback target nil) target)
-      (when callback (message "T3 Shell: downloading helper v%s…" ver))
+      (when callback
+        (message "T3 Shell: downloading helper %s…" (if rolling ver (concat "v" ver))))
       (t3-shell--install-helper
-       ver target (if callback #'t3-shell--download-bytes-async #'t3-shell--download-bytes)
+       ver target download
        (lambda (path err)
-         (when path (message "T3 Shell: installed helper v%s to %s" ver path))
-         (if callback (funcall callback path err)
-           (setq result path failure err))))
+         (if (and err (null version) (not rolling) (t3-shell--helper-fallback-eligible-p err))
+             (let ((t3-shell--install-require-compatible t))
+               (t3-shell--install-helper
+                t3-shell--rolling-helper-tag (t3-shell--managed-helper-path) download
+                (lambda (fallback-path fallback-err)
+                  (when fallback-path
+                    (message "T3 Shell: installed rolling helper to %s" fallback-path))
+                  (if callback (funcall callback fallback-path fallback-err)
+                    (setq result fallback-path failure fallback-err)))))
+           (when path (message "T3 Shell: installed helper %s to %s" (if rolling ver (concat "v" ver)) path))
+           (if callback (funcall callback path err)
+             (setq result path failure err)))))
       (when failure (signal (car failure) (cdr failure)))
       result)))
 
+(defun t3-shell--run-build-helper-command (out-dir)
+  "Return (SCRIPT ARGS) to build helper into OUT-DIR, or signal if missing."
+  (let ((script (or (t3-shell--build-helper-script)
+                    (user-error "Helper build script scripts/build-helper not found"))))
+    (list script "--out-dir" (directory-file-name (expand-file-name out-dir)))))
+
+(defun t3-shell--build-helper-sync (out-dir)
+  "Synchronously build helper into OUT-DIR via `scripts/build-helper'."
+  (pcase-let* ((`(,script . ,args) (t3-shell--run-build-helper-command out-dir))
+               (buf (get-buffer-create "*t3-shell-helper-build*"))
+               (default-directory (file-name-directory (directory-file-name (file-name-directory script)))))
+    (with-current-buffer buf
+      (let ((inhibit-read-only t)) (erase-buffer)))
+    (message "T3 Shell: building Node helper from source…")
+    (let ((status (apply #'process-file script nil buf nil args))
+          (helper (expand-file-name "helper.mjs" out-dir)))
+      (unless (and (eql status 0) (file-exists-p helper))
+        (user-error "Helper build failed (exit %s); inspect *t3-shell-helper-build*" status))
+      (message "T3 Shell: built helper at %s" helper)
+      helper)))
+
+(defun t3-shell--build-helper-async (out-dir callback)
+  "Asynchronously build helper into OUT-DIR and call CALLBACK with (PATH ERR)."
+  (condition-case err
+      (pcase-let* ((`(,script . ,args) (t3-shell--run-build-helper-command out-dir))
+                   (buf (get-buffer-create "*t3-shell-helper-build*"))
+                   (default-directory (file-name-directory (directory-file-name (file-name-directory script))))
+                   (helper (expand-file-name "helper.mjs" out-dir)))
+        (with-current-buffer buf
+          (let ((inhibit-read-only t)) (erase-buffer)))
+        (message "T3 Shell: building Node helper from source…")
+        (make-process
+         :name "t3-shell-build-helper"
+         :buffer buf
+         :command (cons script args)
+         :noquery t
+         :sentinel (lambda (proc _event)
+                     (unless (process-live-p proc)
+                       (if (and (eql (process-exit-status proc) 0) (file-exists-p helper))
+                           (progn
+                             (message "T3 Shell: built helper at %s" helper)
+                             (funcall callback helper nil))
+                         (funcall callback nil
+                                  (list 'error (format "Helper build failed (exit %s); see *t3-shell-helper-build*"
+                                                       (process-exit-status proc)))))))))
+    (error (funcall callback nil err))))
+
+;;;###autoload
+(defun t3-shell-build-helper (&optional out-dir)
+  "Build the T3 Node helper from source in a compilation buffer.
+With prefix arg or OUT-DIR, choose the output directory; defaults to the
+managed helper directory inside `t3-shell-helper-directory'."
+  (interactive
+   (let ((default (file-name-directory (t3-shell--managed-helper-path))))
+     (list (if current-prefix-arg
+               (read-directory-name "Helper output directory: " default default nil)
+             default))))
+  (require 'compile)
+  (let* ((dest (expand-file-name (or out-dir (file-name-directory (t3-shell--managed-helper-path)))))
+         (cmd (t3-shell--run-build-helper-command dest))
+         (default-directory (file-name-directory (directory-file-name (file-name-directory (car cmd)))))
+         (buf (compilation-start (mapconcat #'shell-quote-argument cmd " ")
+                                 nil (lambda (_) "*t3-shell-helper-build*"))))
+    (with-current-buffer buf
+      (add-hook 'compilation-finish-functions
+                (lambda (_b status)
+                  (when (string-match-p "finished" status)
+                    (t3-shell--after-helper-updated t)))
+                nil t))
+    buf))
+
+(defun t3-shell--helper-candidates ()
+  "Return ordered list of managed helper candidate paths."
+  (delete-dups
+   (mapcar #'expand-file-name
+           (delq nil
+                 (list (when-let* ((src (t3-shell--source-directory)))
+                         (expand-file-name "dist/helper.mjs" src))
+                       (when t3-shell--directory
+                         (expand-file-name "dist/helper.mjs" t3-shell--directory))
+                       (t3-shell--managed-helper-path)
+                       (t3-shell--cached-helper-path))))))
+
+(defun t3-shell--pick-helper-candidate ()
+  "Return plist (:external CMD :fresh PATH :fallback PATH :fallback-staleness S)."
+  (if t3-shell-helper-command
+      (list :external t3-shell-helper-command)
+    (if-let* ((exe (executable-find "t3-shell-helper")))
+        (list :external (list exe))
+      (let ((existing (seq-filter #'file-exists-p (t3-shell--helper-candidates)))
+            fresh fallback fallback-staleness)
+        (dolist (path existing)
+          (let ((stale (t3-shell--helper-staleness path t)))
+            (cond
+             ((and (null fresh) (null stale))
+              (setq fresh path))
+             ((null fallback)
+              (setq fallback path
+                    fallback-staleness stale)))))
+        (list :fresh fresh :fallback fallback :fallback-staleness fallback-staleness)))))
+
+(defun t3-shell--normalize-auto-install-mode ()
+  "Return normalized symbol: `ask', `download', `build', `auto', or nil."
+  (cond
+   ((memq t3-shell-auto-install-helper '(download t)) 'download)
+   ((memq t3-shell-auto-install-helper '(build compile)) 'build)
+   ((memq t3-shell-auto-install-helper '(auto ask)) t3-shell-auto-install-helper)
+   (t nil)))
+
+(defun t3-shell--ask-helper-action (fallback staleness)
+  "Prompt user how to handle a missing or stale helper.
+FALLBACK is an existing path if any; STALENESS is its staleness symbol."
+  (let* ((can-build (and (t3-shell--build-helper-script) t))
+         (choices (append '(?d) (when can-build '(?b)) (if fallback '(?k) '(?s))))
+         (prompt (concat
+                  (if fallback
+                      (format "T3 Node helper is %s.\n\n"
+                              (if (eq staleness 'source-changed) "out of date with local sources" "incompatible with this checkout"))
+                    "T3 Node helper not found.\n\n")
+                  "  [d] Download prebuilt helper\n"
+                  (when can-build "  [b] Build from source via scripts/build-helper\n")
+                  (if fallback "  [k] Keep existing helper for this session\n" "  [s] Skip\n")
+                  "\nChoice: "))
+         (key (read-char-choice prompt choices)))
+    (pcase key
+      (?d 'download)
+      (?b 'build)
+      (?k 'keep)
+      (?s 'skip))))
+
+(defun t3-shell--ensure-managed-helper-sync (action fallback)
+  "Provision or update managed helper synchronously using ACTION."
+  (let ((out-dir (file-name-directory (t3-shell--managed-helper-path))))
+    (pcase action
+      ('download
+       (let (result failure)
+         (t3-shell--install-managed-helper
+          #'t3-shell--download-bytes
+          (lambda (path err) (setq result path failure err)))
+         (if result result
+           (if fallback
+               (progn
+                 (message "T3 Shell: helper update failed (%s); using existing helper"
+                          (if (stringp failure) failure (error-message-string failure)))
+                 fallback)
+             (if (consp failure) (signal (car failure) (cdr failure))
+               (error "%s" (or failure "Helper download failed")))))))
+      ('build
+       (t3-shell--build-helper-sync out-dir))
+      ('auto
+       (let (downloaded)
+         (t3-shell--install-managed-helper
+          #'t3-shell--download-bytes
+          (lambda (path _err) (setq downloaded path)))
+         (cond
+          ((and downloaded (null (t3-shell--helper-staleness downloaded t)))
+           downloaded)
+          ((t3-shell--build-helper-script)
+           (condition-case err
+               (t3-shell--build-helper-sync out-dir)
+             (error
+              (or downloaded fallback (signal (car err) (cdr err))))))
+          (downloaded downloaded)
+          (fallback fallback)
+          (t (user-error "No T3 helper found; run M-x t3-shell-install-helper or M-x t3-shell-build-helper"))))))))
+
+(defun t3-shell--ensure-managed-helper-async (action callback)
+  "Provision or update managed helper asynchronously using ACTION.
+Calls CALLBACK with (PATH ERROR)."
+  (let ((out-dir (file-name-directory (t3-shell--managed-helper-path))))
+    (pcase action
+      ('download
+       (t3-shell--install-managed-helper #'t3-shell--download-bytes-async callback))
+      ('build
+       (t3-shell--build-helper-async out-dir callback))
+      ('auto
+       (t3-shell--install-managed-helper
+        #'t3-shell--download-bytes-async
+        (lambda (downloaded err)
+          (cond
+           ((and downloaded (null (t3-shell--helper-staleness downloaded t)))
+            (funcall callback downloaded nil))
+           ((t3-shell--build-helper-script)
+            (t3-shell--build-helper-async
+             out-dir
+             (lambda (built build-err)
+               (cond
+                (built (funcall callback built nil))
+                (downloaded (funcall callback downloaded nil))
+                (t (funcall callback nil (or build-err err)))))))
+           (downloaded (funcall callback downloaded nil))
+           (t (funcall callback nil err)))))))))
+
 (defun t3-shell--resolve-helper-command (&optional allow-install)
   "Return the command list to start the T3 helper.
-When ALLOW-INSTALL is non-nil, obey `t3-shell-auto-install-helper' if no
-local or cached helper exists."
-  (or t3-shell-helper-command
-      (when-let* ((exe (executable-find "t3-shell-helper")))
-        (list exe))
-      (let ((candidates (delete-dups
-                         (delq nil
-                               (list (expand-file-name "dist/helper.mjs" (t3-shell--source-directory))
-                                     (and t3-shell--directory
-                                          (expand-file-name "dist/helper.mjs" t3-shell--directory)))))))
-        (when-let* ((local (seq-find #'file-exists-p candidates)))
-          (list "node" local)))
-      (let ((cached (t3-shell--cached-helper-path)))
-        (cond
-         ((file-exists-p cached) (list "node" cached))
-         ((and allow-install
-               (or (eq t3-shell-auto-install-helper t)
-                   (and (eq t3-shell-auto-install-helper 'ask)
-                        (y-or-n-p (format "T3 Shell helper v%s is not installed.  Download from GitHub Releases? "
-                                          t3-shell-version)))))
-          (list "node" (t3-shell-install-helper t3-shell-version)))
-         (t (user-error "No T3 helper found; run M-x t3-shell-install-helper or build dist/helper.mjs"))))))
+When ALLOW-INSTALL is non-nil, obey `t3-shell-auto-install-helper' when no
+up-to-date local or cached helper exists."
+  (let* ((info (t3-shell--pick-helper-candidate))
+         (external (plist-get info :external))
+         (fresh (plist-get info :fresh))
+         (fallback (plist-get info :fallback))
+         (staleness (plist-get info :fallback-staleness)))
+    (cond
+     (external external)
+     (fresh (list "node" fresh))
+     ((not allow-install)
+      (if fallback (list "node" fallback)
+        (user-error "No T3 helper found; run M-x t3-shell-install-helper or build dist/helper.mjs")))
+     ((and t3-shell--helper-update-declined fallback)
+      (list "node" fallback))
+     (t
+      (let ((mode (t3-shell--normalize-auto-install-mode)))
+        (when (eq mode 'ask)
+          (setq mode (t3-shell--ask-helper-action fallback staleness)))
+        (pcase mode
+          ((or 'download 'build 'auto)
+           (list "node" (t3-shell--ensure-managed-helper-sync mode fallback)))
+          ('keep
+           (setq t3-shell--helper-update-declined t)
+           (list "node" fallback))
+          ((or 'skip 'nil)
+           (if fallback
+               (progn
+                 (unless t3-shell--helper-stale-warned
+                   (setq t3-shell--helper-stale-warned t)
+                   (message "T3 Shell: existing helper is %s; run M-x t3-shell-install-helper or M-x t3-shell-build-helper"
+                            (if (eq staleness 'source-changed) "out of date" "incompatible")))
+                 (list "node" fallback))
+             (user-error "No T3 helper found; run M-x t3-shell-install-helper or M-x t3-shell-build-helper")))))))))
 
 ;;;; Process plumbing
 
@@ -695,28 +1091,152 @@ PROCESS's utf-8-unix decoder handles multibyte characters across CHUNKs."
           (unless preserved
             (t3-shell--set-state env 'disconnected (format "The T3 helper stopped%s" suffix))))))))
 
-(defun t3-shell--start-helper (env)
+(defun t3-shell--spawn-helper-process (env command)
+  "Spawn helper COMMAND for ENV and attach process filters."
+  (let* ((script-dir (and (cdr command) (file-name-directory (car (last command)))))
+         (default-directory (cond ((and script-dir (file-directory-p script-dir)) script-dir)
+                                  ((and t3-shell--directory (file-directory-p t3-shell--directory))
+                                   t3-shell--directory)
+                                  (t temporary-file-directory)))
+         (_ (setf (t3-shell-env-stderr-tail env) ""))
+         (stderr (make-pipe-process :name "t3-shell-helper-stderr" :noquery t
+                                    :filter #'t3-shell--stderr-filter))
+         (_ (process-put stderr 't3-shell-env env))
+         (process (condition-case err
+                      (make-process :name "t3-shell-helper" :command command
+                                    :connection-type 'pipe :coding 'utf-8-unix :noquery t
+                                    :stderr stderr :filter #'t3-shell--filter
+                                    :sentinel #'t3-shell--sentinel)
+                    (error (delete-process stderr) (signal (car err) (cdr err))))))
+    (process-put process 't3-shell-env env)
+    (setf (t3-shell-env-process env) process (t3-shell-env-stderr env) stderr
+          (t3-shell-env-fragments env) nil)
+    process))
+
+(defun t3-shell--finish-helper-update (fallback path err)
+  "Complete a coalesced helper update with PATH or ERR and wake queued waiters."
+  (let ((waiters (nreverse t3-shell--helper-update-waiters))
+        (err-msg (and err (if (stringp err) err (error-message-string err)))))
+    (setq t3-shell--helper-update-in-flight nil
+          t3-shell--helper-update-waiters nil)
+    (let ((command (or (and path (list "node" path))
+                       (and fallback (list "node" fallback)))))
+      (when (and err fallback)
+        (message "T3 Shell: helper update failed (%s); using existing helper" err-msg))
+      (dolist (entry waiters)
+        (let ((env (car entry))
+              (cb (cdr entry)))
+          (condition-case spawn-err
+              (if command
+                  (progn
+                    (or (and (process-live-p (t3-shell-env-process env)) (t3-shell-env-process env))
+                        (t3-shell--spawn-helper-process env command))
+                    (funcall cb (t3-shell-env-process env) nil))
+                (funcall cb nil (or err-msg "Could not install T3 helper")))
+            (error (funcall cb nil (error-message-string spawn-err)))))))))
+
+(defun t3-shell--start-helper (env &optional on-ready)
+  "Ensure ENV's helper process is running.
+When ON-READY is supplied and an async helper update is started or already in
+flight, enqueue ON-READY to run with (PROCESS ERROR) and return `updating'."
   (or (and (process-live-p (t3-shell-env-process env)) (t3-shell-env-process env))
-      (let* ((command (t3-shell--resolve-helper-command t))
-             (script-dir (and (cdr command) (file-name-directory (car (last command)))))
-             (default-directory (cond ((and script-dir (file-directory-p script-dir)) script-dir)
-                                      ((and t3-shell--directory (file-directory-p t3-shell--directory))
-                                       t3-shell--directory)
-                                      (t temporary-file-directory)))
-             (_ (setf (t3-shell-env-stderr-tail env) ""))
-             (stderr (make-pipe-process :name "t3-shell-helper-stderr" :noquery t
-                                        :filter #'t3-shell--stderr-filter))
-             (_ (process-put stderr 't3-shell-env env))
-             (process (condition-case err
-                          (make-process :name "t3-shell-helper" :command command
-                                        :connection-type 'pipe :coding 'utf-8-unix :noquery t
-                                        :stderr stderr :filter #'t3-shell--filter
-                                        :sentinel #'t3-shell--sentinel)
-                        (error (delete-process stderr) (signal (car err) (cdr err))))))
-        (process-put process 't3-shell-env env)
-        (setf (t3-shell-env-process env) process (t3-shell-env-stderr env) stderr
-              (t3-shell-env-fragments env) nil)
-        process)))
+      (if (and on-ready t3-shell--helper-update-in-flight)
+          (progn
+            (push (cons env on-ready) t3-shell--helper-update-waiters)
+            (setf (t3-shell-env-handshake-in-flight env) t)
+            (t3-shell--set-state env 'connecting "Updating T3 helper…")
+            'updating)
+        (let* ((info (t3-shell--pick-helper-candidate))
+               (external (plist-get info :external))
+               (fresh (plist-get info :fresh))
+               (fallback (plist-get info :fallback))
+               (staleness (plist-get info :fallback-staleness)))
+          (cond
+           (external (t3-shell--spawn-helper-process env external))
+           (fresh (t3-shell--spawn-helper-process env (list "node" fresh)))
+           ((not on-ready)
+            (t3-shell--spawn-helper-process env (t3-shell--resolve-helper-command t)))
+           ((and t3-shell--helper-update-declined fallback)
+            (t3-shell--spawn-helper-process env (list "node" fallback)))
+           (t
+            (let ((mode (t3-shell--normalize-auto-install-mode)))
+              (when (eq mode 'ask)
+                (setq mode (t3-shell--ask-helper-action fallback staleness)))
+              (pcase mode
+                ((or 'download 'build 'auto)
+                 (setq t3-shell--helper-update-in-flight t)
+                 (push (cons env on-ready) t3-shell--helper-update-waiters)
+                 (setf (t3-shell-env-handshake-in-flight env) t)
+                 (t3-shell--set-state env 'connecting "Updating T3 helper…")
+                 (t3-shell--ensure-managed-helper-async
+                  mode (lambda (path err) (t3-shell--finish-helper-update fallback path err)))
+                 'updating)
+                ('keep
+                 (setq t3-shell--helper-update-declined t)
+                 (t3-shell--spawn-helper-process env (list "node" fallback)))
+                (_
+                 (if fallback
+                     (progn
+                       (unless t3-shell--helper-stale-warned
+                         (setq t3-shell--helper-stale-warned t)
+                         (message "T3 Shell: existing helper is %s; run M-x t3-shell-install-helper or M-x t3-shell-build-helper"
+                                  (if (eq staleness 'source-changed) "out of date" "incompatible")))
+                       (t3-shell--spawn-helper-process env (list "node" fallback)))
+                   (user-error "No T3 helper found; run M-x t3-shell-install-helper or M-x t3-shell-build-helper")))))))))))
+
+(defun t3-shell--restart-env-helper (env)
+  "Stop ENV's current helper process cleanly and reconnect."
+  (t3-shell--cancel-reconnect env)
+  (when-let* ((proc (t3-shell-env-process env)))
+    (process-put proc 't3-shell-env nil)
+    (when (process-live-p proc) (delete-process proc)))
+  (when-let* ((err (t3-shell-env-stderr env)))
+    (when (process-live-p err) (delete-process err)))
+  (setf (t3-shell-env-process env) nil
+        (t3-shell-env-stderr env) nil
+        (t3-shell-env-fragments env) nil
+        (t3-shell-env-helper-info env) nil)
+  (t3-shell--fail-pending env "Restarting T3 helper…")
+  (setf (t3-shell-env-state env) 'disconnected)
+  (t3-shell--connect env nil))
+
+;;;###autoload
+(defun t3-shell-restart-helpers ()
+  "Restart helper processes for all wanted T3 environments."
+  (interactive)
+  (setq t3-shell--helper-update-declined nil
+        t3-shell--helper-stale-warned nil)
+  (let ((count 0))
+    (dolist (env (t3-shell-environments))
+      (when (t3-shell-env-wanted env)
+        (cl-incf count)
+        (t3-shell--restart-env-helper env)))
+    (when (called-interactively-p 'interactive)
+      (message "T3 Shell: restarted %d helper(s)" count))
+    count))
+
+(defun t3-shell--after-helper-updated (&optional notify)
+  "Restart wanted environments whose running helper predates the updated install."
+  (setq t3-shell--helper-update-declined nil
+        t3-shell--helper-stale-warned nil)
+  (unless t3-shell--helper-update-in-flight
+    (let* ((resolved (ignore-errors (cadr (t3-shell--resolve-helper-command nil))))
+           (restarted 0))
+      (dolist (env (t3-shell-environments))
+        (when (t3-shell-env-wanted env)
+          (let* ((proc (t3-shell-env-process env))
+                 (cmd (and proc (process-command proc)))
+                 (running-script (and (cdr cmd) (car (last cmd))))
+                 (info (t3-shell-env-helper-info env))
+                 (stale (or (and resolved running-script
+                                 (not (equal (expand-file-name running-script)
+                                             (expand-file-name resolved))))
+                            (and info (t3-shell--meta-staleness info t)))))
+            (when stale
+              (cl-incf restarted)
+              (t3-shell--restart-env-helper env)))))
+      (when (and notify (> restarted 0))
+        (message "T3 Shell: restarted %d helper(s) with updated helper" restarted)))))
 
 (defun t3-shell-request (env method params &optional callback timeout)
   "Send METHOD with PARAMS to ENV's helper; call CALLBACK with (RESULT ERROR).
@@ -887,11 +1407,8 @@ Old release bundles may report the same version as development Elisp."
                   "This T3 helper lacks renewable pairing. Build the helper from the same checkout as the Emacs package and select it with t3-shell-helper-command."))
         (t (t3-shell-request env method params callback)))))))
 
-(defun t3-shell--connect (env callback)
-  (when (and (eq (t3-shell-env-auth-mode env) 'bearer)
-             (not (eq env t3-shell--supplied-token-env)))
-    (t3-shell--refresh-token env))
-  (t3-shell--start-helper env)
+(defun t3-shell--send-connect (env callback)
+  "Perform the helper `connect' RPC for ENV and invoke CALLBACK."
   (cl-incf (t3-shell-env-connect-generation env))
   ;; Only an established connection or an explicit user reconnect resets the
   ;; one-shot authentication retry budget, not the start of its handshake.
@@ -918,14 +1435,20 @@ Old release bundles may report the same version as development Elisp."
        (setf (t3-shell-env-id env) (alist-get 'environmentId result))
        (setf (t3-shell-env-capabilities env) (alist-get 'capabilities result))
        (setf (t3-shell-env-peer-address env) (t3-shell-string (alist-get 'peerPairingAddress result)))
-       (let ((info (cl-loop for k in '(helperVersion t3CodeTag t3CodeRev helperCapabilities)
+       (let ((info (cl-loop for k in '(helperVersion helperProtocol helperSourceHash
+                                       t3CodeTag t3CodeRev helperCapabilities)
                             when (assq k result) collect (cons k (alist-get k result)))))
          (when info
            (let ((old (t3-shell-env-helper-info env)))
              (setf (t3-shell-env-helper-info env) info)
              (unless (equal old info)
                (when-let* ((warning (t3-shell--helper-pin-warning info)))
-                 (message "T3 Shell (%s): %s" (t3-shell-env-label env) warning)))))
+                 (message "T3 Shell (%s): %s" (t3-shell-env-label env) warning))
+               (let ((proto (alist-get 'helperProtocol info)))
+                 (when (and (assq 'helperCapabilities info)
+                            (or (null proto) (< proto t3-shell--minimum-helper-protocol)))
+                   (message "T3 Shell (%s): helper protocol %s is older than required %d; run M-x t3-shell-install-helper or M-x t3-shell-build-helper"
+                            (t3-shell-env-label env) (or proto 1) t3-shell--minimum-helper-protocol))))))
          (when-let* ((hv (alist-get 'helperVersion result))
                      ((and (t3-shell-string hv) (not (equal hv t3-shell-version)))))
            (message "T3 Shell: helper v%s differs from Elisp v%s on %s"
@@ -937,6 +1460,22 @@ Old release bundles may report the same version as development Elisp."
        ;; The helper reports `connected' before this reply; announce the id now that it is known.
        (run-hook-with-args 't3-shell-client-state-functions env))
      (when callback (funcall callback (and (not failure) env) failure)))))
+
+(defun t3-shell--connect (env callback)
+  (when (and (eq (t3-shell-env-auth-mode env) 'bearer)
+             (not (eq env t3-shell--supplied-token-env)))
+    (t3-shell--refresh-token env))
+  (let ((start (t3-shell--start-helper
+                env
+                (lambda (_proc failure)
+                  (if failure
+                      (progn
+                        (setf (t3-shell-env-handshake-in-flight env) nil)
+                        (t3-shell--set-state env 'disconnected failure)
+                        (when callback (funcall callback nil failure)))
+                    (t3-shell--send-connect env callback))))))
+    (unless (eq start 'updating)
+      (t3-shell--send-connect env callback))))
 
 ;;;###autoload
 (defun t3-shell-update-token (env token &optional callback)
@@ -1111,43 +1650,53 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
           (let* ((existing (or (when configured (t3-shell-env-by-url (plist-get configured :url)))
                                (when guessed-origin (gethash guessed-origin t3-shell--environments))))
                  (rpc-env (or existing (t3-shell-env--make :url (or guessed-origin effective-input))))
-                 (ephemeral (null existing)))
-            (t3-shell--start-helper rpc-env)
-            (t3-shell--pairing-request
-             rpc-env "pair"
-             `(,@(if is-link `((pairingUrl . ,effective-input))
-                   `((url . ,effective-input) (code . ,trimmed-code)))
-               (authDir . ,(expand-file-name t3-shell-auth-directory))
-               ,@(when allow-http '((allowHttp . t)))
-               ,@(when (t3-shell-string resolved-label) `((clientLabel . ,resolved-label))))
-             (lambda (result failure)
-               (if failure
-                   (progn
-                     (when ephemeral (t3-shell--stop-helper rpc-env))
-                     (if callback (funcall callback nil failure)
-                       (message "T3 pairing failed: %s" failure)))
-                 (let* ((origin (or (alist-get 'origin result) guessed-origin))
-                        (env-key (t3-shell--environment-key (or (plist-get configured :url) origin)))
-                        (env (or (gethash env-key t3-shell--environments)
-                                 (gethash origin t3-shell--environments)
-                                 (progn
-                                   (setf (t3-shell-env-url rpc-env) env-key
-                                         (t3-shell-env-auth-mode rpc-env) 'pairing)
-                                   (puthash env-key rpc-env t3-shell--environments)))))
-                   (when (and ephemeral (not (eq env rpc-env)))
-                     (t3-shell--stop-helper rpc-env))
-                   (t3-shell--switch-auth-mode env 'pairing)
-                   (setf (t3-shell-env-wanted env) t
-                         (t3-shell-env-auth-failed env) nil)
-                   (when resolved-name (setf (t3-shell-env-name env) resolved-name))
-                   (when resolved-label (setf (t3-shell-env-client-label env) resolved-label))
-                   (t3-shell--connect
-                    env
-                    (or callback
-                        (lambda (connected err)
-                          (if err (message "T3: paired %s, but connect failed: %s"
-                                           (t3-shell-env-label env) err)
-                            (message "T3: paired and connected %s" (t3-shell-env-label connected)))))))))))))))))
+                 (ephemeral (null existing))
+                 (send-pair
+                  (lambda ()
+                    (t3-shell--pairing-request
+                     rpc-env "pair"
+                     `(,@(if is-link `((pairingUrl . ,effective-input))
+                           `((url . ,effective-input) (code . ,trimmed-code)))
+                       (authDir . ,(expand-file-name t3-shell-auth-directory))
+                       ,@(when allow-http '((allowHttp . t)))
+                       ,@(when (t3-shell-string resolved-label) `((clientLabel . ,resolved-label))))
+                     (lambda (result failure)
+                       (if failure
+                           (progn
+                             (when ephemeral (t3-shell--stop-helper rpc-env))
+                             (if callback (funcall callback nil failure)
+                               (message "T3 pairing failed: %s" failure)))
+                         (let* ((origin (or (alist-get 'origin result) guessed-origin))
+                                (env-key (t3-shell--environment-key (or (plist-get configured :url) origin)))
+                                (env (or (gethash env-key t3-shell--environments)
+                                         (gethash origin t3-shell--environments)
+                                         (progn
+                                           (setf (t3-shell-env-url rpc-env) env-key
+                                                 (t3-shell-env-auth-mode rpc-env) 'pairing)
+                                           (puthash env-key rpc-env t3-shell--environments)))))
+                           (when (and ephemeral (not (eq env rpc-env)))
+                             (t3-shell--stop-helper rpc-env))
+                           (t3-shell--switch-auth-mode env 'pairing)
+                           (setf (t3-shell-env-wanted env) t
+                                 (t3-shell-env-auth-failed env) nil)
+                           (when resolved-name (setf (t3-shell-env-name env) resolved-name))
+                           (when resolved-label (setf (t3-shell-env-client-label env) resolved-label))
+                           (t3-shell--connect
+                            env
+                            (or callback
+                                (lambda (connected err)
+                                  (if err (message "T3: paired %s, but connect failed: %s"
+                                                   (t3-shell-env-label env) err)
+                                    (message "T3: paired and connected %s" (t3-shell-env-label connected))))))))))))
+                 (start (t3-shell--start-helper
+                         rpc-env
+                         (lambda (_proc failure)
+                           (if failure
+                               (if callback (funcall callback nil failure)
+                                 (message "T3 pairing failed: %s" failure))
+                             (funcall send-pair))))))
+            (unless (eq start 'updating)
+              (funcall send-pair)))))))))
 
 ;;;###autoload
 (defun t3-shell-unpair (env &optional callback)
@@ -1157,20 +1706,30 @@ CALLBACK gets (REMOVED ERROR)."
   (let ((url (t3-shell-env-url env)))
     (setf (t3-shell-env-wanted env) nil)
     (t3-shell--cancel-reconnect env)
-    (t3-shell--start-helper env)
-    (t3-shell--pairing-request
-     env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
-     (lambda (result failure)
-       (t3-shell--stop-helper env)
-       (when (and (not failure) (eq (t3-shell-env-auth-mode env) 'pairing))
-         (setf (t3-shell-env-auth-failed env) 'unpaired))
-       (let ((removed (t3-shell-truthy (alist-get 'removed result))))
-         (if callback
-             (funcall callback removed failure)
-           (if failure (message "T3 unpair failed: %s" failure)
-             (message (if removed "T3: removed pairing credentials for %s"
-                        "T3: no pairing credentials found for %s")
-                      (t3-shell-env-label env)))))))))
+    (let* ((send-unpair
+            (lambda ()
+              (t3-shell--pairing-request
+               env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
+               (lambda (result failure)
+                 (t3-shell--stop-helper env)
+                 (when (and (not failure) (eq (t3-shell-env-auth-mode env) 'pairing))
+                   (setf (t3-shell-env-auth-failed env) 'unpaired))
+                 (let ((removed (t3-shell-truthy (alist-get 'removed result))))
+                   (if callback
+                       (funcall callback removed failure)
+                     (if failure (message "T3 unpair failed: %s" failure)
+                       (message (if removed "T3: removed pairing credentials for %s"
+                                  "T3: no pairing credentials found for %s")
+                                (t3-shell-env-label env)))))))))
+           (start (t3-shell--start-helper
+                   env
+                   (lambda (_proc failure)
+                     (if failure
+                         (if callback (funcall callback nil failure)
+                           (message "T3 unpair failed: %s" failure))
+                       (funcall send-unpair))))))
+      (unless (eq start 'updating)
+        (funcall send-unpair)))))
 
 (defun t3-shell--read-connect-target ()
   (if (null t3-shell-servers) 'unlisted
