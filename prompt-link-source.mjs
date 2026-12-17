@@ -18,6 +18,13 @@ export function providerSkillsAdapter(here, upstream) {
   return path.join(here, 'provider-skills-legacy.ts');
 }
 
+export function terminalAttachAdapter(here, upstream) {
+  const source = readFileSync(path.join(upstream, 'packages/contracts/src/terminal.ts'), 'utf8');
+  return /\bafterSequence\s*:/.test(source)
+    ? path.join(here, 'terminal-attach.ts')
+    : path.join(here, 'terminal-attach-legacy.ts');
+}
+
 // Resolve runtime exports once so the compiler and bundler use the same source.
 export function runtimeAliases(here, upstream) {
   const runtime = path.join(upstream, 'packages/client-runtime');
@@ -36,6 +43,7 @@ export function runtimeAliases(here, upstream) {
       readFileSync(path.join(runtime, 'src/state/threadSort.ts'), 'utf8').includes('export function activeSortKeys')
         ? 'inbox-order.ts' : 'inbox-order-legacy.ts'),
     '@t3-shell/provider-skills': providerSkillsAdapter(here, upstream),
+    '@t3-shell/terminal-attach': terminalAttachAdapter(here, upstream),
     '@t3tools/client-runtime/state/threadInbox': path.resolve(runtime, 'src/state/threadInbox.ts'),
     '@t3tools/provider-core/modelShortName': path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts'),
   };

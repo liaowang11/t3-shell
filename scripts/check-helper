@@ -5,16 +5,34 @@ upstream=${1:?Usage: scripts/check-helper /path/to/t3code}
 npm run typecheck -- "$upstream"
 npm run build -- "$upstream"
 test -s dist/helper.mjs
+test -s dist/helper.meta.json
 test -s dist/T3-LICENSE
 reply=$(printf '{"id":1,"method":"helper-info","params":{}}\n' | node dist/helper.mjs)
 echo "$reply"
-node -e '
-  const msg = JSON.parse(process.argv[1]);
-  const pkg = JSON.parse(require("fs").readFileSync("package.json", "utf8"));
-  const lock = JSON.parse(require("fs").readFileSync("t3code.lock.json", "utf8"));
-  if (msg.id !== 1 || msg.error) process.exit(1);
-  if (msg.result.helperVersion !== pkg.version) process.exit(1);
-  if (msg.result.t3CodeTag !== lock.tag) process.exit(1);
-  if (msg.result.t3CodeRev !== lock.rev) process.exit(1);
-' "$reply"
+node --input-type=module - "$reply" <<'JS'
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { HELPER_PROTOCOL, computeHelperSourceHash } from "./build.mjs";
+
+const msg = JSON.parse(process.argv[2]);
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const lock = JSON.parse(readFileSync("t3code.lock.json", "utf8"));
+const meta = JSON.parse(readFileSync("dist/helper.meta.json", "utf8"));
+const expectedHash = computeHelperSourceHash(process.cwd());
+
+assert.equal(msg.id, 1);
+assert.equal(msg.error, undefined);
+assert.equal(msg.result.helperVersion, pkg.version);
+assert.equal(msg.result.helperProtocol, HELPER_PROTOCOL);
+assert.equal(msg.result.helperSourceHash, expectedHash);
+assert.equal(msg.result.t3CodeTag, lock.tag);
+assert.equal(msg.result.t3CodeRev, lock.rev);
+assert.deepEqual(meta, {
+  helperVersion: pkg.version,
+  helperProtocol: HELPER_PROTOCOL,
+  helperSourceHash: expectedHash,
+  t3CodeTag: lock.tag,
+  t3CodeRev: lock.rev,
+});
+JS
 npm run test:helper

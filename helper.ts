@@ -1,3 +1,4 @@
+import { buildTerminalAttachInput } from "@t3-shell/terminal-attach";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "@t3-shell/inbox-order";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
@@ -47,6 +48,9 @@ import {
   SidebarProjectGroupingMode,
   MentionContextRecord,
   COMPOSER_CONTEXT_MAX_RECORDS,
+  DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+  DEFAULT_TERMINAL_ID,
+  chunkTerminalWrite,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   CommandId,
@@ -207,13 +211,17 @@ class HelperError extends Error {
 }
 
 declare const __T3_SHELL_VERSION__: string | undefined;
+declare const __T3_HELPER_PROTOCOL__: number | undefined;
+declare const __T3_HELPER_SOURCE_HASH__: string | undefined;
 declare const __T3_CODE_TAG__: string | undefined;
 declare const __T3_CODE_REV__: string | undefined;
 
 function helperMeta() {
   return {
-    helperCapabilities: { renewablePairing: true, preparedRewind: true },
+    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true },
     helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
+    helperProtocol: typeof __T3_HELPER_PROTOCOL__ === "number" ? __T3_HELPER_PROTOCOL__ : 1,
+    helperSourceHash: typeof __T3_HELPER_SOURCE_HASH__ === "string" ? __T3_HELPER_SOURCE_HASH__ : null,
     t3CodeTag: typeof __T3_CODE_TAG__ === "string" ? __T3_CODE_TAG__ : null,
     t3CodeRev: typeof __T3_CODE_REV__ === "string" ? __T3_CODE_REV__ : null,
   };
@@ -452,6 +460,8 @@ let active: Session | undefined;
 let savedThreads: ThreadCursor[] = [];
 let closing = false;
 const commandOutputSubscriptions = new Map<string, AbortController>();
+const terminalSubscriptions = new Map<string, AbortController>();
+const terminalWriteQueues = new Map<string, Promise<void>>();
 
 function emit(value: object): void {
   if (!closing) stdout.write(`${JSON.stringify(value)}\n`);
@@ -518,6 +528,9 @@ function closeSession(session: Session, reason: string, code?: string): void {
     detail.initial.reject(error);
     detail.lifetime.abort();
   }
+  for (const controller of terminalSubscriptions.values()) controller.abort();
+  terminalSubscriptions.clear();
+  terminalWriteQueues.clear();
   if (session.rowsTimer !== undefined) clearTimeout(session.rowsTimer);
   session.lifetime.abort(error);
 }
@@ -3456,6 +3469,295 @@ async function handle(method: unknown, params: Params) {
     }
     case "unwatch-command-output": {
       commandOutputSubscriptions.get(stringParam(params, "subscriptionId"))?.abort();
+      return null;
+    }
+    case "terminal-list": {
+      const session = attached();
+      const threadId = typeof params.threadId === "string" && params.threadId.trim()
+        ? ThreadId.make(params.threadId.trim())
+        : undefined;
+      const first = await runRpc(
+        session,
+        session.client[WS_METHODS.subscribeTerminalMetadata]({}).pipe(Stream.runHead),
+        "Could not list T3 terminals.",
+      );
+      const event = Option.getOrUndefined(first);
+      const terminals = event?.type === "snapshot" ? event.terminals : [];
+      return threadId === undefined
+        ? terminals
+        : terminals.filter((entry) => entry.threadId === threadId);
+    }
+    case "terminal-attach": {
+      const session = attached();
+      const subscriptionId = stringParam(params, "subscriptionId");
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const terminalId = typeof params.terminalId === "string" && params.terminalId.trim()
+        ? params.terminalId.trim()
+        : DEFAULT_TERMINAL_ID;
+      const clampInt = (value: unknown, min: number, max: number) =>
+        typeof value === "number" && Number.isFinite(value)
+          ? Math.max(min, Math.min(max, Math.round(value)))
+          : undefined;
+      const cols = clampInt(params.cols, 1, 1000);
+      const rows = clampInt(params.rows, 1, 500);
+      const cwd = typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : undefined;
+      const worktreePath = params.worktreePath === null
+        ? null
+        : typeof params.worktreePath === "string" && params.worktreePath.trim()
+          ? params.worktreePath.trim()
+          : undefined;
+      const providerInstanceId = typeof params.providerInstanceId === "string" && params.providerInstanceId.trim()
+        ? ProviderInstanceId.make(params.providerInstanceId.trim())
+        : undefined;
+      const afterSequence = typeof params.afterSequence === "number" && Number.isSafeInteger(params.afterSequence) && params.afterSequence >= 0
+        ? params.afterSequence
+        : undefined;
+      const sessionGeneration = typeof params.sessionGeneration === "string" && params.sessionGeneration.trim()
+        ? params.sessionGeneration.trim()
+        : undefined;
+      terminalSubscriptions.get(subscriptionId)?.abort();
+      const lifetime = new AbortController();
+      const signal = AbortSignal.any([session.lifetime.signal, lifetime.signal]);
+      terminalSubscriptions.set(subscriptionId, lifetime);
+      const input = buildTerminalAttachInput({
+        threadId,
+        terminalId,
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(worktreePath !== undefined ? { worktreePath } : {}),
+        ...(cols !== undefined ? { cols } : {}),
+        ...(rows !== undefined ? { rows } : {}),
+        ...(providerInstanceId !== undefined ? { providerInstanceId } : {}),
+        ...(params.resume === true ? { resume: true } : {}),
+        ...(params.restartIfNotRunning === true ? { restartIfNotRunning: true } : {}),
+        maxHistoryBytes: DEFAULT_MAX_TERMINAL_BUFFER_BYTES,
+        ...(afterSequence !== undefined ? { afterSequence } : {}),
+        ...(sessionGeneration !== undefined ? { sessionGeneration } : {}),
+      });
+      void Effect.runPromise(
+        session.client[WS_METHODS.terminalAttach](input).pipe(
+          Stream.runForEach((ev) =>
+            Effect.sync(() => {
+              switch (ev.type) {
+                case "snapshot":
+                case "restarted": {
+                  const snap = ev.snapshot;
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: ev.type,
+                    threadId: snap.threadId,
+                    terminalId: snap.terminalId,
+                    cwd: snap.cwd,
+                    worktreePath: snap.worktreePath,
+                    status: snap.status,
+                    pid: snap.pid,
+                    exitCode: snap.exitCode,
+                    exitSignal: snap.exitSignal,
+                    label: snap.label,
+                    updatedAt: snap.updatedAt,
+                    ...(snap.sequence !== undefined ? { sequence: snap.sequence } : {}),
+                    ...("sessionGeneration" in snap && snap.sessionGeneration !== undefined
+                      ? { sessionGeneration: snap.sessionGeneration }
+                      : {}),
+                    ...("incremental" in snap && snap.incremental !== undefined
+                      ? { incremental: snap.incremental }
+                      : {}),
+                    ...(snap.cols !== undefined ? { cols: snap.cols } : {}),
+                    ...(snap.rows !== undefined ? { rows: snap.rows } : {}),
+                    ...(snap.error !== undefined ? { error: snap.error } : {}),
+                    historyBase64: Buffer.from(snap.history, "utf8").toString("base64"),
+                  });
+                  break;
+                }
+                case "output":
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: "output",
+                    threadId: ev.threadId,
+                    terminalId: ev.terminalId,
+                    ...(ev.sequence !== undefined ? { sequence: ev.sequence } : {}),
+                    dataBase64: Buffer.from(ev.data, "utf8").toString("base64"),
+                  });
+                  break;
+                case "activity":
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: "activity",
+                    threadId: ev.threadId,
+                    terminalId: ev.terminalId,
+                    ...(ev.sequence !== undefined ? { sequence: ev.sequence } : {}),
+                    hasRunningSubprocess: ev.hasRunningSubprocess,
+                    label: ev.label,
+                    ...(ev.cols !== undefined ? { cols: ev.cols } : {}),
+                    ...(ev.rows !== undefined ? { rows: ev.rows } : {}),
+                  });
+                  break;
+                case "exited":
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: "exited",
+                    threadId: ev.threadId,
+                    terminalId: ev.terminalId,
+                    ...(ev.sequence !== undefined ? { sequence: ev.sequence } : {}),
+                    exitCode: ev.exitCode,
+                    exitSignal: ev.exitSignal,
+                  });
+                  break;
+                case "closed":
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: "closed",
+                    threadId: ev.threadId,
+                    terminalId: ev.terminalId,
+                    ...(ev.sequence !== undefined ? { sequence: ev.sequence } : {}),
+                  });
+                  break;
+                case "cleared": {
+                  const pendingControl =
+                    "pendingControlSequence" in ev && typeof ev.pendingControlSequence === "string"
+                      ? ev.pendingControlSequence
+                      : undefined;
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: "cleared",
+                    threadId: ev.threadId,
+                    terminalId: ev.terminalId,
+                    ...(ev.sequence !== undefined ? { sequence: ev.sequence } : {}),
+                    ...(pendingControl !== undefined
+                      ? { pendingControlSequenceBase64: Buffer.from(pendingControl, "utf8").toString("base64") }
+                      : {}),
+                  });
+                  break;
+                }
+                case "error":
+                  emit({
+                    event: "terminal",
+                    subscriptionId,
+                    type: "error",
+                    threadId: ev.threadId,
+                    terminalId: ev.terminalId,
+                    ...(ev.sequence !== undefined ? { sequence: ev.sequence } : {}),
+                    message: ev.message,
+                  });
+                  break;
+              }
+            }),
+          ),
+        ),
+        { signal },
+      )
+        .catch(() => {
+          if (!lifetime.signal.aborted && !session.lifetime.signal.aborted) {
+            emit({
+              event: "terminal",
+              subscriptionId,
+              type: "stream-error",
+              threadId,
+              terminalId,
+              message: "T3 terminal stream ended.",
+            });
+          }
+        })
+        .finally(() => {
+          if (terminalSubscriptions.get(subscriptionId) === lifetime) {
+            terminalSubscriptions.delete(subscriptionId);
+          }
+        });
+      return { subscriptionId, terminalId };
+    }
+    case "terminal-detach": {
+      const subscriptionId = stringParam(params, "subscriptionId");
+      terminalSubscriptions.get(subscriptionId)?.abort();
+      terminalSubscriptions.delete(subscriptionId);
+      return null;
+    }
+    case "terminal-write": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const terminalId = stringParam(params, "terminalId");
+      const rawBase64 = typeof params.dataBase64 === "string" ? params.dataBase64 : "";
+      const buf = Buffer.from(rawBase64, "base64");
+      if (buf.length === 0) return null;
+      const utf8 = buf.toString("utf8");
+      const isUtf8 = Buffer.from(utf8, "utf8").equals(buf);
+      const data = isUtf8 ? utf8 : buf.toString("latin1");
+      const binary = isUtf8 ? undefined : true;
+      const reply = params.reply === true ? true : undefined;
+      const queueKey = `${threadId}\0${terminalId}`;
+      const prev = terminalWriteQueues.get(queueKey) ?? Promise.resolve();
+      const task = prev.catch(() => {}).then(async () => {
+        for (const chunk of chunkTerminalWrite(data)) {
+          await runRpc(
+            session,
+            session.client[WS_METHODS.terminalWrite]({
+              threadId,
+              terminalId,
+              data: chunk,
+              ...(binary ? { binary: true } : {}),
+              ...(reply ? { reply: true } : {}),
+            }),
+            "Could not write to T3 terminal.",
+          );
+        }
+      });
+      const tracked = task.finally(() => {
+        if (terminalWriteQueues.get(queueKey) === tracked) {
+          terminalWriteQueues.delete(queueKey);
+        }
+      });
+      terminalWriteQueues.set(queueKey, tracked);
+      await task;
+      return null;
+    }
+    case "terminal-resize": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const terminalId = stringParam(params, "terminalId");
+      const clamp = (value: unknown, fallback: number, min: number, max: number) =>
+        typeof value === "number" && Number.isFinite(value)
+          ? Math.max(min, Math.min(max, Math.round(value)))
+          : fallback;
+      const cols = clamp(params.cols, 80, 1, 1000);
+      const rows = clamp(params.rows, 24, 1, 500);
+      await runRpc(
+        session,
+        session.client[WS_METHODS.terminalResize]({ threadId, terminalId, cols, rows }),
+        "Could not resize T3 terminal.",
+      );
+      return null;
+    }
+    case "terminal-clear": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const terminalId = stringParam(params, "terminalId");
+      await runRpc(
+        session,
+        session.client[WS_METHODS.terminalClear]({ threadId, terminalId }),
+        "Could not clear T3 terminal.",
+      );
+      return null;
+    }
+    case "terminal-close": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const terminalId = typeof params.terminalId === "string" && params.terminalId.trim()
+        ? params.terminalId.trim()
+        : undefined;
+      const deleteHistory = params.deleteHistory === true;
+      await runRpc(
+        session,
+        session.client[WS_METHODS.terminalClose]({
+          threadId,
+          ...(terminalId !== undefined ? { terminalId } : {}),
+          ...(deleteHistory ? { deleteHistory: true } : {}),
+        }),
+        "Could not close T3 terminal.",
+      );
       return null;
     }
     case "download-html-render": {

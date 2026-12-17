@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Self-contained local builder for T3 Shell's Node helper.
+# Caches the pinned upstream t3code checkout, runtime dependencies, and esbuild
+# outside the Elisp package directory so package managers stay clean.
+set -euo pipefail
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_root=$(cd -- "$script_dir/.." && pwd)
+
+out_dir=""
+upstream_dir="${T3CODE_DIR:-}"
+allow_mismatch=0
+
+while (($#)); do
+  case "$1" in
+    --out-dir)
+      shift
+      [[ $# -gt 0 ]] || { echo "Expected directory after --out-dir" >&2; exit 2; }
+      out_dir=$1
+      ;;
+    --out-dir=*)
+      out_dir=${1#--out-dir=}
+      ;;
+    --upstream-dir)
+      shift
+      [[ $# -gt 0 ]] || { echo "Expected directory after --upstream-dir" >&2; exit 2; }
+      upstream_dir=$1
+      ;;
+    --upstream-dir=*)
+      upstream_dir=${1#--upstream-dir=}
+      ;;
+    --allow-mismatch)
+      allow_mismatch=1
+      ;;
+    -h|--help)
+      echo "Usage: scripts/build-helper [--out-dir DIR] [--upstream-dir DIR] [--allow-mismatch]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+resolve_path() {
+  node -e 'const path = require("node:path"); console.log(path.resolve(process.argv[1]));' "$1"
+}
+
+if [[ -n "$out_dir" ]]; then
+  out_dir=$(resolve_path "$out_dir")
+fi
+if [[ -n "$upstream_dir" ]]; then
+  upstream_dir=$(resolve_path "$upstream_dir")
+fi
+
+build_cache=${T3_SHELL_BUILD_CACHE:-"${XDG_CACHE_HOME:-$HOME/.cache}/t3-shell"}
+mkdir -p "$build_cache"
+
+read -r lock_repo lock_rev < <(
+  node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const lock = JSON.parse(fs.readFileSync(path.join(process.argv[1], "t3code.lock.json"), "utf8"));
+    console.log(lock.repo + " " + lock.rev);
+  ' "$repo_root"
+)
+
+if [[ -z "$upstream_dir" ]]; then
+  upstream_dir="$build_cache/t3code"
+  remote_url="https://github.com/${lock_repo}.git"
+  if [[ ! -d "$upstream_dir/.git" ]]; then
+    mkdir -p "$upstream_dir"
+    git -C "$upstream_dir" init >/dev/null
+    git -C "$upstream_dir" remote add origin "$remote_url"
+  else
+    current_remote=$(git -C "$upstream_dir" remote get-url origin 2>/dev/null || true)
+    if [[ "$current_remote" != "$remote_url" ]]; then
+      if [[ -n "$current_remote" ]]; then
+        git -C "$upstream_dir" remote set-url origin "$remote_url"
+      else
+        git -C "$upstream_dir" remote add origin "$remote_url"
+      fi
+    fi
+  fi
+
+  current_rev=$(git -C "$upstream_dir" rev-parse HEAD 2>/dev/null || true)
+  if [[ "$current_rev" != "$lock_rev" ]]; then
+    git -C "$upstream_dir" fetch --depth 1 origin "$lock_rev"
+    git -C "$upstream_dir" checkout --detach --force FETCH_HEAD
+  fi
+
+  runtime_marker="$upstream_dir/.t3-shell-runtime-rev"
+  marker_rev=$(cat "$runtime_marker" 2>/dev/null || true)
+  if [[ "$marker_rev" != "$lock_rev" ]] || [[ ! -d "$upstream_dir/packages/client-runtime/node_modules" ]]; then
+    "$repo_root/scripts/install-t3-runtime" "$upstream_dir"
+    printf '%s\n' "$lock_rev" > "$runtime_marker"
+  fi
+elif [[ ! -d "$upstream_dir/packages/client-runtime/node_modules" ]]; then
+  "$repo_root/scripts/install-t3-runtime" "$upstream_dir"
+fi
+
+if [[ ! -f "$repo_root/node_modules/esbuild/lib/main.js" ]]; then
+  lock_hash=$(
+    node -e '
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const { createHash } = require("node:crypto");
+      const data = fs.readFileSync(path.join(process.argv[1], "package-lock.json"));
+      console.log(createHash("sha256").update(data).digest("hex"));
+    ' "$repo_root"
+  )
+  deps_dir="$build_cache/deps/$lock_hash"
+  if [[ ! -f "$deps_dir/.ready" ]] || [[ ! -f "$deps_dir/node_modules/esbuild/lib/main.js" ]]; then
+    rm -rf "$deps_dir"
+    mkdir -p "$deps_dir"
+    cp "$repo_root/package.json" "$deps_dir/package.json"
+    cp "$repo_root/package-lock.json" "$deps_dir/package-lock.json"
+    npm --prefix "$deps_dir" ci --no-audit --no-fund
+    [[ -f "$deps_dir/node_modules/esbuild/lib/main.js" ]] || {
+      echo "esbuild installation failed in $deps_dir" >&2
+      exit 1
+    }
+    touch "$deps_dir/.ready"
+  fi
+  export T3_SHELL_ESBUILD="$deps_dir/node_modules/esbuild/lib/main.js"
+fi
+
+build_args=()
+if [[ -n "$out_dir" ]]; then
+  build_args+=(--out-dir "$out_dir")
+fi
+if [[ "$allow_mismatch" -eq 1 ]]; then
+  build_args+=(--allow-mismatch)
+fi
+build_args+=("$upstream_dir")
+
+node "$repo_root/build.mjs" "${build_args[@]}"

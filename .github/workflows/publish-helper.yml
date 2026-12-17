@@ -1,0 +1,77 @@
+name: Publish Rolling Helper
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "helper.ts"
+      - "dpop-auth.ts"
+      - "protocol-state.ts"
+      - "thread-history.ts"
+      - "inbox-order*.ts"
+      - "prompt-link-*.ts"
+      - "prompt-link-source.mjs"
+      - "provider-skills-*.ts"
+      - "terminal-attach*.ts"
+      - "build.mjs"
+      - "package.json"
+      - "package-lock.json"
+      - "t3code.lock.json"
+      - "scripts/install-t3-runtime"
+      - "scripts/check-helper"
+      - ".github/workflows/publish-helper.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Install t3-shell devDependencies
+        run: npm ci
+      - name: Checkout pinned t3code
+        run: |
+          repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
+          rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')
+          git init /tmp/t3code
+          git -C /tmp/t3code remote add origin "https://github.com/${repo}.git"
+          git -C /tmp/t3code fetch --depth 1 origin "$rev"
+          git -C /tmp/t3code checkout --detach FETCH_HEAD
+      - name: Install upstream client-runtime dependencies
+        run: scripts/install-t3-runtime /tmp/t3code
+      - name: Verify and checksum helper assets
+        run: |
+          scripts/check-helper /tmp/t3code
+          cp t3code.lock.json dist/t3code.lock.json
+          (cd dist && sha256sum helper.mjs helper.meta.json T3-LICENSE t3code.lock.json > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Update rolling helper-latest prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="helper-latest"
+          t3_tag=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).tag)')
+          short_sha=$(git rev-parse --short HEAD)
+          git tag -f "$tag" HEAD
+          git push -f origin "refs/tags/${tag}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release edit "$tag" \
+              --prerelease \
+              --title "T3 Shell rolling helper (${short_sha}, T3 Code ${t3_tag})" \
+              --notes "Rolling Node helper bundle built from main (${GITHUB_SHA}) against pinned T3 Code ${t3_tag}."
+            gh release upload "$tag" --clobber \
+              dist/helper.mjs dist/helper.meta.json dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
+          else
+            gh release create "$tag" \
+              --prerelease \
+              --title "T3 Shell rolling helper (${short_sha}, T3 Code ${t3_tag})" \
+              --notes "Rolling Node helper bundle built from main (${GITHUB_SHA}) against pinned T3 Code ${t3_tag}." \
+              dist/helper.mjs dist/helper.meta.json dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
+          fi

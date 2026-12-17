@@ -50,7 +50,7 @@ jobs:
         run: |
           scripts/check-helper /tmp/t3code
           cp t3code.lock.json dist/t3code.lock.json
-          (cd dist && sha256sum helper.mjs T3-LICENSE t3code.lock.json > SHA256SUMS)
+          (cd dist && sha256sum helper.mjs helper.meta.json T3-LICENSE t3code.lock.json > SHA256SUMS)
           cat dist/SHA256SUMS
       - name: Publish GitHub Release
         env:
@@ -64,10 +64,10 @@ jobs:
           t3_tag=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).tag)')
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" --clobber \
-              dist/helper.mjs dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
+              dist/helper.mjs dist/helper.meta.json dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
           else
             gh release create "$tag" \
               --title "T3 Shell ${tag} (T3 Code ${t3_tag})" \
               --notes "Prebuilt Node helper bundle for T3 Shell ${tag}, built against pinned T3 Code ${t3_tag}." \
-              dist/helper.mjs dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
+              dist/helper.mjs dist/helper.meta.json dist/T3-LICENSE dist/t3code.lock.json dist/SHA256SUMS
           fi
