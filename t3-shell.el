@@ -1342,9 +1342,22 @@ Plan agent stays hidden unless SELECTION already uses it."
 It is shown even when its tool visibility hides it. A quote or search jump
 calls this before it looks for the row, as stock reveals a cited message."
   (with-current-buffer buffer
-    (unless (or (eq t3-shell-ui-tool-visibility 'show-all) (equal t3-shell-ui-revealed-message id))
-      (setq t3-shell-ui-revealed-message id)
-      (t3-shell-rerender))))
+    (if (eq t3-shell-ui-tool-visibility 'show-all)
+        (when-let* ((projection (and t3-shell--session (t3-shell-session-projection t3-shell--session)))
+                    (row (seq-find (lambda (row)
+                                     (let ((item (alist-get 'item row)))
+                                       (member id (list (alist-get 'id item) (alist-get 'messageId item)
+                                                        (alist-get 'sourceItemId row)))))
+                                   (alist-get 'visibleTurnItems projection)))
+                    (run (alist-get 'runId (alist-get 'item row)))
+                    (key (concat "t:" run))
+                    ((t3-shell-ui--fold-pos key))
+                    ((t3-shell-ui--folded-p key t)))
+          (puthash key 'open t3-shell-ui--folds)
+          (t3-shell-rerender))
+      (unless (equal t3-shell-ui-revealed-message id)
+        (setq t3-shell-ui-revealed-message id)
+        (t3-shell-rerender)))))
 
 (defconst t3-shell--tool-visibility-choices
   '(("Show all" . show-all) ("Hide successful" . hide-successful) ("Hide all" . hide-all) ("Zen" . zen)))

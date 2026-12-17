@@ -231,15 +231,10 @@ thread.  `unlisted' is the switcher's status for a draft."
   (pcase (and t3-shell-ui--folds (gethash key t3-shell-ui--folds))
     ('open nil) ('closed t) (_ default-closed)))
 
-(defun t3-shell-ui-fragment (key icon label title right body &optional default-closed)
-  "A foldable fragment string.
-KEY identifies its fold state; ICON, LABEL and TITLE build the header,
-RIGHT is a right-hand annotation and BODY the expandable text."
-  (let* ((has-body (and body (not (string-empty-p body))))
-         (closed (and has-body (t3-shell-ui--folded-p key default-closed)))
-         (arrow (cond ((not has-body) "  ") (closed "▶ ") (t "▼ ")))
-         (header (concat (propertize arrow 'face 't3-shell-dim)
-                         icon " " (propertize label 'face 't3-shell-fragment-label)
+(defun t3-shell-ui--fold-header (key icon label title right default-closed arrow)
+  "Build a clickable header for a fragment or a whole turn."
+  (let ((header (concat (propertize arrow 'face 't3-shell-dim)
+                         (when icon (concat icon " ")) (propertize label 'face 't3-shell-fragment-label)
                          (if (t3-shell-string title) (concat "  " (propertize title 'face 't3-shell-fragment-title)) "")
                          (if (t3-shell-string right) (concat "  " right) "")
                          ;; The newline belongs to the header, so RET at its end still folds.
@@ -249,6 +244,16 @@ RIGHT is a right-hand annotation and BODY the expandable text."
                                'keymap t3-shell-ui-fragment-map 'mouse-face 'highlight
                                'help-echo "RET: expand or collapse")
                          header)
+    header))
+
+(defun t3-shell-ui-fragment (key icon label title right body &optional default-closed)
+  "A foldable fragment string.
+KEY identifies its fold state; ICON, LABEL and TITLE build the header,
+RIGHT is a right-hand annotation and BODY the expandable text."
+  (let* ((has-body (and body (not (string-empty-p body))))
+         (closed (and has-body (t3-shell-ui--folded-p key default-closed)))
+         (arrow (cond ((not has-body) "  ") (closed "▶ ") (t "▼ ")))
+         (header (t3-shell-ui--fold-header key icon label title right default-closed arrow)))
     (concat header
             (if (or closed (not has-body)) ""
               (let ((text (t3-shell-ui--indent body "    ")))
@@ -1049,6 +1054,24 @@ Link labels can depend on live thread titles: recheck what was actually used."
     (puthash id entry next)
     (nth 1 entry)))
 
+(defun t3-shell-ui--work-items (items)
+  "Return work in a completed run, keeping the last nonempty answer visible.
+Without an answer leave the whole run visible.  Never fold request cards,
+errors, proposed plans or changed-file summaries."
+  (let ((answer (seq-find (lambda (item)
+                            (and (equal (alist-get 'type item) "assistant_message")
+                                 (t3-shell-string (alist-get 'text item))))
+                          (reverse items))))
+    (when answer
+      (seq-filter (lambda (item)
+                    (let ((type (alist-get 'type item)))
+                      (and (not (eq item answer))
+                           (or (member type t3-shell-ui--tool-types)
+                               (member type '("todo_list" "assistant_message")))
+                           (or (equal type "todo_list")
+                               (not (member (alist-get 'status item) '("running" "pending" "waiting")))))))
+                  items))))
+
 (defun t3-shell-ui-blocks (projection history &optional working session)
   "Turn PROJECTION into a list of (KEY . STRING) blocks.
 HISTORY is paging metadata; WORKING is non-nil while a turn runs.
@@ -1094,6 +1117,7 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                                              (alist-get 'runId item))))
                                     rows))))
          (timed '())
+         (parents (make-hash-table :test #'equal))
          (blocks '())
          (group '()))
     (when (or (t3-shell-truthy (alist-get 'hasMoreHistory history)) (alist-get 'historyCursor history))
@@ -1127,14 +1151,20 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                                       (string-trim-right children "\n") default-closed)
                                      "\n"))
                        blocks))
+               (when-let* ((parent (gethash (alist-get 'id (car items)) parents)))
+                 (put-text-property 0 (length (cdar blocks)) 't3-shell-work-parent parent (cdar blocks)))
                (setq group nil)))))
       (dolist (row rows)
         (let* ((item (alist-get 'item row))
                (type (alist-get 'type item))
                (id (alist-get 'id item))
-               (source (alist-get 'sourceItemId row)))
+               (source (alist-get 'sourceItemId row))
+               (run-id (alist-get 'runId item)))
+          ;; A steer starts a new viewport page. Never hide work behind a
+          ;; header on a different page.
+          (when (equal type "user_message") (clrhash parents))
           ;; The turn's time leads its work, as stock's fold row does.
-          (when-let* ((run-id (alist-get 'runId item))
+          (when-let* (run-id
                       ((not (equal type "user_message")))
                       ((not (member run-id timed)))
                       ((member run-id worked))
@@ -1142,7 +1172,16 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                                                      (equal run-id latest-run) (gethash run-id items-by-run))))
             (push run-id timed)
             (flush)
-            (push (cons (concat "t:" run-id) (t3-shell-ui--notice line)) blocks))
+            (let* ((key (concat "t:" run-id))
+                   (work (and (equal (alist-get 'status (gethash run-id runs-by-id)) "completed")
+                              (eq t3-shell-ui-tool-visibility 'show-all)
+                              (t3-shell-ui--work-items (gethash run-id items-by-run)))))
+              (dolist (entry work) (puthash (alist-get 'id entry) key parents))
+              (push (cons key (if work
+                                  (concat (t3-shell-ui--fold-header
+                                           key nil line nil nil t (if (t3-shell-ui--folded-p key t) "▶ " "▼ ")) "\n")
+                                (t3-shell-ui--notice line)))
+                    blocks)))
           (cond
            ((and (equal type "dynamic_tool") source (cdr (assoc-string source pages)))
             ;; Stock frames an html_render result as its page; Emacs opens a local copy.
@@ -1162,7 +1201,11 @@ SESSION, when supplied, gives interactive request cards an exact owner."
             (push (cons id (t3-shell-ui--notice (concat (t3-shell-ui--icon (alist-get 'status item)) " "
                                                         (or (t3-shell-string (alist-get 'input item)) "Preparing workspace"))))
                   blocks))
-           ((member type t3-shell-ui--tool-types) (push item group))
+           ((and (gethash id parents) (t3-shell-ui--folded-p (gethash id parents) t))
+            (flush))
+           ((member type t3-shell-ui--tool-types)
+            (when (and group (not (equal run-id (alist-get 'runId (car group))))) (flush))
+            (push item group))
            (t
             (flush)
             (when-let* ((text
@@ -1205,7 +1248,8 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                            ("secret_request" (t3-shell-requests-secret-card item (alist-get 'visibility row)))
                            ("link_request" (t3-shell-requests-link-card item (alist-get 'visibility row))))))
               ;; At-point commands (fork, rewind) read the visible row back from the text.
-              (push (cons id (propertize text 't3-shell-row
+              (push (cons id (propertize text 't3-shell-work-parent (gethash id parents)
+                                         't3-shell-row
                                          `((sourceThreadId . ,(alist-get 'sourceThreadId row))
                                            (sourceItemId . ,(alist-get 'sourceItemId row))
                                            (item . ((id . ,id) (type . ,type) (status . ,(alist-get 'status item))

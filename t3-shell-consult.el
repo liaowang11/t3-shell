@@ -116,7 +116,10 @@ and :kind (`prompt', `response', `activity' or nil)."
             (let* ((anchor (or header (cdar stack)))
                    (count (puthash (cons anchor line) (1+ (gethash (cons anchor line) counts 0)) counts)))
               (push (list :line line :block key :page page :anchor anchor :occurrence count
-                          :open (mapcar #'cdr stack) :header header
+                          :open (append (mapcar #'cdr stack)
+                                        (when-let* ((parent (get-text-property (+ pos indent) 't3-shell-work-parent text)))
+                                          (list parent)))
+                          :header header
                           :kind (cond (header 'activity)
                                       ((and first (equal type "user_message")) 'prompt)
                                       ((and first (equal type "assistant_message")) 'response)))
