@@ -64,7 +64,7 @@ manually."
                  (const :tag "Automatically (download)" t)
                  (const :tag "Never" nil)))
 
-(defconst t3-shell--minimum-helper-protocol 2
+(defconst t3-shell--minimum-helper-protocol 3
   "Minimum helper protocol version required by this version of T3 Shell.")
 
 (defconst t3-shell--rolling-helper-tag "helper-latest"

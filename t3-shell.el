@@ -29,6 +29,7 @@
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-markdown)
+(require 't3-shell-file)
 (require 't3-shell-ui)
 (require 't3-shell-compose)
 (require 't3-shell-lifecycle)
@@ -1414,28 +1415,7 @@ if given, is the source thread's shell, never merely the displaying shell."
     ;; Readers and inherited rows must not borrow the viewing buffer's directory.
     (if local-dir
         (t3-shell-markdown-open-destination dest local-dir)
-      (t3-shell-markdown-open-destination
-       dest nil
-       (lambda (path)
-         (when (and same-host (not (t3-shell-env-local-p env)) t3-shell-remote-file-name-function
-                    ;; A shell's own mapping may identify its checkout without
-                    ;; a root. Never pass another thread through a guessed root.
-                    (or workspace own-session))
-           (let ((file (funcall t3-shell-remote-file-name-function env workspace path)))
-             (and (stringp file) (file-name-absolute-p file) file))))
-       (lambda (path suffix)
-         (let* ((origin (t3-shell--url-origin (t3-shell-env-url env)))
-                ;; Never copy credentials, query strings or display names as a host identity.
-                (host (cond ((and origin owner-id) (format "%s [%s]" origin owner-id))
-                            (owner-id) (origin) (t (user-error "No source host for this link")))))
-           (when (equal "Copy location"
-                        (completing-read (format "No file mapping on %s: " host)
-                                         '("Copy location" "Cancel") nil t nil nil "Cancel"))
-             (kill-new (concat "Host: " host
-                               (if workspace (concat "\nWorkspace: " workspace) "")
-                               (if source (concat "\nThread: " source) "")
-                               "\nFile: " path suffix))
-             (message "Copied file location"))))))))
+      (t3-shell-file-follow-remote dest env owner-id source workspace own-session current-prefix-arg))))
 
 (defun t3-shell--follow-link (dest)
   (let* ((session t3-shell--session)

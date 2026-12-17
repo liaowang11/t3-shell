@@ -1281,11 +1281,75 @@ consulting the Emacs host's file system."
          (not (string-match-p "\\`\\(?:[~/\\\\]\\|[a-z][a-z0-9+.-]*:\\)" path))
          (not (member ".." (split-string path "[/\\\\]+"))))))
 
-(defun t3-shell-markdown-open-destination (dest directory &optional resolve-file unmapped)
+(defun t3-shell-markdown--safe-remote-file-dest-p (dest)
+  "Non-nil if remote link DEST is a safe plain path or empty-host file URL."
+  (let ((case-fold-search t))
+    (and (stringp dest)
+         (if (string-match-p "\\`file:" dest)
+             (string-match-p "\\`file:///[^/]" dest)
+           ;; Reject schemes (e.g. vscode://, custom:foo) while keeping C:/ and foo:12.
+           (not (string-match-p "\\`[a-z][a-z0-9+.-]+:\\(?:[^0-9]\\|//\\|\\'\\)" dest))))))
+
+(defun t3-shell-markdown--workspace-relative-path (path workspace &optional dest)
+  "Return PATH relative to WORKSPACE if PATH is strictly inside it.
+Validate POSIX and Windows drive roots without consulting the local
+filesystem, returning nil for root collisions, UNC paths or `..' segments."
+  (let ((case-fold-search t))
+    (when (and (stringp path) (stringp workspace)
+               (string-match-p "[^[:space:]]" workspace)
+               (not (string-match-p "[[:cntrl:]]" path))
+               (not (string-match-p "[[:cntrl:]]" workspace))
+               (or (null dest) (t3-shell-markdown--safe-remote-file-dest-p dest))
+               (not (string-match-p "\\`\\(?://\\|\\\\\\\\\\)" path))
+               (not (string-match-p "\\`\\(?://\\|\\\\\\\\\\)" workspace)))
+      (let* ((win-ws (string-match-p "\\`[a-z]:[\\/]" workspace))
+             ;; For file:///C:/foo URLs, strip the leading slash before matching.
+             (raw-path (if (and win-ws (stringp dest)
+                                (string-match-p "\\`file:///[a-z]:" dest)
+                                (string-prefix-p "/" path))
+                           (substring path 1)
+                         path)))
+        (when (or win-ws (string-prefix-p "/" workspace))
+          (let* ((ws-norm (if win-ws (subst-char-in-string ?\\ ?/ workspace) workspace))
+                 (path-norm (if win-ws (subst-char-in-string ?\\ ?/ raw-path) raw-path)))
+            (unless (string-match-p "\\`\\(?:/+\\|[a-z]:/+\\)\\'" ws-norm)
+              (let* ((ws-clean (if (> (length ws-norm) (if win-ws 3 1))
+                                   (replace-regexp-in-string "/+\\'" "" ws-norm)
+                                 ws-norm))
+                     (prefix (if (string-suffix-p "/" ws-clean) ws-clean (concat ws-clean "/"))))
+                (when (and (if win-ws
+                               (string-match-p "\\`[a-z]:/" path-norm)
+                             (string-prefix-p "/" path-norm))
+                           (not (member ".." (split-string ws-clean "[/\\\\]+")))
+                           (not (member ".." (split-string path-norm "[/\\\\]+")))
+                           (string-prefix-p prefix path-norm win-ws))
+                  (let ((rel (substring path-norm (length prefix))))
+                    (when (and (> (length rel) 0)
+                               (t3-shell-markdown--workspace-file-link-p rel rel))
+                      rel)))))))))))
+
+(defun t3-shell-markdown--remote-host-path-p (dest path)
+  "Non-nil if remote link DEST names a decoded PATH valid on the remote host.
+Accept relative paths, single-slash POSIX paths, `~/' paths and drive paths;
+reject UNC shares, non-local schemes and traversal segments."
+  (let ((case-fold-search t))
+    (and (stringp path)
+         (<= (length path) 4096)
+         (<= (length (encode-coding-string path 'utf-16le)) (* 2 4096))
+         (string-match-p "[^[:space:]]" path)
+         (not (string-match-p "[[:cntrl:]]" path))
+         (t3-shell-markdown--safe-remote-file-dest-p dest)
+         (not (string-match-p "\\`\\(?://\\|\\\\\\\\\\)" path))
+         (not (member ".." (split-string path "[/\\\\]+")))
+         (or (t3-shell-markdown--workspace-file-link-p dest path)
+             (string-match-p "\\`\\(?:/[^/]\\|~[\\/]\\|[a-z]:[\\/]\\)" path)))))
+
+(defun t3-shell-markdown-open-destination (dest directory &optional resolve-file unmapped workspace)
   "Open link DEST; relative file paths resolve against DIRECTORY.
-If RESOLVE-FILE is non-nil, use it only for decoded, workspace-relative
-file names.  Reject other file targets instead of opening them elsewhere.
-If RESOLVE-FILE returns nil, call UNMAPPED with the validated PATH and its
+If RESOLVE-FILE is non-nil, use it only for decoded workspace-relative
+file names, stripping WORKSPACE when given for in-workspace absolute
+paths.  Reject other targets instead of opening them elsewhere.  If
+RESOLVE-FILE returns nil, call UNMAPPED with the relative path and its
 original position suffix, without opening a file.  Web links use neither."
   (cond
    ((string-match-p "\\`\\(https?\\|mailto\\):" dest) (browse-url dest))
@@ -1293,12 +1357,16 @@ original position suffix, without opening a file.  Web links use neither."
         (not (string-match-p "\\`[A-Za-z][A-Za-z0-9+.-]*:[^0-9]" dest))
         (string-prefix-p "file:" dest))
     (pcase-let* ((`(,path ,line ,column ,end ,suffix) (t3-shell-markdown-file-position dest t))
+                 (rel (and resolve-file
+                           (cond
+                            ((t3-shell-markdown--workspace-file-link-p dest path) path)
+                            (workspace (t3-shell-markdown--workspace-relative-path path workspace dest)))))
                  (file (if (not resolve-file) (expand-file-name path directory)
-                         (unless (t3-shell-markdown--workspace-file-link-p dest path)
+                         (unless rel
                            (user-error "Remote file links must be relative to the T3 workspace"))
-                         (funcall resolve-file path))))
+                         (funcall resolve-file rel))))
       (if (not file)
-          (if unmapped (funcall unmapped path suffix) (user-error "No file mapping for this link"))
+          (if unmapped (funcall unmapped (or rel path) suffix) (user-error "No file mapping for this link"))
         (unless (file-exists-p file) (user-error "No such file: %s" file))
         (find-file-other-window file)
         (when line
