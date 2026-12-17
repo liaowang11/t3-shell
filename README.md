@@ -143,17 +143,28 @@ By default, T3 Shell looks for the helper in this order:
 1. `t3-shell-helper-command` (when customized)
 2. `t3-shell-helper` on `PATH`
 3. A locally built `dist/helper.mjs` beside `t3-shell-client.el`
-4. A cached helper downloaded by `M-x t3-shell-install-helper` (SHA-256 verified against the matching GitHub Release)
+4. A cached helper provisioned in `t3-shell-helper-directory` by `M-x t3-shell-install-helper`, `M-x t3-shell-build-helper`, or automatic installation
 
-For a **tagged release**, use that tag for both the Emacs package and the prebuilt helper. [T3 Shell v0.1.3](https://github.com/liaowang11/t3-shell/releases/tag/v0.1.3) ships a helper pinned to T3 Code v0.1.15. **For untagged revisions, build the helper from the same checkout**, since the package version may not change between releases.
+Each built helper writes `helper.meta.json` alongside `helper.mjs`, recording its protocol version, upstream `t3CodeRev`, and SHA-256 `helperSourceHash` across all helper build inputs. When connecting, T3 Shell compares managed helpers against this metadata and checks for staleness or checkout hash drift.
 
-```elisp
-M-x t3-shell-install-helper
+Control automatic installation and updates with `t3-shell-auto-install-helper`:
+
+- `'ask` (default) — prompt whether to download, build from source, or keep/skip when the managed helper is missing or stale
+- `'download` (or `t`) — automatically download a SHA-256-verified prebuilt helper
+- `'build` — automatically build locally from source via `scripts/build-helper`
+- `'auto` — download a compatible prebuilt helper first, falling back to building from source
+- `nil` — never auto-install; run `M-x t3-shell-install-helper` or `M-x t3-shell-build-helper` manually
+
+`t3-shell-install-helper` downloads `helper.mjs`, `helper.meta.json`, `T3-LICENSE`, and `SHA256SUMS` from the matching release tag (`v<t3-shell-version>`) and falls back to the rolling `helper-latest` prerelease when no matching version tag exists. After building or installing a new helper while connected, run `M-x t3-shell-restart-helpers` (or reconnect) to switch live helper processes.
+
+To build manually into `t3-shell-helper-directory`, run `M-x t3-shell-build-helper` or invoke the self-contained build script (`scripts/build-helper`), which caches the pinned `t3code` checkout and `esbuild` under `$XDG_CACHE_HOME/t3-shell` (`~/.cache/t3-shell`) without touching package-manager files:
+
+```sh
+cd /path/to/t3-shell
+./scripts/build-helper          # writes dist/helper.mjs and dist/helper.meta.json
 ```
 
-The command downloads in the background and reports success or failure in the echo area. Wait for confirmation before connecting with the new helper.
-
-Or build `dist/helper.mjs` from source against the T3 Code revision pinned in `t3code.lock.json`:
+Or build `dist/helper.mjs` directly against any checked-out upstream directory:
 
 ```sh
 cd /path/to/t3-shell
@@ -218,7 +229,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-scheduled-tasks` | List tasks and server time zone. `n` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r` or delete with `d`. |
 | `M-x t3-shell-project-scripts` | Add or edit scripts for the selected project. Confirm the displayed command and checkout to run a script in an Emacs compilation buffer. |
 | `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL. `C-u` skips discovery. |
-| `M-x t3-shell-terminal` | Open or reuse an Emacs shell for the current thread and checkout. `C-u` starts another shell. Remote directories use `t3-shell-remote-file-name-function` with path `.` for both scripts and terminals. |
+| `M-x t3-shell-terminal` | Open or reuse a Ghostel buffer bridged to T3 Code's server PTY for the current thread (`C-u` opens another terminal; `t3-shell-terminal-clear`, `-restart`, and `-close` via `M-x` or `C-c .`), falling back to an Emacs `shell` when Ghostel or bridge support is unavailable (`t3-shell-terminal-backend`). Fallback shells use `t3-shell-remote-file-name-function` with path `.`. |
 | `M-x t3-shell-settings` | Choose a server. `RET` confirms a change to one provider or preference, including default models, worktrees and automatic settling. `r` refreshes a provider, `C` opens Emacs customization. Use T3 Code for installation and sign-in. |
 | `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model, `r` changes the date range. A plus sign marks partial pricing. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. |
