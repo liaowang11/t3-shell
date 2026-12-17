@@ -158,6 +158,24 @@
           (should-not (t3-shell--reasoning-descriptor-p '((id . "think_auto") (type . "boolean") (role . "mode")))))
       (kill-buffer buffer))))
 
+(ert-deftest t3-shell-ui-command-outcomes ()
+  (let ((t3-shell-ui--folds (make-hash-table :test #'equal)))
+    (puthash "g:c1" 'open t3-shell-ui--folds)
+    (cl-flet ((render (statuses)
+                (let ((rows (cl-loop for status in statuses for n from 1
+                                     collect `((item . ((id . ,(format "c%d" n)) (type . "command_execution")
+                                                        (status . ,status) (input . "git push")
+                                                        (exitCode . ,(pcase status ("failed" 71) ("completed" 0)))))))))
+                  (mapconcat #'cdr (t3-shell-ui-blocks `((visibleTurnItems . ,rows)) nil) ""))))
+      (let ((mixed (render '("failed" "completed"))))
+        (should (string-search "◐ Ran 2 commands  1 failed" mixed))
+        (should (string-search "exit 71" mixed))
+        (should (string-search "exit 0" mixed)))
+      (should (string-search "✗ Ran 2 commands" (render '("failed" "failed"))))
+      (should (string-search "✓ Ran 2 commands" (render '("completed" "completed"))))
+      (should (string-search "◔" (render '("failed" "running"))))
+      (should (string-search "⊘" (render '("cancelled" "cancelled")))))))
+
 ;; Stock's timeline labels each finished turn with its time: "Worked for 5.2s" (an older turn
 ;; runs from its first entry to the end of its last), or "You stopped after 12s" when the latest
 ;; run was interrupted (timed by the run itself); a running turn counts up.

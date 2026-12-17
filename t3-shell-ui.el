@@ -160,6 +160,7 @@ state."
   (pcase status
     ((or "completed" "idle") (propertize "✓" 'face 't3-shell-ok))
     ((or "running" "pending" "waiting") (propertize "◔" 'face 't3-shell-running))
+    ("mixed" (propertize "◐" 'face 'warning))
     ("failed" (propertize "✗" 'face 't3-shell-failed))
     ("cancelled" (propertize "⊘" 'face 't3-shell-dim))
     ("interrupted" (propertize "⏹" 'face 't3-shell-dim))
@@ -350,7 +351,8 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
       ("command_execution"
        (let ((exit (alist-get 'exitCode item)))
          (list "Command" (t3-shell-ui--first-line (alist-get 'input item))
-               (and exit (not (eql exit 0)) (propertize (format "exit %d" exit) 'face 't3-shell-failed))
+               (and (integerp exit) (propertize (format "exit %d" exit) 'face
+                                                (if (zerop exit) 't3-shell-dim 't3-shell-failed)))
                (concat (propertize (concat "$ " (string-trim (or (alist-get 'input item) "")) "\n") 'face 't3-shell-dim)
                        (t3-shell-ui--tail (alist-get 'output item))))))
       ("file_change"
@@ -1150,8 +1152,12 @@ SESSION, when supplied, gives interactive request cards an exact owner."
            (when group
              (let* ((items (nreverse group))
                     (key (concat "g:" (alist-get 'id (car items))))
-                    (running (seq-some (lambda (item) (member (alist-get 'status item) '("running" "pending" "waiting"))) items))
-                    (failed (seq-some (lambda (item) (equal (alist-get 'status item) "failed")) items))
+                    (statuses (mapcar (lambda (item) (alist-get 'status item)) items))
+                    (running (seq-intersection statuses '("running" "pending" "waiting")))
+                    (failed (seq-count (lambda (status) (equal status "failed")) statuses))
+                    (status (cond (running "running")
+                                  ((seq-every-p (lambda (s) (equal s (car statuses))) statuses) (car statuses))
+                                  (t "mixed")))
                     (default-closed (not (and last working running t3-shell-expand-running-activity)))
                     (children (mapconcat
                                (lambda (item)
@@ -1164,8 +1170,8 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                    (push (cons key (concat children "\n")) blocks)
                  (push (cons key
                              (concat (t3-shell-ui-fragment
-                                      key (t3-shell-ui--icon (cond (running "running") (failed "failed") (t "completed")))
-                                      (t3-shell-ui-activity-summary items) nil nil
+                                      key (t3-shell-ui--icon status) (t3-shell-ui-activity-summary items) nil
+                                      (and (equal status "mixed") (> failed 0) (format "%d failed" failed))
                                       (string-trim-right children "\n") default-closed)
                                      "\n"))
                        blocks))
