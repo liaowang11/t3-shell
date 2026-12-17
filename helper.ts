@@ -25,6 +25,7 @@ import { canForkProjectedAssistantItem, deriveThreadQueueWorkflowState, getUserQ
 import { planPinnedReorder, sortActiveThreadsByOrderKey, sortPinnedThreadsByOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import {
+  type AssetResource,
   AssistantCitation,
   AttachmentCreateUploadUrlInput,
   AuthPairingCredentialResult,
@@ -218,7 +219,7 @@ declare const __T3_CODE_REV__: string | undefined;
 
 function helperMeta() {
   return {
-    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true },
+    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true },
     helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
     helperProtocol: typeof __T3_HELPER_PROTOCOL__ === "number" ? __T3_HELPER_PROTOCOL__ : 1,
     helperSourceHash: typeof __T3_HELPER_SOURCE_HASH__ === "string" ? __T3_HELPER_SOURCE_HASH__ : null,
@@ -1785,6 +1786,59 @@ function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): s
   const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
   if (expectedThreadId !== id) throw new HelperError("Select the draft's T3 thread before using its workspace.");
   return thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
+}
+
+function threadWorkspace(session: Session, threadId: ThreadId): string | undefined {
+  const current = session.details.get(threadId)?.projection?.thread;
+  const thread = current?.id === threadId ? current : session.rows.get(threadId)?.row;
+  if (!thread) return undefined;
+  return thread.worktreePath ?? session.projects.get(thread.projectId)?.workspaceRoot;
+}
+
+function validatedFilePathParam(params: Params): string {
+  const value = stringParam(params, "path");
+  if (/[\0\r\n]/.test(value)) throw new HelperError("The file path contains invalid control characters.");
+  return value;
+}
+
+function optionalNonEmptyString(params: Params, key: string): string | undefined {
+  if (params[key] == null) return undefined;
+  const value = stringParam(params, key).trim();
+  if (/[\0\r\n]/.test(value)) throw new HelperError(`Invalid ${key}.`);
+  return value;
+}
+
+function mapFileReadError(error: unknown): HelperError {
+  if (tag(error) === "EnvironmentAuthorizationError") {
+    return new HelperError("The T3 session lacks the filesystem:read grant.", "auth");
+  }
+  const failure = error !== null && typeof error === "object" && "failure" in error ? error.failure : undefined;
+  switch (failure) {
+    case "binary_file":
+      return new HelperError("This file contains binary data and cannot be viewed as text.", "binary_file");
+    case "path_not_file":
+      return new HelperError("This path is not a regular file.", "path_not_file");
+    case "workspace_path_outside_root":
+    case "resolved_path_outside_root":
+      return new HelperError("This file path is outside the allowed T3 root.", "outside_root");
+    default:
+      return new HelperError("T3 could not read this file.");
+  }
+}
+
+function mapAssetUrlError(error: unknown): HelperError {
+  switch (tag(error)) {
+    case "EnvironmentAuthorizationError":
+      return new HelperError("The T3 session lacks permission to preview files.", "auth");
+    case "AssetPreviewTypeValidationError":
+      return new HelperError("This file type cannot be previewed directly in a browser.", "unsupported_type");
+    case "AssetWorkspacePathValidationError":
+      return new HelperError("This file path is outside the allowed T3 workspace.", "outside_workspace");
+    case "AssetWorkspaceAssetNotFoundError":
+      return new HelperError("T3 could not find that file on the server.", "not_found");
+    default:
+      return new HelperError("T3 could not create a preview URL for this file.");
+  }
 }
 
 // The title seed only needs each attachment's kind and name; uploads are validated later.
@@ -4248,10 +4302,8 @@ async function handle(method: unknown, params: Params) {
     case "workspace-file": {
       const session = attached();
       const threadId = ThreadId.make(stringParam(params, "threadId"));
-      const current = session.details.get(threadId)?.projection?.thread;
-      const thread = current?.id === threadId ? current : session.rows.get(threadId)?.row;
-      if (!thread) throw new HelperError("T3 does not have the source thread's workspace. Open that thread first.");
-      const cwd = thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
+      const cwd = threadWorkspace(session, threadId);
+      if (!cwd) throw new HelperError("T3 does not have the source thread's workspace. Open that thread first.");
       const hostPath = cwd.startsWith("\\\\") || /^[a-z]:[\\/]/i.test(cwd) ? win32 : posix;
       const raw = stringParam(params, "path");
       const position = params.markdown === true ? parseMarkdownFileLink(raw) : { path: raw };
@@ -4266,6 +4318,98 @@ async function handle(method: unknown, params: Params) {
       return runRpc(session, session.client[WS_METHODS.projectsReadFile]({ cwd, relativePath })).then((result) => ({ ...result, ...position })).catch(() => {
         throw new HelperError("T3 could not read this text file from the source workspace. Check that it exists and filesystem:read is granted.");
       });
+    }
+    case "file-read": {
+      const session = attached();
+      const rawPath = validatedFilePathParam(params);
+      const threadIdRaw = optionalNonEmptyString(params, "threadId");
+      const threadId = threadIdRaw === undefined ? undefined : ThreadId.make(threadIdRaw);
+      const cwd = optionalNonEmptyString(params, "cwd") ?? (threadId === undefined ? undefined : threadWorkspace(session, threadId));
+      if (!cwd) throw new HelperError("No workspace is available to read this file.");
+      const outcome = await runRpc(
+        session,
+        session.client[WS_METHODS.projectsReadFile]({
+          cwd,
+          relativePath: rawPath,
+          allowMissing: false,
+        }).pipe(
+          Effect.match({
+            onSuccess: (result) => ({ ok: true as const, result }),
+            onFailure: (error) => ({ ok: false as const, error: mapFileReadError(error) }),
+          }),
+        ),
+        "T3 could not read this file.",
+      );
+      if (!outcome.ok) throw outcome.error;
+      const result = outcome.result;
+      return {
+        relativePath: result.relativePath,
+        contents: result.contents,
+        byteLength: result.byteLength,
+        truncated: result.truncated,
+        exists: "exists" in result && typeof result.exists === "boolean" ? result.exists : true,
+        readOnly: "readOnly" in result && typeof result.readOnly === "boolean" ? result.readOnly : false,
+      };
+    }
+    case "file-asset-url": {
+      const session = attached();
+      const rawPath = validatedFilePathParam(params);
+      const threadIdRaw = optionalNonEmptyString(params, "threadId");
+      const threadId = threadIdRaw === undefined ? undefined : ThreadId.make(threadIdRaw);
+      const cwd = optionalNonEmptyString(params, "cwd") ?? (threadId === undefined ? undefined : threadWorkspace(session, threadId));
+      const insideWorkspace = params.insideWorkspace === true;
+      const download = params.download === true;
+      const createAssetUrl = async (resource: AssetResource) => {
+        const outcome = await runRpc(
+          session,
+          session.client[WS_METHODS.assetsCreateUrl]({ resource }).pipe(
+            Effect.match({
+              onSuccess: (result) => ({ ok: true as const, result }),
+              onFailure: (error) => ({ ok: false as const, error: mapAssetUrlError(error) }),
+            }),
+          ),
+          "T3 could not create a preview URL for this file.",
+        );
+        if (!outcome.ok) throw outcome.error;
+        let url: URL;
+        try {
+          url = new URL(outcome.result.relativeUrl, session.origin);
+        } catch {
+          throw new HelperError("T3 returned an invalid asset URL.");
+        }
+        if (url.origin !== session.origin || !url.pathname.startsWith("/api/assets/")) {
+          throw new HelperError("T3 returned an invalid asset URL.");
+        }
+        const sourcePath = "sourcePath" in outcome.result && typeof outcome.result.sourcePath === "string"
+          ? outcome.result.sourcePath : null;
+        return { url: url.href, expiresAt: outcome.result.expiresAt, sourcePath };
+      };
+      if (threadId !== undefined) {
+        if (insideWorkspace && !download) {
+          try {
+            return await createAssetUrl({ _tag: "workspace-file", threadId, path: rawPath });
+          } catch (error) {
+            if (!(error instanceof HelperError) || (error.code !== "unsupported_type" && error.code !== "outside_workspace")) {
+              throw error;
+            }
+          }
+        }
+        return createAssetUrl({
+          _tag: "media-file",
+          threadId,
+          path: rawPath,
+          ...(download ? { disposition: "attachment" as const } : {}),
+        });
+      }
+      if (cwd !== undefined) {
+        return createAssetUrl({
+          _tag: "draft-workspace-file",
+          cwd,
+          path: rawPath,
+          ...(download ? { disposition: "attachment" as const } : {}),
+        });
+      }
+      throw new HelperError("No thread or workspace is available to preview this file.");
     }
     case "side-chat-list": {
       const session = attached();
