@@ -178,6 +178,7 @@ Neither preset changes an idle submission, request answer or explicit command."
 
 \\{t3-shell-mode-map}"
   (setq-local t3-shell-ui--end (point-min-marker))
+  (add-hook 'window-size-change-functions #'t3-shell-ui--resize nil t)
   (setq-local t3-shell-ui--folds (make-hash-table :test #'equal))
   (setq-local t3-shell--input-ring (make-ring 100))
   (setq-local truncate-lines nil)

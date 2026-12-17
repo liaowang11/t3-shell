@@ -244,5 +244,25 @@
     (should (equal "use ]\n" out))
     (should (equal "https://example.org/?a=1&b=2" (t3-shell-markdown-unit--link out "use")))))
 
+(ert-deftest t3-shell-markdown-table-too-narrow-for-grid ()
+  (let* ((t3-shell-markdown-table-width 16)
+         (out (t3-shell-markdown-render "a|b|c|d|e\n-|-|-|-|-\n1|2|3|4|five")))
+    (should (string-search "five" out))
+    (should (equal '(("a" "b" "c" "d" "e") ("1" "2" "3" "4" "five"))
+                   (get-text-property 0 't3-shell-table out)))
+    (dolist (line (split-string out "\n"))
+      (should (<= (string-width line) 16)))))
+
+(ert-deftest t3-shell-markdown-table-shares-uneven-budget ()
+  (let* ((t3-shell-markdown-table-width 24)
+         (out (t3-shell-markdown-render "first column|second column\n--|--\n1|2")))
+    (should (string-prefix-p "┌" out))
+    (dolist (line (split-string out "\n" t))
+      (should (<= (string-width line) 24)))))
+
+(ert-deftest t3-shell-markdown-wrap-exact-word-before-wide-glyph ()
+  (should (equal '("12345" "abcd" "宽")
+                 (t3-shell-markdown--wrap-cell "12345 abcd宽" 5))))
+
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here

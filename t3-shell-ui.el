@@ -1025,6 +1025,23 @@ Like stock, workspace preparation is hidden unless it deferred work."
                (_ t))))
          rows)))))
 
+(defun t3-shell-ui--table-width ()
+  "Fit tables to the narrowest window displaying this transcript."
+  (let ((windows (get-buffer-window-list nil nil t)))
+    (when windows (max 1 (1- (apply #'min (mapcar #'window-body-width windows)))))))
+
+(defvar-local t3-shell-ui--render-width nil
+  "Table width used for the last transcript render.")
+
+(defun t3-shell-ui--resize (_window)
+  "Reflow a displayed transcript when its available width changes."
+  (unless (equal t3-shell-ui--render-width (t3-shell-ui--table-width))
+    (if (derived-mode-p 't3-shell-mode)
+        (t3-shell-rerender)
+      (t3-shell-viewport-refresh))))
+
+(declare-function t3-shell-viewport-refresh "t3-shell-viewport")
+
 (defvar-local t3-shell-ui--markdown-cache nil
   "Last render's visible Markdown entries, keyed by item id, in this buffer.")
 (defvar-local t3-shell-ui--markdown-style nil
@@ -1081,7 +1098,8 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                   (t3-shell-request-owner-label (t3-shell-session-env session)
                                                `((title . ,(t3-shell-session-title session))
                                                  (id . ,(t3-shell-session-thread-id session))) t)))
-         (style (list t3-shell-markdown-fontify-limit t3-shell-markdown-languages
+         (t3-shell-markdown-table-width (t3-shell-ui--table-width))
+         (style (list t3-shell-markdown-table-width t3-shell-markdown-fontify-limit t3-shell-markdown-languages
                       t3-shell-markdown-link-label-function t3-shell-markdown-link-map
                       custom-enabled-themes))
          (previous-markdown (and (equal style t3-shell-ui--markdown-style)
@@ -1259,7 +1277,8 @@ SESSION, when supplied, gives interactive request cards an exact owner."
     (when-let* ((queue (t3-shell-ui--queue-block projection)))
       (push (cons "queue" (concat queue "\n")) blocks))
     (dolist (card (t3-shell-ui--child-approval-blocks projection session)) (push card blocks))
-    (setq t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown)
+    (setq t3-shell-ui--render-width t3-shell-markdown-table-width
+          t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown)
     (t3-shell-ui--space-notices (t3-shell-ui--drop-repeated-notices (nreverse blocks)))))
 
 (defun t3-shell-ui--drop-repeated-notices (blocks)

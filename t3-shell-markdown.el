@@ -818,6 +818,61 @@ A tree-sitter mode needs its grammar."
 (defun t3-shell-markdown--separator-p (line)
   (string-match-p "\\`[ \t]*|?[ \t]*:?-+:?[ \t]*\\(|[ \t]*:?-+:?[ \t]*\\)*|?[ \t]*\\'" line))
 
+(defvar t3-shell-markdown-table-width nil
+  "Available columns for tables, or nil for unconstrained rendering.")
+
+(defun t3-shell-markdown--fit-columns (widths limit)
+  "Share LIMIT between WIDTHS, leaving narrow columns at natural width.
+Return nil when even a compact grid would be unreadable."
+  (if (not limit) widths
+    (let* ((count (length widths))
+           (left (- limit 1 (* 3 count)))
+           (sorted (sort (copy-sequence widths) #'<)))
+      (while (and sorted (<= (car sorted) (/ left count)))
+        (cl-decf left (pop sorted))
+        (cl-decf count))
+      (cond ((null sorted) widths)
+            ((>= (/ left count) 5)
+             (let ((cap (/ left count)))
+               (mapcar (lambda (width) (min width cap)) widths)))))))
+
+(defun t3-shell-markdown--wrap-cell (cell width)
+  "Split CELL into lines at WIDTH, keeping text properties and whole glyphs."
+  (if (<= (string-width cell) width) (list cell)
+    (let ((start 0) (pos 0) (used 0) space lines)
+      (dolist (glyph (string-glyph-split cell))
+        (let ((size (string-width glyph)))
+          (when (and (> pos start) (> (+ used size) width))
+            (let ((end (if (equal glyph " ") pos (or space pos))))
+              (push (string-trim-right (substring cell start end)) lines)
+              (setq start end space nil used (string-width (substring cell start pos)))))
+          (cl-incf pos (length glyph))
+          (if (and (zerop used) (equal glyph " "))
+              (setq start pos)
+            (cl-incf used size)
+            (when (equal glyph " ") (setq space pos)))))
+      (when (< start pos) (push (substring cell start) lines))
+      (nreverse lines))))
+
+(defun t3-shell-markdown--table-row (row widths aligns header)
+  "Render ROW across as many aligned lines as its cells need."
+  (let ((cells (cl-mapcar #'t3-shell-markdown--wrap-cell row widths))
+        (bar (propertize "│" 'face 't3-shell-markdown-table-border))
+        lines)
+    (while (seq-some #'identity cells)
+      (let ((parts
+             (cl-mapcar
+              (lambda (chunks width align)
+                (let* ((cell (copy-sequence (or (car chunks) "")))
+                       (pad (- width (string-width cell)))
+                       (left (pcase align ('right pad) ('center (/ pad 2)) (_ 0))))
+                  (when header (add-face-text-property 0 (length cell) 't3-shell-markdown-table-header t cell))
+                  (concat " " (make-string left ?\s) cell (make-string (- pad left) ?\s) " ")))
+              cells widths aligns)))
+        (push (concat bar (string-join parts bar) bar "\n") lines))
+      (setq cells (mapcar #'cdr cells)))
+    (apply #'concat (nreverse lines))))
+
 (defun t3-shell-markdown--table (lines)
   "Render table LINES (header, separator, body rows) with box-drawing borders."
   (let* ((header (mapcar #'t3-shell-markdown-inline (t3-shell-markdown--split-row (car lines))))
@@ -835,32 +890,30 @@ A tree-sitter mode needs its grammar."
          (widths (cl-loop for i below columns
                           collect (apply #'max 1 (mapcar (lambda (row) (string-width (nth i row)))
                                                          (cons header rows)))))
+         (widths (t3-shell-markdown--fit-columns widths t3-shell-markdown-table-width))
          (border (lambda (left mid right)
                    (propertize (concat left (mapconcat (lambda (w) (make-string (+ w 2) ?─)) widths mid) right "\n")
                                'face 't3-shell-markdown-table-border)))
-         (bar (propertize "│" 'face 't3-shell-markdown-table-border))
-         (line (lambda (row &optional face)
-                 (concat bar
-                         (mapconcat
-                          (lambda (i)
-                            (let* ((cell (copy-sequence (nth i row)))
-                                   (pad (- (nth i widths) (string-width cell)))
-                                   (align (or (nth i aligns) 'left))
-                                   (left (pcase align ('right pad) ('center (/ pad 2)) (_ 0))))
-                              (when face (add-face-text-property 0 (length cell) face t cell))
-                              (concat " " (make-string left ?\s) cell (make-string (- pad left) ?\s) " ")))
-                          (number-sequence 0 (1- columns)) bar)
-                         bar "\n"))))
-    (let ((table (concat (funcall border "┌" "┬" "┐")
-                         (funcall line header 't3-shell-markdown-table-header)
-                         (funcall border "├" "┼" "┤")
-                         (mapconcat (lambda (row) (funcall line row)) rows "")
-                         (funcall border "└" "┴" "┘"))))
-      ;; The plain cells, for `t3-shell-copy-block' (stock's Copy table).
-      (put-text-property 0 (length table) 't3-shell-table
-                         (mapcar (lambda (row) (mapcar #'substring-no-properties row)) (cons header rows))
-                         table)
-      table)))
+         (table
+          (if widths
+              (concat (funcall border "┌" "┬" "┐")
+                      (t3-shell-markdown--table-row header widths aligns t)
+                      (funcall border "├" "┼" "┤")
+                      (mapconcat (lambda (row) (t3-shell-markdown--table-row row widths aligns nil)) rows "")
+                      (funcall border "└" "┴" "┘"))
+            ;; Stack label/value pairs rather than losing columns in narrow windows.
+            (mapconcat
+             (lambda (row)
+               (mapconcat
+                (lambda (cell)
+                  (string-join (t3-shell-markdown--wrap-cell cell t3-shell-markdown-table-width) "\n"))
+                (cl-mapcar (lambda (name value) (concat name ": " value)) header row) "\n"))
+             (or rows (list (make-list columns ""))) "\n\n"))))
+    ;; The plain cells, for `t3-shell-copy-block' (stock's Copy table).
+    (put-text-property 0 (length table) 't3-shell-table
+                       (mapcar (lambda (row) (mapcar #'substring-no-properties row)) (cons header rows))
+                       table)
+    table))
 
 ;;;; Copying
 

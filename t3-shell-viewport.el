@@ -192,10 +192,11 @@ queue and, while the agent works, a working line."
                  (eq (nth 1 cached-key) hist)
                  (eq (nth 2 cached-key) status)
                  (equal (nth 3 cached-key) folds)
-                 (eq (nth 4 cached-key) children))
+                 (eq (nth 4 cached-key) children)
+                 (equal (nth 5 cached-key) (t3-shell-ui--table-width)))
             (cdr t3-shell-viewport--pages-cache)
           (let ((pages (t3-shell-viewport--compute-pages session)))
-            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children) pages))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children t3-shell-ui--render-width) pages))
             pages)))
     (t3-shell-viewport--compute-pages session)))
 
@@ -413,6 +414,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
 \\{t3-shell-viewport-view-mode-map}"
   (let ((inhibit-read-only t)) (erase-buffer))
   (setq-local t3-shell-ui--end (point-min-marker))
+  (add-hook 'window-size-change-functions #'t3-shell-ui--resize nil t)
   (setq-local t3-shell-ui--blocks nil)
   (setq-local t3-shell-ui--folds (or t3-shell-viewport--fold-table (make-hash-table :test #'equal)))
   (setq-local t3-shell-markdown-link-function #'t3-shell-viewport--follow-link)
