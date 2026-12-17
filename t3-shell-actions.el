@@ -20,6 +20,9 @@
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
+(autoload 't3-shell-terminal-clear "t3-shell-terminal" nil t)
+(autoload 't3-shell-terminal-restart "t3-shell-terminal" nil t)
+(autoload 't3-shell-terminal-close "t3-shell-terminal" nil t)
 (autoload 't3-shell-browser "t3-shell-tools" nil t)
 (autoload 't3-shell-recall "t3-shell-recall" nil t)
 (autoload 't3-shell-projects-index "t3-shell-projects" nil t)
@@ -54,6 +57,8 @@
                 (mapcar (pcase-lambda (`(,env . ,project))
                           (list (t3-shell-env-url env) (t3-shell-env-id env) (alist-get 'id project)))
                         (t3-shell-projects--members))))
+         ((bound-and-true-p t3-shell-terminal--state)
+          (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons t3-shell-sidebar--scope
                 (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
@@ -152,6 +157,10 @@
   "List (LABEL COMMAND [SHORTCUT-COMMAND]) choices, with safe navigation first."
   (let ((s (t3-shell-actions--session)))
     (append
+     (when (bound-and-true-p t3-shell-terminal--state)
+       '(("Clear terminal" t3-shell-terminal-clear)
+         ("Restart terminal" t3-shell-terminal-restart)
+         ("Close server terminal" t3-shell-terminal-close)))
      (when s '(("Toggle live thread details" t3-shell-details)
                ("Inspect subagents and child threads" t3-shell-subagents)
                ("Run or edit project scripts" t3-shell-project-scripts)
