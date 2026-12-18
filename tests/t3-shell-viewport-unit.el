@@ -795,3 +795,137 @@
         (let ((at (point)))
           (should-error (t3-shell-ui-next-item) :type 'user-error)
           (should (= at (point))))))))
+
+;;;; Composing and following up from the viewport
+
+(ert-deftest t3-shell-viewport-compose-history-cycles-and-restores-the-draft ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
+    (with-current-buffer shell
+      (ring-insert t3-shell--input-ring "sent from the shell"))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
+      (with-current-buffer viewport
+        (insert "my ")
+        (insert (propertize "draft" 'face 'bold))
+        (should (eq #'t3-shell-viewport-compose-previous-input (key-binding (kbd "M-p"))))
+        (should (eq #'t3-shell-viewport-compose-next-input (key-binding (kbd "M-n"))))
+        (t3-shell-viewport-compose-previous-input 1)
+        (should (equal "sent from the shell" (buffer-string)))
+        (t3-shell-viewport-compose-previous-input 1)
+        (should (equal "second prompt" (buffer-string)))
+        (t3-shell-viewport-compose-previous-input 1)
+        (should (equal "first prompt" (buffer-string)))
+        (should-error (t3-shell-viewport-compose-previous-input 1) :type 'user-error)
+        (should (equal "first prompt" (buffer-string)))
+        ;; Leaving and coming back keeps the place in history and the draft.
+        (t3-shell-viewport-previous-page)
+        (t3-shell-viewport-reply)
+        (should (equal "first prompt" (buffer-string)))
+        (t3-shell-viewport-compose-next-input 2)
+        (should (equal "sent from the shell" (buffer-string)))
+        (t3-shell-viewport-compose-next-input 1)
+        (should (equal-including-properties (concat "my " (propertize "draft" 'face 'bold)) (buffer-string)))
+        (should-error (t3-shell-viewport-compose-next-input 1) :type 'user-error)
+        (should (equal "my draft" (buffer-string)))
+        ;; The shell's prompt is never touched.
+        (should (equal "" (with-current-buffer shell (t3-shell--input))))))))
+
+(ert-deftest t3-shell-viewport-compose-recall-searches-and-keeps-the-draft ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
+      (with-current-buffer viewport
+        (insert "unsent")
+        (should (eq #'t3-shell-viewport-compose-recall (key-binding (kbd "M-r"))))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (seq-find (lambda (c) (string-prefix-p "first" c)) (all-completions "" table)))))
+          (t3-shell-viewport-compose-recall))
+        (should (derived-mode-p 't3-shell-viewport-compose-mode))
+        (should (equal "first prompt" (buffer-string)))
+        (t3-shell-viewport-compose-next-input 1)
+        (should (equal "second prompt" (buffer-string)))
+        (t3-shell-viewport-compose-next-input 1)
+        (should (equal "unsent" (buffer-string)))))))
+
+(ert-deftest t3-shell-viewport-reply-quotes-the-active-region ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "the first reply")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (goto-char (point-min))
+        (search-forward "first reply")
+        (set-mark (match-beginning 0))
+        (goto-char (match-end 0))
+        (activate-mark)
+        (call-interactively (key-binding (kbd "r")))
+        (should (derived-mode-p 't3-shell-viewport-compose-mode))
+        (should (equal "> first reply\n\n" (buffer-string)))))))
+
+(defmacro t3-viewport-unit--reading (input &rest body)
+  "Run BODY with minibuffer reads answering INPUT; record prompts in PROMPTS."
+  (declare (indent 1))
+  `(let ((prompts nil))
+     (cl-letf (((symbol-function 'read-string)
+                (lambda (prompt &rest _) (push prompt prompts) ,input)))
+       ,@body)))
+
+(ert-deftest t3-shell-viewport-follow-up-sends-through-the-shell ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
+    (setf (t3-shell-session-status session) 'done)
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (t3-shell-viewport-previous-page)
+        (t3-viewport-unit--reading "more please"
+          (call-interactively #'t3-shell-viewport-follow-up))
+        (let ((send (cdr (assoc "send" t3-viewport-unit--requests))))
+          (should (equal "more please" (alist-get 'text send)))
+          (should-not (alist-get 'mode send)))
+        ;; The response stays on screen.
+        (should (derived-mode-p 't3-shell-viewport-view-mode))
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
+        (should (equal "" (with-current-buffer shell (t3-shell--input))))))))
+
+(ert-deftest t3-shell-viewport-follow-up-follows-the-busy-key-profile ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1")))
+    (setf (t3-shell-session-status session) 'working)
+    (dolist (profile '(t3-shell agent-shell))
+      (with-current-buffer shell (setq-local t3-shell-busy-key-profile profile))
+      (setq t3-viewport-unit--requests nil)
+      (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
+        (t3-viewport-unit--reading "busy follow-up"
+          (call-interactively #'t3-shell-viewport-follow-up)
+          (should (string-match-p (if (eq profile 'agent-shell) "[Qq]ueue" "[Ss]teer") (car prompts)))))
+      (should (equal (if (eq profile 'agent-shell) "queue" "steer")
+                     (alist-get 'mode (cdr (assoc "send" t3-viewport-unit--requests))))))))
+
+(ert-deftest t3-shell-viewport-follow-up-never-discards-a-draft ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1")))
+    (setf (t3-shell-session-status session) 'done)
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
+      (with-current-buffer viewport
+        (insert "parked draft")
+        (t3-shell-viewport-previous-page)
+        ;; A parked compose draft: refuse before reading anything.
+        (t3-viewport-unit--reading "lost?"
+          (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)
+          (should-not prompts))
+        (should (equal "parked draft" (plist-get t3-shell-viewport--compose-snapshot :string)))
+        (t3-shell-viewport-reply)
+        (erase-buffer)
+        (t3-shell-viewport-compose-cancel)
+        ;; A send the shell refuses keeps the follow-up as the compose draft.
+        (cl-letf (((symbol-function 't3-shell-send-input) (lambda (&rest _) (user-error "Refused"))))
+          (t3-viewport-unit--reading "keep me"
+            (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)))
+        (should (equal "keep me" (plist-get t3-shell-viewport--compose-snapshot :string)))
+        (should (equal "" (with-current-buffer shell (t3-shell--input))))
+        (t3-shell-viewport-reply)
+        (should (equal "keep me" (buffer-string)))
+        (erase-buffer)
+        (t3-shell-viewport-compose-cancel)
+        ;; A shell draft: refuse before reading, leave it alone.
+        (with-current-buffer shell (goto-char (point-max)) (insert "shell draft"))
+        (t3-viewport-unit--reading "unused"
+          (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)
+          (should-not prompts))
+        (should (equal "shell draft" (with-current-buffer shell (t3-shell--input))))
+        (should-not t3-shell-viewport--compose-snapshot)
+        (should-not (assoc "send" t3-viewport-unit--requests))))))

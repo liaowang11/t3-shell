@@ -37,6 +37,7 @@
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
 (defvar t3-shell-viewport--session)
+(declare-function t3-shell-viewport--enter-compose "t3-shell-viewport")
 
 (defgroup t3-shell-links nil
   "Links, references, copy and quote in T3 Shell."
@@ -268,6 +269,25 @@ model.  CALLBACK receives (LINK FAILURE)."
   "Non-nil when point is in the shell's input."
   (and t3-shell--input-start (>= (point) t3-shell--input-start)))
 
+(defun t3-shell-links--view-page-p ()
+  "Non-nil on a viewport's view page, which has no prompt of its own."
+  (derived-mode-p 't3-shell-viewport-view-mode))
+
+(defun t3-shell-links--check-input ()
+  "Signal unless this buffer has a prompt or is a viewport's view page."
+  (unless (or t3-shell--input-start (t3-shell-links--view-page-p))
+    (user-error "No prompt here to insert into")))
+
+(defun t3-shell-links--input-ready (buffer)
+  "Make BUFFER ready to take text in its prompt; return BUFFER or nil.
+A viewport's view page turns to its compose page, with any parked draft,
+so a reply, quote or paste there lands in the compose draft."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (when (and (not t3-shell--input-start) (t3-shell-links--view-page-p))
+        (t3-shell-viewport--enter-compose))
+      (and t3-shell--input-start buffer))))
+
 (defun t3-shell-links--insert-reference (buffer position text records)
   "Insert TEXT carrying context RECORDS in BUFFER's input at POSITION.
 A nil POSITION means the end."
@@ -335,7 +355,11 @@ the next send carries; nothing is sent.  CALLBACK receives (TEXT FAILURE)."
          (kill (current-kill 0))
          (html (t3-shell-links--kill-html kill))
          (buffer (current-buffer))
-         (mark (progn (unless (t3-shell-links--input-end-p) (goto-char (point-max))) (point-marker))))
+         (mark (progn (t3-shell-links--check-input)
+                      ;; A view page keeps its place; the text goes to the end of its draft.
+                      (unless (t3-shell-links--view-page-p)
+                        (unless (t3-shell-links--input-end-p) (goto-char (point-max)))
+                        (point-marker)))))
     (unless (eq (t3-shell-env-state env) 'connected)
       (user-error "T3 environment %s is not connected" (t3-shell-env-label env)))
     (t3-shell-request env "paste-thread-context"
@@ -344,16 +368,18 @@ the next send carries; nothing is sent.  CALLBACK receives (TEXT FAILURE)."
                         (unwind-protect
                             (if failure
                                 (if callback (funcall callback nil failure) (t3-shell-links--report failure))
-                              (t3-shell-links--insert-reference buffer (marker-position mark)
+                              (t3-shell-links--insert-reference (t3-shell-links--input-ready buffer)
+                                                                (and mark (marker-position mark))
                                                                 (alist-get 'text result) (alist-get 'records result))
                               (when callback (funcall callback (alist-get 'text result) nil)))
-                          (set-marker mark nil))))))
+                          (when mark (set-marker mark nil)))))))
 
 (defun t3-shell-links-reply (&optional callback)
   "Reply to the response at point: put a reference to it at the head of the prompt.
 T3 stores the reply with a structured response record.  CALLBACK receives
 \(RECORD FAILURE)."
   (interactive)
+  (t3-shell-links--check-input)
   (let* ((session (t3-shell-links--live-session))
          (row (t3-shell-links--response-row))
          (buffer (current-buffer))
@@ -371,7 +397,7 @@ T3 stores the reply with a structured response record.  CALLBACK receives
                            (lambda (result failure)
                              (if failure (funcall fail failure)
                                (let ((record (alist-get 'record result)))
-                                 (when (buffer-live-p buffer)
+                                 (when (t3-shell-links--input-ready buffer)
                                    (with-current-buffer buffer
                                      (t3-shell-links--insert-reference
                                       buffer t3-shell--input-start
@@ -389,6 +415,7 @@ in one response and not cross Markdown markup.  CALLBACK receives
    (progn (unless (use-region-p) (user-error "Select text in a response"))
           (list (region-beginning) (region-end)
                 (and current-prefix-arg (read-string "Comment on this quote: ")))))
+  (t3-shell-links--check-input)
   (let* ((session (t3-shell-links--live-session))
          (row (save-excursion (goto-char start) (t3-shell-links--response-row)))
          (end-row (save-excursion (goto-char (max start (1- end))) (t3-shell-row-at-point)))
@@ -418,7 +445,7 @@ in one response and not cross Markdown markup.  CALLBACK receives
                 ,@(and comment `((comment . ,comment))))
               (lambda (citation failure)
                 (if failure (funcall fail failure)
-                  (when (buffer-live-p buffer)
+                  (when (t3-shell-links--input-ready buffer)
                     (with-current-buffer buffer
                       (save-excursion
                         (goto-char (point-max))

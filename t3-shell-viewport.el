@@ -68,7 +68,14 @@
 INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
 `t3-shell-ui--blocks' it left.")
 
-(dolist (var '(t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
+(defvar-local t3-shell-viewport--history nil
+  "Prompt history being cycled on the compose page, or nil.
+A plist (:items ITEMS :index INDEX :draft DRAFT :shown SHOWN): ITEMS are
+the prompts, newest first; INDEX the one shown; DRAFT the unsent text the
+cycle started from, with its properties; SHOWN the text history put in
+the buffer.")
+
+(dolist (var '(t3-shell-viewport--history t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
                t3-shell-viewport--page t3-shell-viewport--pending-earlier t3-shell-viewport--fold-table
                t3-shell-viewport--page-points t3-shell-viewport--page-starts t3-shell-viewport--tail-id
                t3-shell-viewport--pages-cache
@@ -121,7 +128,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
     (setq t3-shell-viewport--subscription nil))
   (dolist (file (plist-get t3-shell-viewport--compose-snapshot :files))
     (t3-shell-compose--cleanup-temp-file file))
-  (setq t3-shell-viewport--compose-snapshot nil)
+  (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--history nil)
   (t3-shell-viewport--discard-clipboard)
   (t3-shell-compose-cleanup))
 
@@ -509,6 +516,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   ">" #'t3-shell-viewport-last-page
   "r" #'t3-shell-viewport-reply
   "R" #'t3-shell-viewport-quote-reply
+  "F" #'t3-shell-viewport-follow-up
   "g" #'t3-shell-viewport-refresh
   "q" #'bury-buffer
   "C-c C-c" #'t3-shell-viewport-interrupt
@@ -752,6 +760,9 @@ With mouse EVENT, run the button at the click."
     (define-key map (kbd "C-c C-q") #'t3-shell-viewport-compose-queue)
     (define-key map (kbd "C-c C-k") #'t3-shell-viewport-compose-cancel)
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
+    (define-key map (kbd "M-p") #'t3-shell-viewport-compose-previous-input)
+    (define-key map (kbd "M-n") #'t3-shell-viewport-compose-next-input)
+    (define-key map (kbd "M-r") #'t3-shell-viewport-compose-recall)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
     (t3-shell-compose-bind-attachment-keys map)
     (define-key map (kbd "C-c .") #'t3-shell-actions)
@@ -829,6 +840,28 @@ With mouse EVENT, run the button at the click."
   (interactive)
   (t3-shell-viewport--submit-key t))
 
+(defun t3-shell-viewport--dispatch (shell string files mode)
+  "Send STRING and FILES through SHELL's own input with MODE.
+Refuse when SHELL has an unsent prompt or edit.  When the send is refused
+later, leave SHELL's input empty and signal."
+  (with-current-buffer shell
+    (when (or (not (string-blank-p (t3-shell--input))) t3-shell-compose--files t3-shell-compose--editing)
+      (user-error "The shell has an unsent prompt or edit; send or clear it first"))
+    (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
+      (user-error "Start the thread first"))
+    (t3-shell--set-input "")
+    (let ((inhibit-read-only t))
+      (goto-char (point-max))
+      (insert string))
+    (setq t3-shell-compose--files files)
+    (condition-case err
+        (t3-shell-send-input mode)
+      ((error quit)
+       (when (buffer-live-p shell)
+         (setq t3-shell-compose--files nil)
+         (t3-shell--set-input ""))
+       (signal (car err) (cdr err))))))
+
 (defun t3-shell-viewport-compose-send (&optional mode)
   "Send the compose page's prompt through the shell, independent of key profiles.
 MODE `queue' queues it behind the running turn."
@@ -838,31 +871,19 @@ MODE `queue' queues it behind the running turn."
         (string (buffer-string))
         (files t3-shell-compose--files))
     (when (and (string-blank-p string) (null files)) (user-error "Type a prompt first"))
-    (with-current-buffer shell
-      (when (or (not (string-blank-p (t3-shell--input))) t3-shell-compose--files t3-shell-compose--editing)
-        (user-error "The shell has an unsent prompt or edit; send or clear it first"))
-      (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
-        (user-error "Start the thread first"))
-      (t3-shell--set-input "")
-      (let ((inhibit-read-only t))
-        (goto-char (point-max))
-        (insert string))
-      (setq t3-shell-compose--files files)
-      ;; Transfer before dispatch, which can invoke hooks or wait for input.
-      (with-current-buffer viewport (setq t3-shell-compose--files nil))
-      (condition-case err
-          (t3-shell-send-input mode)
-        ((error quit)
-         ;; If submission was refused, leave the draft in one live composer.
-         (when (buffer-live-p viewport)
-           (with-current-buffer viewport (setq t3-shell-compose--files files))
-           (when (buffer-live-p shell)
-             (setq t3-shell-compose--files nil)
-             (t3-shell--set-input "")))
-         (signal (car err) (cdr err)))))
+    ;; Transfer before dispatch, which can invoke hooks or wait for input.
+    (setq t3-shell-compose--files nil)
+    (condition-case err
+        (t3-shell-viewport--dispatch shell string files mode)
+      ((error quit)
+       ;; If submission was refused, leave the draft in one live composer.
+       (when (buffer-live-p viewport)
+         (with-current-buffer viewport (setq t3-shell-compose--files files)))
+       (signal (car err) (cdr err))))
     (when (buffer-live-p viewport)
       (with-current-buffer viewport
-        (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--page nil)
+        (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--page nil
+              t3-shell-viewport--history nil)
         (let ((inhibit-read-only t)) (erase-buffer))
         (t3-shell-viewport--enter-view 'top)))))
 
@@ -874,18 +895,23 @@ MODE `queue' queues it behind the running turn."
 (defun t3-shell-viewport-compose-cancel ()
   "Discard the compose page's draft and return to reading."
   (interactive)
-  (when (and (or t3-shell-compose--files (not (string-blank-p (buffer-string))))
+  (when (and (or t3-shell-compose--files (not (string-blank-p (buffer-string)))
+                 (not (string-blank-p (or (plist-get t3-shell-viewport--history :draft) ""))))
              (not (y-or-n-p "Discard this draft? ")))
     (user-error "Kept the draft"))
   (t3-shell-compose-cleanup)
   (t3-shell-viewport--discard-clipboard)
-  (setq t3-shell-compose--files nil t3-shell-viewport--compose-snapshot nil)
+  (setq t3-shell-compose--files nil t3-shell-viewport--compose-snapshot nil
+        t3-shell-viewport--history nil)
   (t3-shell-viewport--enter-view 'remembered))
 
 (defun t3-shell-viewport-reply ()
-  "Write a prompt on the compose page."
+  "Write a prompt on the compose page.
+On a view page with an active region, quote the region in the draft."
   (interactive)
-  (t3-shell-viewport--enter-compose))
+  (if (and (derived-mode-p 't3-shell-viewport-view-mode) (use-region-p))
+      (t3-shell-viewport-quote-reply)
+    (t3-shell-viewport--enter-compose)))
 
 (defun t3-shell-viewport-quote-reply ()
   "Write a prompt that quotes the region, or this page's response."
@@ -901,6 +927,160 @@ MODE `queue' queues it behind the running turn."
                              "\n")))))
     (when (string-blank-p text) (user-error "Nothing to quote"))
     (t3-shell-viewport--enter-compose nil nil text)))
+
+;;;; Prompt history on the compose page
+
+(defun t3-shell-viewport--prompt-history ()
+  "This thread's prompts, newest first, without repeats.
+Prompts sent from the shell come first, then those the thread has loaded."
+  (let ((seen (make-hash-table :test #'equal)) (prompts '())
+        (shell (t3-shell-viewport--live-shell)))
+    (dolist (text (append (let ((ring (buffer-local-value 't3-shell--input-ring shell)))
+                            (and ring (ring-elements ring)))
+                          (let (texts)
+                            (dolist (row (alist-get 'visibleTurnItems
+                                                    (t3-shell-session-projection t3-shell-viewport--session)))
+                              (let ((item (alist-get 'item row)))
+                                (when (equal (alist-get 'type item) "user_message")
+                                  (when-let* ((text (t3-shell-string (alist-get 'text item))))
+                                    (push (t3-shell-ui-strip-bootstrap text) texts)))))
+                            texts)))
+      (let ((key (string-trim text)))
+        (unless (or (string-empty-p key) (gethash key seen))
+          (puthash key t seen)
+          (push text prompts))))
+    (nreverse prompts)))
+
+(defun t3-shell-viewport--ensure-compose ()
+  (unless (derived-mode-p 't3-shell-viewport-compose-mode) (user-error "Not on the compose page")))
+
+(defun t3-shell-viewport--history-start ()
+  "The history cycle in progress, starting one from the buffer when needed.
+Text edited since history put it there becomes the new draft; the draft
+it replaces goes to the kill ring."
+  (let ((history t3-shell-viewport--history))
+    (unless (and history (equal (plist-get history :shown) (buffer-string)))
+      (when-let* ((old (plist-get history :draft)) ((not (string-blank-p old))))
+        (kill-new (substring-no-properties old))
+        (message "Your earlier draft is in the kill ring"))
+      (setq history (list :items (t3-shell-viewport--prompt-history) :index -1
+                          :draft (buffer-string))))
+    (setq t3-shell-viewport--history history)))
+
+(defun t3-shell-viewport--history-show (history index)
+  "Show prompt INDEX of HISTORY, or its draft when INDEX is -1."
+  (let ((text (if (< index 0) (plist-get history :draft) (nth index (plist-get history :items)))))
+    (erase-buffer)
+    (insert text)
+    (setq t3-shell-viewport--history
+          (and (>= index 0) (plist-put (plist-put history :index index) :shown (buffer-string))))))
+
+(defun t3-shell-viewport-compose-previous-input (n)
+  "Replace the draft with the Nth previous prompt of this thread.
+The unsent draft is kept: \[t3-shell-viewport-compose-next-input] past the
+newest prompt brings it back."
+  (interactive "p")
+  (t3-shell-viewport--ensure-compose)
+  (let* ((history (t3-shell-viewport--history-start))
+         (index (+ (plist-get history :index) n)))
+    (cond ((>= index (length (plist-get history :items)))
+           (when (< (plist-get history :index) 0) (setq t3-shell-viewport--history nil))
+           (user-error "No earlier prompt"))
+          ((< index -1)
+           (user-error "No later prompt"))
+          (t (t3-shell-viewport--history-show history index)))))
+
+(defun t3-shell-viewport-compose-next-input (n)
+  "Replace the draft with the Nth next prompt, ending at the unsent draft."
+  (interactive "p")
+  (t3-shell-viewport-compose-previous-input (- n)))
+
+(defun t3-shell-viewport-compose-recall ()
+  "Search this thread's prompts and put the one chosen in the draft.
+The unsent draft is kept, as with \[t3-shell-viewport-compose-previous-input]."
+  (interactive)
+  (t3-shell-viewport--ensure-compose)
+  (let* ((items (t3-shell-viewport--prompt-history))
+         (_ (unless items (user-error "No earlier prompts")))
+         (candidates (cl-loop for text in items for i from 0
+                              collect (cons (concat (t3-shell--one-line text)
+                                                    (propertize (format " #%d" i) 'invisible t))
+                                            i)))
+         (table (lambda (string predicate action)
+                  (if (eq action 'metadata)
+                      '(metadata (category . t3-shell-prompt)
+                                 (display-sort-function . identity) (cycle-sort-function . identity))
+                    (complete-with-action action candidates string predicate))))
+         (index (cdr (assoc (completing-read "Recall prompt: " table nil t) candidates))))
+    (unless index (user-error "No prompt chosen"))
+    (let ((history (t3-shell-viewport--history-start)))
+      (t3-shell-viewport--history-show (plist-put history :items items) index))))
+
+;;;; Following up from the minibuffer
+
+(defvar t3-shell-viewport--follow-up-history nil
+  "Minibuffer history while reading a follow-up: this thread's prompts.")
+
+(defun t3-shell-viewport--park-text (text)
+  "Keep TEXT as the compose draft, after any draft already parked."
+  (let ((old (plist-get t3-shell-viewport--compose-snapshot :string)))
+    (setq t3-shell-viewport--compose-snapshot
+          (list :string (if (t3-shell-string old) (concat old "\n\n" text) text)
+                :files (plist-get t3-shell-viewport--compose-snapshot :files)
+                :point (1+ (+ (length text) (if (t3-shell-string old) (+ 2 (length old)) 0)))))))
+
+(defun t3-shell-viewport--follow-up-prompt (shell)
+  "The minibuffer prompt naming what a follow-up from SHELL's viewport does."
+  (with-current-buffer shell
+    (let ((session t3-shell--session))
+      (cond ((t3-shell--pending-question session) "Answer the pending question: ")
+            ((and (t3-shell-session-thread-id session) (t3-shell--pending-approvals session))
+             "Reply to the pending approval (declines it): ")
+            ((t3-shell--busy-key-actions)
+             (if (t3-shell--key-queues-p nil) "Queue a follow-up: " "Steer the running turn: "))
+            (t "Follow up: ")))))
+
+(defun t3-shell-viewport--check-follow-up (shell)
+  "Signal when a follow-up would collide with a draft of SHELL or its viewport."
+  (when (t3-shell--context-viewport-draft-p shell)
+    (user-error (substitute-command-keys
+                 "This viewport has a compose draft; open it with \\[t3-shell-viewport-reply]")))
+  (with-current-buffer shell
+    (when (or (not (string-blank-p (t3-shell--input))) t3-shell-compose--files
+              t3-shell-compose--editing t3-shell-compose--opening-edit)
+      (user-error "The shell has an unsent prompt or edit; send or clear it first"))))
+
+(defun t3-shell-viewport-follow-up (text)
+  "Send a short follow-up TEXT, read in the minibuffer, keeping this page in view.
+It goes through the shell like the compose page's submit key: while the
+agent works it steers or queues as the busy-key profile says, and with a
+pending question or approval it answers it.  Refuse while a compose or
+shell draft exists; a send that is refused keeps TEXT as the compose draft."
+  (interactive
+   (progn
+     (t3-shell-viewport--ensure-view)
+     (let ((shell (t3-shell-viewport--live-shell)))
+       (t3-shell-viewport--check-follow-up shell)
+       (let ((t3-shell-viewport--follow-up-history (t3-shell-viewport--prompt-history)))
+         (list (read-string (t3-shell-viewport--follow-up-prompt shell) nil
+                            't3-shell-viewport--follow-up-history))))))
+  (t3-shell-viewport--ensure-view)
+  (when (string-blank-p text) (user-error "Type a follow-up first"))
+  (let ((shell (t3-shell-viewport--live-shell))
+        (viewport (current-buffer)))
+    (condition-case err
+        (progn
+          (t3-shell-viewport--check-follow-up shell)
+          (t3-shell-viewport--dispatch
+           shell text nil (and (with-current-buffer shell (t3-shell--key-queues-p nil)) "queue")))
+      (quit (with-current-buffer viewport (t3-shell-viewport--park-text text))
+            (signal (car err) (cdr err)))
+      (error
+       (when (buffer-live-p viewport)
+         (with-current-buffer viewport
+           (t3-shell-viewport--park-text text)
+           (force-mode-line-update)))
+       (user-error "%s; the follow-up is kept on the compose page" (error-message-string err))))))
 
 ;;;; Entry points and the shell <-> viewport toggle
 

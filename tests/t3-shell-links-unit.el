@@ -872,3 +872,65 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
         (delete-directory dir t)))))
 
 ;;; t3-shell-links-unit.el ends here
+
+;;;; From a viewport's view page
+
+(ert-deftest t3-shell-links-quote-from-a-view-page-lands-in-the-compose-draft ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers '(("build-assistant-citation" . ("[Assistant quote](t3-citation://v1/q)"))))
+           (shell (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("u1" "user_message" (text . "ask"))
+                             '("a1" "assistant_message" (messageId . "m1") (text . "plain amber-01 tail")))))
+           (viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (unwind-protect
+          (with-current-buffer viewport
+            ;; A parked draft is kept, and the shell's prompt stays untouched.
+            (t3-shell-viewport-reply)
+            (insert "Earlier draft")
+            (t3-shell-viewport-previous-page)
+            (goto-char (point-min))
+            (search-forward "amber-01")
+            (set-mark (match-beginning 0))
+            (goto-char (match-end 0))
+            (activate-mark)
+            (call-interactively #'t3-shell-links-quote)
+            (should (derived-mode-p 't3-shell-viewport-compose-mode))
+            (should (equal "Earlier draft\n[Assistant quote](t3-citation://v1/q)"
+                           (buffer-substring-no-properties (point-min) (point-max))))
+            (should (equal "m1" (alist-get 'messageId (t3-shell-links-unit--request requests "build-assistant-citation"))))
+            (should (equal "" (t3-shell-links-unit--input shell))))
+        (kill-buffer viewport)))))
+
+(ert-deftest t3-shell-links-reply-and-yank-from-a-view-page-reach-the-compose-page ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((record '((kind . "response") (contextId . "r1") (label . "ANSWER")
+                     (citation (environmentId . "e1") (threadId . "t1") (messageId . "m1"))))
+           (t3-shell-links-unit--answers
+            `(("build-response-record" . (((record . ,record) (reference . "[ANSWER](t3-context://v1/response/r1)"))))
+              ("paste-thread-context" . (((text . "pasted"))))))
+           (shell (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("u1" "user_message" (text . "ask"))
+                             '("a1" "assistant_message" (messageId . "m1") (text . "ANSWER body")))))
+           (viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (unwind-protect
+          (with-current-buffer viewport
+            (goto-char (point-min))
+            (search-forward "ANSWER body")
+            (let ((view-point (point)))
+              (kill-new "something")
+              (t3-shell-links-yank)
+              (should (derived-mode-p 't3-shell-viewport-compose-mode))
+              (should (equal "pasted" (buffer-string)))
+              (t3-shell-viewport-previous-page)
+              (should (= view-point (point)))
+              (t3-shell-links-reply)
+              (should (derived-mode-p 't3-shell-viewport-compose-mode))
+              (should (equal "[ANSWER](t3-context://v1/response/r1) pasted"
+                             (buffer-substring-no-properties (point-min) (point-max))))
+              (should (equal (list record) (t3-shell-links-records (buffer-string))))
+              (should (equal "" (t3-shell-links-unit--input shell)))))
+        (kill-buffer viewport)))))
