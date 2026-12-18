@@ -1,9 +1,12 @@
 ;;; t3-shell-figures-unit.el --- Inline images and Mermaid diagrams -*- lexical-binding: t; -*-
 ;; emacs -Q --batch -L . -l tests/t3-shell-figures-unit.el -f ert-run-tests-batch-and-exit
-;; Renderers and fetchers are stubs: no network, omp or pele-native is needed.
+;; Renderers, fetchers and image support are stubs: no network, omp, pele-native
+;; or image-capable Emacs build is needed.
 (require 'ert)
 (require 't3-shell)
 (require 't3-shell-figures)
+(require 'image)                        ; loaded now, so stubs of it survive
+(defvar image-types)                    ; not defined in a build without images
 
 (defconst t3-shell-figures-unit--png
   (base64-decode-string
@@ -32,9 +35,11 @@ BODY sees `pele-calls' and `omp-calls', lists of (SOURCE DONE), newest first."
          (t3-shell-figures-image-source-function nil)
          (t3-shell-figures-attachment-source-function nil)
          (t3-shell-figures-web-images nil)
+         (image-types (append '(png svg) (bound-and-true-p image-types)))
          (pele-calls nil) (omp-calls nil))
      (ignore pele-calls omp-calls)
      (cl-letf (((symbol-function 't3-shell-figures--defer) #'funcall)
+               ((symbol-function 'image-type-available-p) (lambda (_type) t))
                ((symbol-function 'run-at-time) (lambda (&rest _) 'timer))
                ((symbol-function 't3-shell-figures--graphic-p) (lambda () ,(plist-get options :gui)))
                ((symbol-function 't3-shell-figures--pele-available-p) (lambda () ,(plist-get options :pele)))
@@ -261,11 +266,12 @@ CALLS, a cons, counts fetches in its car."
           (should (equal '("https://example.com/a.png") fetched)))))))
 
 (ert-deftest t3-shell-figures-web-svg-is-refused ()
-  (should-not (t3-shell-figures--image-data t3-shell-figures-unit--svg t))
-  (should (eq 'svg (cdr (t3-shell-figures--image-data t3-shell-figures-unit--svg nil))))
-  (should (eq 'png (cdr (t3-shell-figures--image-data t3-shell-figures-unit--png t))))
-  (let ((t3-shell-figures-max-bytes 10))
-    (should-not (t3-shell-figures--image-data t3-shell-figures-unit--png nil))))
+  (t3-shell-figures-unit--with (:gui t)
+    (should-not (t3-shell-figures--image-data t3-shell-figures-unit--svg t))
+    (should (eq 'svg (cdr (t3-shell-figures--image-data t3-shell-figures-unit--svg nil))))
+    (should (eq 'png (cdr (t3-shell-figures--image-data t3-shell-figures-unit--png t))))
+    (let ((t3-shell-figures-max-bytes 10))
+      (should-not (t3-shell-figures--image-data t3-shell-figures-unit--png nil)))))
 
 (ert-deftest t3-shell-figures-image-attachment-chip-is-a-figure ()
   (let* ((text (t3-shell-ui--user-block
