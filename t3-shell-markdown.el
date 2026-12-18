@@ -1086,8 +1086,10 @@ Wrapped lines hang under TEXT through `wrap-prefix', a display property."
     (concat item "\n")))
 
 (defun t3-shell-markdown--block-kind (chunk)
-  "The kind of rendered block CHUNK: `code', `table', `list' or `prose'."
-  (cond ((text-property-not-all 0 (length chunk) 't3-shell-code nil chunk) 'code)
+  "The kind of rendered block CHUNK: `code', `table', `list' or `prose'.
+A code block's final newline carries its code; a quote or fold around one
+ends in a newline of its own."
+  (cond ((get-text-property (1- (length chunk)) 't3-shell-code chunk) 'code)
         ((get-text-property 0 't3-shell-table chunk) 'table)
         ((get-text-property 0 't3-shell-markdown-list chunk) 'list)
         (t 'prose)))
@@ -1101,6 +1103,14 @@ next to prose or headings keeps the source's spacing."
       (if (equal chunk "\n")
           (unless (or (null out) (equal (car out) "\n")) (push chunk out))
         (let ((kind (t3-shell-markdown--block-kind chunk)))
+          ;; An indented paragraph right after an item continues it.
+          (when (and (eq kind 'prose) (eq previous 'list) (not (equal (car out) "\n"))
+                     (string-match "\\`[ \t]+" chunk))
+            (setq kind 'list)
+            (add-text-properties 0 (length chunk)
+                                 (list 'wrap-prefix (make-string (match-end 0) ?\s)
+                                       't3-shell-markdown-list t)
+                                 chunk))
           (when (and previous (not (equal (car out) "\n"))
                      (or (not (eq kind previous)) (memq kind '(code table))))
             (push "\n" out))

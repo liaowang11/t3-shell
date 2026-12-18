@@ -1429,7 +1429,8 @@
           (search-forward "Answer")
           (should-not (get-text-property (match-beginning 0) 'line-prefix))
           (goto-char (point-max))
-          (insert "typed")
+          ;; Typing inherits sticky properties; plain `insert' would not.
+          (insert-and-inherit "typed")
           (should (equal "typed" (t3-shell--input)))
           (dolist (pos (number-sequence (marker-position t3-shell--input-start) (1- (point-max))))
             (should-not (get-text-property pos 'line-prefix))

@@ -301,7 +301,14 @@
                   (t3-shell-markdown-render
                    (concat "Intro\n- a\n- b\nAfter list\n```\ncode\n```\n```\nmore\n```\n"
                            "| h | i |\n|---|---|\n| 1 | 2 |\nTail\n\n\n\n## Steps\n- one\n\n\n"
-                           "## Notes\nplain\n \n\t\nEnd"))))))
+                           "## Notes\nplain\n \n\t\nEnd")))))
+  ;; A list item's continuation lines stay in the list.
+  (let ((out (t3-shell-markdown-render "1. Do X.\n   Because Y.\n2. Do Z.\nAfter")))
+    (should (equal "1. Do X.\n   Because Y.\n2. Do Z.\n\nAfter\n" (substring-no-properties out)))
+    (should (equal "   " (get-text-property (string-search "Because" out) 'wrap-prefix out))))
+  ;; A quote holding a code block is prose outside, like any other quote.
+  (should (equal "Intro\n▎ x\nOutro\n"
+                 (substring-no-properties (t3-shell-markdown-render "Intro\n> ```\n> x\n> ```\nOutro")))))
 
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here
