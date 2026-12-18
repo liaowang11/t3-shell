@@ -355,7 +355,11 @@
         (let ((start (point)))
           (call-interactively (key-binding (kbd "TAB")))
           (should (> (point) start))
-          (should (get-text-property (point) 't3-shell-fold)))))))
+          ;; The response between the two commands is an item of its own.
+          (should (looking-at-p "mid"))
+          (call-interactively (key-binding (kbd "TAB")))
+          (should (get-text-property (point) 't3-shell-fold))
+          (should (string-search "echo 2" (buffer-substring (point) (line-end-position)))))))))
 
 (ert-deftest t3-shell-viewport-memoizes-pages-and-remembers-scroll ()
   (t3-viewport-unit--with-shell
@@ -716,3 +720,78 @@
           (goto-char (point-min))
           (search-forward "Answer")
           (should-not (get-text-property (match-beginning 0) 'line-prefix)))))))
+
+;;;; Content-aware item navigation
+
+(defun t3-viewport-unit--nav-items ()
+  "Two turns; the first answer has a link and a code block, then a button."
+  (append (t3-viewport-unit--items
+           '(1 "ask" "See [docs](https://example.invalid/docs) here.\n\n```sh\necho hi\n```\n"))
+          (list '((id . "k1") (type . "checkpoint")
+                  (files . [((path . "a.el") (additions . 1) (deletions . 0))])))
+          (t3-viewport-unit--items '(2 "next" "done"))))
+
+(ert-deftest t3-shell-viewport-next-item-visits-content-and-crosses-pages ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--nav-items))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (t3-shell-viewport-first-page)
+        (goto-char (point-min))
+        (should (get-text-property (point) 't3-shell-turn))
+        (t3-shell-ui-next-item)
+        (should (equal "assistant_message"
+                       (alist-get 'type (alist-get 'item (get-text-property (point) 't3-shell-row)))))
+        (should (looking-at-p "See"))
+        (t3-shell-ui-next-item)
+        (should (equal "https://example.invalid/docs" (get-text-property (point) 't3-shell-link)))
+        (t3-shell-ui-next-item)
+        (should (looking-at-p "echo hi"))
+        (should (get-text-property (point) 't3-shell-code-block))
+        (t3-shell-ui-next-item)
+        (should (get-text-property (point) 't3-shell-action))
+        (should (looking-at-p (regexp-quote "[ View diff ]")))
+        ;; No more items here: the next page's first item, its prompt.
+        (t3-shell-ui-next-item)
+        (should (equal '(2 . 2) (t3-shell-viewport-position)))
+        (should (= (point) (point-min)))
+        (should (looking-at-p "next"))
+        ;; And back: the previous page's last item.
+        (t3-shell-ui-previous-item)
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
+        (should (looking-at-p (regexp-quote "[ View diff ]")))
+        ;; The last page's end and the first page's start stay put.
+        (t3-shell-viewport-last-page)
+        (goto-char (point-max))
+        (should-error (t3-shell-ui-next-item) :type 'user-error)
+        (should (derived-mode-p 't3-shell-viewport-view-mode))
+        (t3-shell-viewport-first-page)
+        (goto-char (point-min))
+        (should-error (t3-shell-ui-previous-item) :type 'user-error)
+        (should-not t3-viewport-unit--requests)))))
+
+(ert-deftest t3-shell-viewport-previous-item-on-first-page-loads-history-once ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(5 "five" "r5"))
+                                         '((hasMoreHistory . t) (historyCursor . "c1")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (goto-char (point-min))
+        (t3-shell-ui-previous-item)
+        (t3-shell-ui-previous-item)
+        (should (equal 1 (length (seq-filter (lambda (r) (equal (car r) "history"))
+                                             t3-viewport-unit--requests))))))))
+
+(ert-deftest t3-shell-ui-item-stops-once-per-figure-and-code-block ()
+  (t3-viewport-unit--with-shell
+      (session shell (t3-viewport-unit--items '(1 "ask" "```mermaid\ngraph TD\nA-->B\n```\n\nafter")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (goto-char (point-min))
+        (t3-shell-ui-next-item)
+        (should (looking-at-p "mermaid"))   ; the answer starts with the fence label
+        (t3-shell-ui-next-item)
+        (should (looking-at-p "graph TD"))
+        (should (get-text-property (point) 't3-shell-figure))
+        (should (get-text-property (point) 't3-shell-code-block))
+        (let ((at (point)))
+          (should-error (t3-shell-ui-next-item) :type 'user-error)
+          (should (= at (point))))))))

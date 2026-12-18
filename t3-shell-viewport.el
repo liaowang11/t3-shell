@@ -534,6 +534,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
+  (setq-local t3-shell-ui-item-boundary-function #'t3-shell-viewport--item-boundary)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 (defun t3-shell-viewport--header-line ()
@@ -643,6 +644,30 @@ ask T3 for the previous page of history when it has one."
   (t3-shell-viewport--ensure-view)
   (let ((pages (t3-shell-viewport-pages t3-shell-viewport--session)))
     (when pages (t3-shell-viewport--go (1- (length pages)) pages))))
+
+(defun t3-shell-viewport--item-boundary (direction)
+  "Continue item motion in DIRECTION (1 or -1) onto the adjacent page.
+Forward lands on the next page's first item, back on the previous page's
+last; back on the first loaded page asks T3 for earlier history."
+  (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
+         (index (t3-shell-viewport--index pages))
+         (t3-shell-ui-item-boundary-function nil))
+    (cond
+     ((> direction 0)
+      (when (>= index (1- (length pages))) (user-error "No more items"))
+      (t3-shell-viewport--go (1+ index) pages)
+      (goto-char (point-min))
+      (unless (t3-shell-ui--item-start-p (point))
+        (goto-char (or (t3-shell-ui--next-item-pos t) (point-min)))))
+     ((> index 0)
+      (t3-shell-viewport--go (1- index) pages)
+      (goto-char t3-shell-ui--end)
+      (goto-char (or (t3-shell-ui--next-item-pos nil) (point-min))))
+     ((or t3-shell-viewport--pending-earlier (t3-shell-viewport--more-history-p))
+      (t3-shell-viewport-previous-page))
+     (t (user-error "No more items")))
+    (dolist (window (get-buffer-window-list nil nil t))
+      (set-window-point window (point)))))
 
 (defun t3-shell-viewport-refresh ()
   "Redraw the page shown."

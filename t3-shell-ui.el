@@ -1624,38 +1624,74 @@ BLOCKS is a list of (KEY . STRING)."
     (when-let* ((pos (t3-shell-ui--fold-pos key)))
       (goto-char pos))))
 
+(defvar-local t3-shell-ui-item-boundary-function nil
+  "Function of (DIRECTION) called when item motion finds no further item.
+DIRECTION is 1 going forward and -1 going back.  A viewport sets it to
+continue onto the adjacent page; nil signals a user error.")
+
+(defconst t3-shell-ui--item-properties
+  '(t3-shell-request t3-shell-turn t3-shell-fold t3-shell-fold-body
+    t3-shell-link t3-shell-action t3-shell-code-block t3-shell-figure
+    t3-shell-row)
+  "Text properties whose runs start items for `t3-shell-ui-next-item'.")
+
+(defun t3-shell-ui--run-start-p (pos prop)
+  "Non-nil when a run of non-nil PROP starts at POS."
+  (when-let* ((value (get-text-property pos prop)))
+    (or (= pos (point-min)) (not (eq value (get-text-property (1- pos) prop))))))
+
+(defun t3-shell-ui--item-start-p (pos)
+  "Non-nil when an item starts at POS.
+Items are prompts, the start of each response, fragments and their
+expanded output, links, buttons, code blocks, figures and pending
+requests.  A request card is one item: nothing inside it stops."
+  (if (get-text-property pos 't3-shell-request)
+      (t3-shell-ui--run-start-p pos 't3-shell-request)
+    (seq-some (lambda (prop)
+                (and (t3-shell-ui--run-start-p pos prop)
+                     (or (not (eq prop 't3-shell-row))
+                         (equal "assistant_message"
+                                (alist-get 'type (alist-get 'item (get-text-property pos prop)))))))
+              t3-shell-ui--item-properties)))
+
+(defun t3-shell-ui--item-candidate (pos forward)
+  "The nearest property change after POS (before it unless FORWARD), or nil."
+  (let (best)
+    (dolist (prop t3-shell-ui--item-properties)
+      (let ((x (if forward
+                   (next-single-property-change pos prop nil t3-shell-ui--end)
+                 (previous-single-property-change pos prop nil (point-min)))))
+        (when (and x (if forward (< pos x t3-shell-ui--end) (< x pos))
+                   (or (null best) (if forward (< x best) (> x best))))
+          (setq best x))))
+    best))
+
+(defun t3-shell-ui--next-item-pos (forward)
+  "Start of the next item after point (before it unless FORWARD), or nil."
+  (let ((pos (point)) found)
+    (while (and (not found) (setq pos (t3-shell-ui--item-candidate pos forward)))
+      (when (t3-shell-ui--item-start-p pos) (setq found pos)))
+    found))
+
 (defun t3-shell-ui-next-item (&optional n)
-  "Move to the next fragment, prompt or request.
-With N, move N times (negative goes back)."
+  "Move to the next item: a prompt, response, fragment, link, button or request.
+Code blocks, expanded tool output and figures are items too.  With N,
+move N times (negative goes back).  Where there is no further item,
+`t3-shell-ui-item-boundary-function' decides, as a viewport crossing
+onto the adjacent page does."
   (interactive "p")
-  (let ((n (or n 1)) (props '(t3-shell-fold t3-shell-request t3-shell-turn)))
-    (dotimes (_ (abs n))
-      (let ((pos (point)) found)
-        (while (and (not found)
-                    (setq pos (if (> n 0)
-                                  (let ((p pos) next)
-                                    (dolist (prop props)
-                                      (when-let* ((x (next-single-property-change p prop nil t3-shell-ui--end)))
-                                        (when (and (< x t3-shell-ui--end) (or (null next) (< x next))) (setq next x))))
-                                    next)
-                                (when (> pos (point-min))
-                                  (let ((p pos) prev)
-                                    (dolist (prop props)
-                                      (when-let* ((x (previous-single-property-change p prop nil (point-min))))
-                                        (when (and (< x p) (or (null prev) (> x prev))) (setq prev x))))
-                                    prev)))))
-          (when (seq-some (lambda (prop) (get-text-property pos prop)) props)
-            (setq found pos)))
-        (if found
-            (let* ((matched (seq-find (lambda (prop) (get-text-property found prop)) props))
-                   (beg (if (or (> n 0) (not matched) (= found (point-min)))
-                            found
-                          (previous-single-property-change (1+ found) matched nil (point-min)))))
-              (goto-char beg))
-          (user-error "No more items"))))))
+  (let* ((n (or n 1)) (forward (> n 0)))
+    (catch 'done
+      (dotimes (_ (abs n))
+        (if-let* ((pos (t3-shell-ui--next-item-pos forward)))
+            (goto-char pos)
+          (if t3-shell-ui-item-boundary-function
+              (progn (funcall t3-shell-ui-item-boundary-function (if forward 1 -1))
+                     (throw 'done nil))
+            (user-error "No more items")))))))
 
 (defun t3-shell-ui-previous-item (&optional n)
-  "Move to the previous fragment or request N times."
+  "Move to the previous item N times; see `t3-shell-ui-next-item'."
   (interactive "p")
   (t3-shell-ui-next-item (- (or n 1))))
 

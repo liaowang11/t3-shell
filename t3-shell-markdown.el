@@ -819,6 +819,8 @@ A tree-sitter mode needs its grammar."
     (add-face-text-property 0 (length body) 't3-shell-markdown-code-block t body)
     (put-text-property 0 (length body) 't3-shell-code code body)
     (put-text-property 0 (length body) 't3-shell-code-language language body)
+    ;; `t3-shell-code' marks inline code too; this marks a whole block.
+    (put-text-property 0 (length body) 't3-shell-code-block t body)
     ;; `t3-shell-figures' draws a closed Mermaid fence over its source.
     (when (and closed (equal (downcase (or language "")) "mermaid") (not (string-blank-p code)))
       (put-text-property 0 (length code) 't3-shell-figure (list 'mermaid code) body))
