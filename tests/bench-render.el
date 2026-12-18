@@ -118,12 +118,16 @@ See [upstream](https://example.org/t3/issues/42) for the discussion, and
                        :null-object nil :false-object :false)))
 
 (defun t3-bench--tail (k)
-  "The streaming answer after K chunks."
+  "The streaming answer after K chunks: prose and a list, then a growing fence."
   (let ((parts '()))
     (dotimes (i k)
-      (push (if (zerop (% i 6))
-                (format "\n\n- item %d with [link %d](file-%d.el:%d)" i i i i)
-              (format " streamed chunk %d with `code` and **bold**" i))
+      (push (cond ((< i 6)
+                   (if (zerop (% i 3))
+                       (format "\n\n- item %d with [link %d](file-%d.el:%d)" i i i i)
+                     (format " streamed chunk %d with `code` and **bold**" i)))
+                  ((= i 6) "\n\n```elisp\n")
+                  (t (format "(defun chunk-%d (x)\n  \"Chunk %d.\"\n  (list x %d (* x %d) \"%s\"))\n"
+                             i i i i (make-string 40 ?x))))
             parts))
     (concat "Working through the change." (apply #'concat (nreverse parts)))))
 
@@ -173,52 +177,64 @@ See [upstream](https://example.org/t3/issues/42) for the discussion, and
            (kill-buffer ,shell))))))
 
 (defun t3-bench--frames (turns per-turn)
-  "Fresh frames for the measured updates; decoding is not timed."
-  (cl-loop for k from 2 to (1+ t3-bench-updates)
+  "Fresh frames: one warm-up, then the measured updates; decoding is not timed."
+  (cl-loop for k from 2 to (+ 2 t3-bench-updates)
            collect (t3-bench--frame turns per-turn (t3-bench--tail k))))
 
-(defun t3-bench--run (label turns per-turn mode)
-  "Measure one case; MODE is shell, latest, earlier or unchanged."
+(defun t3-bench--layout (shell layout)
+  "Show SHELL and its viewport per LAYOUT; return the viewport or nil.
+LAYOUT is `shell' (no viewport), `both' (shell above its viewport) or
+`viewport' (the viewport replaces the shell, as after \\[t3-shell-viewport-toggle])."
+  (delete-other-windows)
+  (switch-to-buffer shell)
+  (unless (eq layout 'shell)
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (pcase layout
+        ('both (set-window-buffer (selected-window) shell)
+               (set-window-buffer (split-window nil nil 'below) viewport))
+        ('viewport (set-window-buffer (selected-window) viewport)))
+      viewport)))
+
+(defun t3-bench--run (turns per-turn layout page &optional unchanged)
+  "Measure streamed updates with LAYOUT and the viewport on PAGE.
+PAGE is `latest' or `earlier'.  With UNCHANGED, re-announce one projection."
   (save-window-excursion
-    (delete-other-windows)
     (t3-bench--with-thread (env session shell turns per-turn)
-      (let ((frames (t3-bench--frames turns per-turn))
-            (total '()) (t3-bench--viewport-ms nil)
-            (lines 0))
-        (switch-to-buffer shell)
-        (unless (eq mode 'shell)
-          (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
-            (set-window-buffer (split-window nil nil 'below) viewport)
-            (with-current-buffer viewport
-              (when (eq mode 'earlier) (t3-shell-viewport-first-page)))))
+      (let* ((frames (t3-bench--frames turns per-turn))
+             (viewport (t3-bench--layout shell layout))
+             (total '()) (t3-bench--viewport-ms nil))
+        (when (and viewport (eq page 'earlier))
+          (with-current-buffer viewport (t3-shell-viewport-first-page)))
+        (cl-assert (eq (and (get-buffer-window shell) t) (not (eq layout 'viewport))))
+        ;; Displaying changes the table width: warm the caches untimed.
+        (t3-shell--dispatch env (pop frames))
         (advice-add 't3-shell-viewport--on-event :around #'t3-bench--time-viewport)
         (unwind-protect
-            (if (eq mode 'unchanged)
-                (let ((frame (car frames)))
-                  (t3-shell--dispatch env frame)
-                  (dotimes (_ t3-bench-updates)
-                    (push (t3-bench--update (lambda () (t3-shell--emit "projection" session))) total)))
+            (if unchanged
+                (dotimes (_ t3-bench-updates)
+                  (push (t3-bench--update (lambda () (t3-shell--emit "projection" session))) total))
               (dolist (frame frames)
                 (push (t3-bench--update (lambda () (t3-shell--dispatch env frame))) total)))
           (advice-remove 't3-shell-viewport--on-event #'t3-bench--time-viewport))
-        (setq lines (with-current-buffer shell (count-lines (point-min) (point-max))))
-        (list label (length (alist-get 'visibleTurnItems (t3-shell-session-projection session))) lines
+        (list (length (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
+              (with-current-buffer shell (count-lines (point-min) (point-max)))
               (t3-bench--stats total)
-              (and (not (eq mode 'shell)) (t3-bench--stats t3-bench--viewport-ms)))))))
+              (and viewport (t3-bench--stats t3-bench--viewport-ms)))))))
 
-(defun t3-bench--navigation (turns per-turn)
-  "Median/max ms of moving between cached pages and back."
+(defun t3-bench--navigation (turns per-turn after-update)
+  "Median/max ms of `f'/`b' style moves between the first and last page.
+With AFTER-UPDATE, a streamed update arrives before each move to the first page."
   (save-window-excursion
-    (delete-other-windows)
-    (t3-bench--with-thread (_env _session shell turns per-turn)
-      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+    (t3-bench--with-thread (env _session shell turns per-turn)
+      (let ((frames (t3-bench--frames turns per-turn))
+            (viewport (t3-bench--layout shell 'viewport))
             (samples '()))
-        (switch-to-buffer viewport)
+        (t3-shell--dispatch env (pop frames))
         (with-current-buffer viewport
-          ;; Warm the page cache once.
           (t3-shell-viewport-first-page)
           (t3-shell-viewport-last-page)
-          (dotimes (_ (max 1 (/ t3-bench-updates 2)))
+          (dolist (frame (seq-take frames (max 1 (/ t3-bench-updates 2))))
+            (when after-update (t3-shell--dispatch env frame))
             (push (t3-bench--ms #'t3-shell-viewport-first-page) samples)
             (push (t3-bench--ms #'t3-shell-viewport-last-page) samples)))
         (t3-bench--stats samples)))))
@@ -227,22 +243,27 @@ See [upstream](https://example.org/t3/issues/42) for the discussion, and
   (if stats (format "%7.2f %7.2f" (nth 0 stats) (nth 1 stats)) (format "%7s %7s" "-" "-")))
 
 (defun t3-bench-main ()
-  (let ((sizes '(("4 turns" 4 40) ("27 turns" 27 16))))
+  (let ((sizes '(("4 turns" 4 40) ("27 turns" 27 16)))
+        (cases '(("shell only" shell latest) ("both, viewport latest" both latest)
+                 ("both, viewport earlier" both earlier) ("viewport only, latest" viewport latest)
+                 ("viewport only, earlier" viewport earlier)
+                 ("unchanged projection" both earlier t))))
     (princ (format "Emacs %s, %s, %d updates per case\n"
                    emacs-version (if t3-bench--compiled "byte-compiled" "interpreted (.el)")
                    t3-bench-updates))
-    (princ (format "%-10s %-22s %5s %6s | %-15s | %-15s\n"
+    (princ (format "%-9s %-23s %5s %5s | %-15s | %-15s\n"
                    "size" "case" "items" "lines" "update med/max" "viewport med/max"))
     (dolist (size sizes)
       (pcase-let ((`(,name ,turns ,per-turn) size))
-        (dolist (mode '((shell . "shell only") (latest . "shell+viewport latest")
-                        (earlier . "shell+viewport earlier") (unchanged . "unchanged projection")))
-          (pcase-let ((`(,_ ,items ,lines ,total ,viewport)
-                       (t3-bench--run (cdr mode) turns per-turn (car mode))))
-            (princ (format "%-10s %-22s %5d %6d | %s | %s\n" name (cdr mode) items lines
+        (dolist (case cases)
+          (pcase-let ((`(,items ,lines ,total ,viewport)
+                       (apply #'t3-bench--run turns per-turn (cdr case))))
+            (princ (format "%-9s %-23s %5d %5d | %s | %s\n" name (car case) items lines
                            (t3-bench--fmt total) (t3-bench--fmt viewport)))))
-        (princ (format "%-10s %-22s %5s %6s | %s |\n" name "page navigation" "" ""
-                       (t3-bench--fmt (t3-bench--navigation turns per-turn))))))
+        (princ (format "%-9s %-23s %5s %5s | %s |\n" name "page moves, cached" "" ""
+                       (t3-bench--fmt (t3-bench--navigation turns per-turn nil))))
+        (princ (format "%-9s %-23s %5s %5s | %s |\n" name "page moves after update" "" ""
+                       (t3-bench--fmt (t3-bench--navigation turns per-turn t))))))
     (when t3-bench--compiled (delete-directory t3-bench--compiled t))))
 
 (defvar t3-bench-no-main nil "Non-nil to load the benchmark without running it.")
