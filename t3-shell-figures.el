@@ -136,6 +136,7 @@ Same contract as `t3-shell-figures-image-source-function'.")
 (defvar t3-shell-figures--sources-shown (make-hash-table :test #'equal)
   "Figure identities toggled to show their fallback text.")
 (defvar t3-shell-figures--dirty nil "Buffers waiting for a refresh.")
+(defvar t3-shell-figures--fresh nil "Keys settled since the last refresh.")
 (defvar t3-shell-figures--refresh-timer nil)
 (defvar t3-shell-figures--pele-state 'untested
   "Whether `pele-native' loads: `untested', t or nil.")
@@ -176,11 +177,10 @@ STARTER runs later; its function takes a value, or nil on failure."
 (defun t3-shell-figures--settle (key value)
   "Store VALUE (nil for a failure) under KEY and refresh its waiters."
   (when (eq (car (gethash key t3-shell-figures--cache)) 'pending)
-    (puthash key (list (if value 'ready 'failed) value nil) t3-shell-figures--cache)
+    (puthash key (list (if value 'ready 'failed) (or value (float-time)) nil) t3-shell-figures--cache)
     (setq t3-shell-figures--order (cons key (delete key t3-shell-figures--order)))
-    (when-let* ((old (nthcdr (max 1 t3-shell-figures-cache-size) t3-shell-figures--order)))
-      (dolist (k old) (remhash k t3-shell-figures--cache))
-      (setq t3-shell-figures--order (butlast t3-shell-figures--order (length old))))
+    (push key t3-shell-figures--fresh)
+    (t3-shell-figures--trim)
     (let ((buffers (gethash key t3-shell-figures--waiters)))
       (remhash key t3-shell-figures--waiters)
       (dolist (buffer buffers)
@@ -190,8 +190,18 @@ STARTER runs later; its function takes a value, or nil on failure."
       (setq t3-shell-figures--refresh-timer
             (run-at-time 0.05 nil #'t3-shell-figures--refresh)))))
 
+(defun t3-shell-figures--trim ()
+  "Evict the oldest settled entries beyond `t3-shell-figures-cache-size'.
+Entries settled since the last refresh stay until it has drawn them."
+  (let ((room (max 1 t3-shell-figures-cache-size)) kept)
+    (dolist (key t3-shell-figures--order)
+      (if (or (> room 0) (member key t3-shell-figures--fresh))
+          (progn (push key kept) (cl-decf room))
+        (remhash key t3-shell-figures--cache)))
+    (setq t3-shell-figures--order (nreverse kept))))
+
 (defun t3-shell-figures--refresh ()
-  "Patch every buffer whose figures settled."
+  "Patch the waiting figures of every buffer whose figures settled."
   (setq t3-shell-figures--refresh-timer nil)
   (let ((buffers (nreverse t3-shell-figures--dirty)))
     (setq t3-shell-figures--dirty nil)
@@ -200,7 +210,9 @@ STARTER runs later; its function takes a value, or nil on failure."
         (with-current-buffer buffer
           (save-restriction
             (widen)
-            (t3-shell-figures-apply (point-min) (point-max))))))))
+            (t3-shell-figures-apply (point-min) (point-max) t))))))
+  (setq t3-shell-figures--fresh nil)
+  (t3-shell-figures--trim))
 
 (defun t3-shell-figures-clear-cache ()
   "Forget drawn figures, failures and looked-up programs."
@@ -208,6 +220,7 @@ STARTER runs later; its function takes a value, or nil on failure."
   (clrhash t3-shell-figures--cache)
   (clrhash t3-shell-figures--programs)
   (setq t3-shell-figures--order nil
+        t3-shell-figures--fresh nil
         t3-shell-figures--pele-state 'untested)
   (message "T3 figure cache cleared"))
 
@@ -226,9 +239,11 @@ With no such frame, ask the selected frame."
 (defun t3-shell-figures--identity (figure)
   (cons (car figure) (nth 1 figure)))
 
-(defun t3-shell-figures-apply (start end)
+(defun t3-shell-figures-apply (start end &optional waiting-only)
   "Draw the figures marked between START and END from the figure cache.
-Runs whose fallback text is split (for example by a quote prefix) stay text."
+Runs whose fallback text is split (for example by a quote prefix) stay text.
+With WAITING-ONLY, visit only runs left waiting for a job: a settled job
+must not refetch figures that were drawn and later evicted."
   (when (and (or t3-shell-figures-inline-images t3-shell-figures-mermaid)
              (text-property-not-all start end 't3-shell-figure nil))
     (condition-case err
@@ -240,19 +255,46 @@ Runs whose fallback text is split (for example by a quote prefix) stay text."
               (let ((next (next-single-property-change pos 't3-shell-figure nil end))
                     (figure (get-text-property pos 't3-shell-figure)))
                 (when (and (consp figure)
+                           (or (not waiting-only) (get-text-property pos 't3-shell-figure-waiting))
                            (equal (buffer-substring-no-properties pos next) (t3-shell-figures--text figure)))
                   (let ((display (unless (gethash (t3-shell-figures--identity figure) t3-shell-figures--sources-shown)
                                    (t3-shell-figures--display figure gui))))
-                    (if display
-                        (put-text-property pos next 'display display)
+                    (if (eq display 'pending)
+                        (put-text-property pos next 't3-shell-figure-waiting t)
+                      (remove-text-properties pos next '(t3-shell-figure-waiting nil)))
+                    (if (and display (not (eq display 'pending)))
+                        (progn (put-text-property pos next 'display display)
+                               (t3-shell-figures--track-width))
                       (remove-text-properties pos next '(display nil)))
                     (when (and (eq (car figure) 'mermaid) (not (get-text-property pos 'keymap)))
                       (put-text-property pos next 'keymap t3-shell-figures-map))))
                 (setq pos next)))))
       (error (message "T3 figures: %s" (error-message-string err))))))
 
+(defvar-local t3-shell-figures--width nil
+  "Image width and diagram columns the buffer's figures were drawn for.")
+
+(defun t3-shell-figures--sizes ()
+  (cons (t3-shell-figures--max-width) (t3-shell-figures--columns)))
+
+(defun t3-shell-figures--track-width ()
+  "Redraw this buffer's figures when its window width changes."
+  (unless t3-shell-figures--width
+    (setq t3-shell-figures--width (t3-shell-figures--sizes))
+    (add-hook 'window-size-change-functions #'t3-shell-figures--resize nil t)))
+
+(defun t3-shell-figures--resize (window)
+  "Redraw the figures of WINDOW's buffer for its new width."
+  (with-current-buffer (window-buffer window)
+    (let ((sizes (t3-shell-figures--sizes)))
+      (unless (equal sizes t3-shell-figures--width)
+        (setq t3-shell-figures--width sizes)
+        (save-restriction
+          (widen)
+          (t3-shell-figures-apply (point-min) (point-max)))))))
+
 (defun t3-shell-figures--display (figure gui)
-  "The display property for FIGURE now, or nil to show its text.
+  "The display property for FIGURE now, nil to show its text, or `pending'.
 GUI is non-nil when images can show."
   (pcase (car figure)
     ('mermaid (and t3-shell-figures-mermaid (t3-shell-figures--mermaid-display (nth 1 figure) gui)))
@@ -297,15 +339,23 @@ GUI is non-nil when images can show."
          (and t3-shell-figures-image-source-function
               (funcall t3-shell-figures-image-source-function dest)))))))
 
+(defconst t3-shell-figures--retry-after 60
+  "Seconds before a failed image fetch may be tried again.")
+
 (defun t3-shell-figures--image-display (figure)
   (when-let* ((source (t3-shell-figures--image-source figure)))
     (let* ((key (car source)) (entry (gethash key t3-shell-figures--cache)))
+      ;; A fetch can fail for a passing reason (a timeout, a reconnect): retry
+      ;; after a while, when the figure is shown again.
+      (when (and (eq (car entry) 'failed)
+                 (> (- (float-time) (nth 1 entry)) t3-shell-figures--retry-after))
+        (setq entry nil))
       (pcase (car entry)
         ('ready (t3-shell-figures--image-spec entry))
         ('failed nil)
-        ('pending (t3-shell-figures--wait key) nil)
+        ('pending (t3-shell-figures--wait key) 'pending)
         (_ (t3-shell-figures--start key (lambda (done) (t3-shell-figures--fetch (cdr source) done)))
-           nil)))))
+           'pending)))))
 
 (defun t3-shell-figures--max-width ()
   (or t3-shell-figures-image-max-width
@@ -404,12 +454,10 @@ WEB allows a few http(s) redirects; T3 asset URLs allow none."
 ;;;; Mermaid
 
 (defun t3-shell-figures--mermaid-display (source gui)
-  "Display for Mermaid SOURCE: SVG when GUI, else text art, else nil."
-  (let ((stage (and gui (t3-shell-figures--pele-stage source))))
-    (cond ((eq stage 'pending) nil)
-          (stage)
-          (t (let ((text (t3-shell-figures--omp-stage source)))
-               (and (not (eq text 'pending)) text))))))
+  "Display for Mermaid SOURCE: SVG when GUI, else text art, else nil.
+It is `pending' while a stage runs."
+  (or (and gui (t3-shell-figures--pele-stage source))
+      (t3-shell-figures--omp-stage source)))
 
 (defun t3-shell-figures--stage (key starter)
   "The settled value of KEY, `pending', or nil when it failed.
@@ -440,7 +488,8 @@ Start it with STARTER when KEY is new."
 (defun t3-shell-figures--columns ()
   (or t3-shell-figures-mermaid-columns
       (let ((window (get-buffer-window nil t)))
-        (and window (min 160 (max 30 (- (window-body-width window) 2)))))
+        ;; Steps of 10 columns, so resizing does not redraw on every column.
+        (and window (min 160 (max 30 (* 10 (/ (- (window-body-width window) 2) 10))))))
       80))
 
 (defun t3-shell-figures--omp-stage (source)
@@ -572,7 +621,8 @@ Start it with STARTER when KEY is new."
 
 (defun t3-shell-figures--face-family (face fallback)
   (let ((family (face-attribute face :family nil t)))
-    (if (and (stringp family) (not (string-prefix-p "unspecified" family)))
+    (if (and (stringp family) (not (string-prefix-p "unspecified" family))
+             (not (equal family "default")))
         (concat family ", " fallback)
       fallback)))
 
