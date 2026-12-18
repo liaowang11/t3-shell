@@ -63,6 +63,10 @@
 (defvar-local t3-shell-viewport--compose-snapshot nil
   "A parked compose draft: plist (:string :files :point).")
 (defvar-local t3-shell-viewport--position nil "(INDEX . TOTAL) of the page shown, 1-based.")
+(defvar-local t3-shell-viewport--shown nil
+  "(INPUTS . BLOCKS) of the earlier page shown, or nil.
+INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
+`t3-shell-ui--blocks' it left.")
 
 (dolist (var '(t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
                t3-shell-viewport--page t3-shell-viewport--pending-earlier t3-shell-viewport--fold-table
@@ -128,10 +132,23 @@
      (when (buffer-live-p t3-shell-viewport--shell)
        (rename-buffer (concat (buffer-name t3-shell-viewport--shell) t3-shell-viewport--suffix) t))
      (force-mode-line-update))
-    ((or "projection" "state-changed" "history-paged" "connection" "thread-deleted" "error")
+    ("projection"
+     (when (derived-mode-p 't3-shell-viewport-view-mode)
+       (t3-shell-viewport--update))
+     (force-mode-line-update))
+    ((or "state-changed" "history-paged" "connection" "thread-deleted" "error")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
      (force-mode-line-update))))
+
+(defun t3-shell-viewport--update ()
+  "Show the session's new projection.
+An earlier page whose inputs are unchanged keeps its text; only the page count
+and header can have changed, and those it already shows."
+  (let ((shown t3-shell-viewport--shown))
+    (unless (and shown (eq (cdr shown) t3-shell-ui--blocks)
+                 (equal (car shown) (t3-shell-viewport--page-inputs)))
+      (t3-shell-viewport--render))))
 
 ;;;; Pages
 
@@ -148,6 +165,52 @@ Both are set per shell buffer; its viewport pages follow them."
         (cons (buffer-local-value 't3-shell-ui-tool-visibility shell)
               (buffer-local-value 't3-shell-ui-revealed-message shell))
       (cons t3-shell-ui-tool-visibility t3-shell-ui-revealed-message))))
+
+(defun t3-shell-viewport--page-inputs ()
+  "Everything the earlier page shown reads from its session, or nil.
+That is its page number and count, its own rows and the rows of the page
+before it (whose last block can space its first), every row and record of
+their runs, and the projection data and settings their blocks consult.  Nil
+when following the newest page, or when the shown page cannot be found."
+  (when-let* ((id t3-shell-viewport--page)
+              ((not t3-shell-viewport--pending-earlier))
+              ((not t3-shell-ui-all-open))
+              (session t3-shell-viewport--session)
+              (projection (t3-shell-session-projection session)))
+    (let ((ids '()) (page '()) (before '()) (current '()) (found nil))
+      ;; Rows before the first prompt join the first page.
+      (dolist (row (alist-get 'visibleTurnItems projection))
+        (let ((item (alist-get 'item row)))
+          (when (equal (alist-get 'type item) "user_message")
+            (when ids
+              (cond ((equal (car ids) id) (setq page current found t))
+                    ((not found) (setq before current)))
+              (setq current nil))
+            (push (alist-get 'id item) ids))
+          (unless found (push row current))))
+      (when (and ids (equal (car ids) id)) (setq page current found t))
+      (setq ids (nreverse ids))
+      (when (and found (= 1 (seq-count (lambda (each) (equal each id)) ids)))
+        (let* ((rows (append before page))
+               (runs (delete-dups (delq nil (mapcar (lambda (row) (alist-get 'runId (alist-get 'item row))) rows))))
+               (records (seq-filter (lambda (run) (member (alist-get 'id run) runs))
+                                    (alist-get 'runs projection))))
+          (list (seq-position ids id) (length ids) page before records
+                ;; Rows of those runs on later pages change their timing and Zen answers.
+                (seq-filter (lambda (row) (member (alist-get 'runId (alist-get 'item row)) runs))
+                            (alist-get 'visibleTurnItems projection))
+                (alist-get 'id (car (last (seq-filter (lambda (run) (t3-shell-string (alist-get 'startedAt run)))
+                                                      (alist-get 'runs projection)))))
+                (delq nil (mapcar (lambda (run)
+                                    (and (member (alist-get 'status run) '("preparing" "starting" "running" "waiting"))
+                                         (alist-get 'id run)))
+                                  (alist-get 'runs projection)))
+                (alist-get 'runtimeRequests projection) (alist-get 'sentMessages projection)
+                (alist-get 'htmlRenders projection) (alist-get 'displayToolFailures projection)
+                (t3-shell-session-history session) (t3-shell-session-status session)
+                (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
+                (gethash session t3-shell--child-approval-keys) (t3-shell-viewport--shell-view session)
+                (t3-shell-ui--fold-settings) (t3-shell-ui--table-width)))))))
 
 (defun t3-shell-viewport--compute-pages (session)
   "Build SESSION's interaction pages as a list of (ID . BLOCKS), oldest first."
@@ -411,6 +474,9 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
                               t))))
       (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
         (t3-shell-ui-sync-evil-overlay))
+      (setq t3-shell-viewport--shown
+            (when-let* ((inputs (and page (< index (1- (length pages))) (t3-shell-viewport--page-inputs))))
+              (cons inputs t3-shell-ui--blocks)))
       (force-mode-line-update))))
 
 ;;;; View mode

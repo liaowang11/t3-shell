@@ -223,7 +223,8 @@ PAGE is `latest' or `earlier'.  With UNCHANGED, re-announce one projection."
 
 (defun t3-bench--navigation (turns per-turn after-update)
   "Median/max ms of `f'/`b' style moves between the first and last page.
-With AFTER-UPDATE, a streamed update arrives before each move to the first page."
+With AFTER-UPDATE, time only the move to the last page that follows a
+streamed update to it while the first page is shown."
   (save-window-excursion
     (t3-bench--with-thread (env _session shell turns per-turn)
       (let ((frames (t3-bench--frames turns per-turn))
@@ -234,8 +235,9 @@ With AFTER-UPDATE, a streamed update arrives before each move to the first page.
           (t3-shell-viewport-first-page)
           (t3-shell-viewport-last-page)
           (dolist (frame (seq-take frames (max 1 (/ t3-bench-updates 2))))
+            (let ((ms (t3-bench--ms #'t3-shell-viewport-first-page)))
+              (unless after-update (push ms samples)))
             (when after-update (t3-shell--dispatch env frame))
-            (push (t3-bench--ms #'t3-shell-viewport-first-page) samples)
             (push (t3-bench--ms #'t3-shell-viewport-last-page) samples)))
         (t3-bench--stats samples)))))
 

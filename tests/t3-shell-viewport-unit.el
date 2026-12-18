@@ -445,6 +445,158 @@
       (should (t3-viewport-unit--shows viewport "hello viewport"))
       (should-not (t3-viewport-unit--shows viewport "T3> ")))))
 
+(defun t3-viewport-unit--streamed (n text)
+  "Items of three turns whose newest answer reads TEXT; turn N's answer says so."
+  (t3-viewport-unit--items (list 1 "first prompt" (if (= n 1) "first reply, edited" "first reply"))
+                           '(2 "second prompt" "second reply")
+                           (list 3 "third prompt" text)))
+
+(ert-deftest t3-shell-viewport-earlier-page-skips-unchanged-body ()
+  "Streaming into the newest page does no block work for an earlier page."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--streamed 0 "streaming"))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+          (builds 0))
+      (with-current-buffer viewport
+        (t3-shell-viewport-previous-page)
+        (t3-shell-viewport-previous-page)
+        (should (equal '(1 . 3) (t3-shell-viewport-position))))
+      (let ((blocks (symbol-function 't3-shell-ui-blocks)))
+        (cl-letf (((symbol-function 't3-shell-ui-blocks)
+                   (lambda (&rest args)
+                     (when (eq (current-buffer) viewport) (cl-incf builds))
+                     (apply blocks args))))
+          (dotimes (i 5)
+            (t3-viewport-unit--project session (t3-viewport-unit--streamed 0 (format "streaming %d" i))))
+          (should (= 0 builds))
+          (should (t3-viewport-unit--shows shell "streaming 4"))
+          (should (t3-viewport-unit--shows viewport "first reply"))
+          (with-current-buffer viewport
+            (should (equal '(1 . 3) (t3-shell-viewport-position)))
+            (should (string-match-p "1/3" (t3-shell-viewport--header-line))))
+          ;; A change to the shown page itself is drawn.
+          (t3-viewport-unit--project session (t3-viewport-unit--streamed 1 "streaming 4"))
+          (should (t3-viewport-unit--shows viewport "first reply, edited"))
+          ;; A new interaction updates the page count while the page stays.
+          (t3-viewport-unit--project session (append (t3-viewport-unit--streamed 1 "done")
+                                                     (t3-viewport-unit--items '(4 "fourth prompt" "fourth reply"))))
+          (with-current-buffer viewport
+            (should (equal '(1 . 4) (t3-shell-viewport-position)))
+            (should (t3-viewport-unit--shows viewport "first reply, edited"))
+            ;; The pages after it are current, though their bodies were skipped.
+            (t3-shell-viewport-last-page)
+            (should (t3-viewport-unit--shows viewport "fourth reply"))
+            (t3-shell-viewport-previous-page)
+            (should (t3-viewport-unit--shows viewport "done"))))))))
+
+(ert-deftest t3-shell-viewport-first-page-follows-rows-before-the-first-prompt ()
+  "Rows before the first loaded prompt belong to the first page and redraw it."
+  (cl-flet ((items (lead) (cons `((id . "lead") (type . "assistant_message") (text . ,lead) (status . "completed"))
+                                (t3-viewport-unit--streamed 0 "streaming"))))
+    (t3-viewport-unit--with-shell (session shell (items "older answer"))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (with-current-buffer viewport (t3-shell-viewport-first-page))
+        (should (t3-viewport-unit--shows viewport "older answer"))
+        (t3-viewport-unit--project session (items "older answer, revised"))
+        (should (t3-viewport-unit--shows viewport "older answer, revised"))))))
+
+(ert-deftest t3-shell-viewport-earlier-page-matches-a-fresh-render ()
+  "Whatever an earlier page skips, it reads the same as a page drawn from scratch."
+  (let* ((time (lambda (s) (format-time-string "%Y-%m-%dT%H:%M:%SZ" (+ 1797000000 s) t)))
+         (row (lambda (id type &rest props) `((id . ,id) (type . ,type) ,@props)))
+         ;; Edit in place: the item is shared with the projection's rows.
+         (set-field (lambda (alist key value)
+                      (if-let* ((cell (assq key alist))) (setcdr cell value)
+                        (nconc alist (list (cons key value))))))
+         (c3 (funcall row "c3" "command_execution" '(input . "make") '(status . "running") '(runId . "r2")))
+         (items (list (funcall row "u1" "user_message" '(text . "one") '(runId . "r1"))
+                      (funcall row "a1" "assistant_message" '(text . "reply one") '(runId . "r1"))
+                      (funcall row "u2" "user_message" '(text . "two") '(runId . "r2"))
+                      (funcall row "c2" "command_execution" '(input . "ls") '(status . "completed") '(runId . "r2")
+                               `(startedAt . ,(funcall time 200)) `(completedAt . ,(funcall time 202)))
+                      (funcall row "a2" "assistant_message" '(text . "reply two") '(runId . "r2")
+                               `(updatedAt . ,(funcall time 205)))
+                      (funcall row "u3" "user_message" '(text . "steer") '(runId . "r2") '(inputIntent . "steer"))
+                      c3))
+         (runs (list `((id . "r1") (status . "completed") (startedAt . ,(funcall time 100))
+                       (completedAt . ,(funcall time 110)))
+                     `((id . "r2") (status . "running") (startedAt . ,(funcall time 200))))))
+    (t3-viewport-unit--with-shell (session shell items)
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+            (steps 0))
+        (cl-flet ((announce ()
+                    (let ((proj (copy-tree `((thread . ((id . "t1") (title . "Viewport unit")))
+                                             (runs . ,runs)
+                                             (visibleTurnItems . ,(cl-loop for item in items for n from 0
+                                                                           collect `((sourceItemId . ,(format "s%d" n))
+                                                                                     (item . ,item)))))
+                                           t)))
+                      (setf (t3-shell-session-projection session) proj)
+                      (t3-shell--emit "projection" session))
+                    (cl-incf steps)
+                    (with-current-buffer viewport
+                      (let ((shown (buffer-string)))
+                        (t3-shell-ui-invalidate-cache)
+                        (t3-shell-viewport-refresh)
+                        (should (equal (list steps (buffer-string)) (list steps shown)))))))
+          (announce)
+          (with-current-buffer viewport (t3-shell-viewport-previous-page))
+          (should (equal '(2 . 3) (with-current-buffer viewport (t3-shell-viewport-position))))
+          ;; The steer's page streams.
+          (funcall set-field c3 'output "building")
+          (announce)
+          (funcall set-field c3 'status "completed")
+          (funcall set-field c3 'startedAt (funcall time 210))
+          (funcall set-field c3 'completedAt (funcall time 240))
+          (announce)
+          ;; The run completes: page 2 gains its time from the run record alone.
+          (funcall set-field (cadr runs) 'status "completed")
+          (funcall set-field (cadr runs) 'completedAt (funcall time 250))
+          (announce)
+          (should (t3-viewport-unit--shows viewport "Worked for 50s"))
+          (funcall set-field (cadr runs) 'completedAt (funcall time 255))
+          (announce)
+          (should (t3-viewport-unit--shows viewport "Worked for 55s"))
+          ;; A new run starts before its prompt shows: r2 is no longer the latest,
+          ;; so its time comes from its items.
+          (setq runs (append runs (list `((id . "r3") (status . "queued") (startedAt . ,(funcall time 300))))))
+          (announce)
+          (should (t3-viewport-unit--shows viewport "Worked for 40s"))
+          (setq items (append items (list (funcall row "u4" "user_message" '(text . "four") '(runId . "r3")))))
+          (announce)
+          ;; Later work of r2 on the steer's page lengthens page 2's time.
+          (funcall set-field c3 'completedAt (funcall time 260))
+          (announce)
+          (should (t3-viewport-unit--shows viewport "Worked for 1m 0s"))
+          ;; Zen: a later answer of r2 replaces page 2's as the run's final answer.
+          (with-current-buffer shell (t3-shell-set-tool-visibility 'zen))
+          (announce)
+          (should-not (t3-viewport-unit--shows viewport "Worked for"))
+          (should (t3-viewport-unit--shows viewport "reply two"))
+          (setq items (append (butlast items)
+                              (list (funcall row "a3" "assistant_message" '(text . "reply three") '(runId . "r2")))
+                              (last items)))
+          (announce)
+          (should-not (t3-viewport-unit--shows viewport "reply two")))))))
+
+(ert-deftest t3-shell-viewport-earlier-page-shows-requests-at-once ()
+  "A request on the newest page reaches the header and shell while reading an earlier one."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--streamed 0 "streaming"))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport (t3-shell-viewport-first-page))
+      (t3-viewport-unit--project
+       session (append (t3-viewport-unit--streamed 0 "streaming")
+                       (list '((id . "ap") (type . "approval_request") (requestId . "req1")
+                               (requestKind . "command") (prompt . "rm -rf build") (status . "pending")))))
+      (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) '(((id . "req1") (status . "pending"))))
+      (t3-shell--emit "projection" session)
+      (t3-shell--set-status session 'blocked 'permission)
+      (should (t3-viewport-unit--shows shell "rm -rf build"))
+      (with-current-buffer viewport
+        (should (string-match-p "needs you" (t3-shell-viewport--header-line)))
+        (should (equal '(1 . 3) (t3-shell-viewport-position)))
+        (t3-shell-viewport-last-page)
+        (should (t3-viewport-unit--shows viewport "rm -rf build"))))))
+
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here
 
