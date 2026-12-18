@@ -1523,3 +1523,33 @@ With REQUEST, a permission request is pending."
 
 (defun t3-shell-unit--shows (buffer text)
   (with-current-buffer buffer (save-excursion (goto-char (point-min)) (search-forward text nil t))))
+
+(ert-deftest t3-shell-projection-events-announce-each-item-change-once ()
+  (let* ((t3-shell--sessions nil)
+         (session (t3-shell-unit--session nil))
+         (events '())
+         (token (t3-shell-subscribe-to :session session
+                                       :on-event (lambda (event)
+                                                   (push (list (plist-get event :event)
+                                                               (alist-get 'id (plist-get (plist-get event :data) :item))
+                                                               (plist-get (plist-get event :data) :first))
+                                                         events))))
+         (projection (lambda (text output)
+                       `((visibleTurnItems
+                          . (((item . ((id . "a") (type . "assistant_message") (text . ,(copy-sequence text)))))
+                             ((item . ((id . "c") (type . "command_execution") (status . "running")
+                                       (output . ,(copy-sequence output)))))))))))
+    (unwind-protect
+        (progn
+          (t3-shell--projection-events session (funcall projection "Hi" ""))
+          (should (equal '(("tool-call-update" "c" t) ("agent-message-chunk" "a" t)) events))
+          (setq events nil)
+          ;; Fresh but equal items announce nothing.
+          (t3-shell--projection-events session (funcall projection "Hi" ""))
+          (should-not events)
+          (t3-shell--projection-events session (funcall projection "Hi there" ""))
+          (should (equal '(("agent-message-chunk" "a" nil)) events))
+          (setq events nil)
+          (t3-shell--projection-events session (funcall projection "Hi there" "out"))
+          (should (equal '(("tool-call-update" "c" nil)) events)))
+      (t3-shell-unsubscribe token))))
