@@ -97,7 +97,8 @@
                       (format "- [Open fragment range](%s#L2-L3)" file)
                       "- [Blocked browser scheme](javascript:alert(1))"
                       (format "- `[Not a link here](%s:2:4)` stays code." file)
-                      (format "- ![Not a file image](%s)" file)
+                      (format "- ![File image](%s)" file)
+                      "- ![Blocked image](javascript:alert(1))"
                       "Web: [Open HTTP fixture](http://example.org/a(b)c)."
                       "Autolinks: <https://example.org/angle?q=one%20two#section>, \\<https://example.org/angle-escaped>,"
                       "and `<https://example.org/angle-code>`."
@@ -128,6 +129,8 @@
     (should (equal "file(foo(bar)).txt:2:4" (t3-shell-markdown-unit--link out "Open nested path")))
     (should (equal (concat file ":2-3") (t3-shell-markdown-unit--link out "Open suffix range")))
     (should (equal (concat file "#L2-L3") (t3-shell-markdown-unit--link out "Open fragment range")))
+    ;; An image's label opens the image, like other file links; `t3-shell-figures' may draw it.
+    (should (equal file (t3-shell-markdown-unit--link out "🖼 File image")))
     (should (equal "http://example.org/a(b)c" (t3-shell-markdown-unit--link out "Open HTTP fixture")))
     (should (equal "https://example.org/angle?q=one%20two#section"
                    (t3-shell-markdown-unit--link out "https://example.org/angle?q=one%20two#section")))
@@ -143,7 +146,7 @@
     (should (string-search "Literal: <t3-thread://v1/literal-example>" out))
     (should (equal (concat file ":2:4") (t3-shell-markdown-unit--link out "Open after inline")))
     (should (equal (concat file ":2:4") (t3-shell-markdown-unit--link out "Open with unmatched backticks")))
-    (dolist (plain '("Blocked browser scheme" "Unbalanced destination" "Not a link here" "Not a file image"
+    (dolist (plain '("Blocked browser scheme" "Unbalanced destination" "Not a link here" "Blocked image"
                      "Literal in long fence" "Literal after short fence" "Literal in tilde fence"
                      "Literal after false close" "Literal in double ticks"
                      "https://example.org/angle-code"

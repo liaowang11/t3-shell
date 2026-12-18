@@ -1,0 +1,361 @@
+;;; t3-shell-figures-unit.el --- Inline images and Mermaid diagrams -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-figures-unit.el -f ert-run-tests-batch-and-exit
+;; Renderers and fetchers are stubs: no network, omp or pele-native is needed.
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-figures)
+
+(defconst t3-shell-figures-unit--png
+  (base64-decode-string
+   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+  "A 1x1 PNG.")
+
+(defconst t3-shell-figures-unit--svg
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\"/></svg>")
+
+(defconst t3-shell-figures-unit--doc "Before\n\n```mermaid\ngraph TD\n  A-->B\n```\n\nAfter\n")
+(defconst t3-shell-figures-unit--source "graph TD\n  A-->B")
+
+(defmacro t3-shell-figures-unit--with (options &rest body)
+  "Run BODY in a fresh transcript buffer with stubbed renderers.
+OPTIONS is a plist: :gui, :pele (available), :omp (program found).
+BODY sees `pele-calls' and `omp-calls', lists of (SOURCE DONE), newest first."
+  (declare (indent 1))
+  `(let ((t3-shell-figures--cache (make-hash-table :test #'equal))
+         (t3-shell-figures--waiters (make-hash-table :test #'equal))
+         (t3-shell-figures--sources-shown (make-hash-table :test #'equal))
+         (t3-shell-figures--programs (make-hash-table :test #'equal))
+         (t3-shell-figures--order nil)
+         (t3-shell-figures--dirty nil)
+         (t3-shell-figures--refresh-timer nil)
+         (t3-shell-figures-image-source-function nil)
+         (t3-shell-figures-attachment-source-function nil)
+         (t3-shell-figures-web-images nil)
+         (pele-calls nil) (omp-calls nil))
+     (ignore pele-calls omp-calls)
+     (cl-letf (((symbol-function 't3-shell-figures--defer) #'funcall)
+               ((symbol-function 'run-at-time) (lambda (&rest _) 'timer))
+               ((symbol-function 't3-shell-figures--graphic-p) (lambda () ,(plist-get options :gui)))
+               ((symbol-function 't3-shell-figures--pele-available-p) (lambda () ,(plist-get options :pele)))
+               ((symbol-function 't3-shell-figures--pele-options) (lambda () "{}"))
+               ((symbol-function 't3-shell-figures--pele-render)
+                (lambda (source _options done) (push (list source done) pele-calls)))
+               ((symbol-function 't3-shell-figures--program)
+                (lambda (name) (and ,(plist-get options :omp) (equal name t3-shell-figures-mermaid-program) "/bin/omp")))
+               ((symbol-function 't3-shell-figures--omp-render)
+                (lambda (source _columns done) (push (list source done) omp-calls))))
+       (with-temp-buffer
+         (setq-local t3-shell-ui--end (point-min-marker))
+         (set-marker-insertion-type t3-shell-ui--end t)
+         ,@body))))
+
+(defun t3-shell-figures-unit--show (&rest texts)
+  "Show Markdown TEXTS as transcript blocks a, b, ..."
+  (t3-shell-ui-update
+   (cl-loop for text in texts for i from 0
+            collect (cons (string (+ ?a i)) (t3-shell-markdown-render text)))))
+
+(defun t3-shell-figures-unit--settle ()
+  "Run the pending refresh, as its timer would."
+  (setq t3-shell-figures--refresh-timer nil)
+  (t3-shell-figures--refresh))
+
+(defun t3-shell-figures-unit--at (text)
+  "Buffer position of TEXT."
+  (save-excursion (goto-char (point-min)) (and (search-forward text nil t) (match-beginning 0))))
+
+(defun t3-shell-figures-unit--display (text)
+  (get-text-property (t3-shell-figures-unit--at text) 'display))
+
+(ert-deftest t3-shell-figures-mermaid-chain-pele-then-omp-then-source ()
+  (t3-shell-figures-unit--with (:gui t :pele t :omp t)
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    ;; Pending: the source shows and only pele was asked.
+    (should (= 1 (length pele-calls)))
+    (should (equal t3-shell-figures-unit--source (car (car pele-calls))))
+    (should-not omp-calls)
+    (should-not (t3-shell-figures-unit--display "graph TD"))
+    ;; Pele fails: the refresh falls back to omp, still showing the source.
+    (funcall (cadr (car pele-calls)) nil)
+    (t3-shell-figures-unit--settle)
+    (should (= 1 (length omp-calls)))
+    (should-not (t3-shell-figures-unit--display "graph TD"))
+    ;; Omp fails too: the source stays, with nothing drawn and no retries.
+    (funcall (cadr (car omp-calls)) nil)
+    (t3-shell-figures-unit--settle)
+    (should-not (t3-shell-figures-unit--display "graph TD"))
+    (t3-shell-figures-apply (point-min) (point-max))
+    (should (= 1 (length pele-calls)))
+    (should (= 1 (length omp-calls)))
+    (should (string-search t3-shell-figures-unit--source (buffer-string)))))
+
+(ert-deftest t3-shell-figures-mermaid-svg-swaps-in-and-survives-rerenders ()
+  (t3-shell-figures-unit--with (:gui t :pele t :omp t)
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    (funcall (cadr (car pele-calls)) t3-shell-figures-unit--svg)
+    ;; Nothing changes until the one refresh runs.
+    (should-not (t3-shell-figures-unit--display "graph TD"))
+    (t3-shell-figures-unit--settle)
+    (let ((display (t3-shell-figures-unit--display "graph TD")))
+      (should (eq 'image (car-safe display)))
+      (should (eq 'svg (plist-get (cdr display) :type))))
+    ;; The source is still the buffer text, so a tty shows it.
+    (should (string-search t3-shell-figures-unit--source (buffer-string)))
+    (should-not omp-calls)
+    ;; The same blocks again: no rewrite, the figure stays.
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    (should (eq 'image (car-safe (t3-shell-figures-unit--display "graph TD"))))
+    ;; A change ahead of it rewrites the block: drawn again from the cache.
+    (t3-shell-figures-unit--show "New first block\n" t3-shell-figures-unit--doc)
+    (should (eq 'image (car-safe (t3-shell-figures-unit--display "graph TD"))))
+    (should (= 1 (length pele-calls)))))
+
+(ert-deftest t3-shell-figures-mermaid-unavailable-pele-uses-omp-text ()
+  (t3-shell-figures-unit--with (:gui t :pele nil :omp t)
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    (should-not pele-calls)
+    (should (= 1 (length omp-calls)))
+    (funcall (cadr (car omp-calls)) "┌───┐\n│ A │\n└───┘")
+    (t3-shell-figures-unit--settle)
+    (should (equal "┌───┐\n│ A │\n└───┘"
+                   (substring-no-properties (t3-shell-figures-unit--display "graph TD"))))))
+
+(ert-deftest t3-shell-figures-tty-prefers-text-and-keeps-source ()
+  (t3-shell-figures-unit--with (:gui nil :pele t :omp t)
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    (should-not pele-calls)
+    (funcall (cadr (car omp-calls)) "ART")
+    (t3-shell-figures-unit--settle)
+    (let ((pos (t3-shell-figures-unit--at "graph TD")))
+      (should (equal "ART" (substring-no-properties (get-text-property pos 'display))))
+      ;; The display covers exactly the source, which stays the buffer text.
+      (should (equal t3-shell-figures-unit--source
+                     (buffer-substring-no-properties
+                      pos (next-single-property-change pos 'display nil (point-max))))))))
+
+(ert-deftest t3-shell-figures-missing-program-is-not-retried ()
+  (let ((finds 0))
+    (t3-shell-figures-unit--with (:gui nil)
+      ;; The real lookup's caching, counting each search of the path.
+      (fset 't3-shell-figures--program
+            (lambda (name)
+              (let ((found (or (gethash name t3-shell-figures--programs)
+                               (progn (cl-incf finds)
+                                      (puthash name 'missing t3-shell-figures--programs)))))
+                (and (stringp found) found))))
+      (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+      (t3-shell-figures-unit--show "x\n" t3-shell-figures-unit--doc)
+      (t3-shell-figures-apply (point-min) (point-max))
+      (should (= 1 finds))
+      (should-not omp-calls)
+      (should-not (t3-shell-figures-unit--display "graph TD")))))
+
+(ert-deftest t3-shell-figures-real-program-lookup-caches-misses ()
+  (let ((t3-shell-figures--programs (make-hash-table :test #'equal)) (calls 0))
+    (cl-letf (((symbol-function 'executable-find) (lambda (_) (cl-incf calls) nil)))
+      (should-not (t3-shell-figures--program "no-such-figure-program"))
+      (should-not (t3-shell-figures--program "no-such-figure-program"))
+      (should (= 1 calls)))))
+
+(ert-deftest t3-shell-figures-copy-block-copies-mermaid-source ()
+  (t3-shell-figures-unit--with (:gui nil :omp t)
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    (funcall (cadr (car omp-calls)) "ART")
+    (t3-shell-figures-unit--settle)
+    (goto-char (t3-shell-figures-unit--at "graph TD"))
+    (should (get-text-property (point) 'display))
+    (let ((kill-ring nil))
+      (t3-shell-copy-block)
+      (should (equal t3-shell-figures-unit--source (car kill-ring))))))
+
+(ert-deftest t3-shell-figures-toggle-shows-source ()
+  (t3-shell-figures-unit--with (:gui nil :omp t)
+    (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+    (funcall (cadr (car omp-calls)) "ART")
+    (t3-shell-figures-unit--settle)
+    (goto-char (t3-shell-figures-unit--at "graph TD"))
+    (should (eq t3-shell-figures-map (get-text-property (point) 'keymap)))
+    (t3-shell-figures-toggle)
+    (should-not (get-text-property (point) 'display))
+    ;; A rewrite keeps the choice.
+    (t3-shell-figures-unit--show "x\n" t3-shell-figures-unit--doc)
+    (should-not (t3-shell-figures-unit--display "graph TD"))
+    (goto-char (t3-shell-figures-unit--at "graph TD"))
+    (t3-shell-figures-toggle)
+    (should (t3-shell-figures-unit--display "graph TD"))))
+
+(ert-deftest t3-shell-figures-unclosed-fence-is-not-rendered ()
+  (t3-shell-figures-unit--with (:gui t :pele t :omp t)
+    (let ((out (t3-shell-markdown-render "```mermaid\ngraph TD\n  A-->B")))
+      (should-not (text-property-not-all 0 (length out) 't3-shell-figure nil out)))
+    (t3-shell-figures-unit--show "```mermaid\ngraph TD\n  A-->B")
+    (should-not pele-calls)
+    (should-not omp-calls)))
+
+(ert-deftest t3-shell-figures-quoted-diagram-is-not-drawn-per-line ()
+  (t3-shell-figures-unit--with (:gui nil :omp t)
+    (t3-shell-figures-unit--show "> ```mermaid\n> graph TD\n>   A-->B\n> ```\n")
+    (should-not omp-calls)
+    (should-not (t3-shell-figures-unit--display "graph TD"))))
+
+(defun t3-shell-figures-unit--image-source (location &optional calls)
+  "An image source function whose fetcher yields LOCATION.
+CALLS, a cons, counts fetches in its car."
+  (lambda (dest)
+    (cons (list 'test dest)
+          (lambda (callback)
+            (when calls (cl-incf (car calls)))
+            (funcall callback location)))))
+
+(ert-deftest t3-shell-figures-image-failure-leaves-label-link ()
+  (t3-shell-figures-unit--with (:gui t)
+    (let ((calls (list 0)))
+      (setq t3-shell-figures-image-source-function (t3-shell-figures-unit--image-source nil calls))
+      (t3-shell-figures-unit--show "See ![shot](img/a.png) here.\n")
+      (t3-shell-figures-unit--settle)
+      (let ((pos (t3-shell-figures-unit--at "🖼 shot")))
+        (should pos)
+        (should-not (get-text-property pos 'display))
+        (should (equal "img/a.png" (get-text-property pos 't3-shell-link))))
+      ;; The failure is cached: a rewrite does not fetch again.
+      (t3-shell-figures-unit--show "x\n" "See ![shot](img/a.png) here.\n")
+      (should (= 1 (car calls))))))
+
+(ert-deftest t3-shell-figures-image-file-is-drawn-over-label ()
+  (let ((file (make-temp-file "t3-figure" nil ".png")))
+    (unwind-protect
+        (t3-shell-figures-unit--with (:gui t)
+          (let ((coding-system-for-write 'binary))
+            (write-region t3-shell-figures-unit--png nil file nil 'silent))
+          (setq t3-shell-figures-image-source-function
+                (t3-shell-figures-unit--image-source (list :file file)))
+          (t3-shell-figures-unit--show "![shot](img/a.png)\n")
+          (should-not (t3-shell-figures-unit--display "🖼 shot"))
+          (t3-shell-figures-unit--settle)
+          (let ((display (t3-shell-figures-unit--display "🖼 shot")))
+            (should (eq 'image (car-safe display)))
+            (should (eq 'png (plist-get (cdr display) :type)))
+            (should (plist-get (cdr display) :max-height)))
+          (should (equal "img/a.png" (get-text-property (t3-shell-figures-unit--at "🖼 shot") 't3-shell-link))))
+      (delete-file file))))
+
+(ert-deftest t3-shell-figures-images-need-a-graphic-frame ()
+  (t3-shell-figures-unit--with (:gui nil)
+    (let ((calls (list 0)))
+      (setq t3-shell-figures-image-source-function (t3-shell-figures-unit--image-source nil calls))
+      (t3-shell-figures-unit--show "![shot](img/a.png)\n")
+      (should (= 0 (car calls)))
+      (should (t3-shell-figures-unit--at "🖼 shot")))))
+
+(ert-deftest t3-shell-figures-web-images-are-opt-in ()
+  (t3-shell-figures-unit--with (:gui t)
+    (let ((fetched nil))
+      (cl-letf (((symbol-function 't3-shell-figures--download) (lambda (url _web done) (push url fetched) (funcall done nil))))
+        (t3-shell-figures-unit--show "![w](https://example.com/a.png)\n")
+        (should-not fetched)
+        (should (equal "https://example.com/a.png"
+                       (get-text-property (t3-shell-figures-unit--at "🖼 w") 't3-shell-link)))
+        (let ((t3-shell-figures-web-images t))
+          (t3-shell-figures-unit--show "x\n" "![w](https://example.com/a.png)\n")
+          (should (equal '("https://example.com/a.png") fetched)))))))
+
+(ert-deftest t3-shell-figures-web-svg-is-refused ()
+  (should-not (t3-shell-figures--image-data t3-shell-figures-unit--svg t))
+  (should (eq 'svg (cdr (t3-shell-figures--image-data t3-shell-figures-unit--svg nil))))
+  (should (eq 'png (cdr (t3-shell-figures--image-data t3-shell-figures-unit--png t))))
+  (let ((t3-shell-figures-max-bytes 10))
+    (should-not (t3-shell-figures--image-data t3-shell-figures-unit--png nil))))
+
+(ert-deftest t3-shell-figures-image-attachment-chip-is-a-figure ()
+  (let* ((text (t3-shell-ui--user-block
+                '((type . "user_message") (text . "see")
+                  (attachments . [((id . "att-1") (name . "shot.png") (type . "image") (mimeType . "image/png"))
+                                  ((id . "att-2") (name . "notes.txt") (type . "file"))]))))
+         (png (string-search "shot.png" text))
+         (txt (string-search "notes.txt" text)))
+    (should (equal '(attachment "att-1" "shot.png") (get-text-property png 't3-shell-figure text)))
+    (should (equal "att-1" (get-text-property png 't3-shell-attachment text)))
+    (should-not (get-text-property txt 't3-shell-figure text))))
+
+(ert-deftest t3-shell-figures-attachment-uses-its-source ()
+  (t3-shell-figures-unit--with (:gui t)
+    (setq t3-shell-figures-attachment-source-function
+          (lambda (id) (cons (list 'att id) (lambda (callback) (funcall callback (list :data id))))))
+    (cl-letf (((symbol-function 't3-shell-figures--fetch)
+               (lambda (_fetcher done) (funcall done (cons t3-shell-figures-unit--png 'png)))))
+      (t3-shell-ui-update
+       (list (cons "u" (t3-shell-ui--user-block
+                        '((type . "user_message") (text . "see")
+                          (attachments . [((id . "att-1") (name . "shot.png") (type . "image"))]))))))
+      (t3-shell-figures-unit--settle)
+      (should (eq 'image (car-safe (t3-shell-figures-unit--display "shot.png")))))))
+
+(ert-deftest t3-shell-figures-cache-is-bounded ()
+  (let ((t3-shell-figures--cache (make-hash-table :test #'equal))
+        (t3-shell-figures--waiters (make-hash-table :test #'equal))
+        (t3-shell-figures--order nil)
+        (t3-shell-figures--dirty nil)
+        (t3-shell-figures--refresh-timer 'timer)
+        (t3-shell-figures-cache-size 3))
+    (dotimes (i 5)
+      (puthash i (list 'pending nil nil) t3-shell-figures--cache)
+      (t3-shell-figures--settle i "v"))
+    (should (= 3 (hash-table-count t3-shell-figures--cache)))
+    (should (gethash 4 t3-shell-figures--cache))
+    (should-not (gethash 0 t3-shell-figures--cache))))
+
+;; Remote image links reuse the helper's existing file-asset-url request.
+(ert-deftest t3-shell-figures-remote-image-location ()
+  (let* ((env (t3-shell-env--make :url "https://remote.invalid:3773" :name "builder" :id "remote-1"
+                                  :state 'connected
+                                  :helper-info '((helperProtocol . 3)
+                                                 (helperCapabilities . ((remoteFileAccess . t))))))
+         (calls nil) (results nil)
+         (reply nil)
+         (collect (lambda (location) (push location results))))
+    (cl-letf (((symbol-function 't3-shell-env-local-p) (lambda (_) nil))
+              ((symbol-function 't3-shell-request)
+               (lambda (_env method params &optional cb _timeout)
+                 (push (list method params) calls)
+                 (funcall cb (and reply `((url . ,reply))) (and (not reply) "no preview")))))
+      (setq reply "https://remote.invalid:3773/api/assets/tok/a.png")
+      (t3-shell-file-image-location "img/a.png" env "remote-1" "th-1" "/ws" nil collect)
+      (should (equal '(:url "https://remote.invalid:3773/api/assets/tok/a.png") (car results)))
+      (pcase-let ((`(,method ,params) (car calls)))
+        (should (equal "file-asset-url" method))
+        (should (equal "img/a.png" (alist-get 'path params)))
+        (should (eq t (alist-get 'insideWorkspace params)))
+        (should (equal "th-1" (alist-get 'threadId params))))
+      ;; A forged origin is refused.
+      (setq reply "https://evil.invalid/api/assets/tok/a.png")
+      (t3-shell-file-image-location "img/a.png" env "remote-1" "th-1" "/ws" nil collect)
+      (should-not (car results))
+      ;; A stale owner gets nothing.
+      (setq reply "https://remote.invalid:3773/api/assets/tok/a.png")
+      (t3-shell-file-image-location "img/a.png" env "remote-0" "th-1" "/ws" nil collect)
+      (should-not (car results))
+      ;; A TRAMP mapping is never read; the asset URL serves the file.
+      (let ((t3-shell-remote-file-name-function (lambda (&rest _) "/ssh:host:/ws/img/a.png"))
+            (n (length calls)))
+        (t3-shell-file-image-location "img/a.png" env "remote-1" "th-1" "/ws" nil collect)
+        (should (= (1+ n) (length calls)))
+        (should (eq :url (car (car results))))))))
+
+(ert-deftest t3-shell-figures-local-image-resolves-against-shell-directory ()
+  (let* ((env (t3-shell-env--make :url "http://127.0.0.1:3773" :id "local-1" :state 'connected))
+         (session (t3-shell-session--make :env env :env-id "local-1" :thread-id "th-1"))
+         (dir (file-name-as-directory (make-temp-file "t3-figure-dir" t)))
+         result)
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell-env-local-p) (lambda (_) t))
+                  ((symbol-function 't3-shell--directory) (lambda (_) dir)))
+          (with-temp-buffer
+            (setq-local t3-shell--session session)
+            (let ((source (t3-shell--figure-image-source "img/a.png")))
+              (should (equal '(file "local-1" "th-1" "img/a.png") (car source)))
+              (funcall (cdr source) (lambda (location) (setq result location)))
+              (should (equal (list :file (expand-file-name "img/a.png" dir)) result)))))
+      (delete-directory dir t))))
+
+(provide 't3-shell-figures-unit)
+;;; t3-shell-figures-unit.el ends here

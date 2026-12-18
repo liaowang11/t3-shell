@@ -660,7 +660,14 @@ and code markers stay as typed (sent prompts)."
                      (setq next (1+ close))))
                   (dest
                    (let ((label (t3-shell-markdown-inline label-text nil links-only)))
-                     (cond (image (emit (concat "🖼 " (if (string-empty-p label) (car dest) label))))
+                     (cond (image
+                            ;; `t3-shell-figures' draws the image over this label.
+                            (let ((text (concat "🖼 " (substring-no-properties
+                                                      (if (string-empty-p label) (car dest) label)))))
+                              (if (t3-shell-markdown-link-target-p (car dest))
+                                  (apply #'emit text 't3-shell-figure (list 'image (car dest) text)
+                                         (t3-shell-markdown--link-props (car dest)))
+                                (emit text))))
                            ((t3-shell-markdown-link-target-p (car dest))
                             (emit-link (if (string-empty-p label) (car dest) label) (car dest)))
                            (t (emit label)))
@@ -812,6 +819,9 @@ A tree-sitter mode needs its grammar."
     (add-face-text-property 0 (length body) 't3-shell-markdown-code-block t body)
     (put-text-property 0 (length body) 't3-shell-code code body)
     (put-text-property 0 (length body) 't3-shell-code-language language body)
+    ;; `t3-shell-figures' draws a closed Mermaid fence over its source.
+    (when (and closed (equal (downcase (or language "")) "mermaid") (not (string-blank-p code)))
+      (put-text-property 0 (length code) 't3-shell-figure (list 'mermaid code) body))
     (concat label body)))
 
 (defun t3-shell-string-p (value)

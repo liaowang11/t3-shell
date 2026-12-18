@@ -163,6 +163,7 @@ Neither preset changes an idle submission, request answer or explicit command."
     (define-key map (kbd "C-c M-s") #'t3-shell-stash)
     (define-key map (kbd "C-c C-u") #'t3-shell-command-output)
     (define-key map (kbd "C-c M-c") #'t3-shell-copy-block)
+    (define-key map (kbd "C-c M-f") #'t3-shell-figures-toggle)
     (define-key map (kbd "M-p") #'t3-shell-previous-input)
     (define-key map (kbd "M-n") #'t3-shell-next-input)
     (t3-shell-compose-bind-attachment-keys map)
@@ -1396,10 +1397,11 @@ same-named local file."
 (defvar t3-shell--file-link-source-thread nil
   "Source row under the viewport point while its shell dispatches a link.")
 
-(defun t3-shell--follow-source-link (dest env owner-id source &optional own-session)
-  "Open DEST for SOURCE on ENV, or offer to copy its location.
+(defun t3-shell--link-context (env owner-id source &optional own-session)
+  "(WORKSPACE LOCAL-DIR) for links in SOURCE's text on ENV.
 OWNER-ID identifies the environment that supplied the text.  OWN-SESSION,
-if given, is the source thread's shell, never merely the displaying shell."
+if given, is the source thread's shell, never merely the displaying shell.
+LOCAL-DIR is set only when ENV runs on this host."
   (let* ((same-host (and (t3-shell-string owner-id) (not (t3-shell-env-handshake-in-flight env))
                          (equal owner-id (t3-shell-env-id env))))
          (session (or own-session (and same-host source (t3-shell-find-session env source))))
@@ -1408,11 +1410,17 @@ if given, is the source thread's shell, never merely the displaying shell."
                                     (t3-shell-row env source))))
          (project (and thread (t3-shell-project env (alist-get 'projectId thread))))
          (workspace (or (t3-shell-string (alist-get 'worktreePath thread))
-                        (t3-shell-string (alist-get 'workspaceRoot project))))
-         (local-dir (and same-host (t3-shell-env-local-p env)
-                         (if own-session (t3-shell--directory own-session) workspace))))
+                        (t3-shell-string (alist-get 'workspaceRoot project)))))
     ;; A shell owns its local default-directory even without a cached project.
     ;; Readers and inherited rows must not borrow the viewing buffer's directory.
+    (list workspace (and same-host (t3-shell-env-local-p env)
+                         (if own-session (t3-shell--directory own-session) workspace)))))
+
+(defun t3-shell--follow-source-link (dest env owner-id source &optional own-session)
+  "Open DEST for SOURCE on ENV, or offer to copy its location.
+OWNER-ID identifies the environment that supplied the text.  OWN-SESSION,
+if given, is the source thread's shell, never merely the displaying shell."
+  (pcase-let ((`(,workspace ,local-dir) (t3-shell--link-context env owner-id source own-session)))
     (if local-dir
         (t3-shell-markdown-open-destination dest local-dir)
       (t3-shell-file-follow-remote dest env owner-id source workspace own-session current-prefix-arg))))
@@ -1425,6 +1433,45 @@ if given, is the source thread's shell, never merely the displaying shell."
                      id)))
     (t3-shell--follow-source-link dest (t3-shell-session-env session) (t3-shell-session-env-id session)
                                 source (and (equal id source) session))))
+
+(defun t3-shell--figure-session ()
+  "The session whose transcript the current shell or viewport shows, or nil."
+  (or (and (derived-mode-p 't3-shell-viewport-view-mode) (bound-and-true-p t3-shell-viewport--session))
+      t3-shell--session))
+
+(defun t3-shell--figure-image-source (dest)
+  "(KEY . FETCHER) for a Markdown image at DEST in this transcript.
+See `t3-shell-figures-image-source-function'."
+  (when-let* ((session (t3-shell--figure-session))
+              (env (t3-shell-session-env session))
+              (owner-id (t3-shell-session-env-id session))
+              (source (t3-shell-session-thread-id session)))
+    (cons (list 'file owner-id source dest)
+          (lambda (callback)
+            (pcase-let ((`(,workspace ,local-dir) (t3-shell--link-context env owner-id source session)))
+              (if local-dir
+                  (let ((path (car (t3-shell-markdown-file-position dest))))
+                    (funcall callback (and path (list :file (expand-file-name path local-dir)))))
+                (t3-shell-file-image-location dest env owner-id source workspace session callback)))))))
+
+(defun t3-shell--figure-attachment-source (id)
+  "(KEY . FETCHER) for sent attachment ID in this transcript.
+See `t3-shell-figures-attachment-source-function'."
+  (when-let* ((session (t3-shell--figure-session))
+              (env (t3-shell-session-env session))
+              (owner-id (t3-shell-session-env-id session))
+              ((t3-shell-string id)))
+    (cons (list 'attachment owner-id id)
+          (lambda (callback)
+            (t3-shell-request
+             env "attachment-url" `((attachmentId . ,id))
+             (lambda (result failure)
+               (let ((url (and (not failure) (t3-shell-file--same-host-p env owner-id)
+                               (t3-shell-string (alist-get 'url result)))))
+                 (funcall callback (and (t3-shell-file--valid-asset-url-p env url) (list :url url))))))))))
+
+(setq t3-shell-figures-image-source-function #'t3-shell--figure-image-source
+      t3-shell-figures-attachment-source-function #'t3-shell--figure-attachment-source)
 
 ;;;; Entry points
 

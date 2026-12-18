@@ -20,6 +20,7 @@
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-markdown)
+(require 't3-shell-figures)
 
 (declare-function t3-shell-checkpoint-patch "t3-shell-lifecycle")
 (declare-function t3-shell-export-plan "t3-shell-lifecycle")
@@ -786,6 +787,8 @@ a shell prefix, matching `agent-shell' viewports.")
                                 (propertize (alist-get 'name a) 'face 't3-shell-markdown-link 'mouse-face 'highlight
                                             'keymap t3-shell-ui-button-map 'follow-link t 't3-shell-attachment id
                                             't3-shell-action (lambda () (t3-shell-open-attachment id))
+                                            't3-shell-figure (and (t3-shell-figures-image-attachment-p a)
+                                                                  (list 'attachment id (alist-get 'name a)))
                                             'help-echo "Open this attachment")
                               (alist-get 'name a))))
                         (alist-get 'attachments item)))
@@ -1415,6 +1418,7 @@ BLOCKS is a list of (KEY . STRING)."
                        do (let ((marker (copy-marker (point))))
                             (insert (t3-shell-ui--mirror-faces (copy-sequence (cdr (aref new i)))))
                             (push (list (car (aref new i)) (cdr (aref new i)) marker) inserted)))
+              (t3-shell-figures-apply start (point))
               (add-text-properties start (point) '(read-only t front-sticky (read-only) rear-nonsticky nil))
               (set-marker t3-shell-ui--end (point))))
           (t3-shell-ui--shift-undo (- (buffer-size) size)))

@@ -387,5 +387,43 @@ provides scope, and prompts when PROMPT-CHOICE is non-nil."
          env owner-id source workspace remote-path display-path inside-workspace suffix
          line column end))))))
 
+(defun t3-shell-file-image-location (dest env owner-id source workspace own-session callback)
+  "Locate image link DEST on remote ENV and call CALLBACK with its location.
+The location is (:file FILE) for a mapped local file or (:url URL) for
+a T3 asset URL, else nil.  OWNER-ID, SOURCE, WORKSPACE and OWN-SESSION
+scope DEST as for `t3-shell-file-follow-remote'.  TRAMP mappings are
+never read: they would block, and the asset URL serves the same file."
+  (pcase-let* ((`(,path . ,_) (t3-shell-markdown-file-position dest))
+               (same-host (t3-shell-file--same-host-p env owner-id))
+               (remote-access (and same-host
+                                   (not (t3-shell-env-local-p env))
+                                   (t3-shell-file--remote-access-p env)
+                                   (or (t3-shell-string source) (t3-shell-string workspace))))
+               (rel (and path
+                         (cond ((t3-shell-markdown--workspace-file-link-p dest path) path)
+                               (workspace (t3-shell-markdown--workspace-relative-path path workspace dest)))))
+               (remote-path (cond (rel)
+                                  ((and path remote-access (t3-shell-markdown--remote-host-path-p dest path))
+                                   (t3-shell-file--normalize-remote-path dest path))))
+               (mapped (and rel same-host (not (t3-shell-env-local-p env))
+                            t3-shell-remote-file-name-function (or workspace own-session)
+                            (let ((file (funcall t3-shell-remote-file-name-function env workspace rel)))
+                              (and (stringp file) (file-name-absolute-p file)
+                                   (not (file-remote-p file)) (file-regular-p file) file)))))
+    (cond
+     (mapped (funcall callback (list :file mapped)))
+     ((and remote-access remote-path)
+      (t3-shell-request
+       env "file-asset-url"
+       `((path . ,remote-path)
+         (insideWorkspace . ,(if rel t :false))
+         ,@(when (t3-shell-string source) `((threadId . ,source)))
+         ,@(when (t3-shell-string workspace) `((cwd . ,workspace))))
+       (lambda (result failure)
+         (let ((url (and (not failure) (t3-shell-file--same-host-p env owner-id)
+                         (t3-shell-string (alist-get 'url result)))))
+           (funcall callback (and (t3-shell-file--valid-asset-url-p env url) (list :url url)))))))
+     (t (funcall callback nil)))))
+
 (provide 't3-shell-file)
 ;;; t3-shell-file.el ends here
