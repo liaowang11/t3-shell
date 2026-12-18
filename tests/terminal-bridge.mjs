@@ -96,6 +96,7 @@ let activeAttachSocket;
 let activeAttachRequestId;
 let holdFirstWrite = false;
 let releaseFirstWrite;
+let failNextWrite = false;
 
 const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/.well-known/t3/environment") {
@@ -269,6 +270,18 @@ server.on("upgrade", (req, socket) => {
         break;
       case "terminal.write": {
         terminalWrites.push(frame.payload);
+        if (failNextWrite) {
+          failNextWrite = false;
+          wsSend(socket, {
+            _tag: "Exit",
+            requestId: frame.id,
+            exit: {
+              _tag: "Failure",
+              cause: [{ _tag: "Fail", error: { _tag: "EnvironmentAuthorizationError", requiredScope: "terminal:write", message: "Forbidden" } }],
+            },
+          });
+          break;
+        }
         const respond = () => wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: null } });
         if (holdFirstWrite) {
           holdFirstWrite = false;
@@ -387,6 +400,11 @@ try {
     sessionGeneration: "gen-0",
   });
   assert.equal(attach.error, undefined, attach.error);
+  // The helper replies before its attach frame reaches the server; the snapshot proves it arrived.
+  await waitForEvent(
+    () => terminalEvents.some((e) => e.subscriptionId === "term-sub-1" && e.type === "snapshot"),
+    "terminal snapshot event",
+  );
   assert.equal(terminalAttaches[0].cols, 120);
   assert.equal(terminalAttaches[0].rows, 40);
   if (meta.t3CodeTag === "v0.1.16") {
@@ -466,6 +484,17 @@ try {
   });
   assert.equal(emptyReply.error, undefined);
   assert.equal(terminalWrites.length, 4);
+
+  // A rejected write reports its error to the caller and leaves the helper running.
+  failNextWrite = true;
+  const failedWrite = await request("terminal-write", {
+    threadId: THREAD_ID,
+    terminalId: "term-1",
+    dataBase64: Buffer.from("rejected", "utf8").toString("base64"),
+  });
+  assert.ok(failedWrite.error, "a rejected terminal write must report an error");
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(helper.exitCode, null, "a rejected terminal write must not end the helper");
 
   assert.equal((await request("terminal-resize", { threadId: THREAD_ID, terminalId: "term-1", cols: 2000, rows: 0 })).error, undefined);
   assert.deepEqual(terminalResizes[0], { threadId: THREAD_ID, terminalId: "term-1", cols: 1000, rows: 1 });

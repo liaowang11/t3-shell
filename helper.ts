@@ -3759,7 +3759,9 @@ async function handle(method: unknown, params: Params) {
           );
         }
       });
-      const tracked = task.finally(() => {
+      // The caller awaits `task`; `tracked` only orders the queue, so its copy of a
+      // failure must not become an unhandled rejection that ends the helper.
+      const tracked = task.catch(() => {}).finally(() => {
         if (terminalWriteQueues.get(queueKey) === tracked) {
           terminalWriteQueues.delete(queueKey);
         }
