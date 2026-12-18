@@ -94,7 +94,7 @@ Return (url URL), (jump LINE-TEXT), (file PATH LINE COLUMN TEXT) or (shell BUFFE
       (format "- [Open fragment range](%s#L2-L3)" file)
       "- [Blocked browser scheme](javascript:alert(1))"
       (format "- `[Not a link here](%s:2:4)` stays code." file)
-      (format "- ![Not a file image](%s)" file)
+      (format "- ![Image label opens its file](%s)" file)
       ""
       "Web links: [Open HTTPS fixture](https://example.org/docs/page?q=one%20two#part) and"
       "[Open HTTP fixture](http://example.org/a(b)c)."
@@ -244,15 +244,17 @@ Return (url URL), (jump LINE-TEXT), (file PATH LINE COLUMN TEXT) or (shell BUFFE
                         ("http://example.org/bare/a(b)c(d)" . "http://example.org/bare/a(b)c(d)")))
          (let ((got (t3-md-activate titled label)))
            (unless (equal got (list 'url url)) (error "%s gave %S" label got))))
-       (dolist (label '("Blocked browser scheme" "Unbalanced destination" "Not a link here" "Not a file image"
+       (dolist (label '("Blocked browser scheme" "Unbalanced destination" "Not a link here"
                         "Literal in long fence" "Literal after short fence" "Literal in tilde fence"
                         "Literal after false close" "Literal in open fence" "Literal in double ticks" "Literal in triple ticks"
                         "https://example.org/angle-code" "https://example.org/bare-code"
                         "https://example.org/bare-fenced" "https://example.org/not-a-token"
                         "t3-thread://v1/literal-example" "t3-thread://v2/literal/example"))
          (unless (t3-md-plain-p titled label) (error "%s became a link" label)))
+       ;; An image label is the link that stays when the image cannot be drawn (a tty).
+       (when (t3-md-plain-p titled "Image label opens its file") (error "The image label is not a link"))
        (unless (t3-shell-test-text titled "Literal: <t3-thread://v1/literal-example>") (error "The escaped literal kept its backslash"))
-       (princ "Six web links went to the browser stub with their exact URLs; seventeen literal forms stayed plain.\n")
+       (princ "Six web links went to the browser stub with their exact URLs; sixteen literal forms stayed plain; an image label opens its file.\n")
        ;; Stock shows every thread link as the target's title, whatever its label.
        (let ((wanted (list (concat "t3-thread://v1/" target)
                            (format "https://app.t3.codes/threads/%s/%s" (t3-shell-env-id env) target)
