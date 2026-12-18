@@ -94,7 +94,7 @@ A preview never creates a viewport."
 
 (defun t3-shell-consult--open-blocks (thunk)
   "Call THUNK with every fragment rendered open."
-  (cl-letf (((symbol-function 't3-shell-ui--folded-p) (lambda (_key _default) nil)))
+  (let ((t3-shell-ui-all-open t))
     (funcall thunk)))
 
 (defun t3-shell-consult--block-lines (key text page)

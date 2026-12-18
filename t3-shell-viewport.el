@@ -176,15 +176,6 @@ Both are set per shell buffer; its viewport pages follow them."
         (setcdr last (append (cdr last) (list (cons "working" (propertize "  ◔ Working…\n" 'face 't3-shell-running)))))))
     pages))
 
-(defconst t3-shell-viewport--default-folded-fn (symbol-function 't3-shell-ui--folded-p)
-  "Original `t3-shell-ui--folded-p' implementation; bypassed when overridden.")
-
-(defun t3-shell-viewport--folds-sig ()
-  "Sorted alist snapshot of current buffer fold overrides."
-  (let (pairs)
-    (when (hash-table-p t3-shell-ui--folds)
-      (maphash (lambda (k v) (push (cons k v) pairs)) t3-shell-ui--folds))
-    (sort pairs (lambda (a b) (string< (format "%s" (car a)) (format "%s" (car b)))))))
 
 (defun t3-shell-viewport-pages (session)
   "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
@@ -194,11 +185,11 @@ loaded prompt join the first page.  The newest page also carries the prompt
 queue and, while the agent works, a working line."
   (if (and (derived-mode-p 't3-shell-viewport-view-mode)
            (eq session t3-shell-viewport--session)
-           (eq (symbol-function 't3-shell-ui--folded-p) t3-shell-viewport--default-folded-fn))
+           (not t3-shell-ui-all-open))
       (let* ((proj (t3-shell-session-projection session))
              (hist (t3-shell-session-history session))
              (status (t3-shell-session-status session))
-             (folds (t3-shell-viewport--folds-sig))
+             (folds (t3-shell-ui--fold-settings))
              ;; A child can settle or lose its provider without a new parent projection.
              (children (gethash session t3-shell--child-approval-keys))
              (view (t3-shell-viewport--shell-view session))

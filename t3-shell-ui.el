@@ -242,9 +242,14 @@ they are, so copying the text copies no indentation.  Modifies TEXT."
                 (substring text (- (length text) t3-shell-tool-output-limit)))
       text)))
 
+(defvar t3-shell-ui-all-open nil
+  "Non-nil while rendering every fragment open, as a transcript search does.
+Such renders neither read nor update the transcript caches.")
+
 (defun t3-shell-ui--folded-p (key default-closed)
-  (pcase (and t3-shell-ui--folds (gethash key t3-shell-ui--folds))
-    ('open nil) ('closed t) (_ default-closed)))
+  (and (not t3-shell-ui-all-open)
+       (pcase (and t3-shell-ui--folds (gethash key t3-shell-ui--folds))
+         ('open nil) ('closed t) (_ default-closed))))
 
 (defun t3-shell-ui--fold-header (key icon label title right default-closed arrow &optional face)
   "Build a clickable header for a fragment or a whole turn.
@@ -959,6 +964,12 @@ LATEST non-nil for the thread's latest run, ROWS-OR-ITEMS the visible turn
 rows or pre-filtered non-user items for RUN-ID.  The latest run uses its own
 start and end; older turns run from their first entry to the end of their last;
 an older interrupted turn gets no row."
+  (unless (member (alist-get 'status run) '("running" "starting" "queued"))
+    (t3-shell-ui--finished-run-timing run-id run latest rows-or-items)))
+
+(defun t3-shell-ui--finished-run-timing (run-id run latest rows-or-items)
+  "`t3-shell-ui--run-timing' of RUN-ID once RUN is no longer running.
+RUN, LATEST and ROWS-OR-ITEMS are as there."
   (let* ((status (alist-get 'status run))
          (items (if (or (null rows-or-items) (assq 'item (car rows-or-items)))
                     (seq-filter (lambda (item) (and (equal (alist-get 'runId item) run-id)
@@ -1079,6 +1090,17 @@ Leave room for the display-only `t3-shell-ui--inset'."
 (defvar-local t3-shell-ui--markdown-style nil
   "Rendering settings used for the buffer's Markdown cache.")
 
+(defun t3-shell-ui--markdown-current-p (entry)
+  "Non-nil when the folds and link labels Markdown ENTRY used are unchanged."
+  (let ((labeler t3-shell-markdown-link-label-function))
+    (and (cl-every (lambda (fold)
+                     (eq (nth 2 fold) (t3-shell-ui--folded-p (car fold) (cadr fold))))
+                   (nth 3 entry))
+         (cl-every (lambda (dep)
+                     (equal-including-properties
+                      (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
+                   (nth 2 entry)))))
+
 (defun t3-shell-ui--cached-markdown (id text previous next)
   "Render TEXT under ID, reusing its entry in PREVIOUS and retaining it in NEXT.
 Cache only the Markdown, not the row metadata, folds, approvals, or buttons.
@@ -1087,13 +1109,7 @@ Link labels can depend on live thread titles: recheck what was actually used."
          (labeler t3-shell-markdown-link-label-function)
          (entry
           (if (and cached (equal text (car cached))
-                   (cl-every (lambda (fold)
-                               (eq (nth 2 fold) (t3-shell-ui--folded-p (car fold) (cadr fold))))
-                             (nth 3 cached))
-                   (cl-every (lambda (dep)
-                               (equal-including-properties
-                                (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
-                             (nth 2 cached)))
+                   (t3-shell-ui--markdown-current-p cached))
               cached
             (let* (dependencies folds
                    (t3-shell-markdown-link-label-function
@@ -1129,62 +1145,27 @@ errors, proposed plans or changed-file summaries."
                                (not (member (alist-get 'status item) '("running" "pending" "waiting")))))))
                   items))))
 
-(defun t3-shell-ui-blocks (projection history &optional working session)
-  "Turn PROJECTION into a list of (KEY . STRING) blocks.
-HISTORY is paging metadata; WORKING is non-nil while a turn runs.
-SESSION, when supplied, gives interactive request cards an exact owner."
-  (let* ((owner (when (and session (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
-                                            (alist-get 'runtimeRequests projection)))
-                  (t3-shell-request-owner-label (t3-shell-session-env session)
-                                               `((title . ,(t3-shell-session-title session))
-                                                 (id . ,(t3-shell-session-thread-id session))) t)))
-         (t3-shell-markdown-table-width (t3-shell-ui--table-width))
-         (style (list t3-shell-markdown-table-width t3-shell-markdown-fontify-limit t3-shell-markdown-languages
-                      t3-shell-markdown-link-label-function t3-shell-markdown-link-map
-                      custom-enabled-themes))
-         (previous-markdown (and (equal style t3-shell-ui--markdown-style)
-                                 t3-shell-ui--markdown-cache))
-         ;; One generation, so unloaded/replaced history does not retain old strings.
-         (next-markdown (make-hash-table :test #'equal))
-         (rows (t3-shell-ui--visible-rows (alist-get 'visibleTurnItems projection) projection))
-         (sent (alist-get 'sentMessages projection))
-         (pages (alist-get 'htmlRenders projection))
-         (runs (alist-get 'runs projection))
-         (runs-by-id (let ((ht (make-hash-table :test #'equal)))
-                       (dolist (r (append runs nil)) (puthash (alist-get 'id r) r ht))
-                       ht))
-         (items-by-run (let ((ht (make-hash-table :test #'equal)))
-                         (dolist (row rows)
-                           (let ((item (alist-get 'item row)))
-                             (when-let* ((rid (alist-get 'runId item))
-                                         ((not (equal (alist-get 'type item) "user_message"))))
-                               (push item (gethash rid ht)))))
-                         (maphash (lambda (k v) (puthash k (nreverse v) ht)) ht)
-                         ht))
-         (latest-run (alist-get 'id (car (last (seq-filter (lambda (r) (t3-shell-string (alist-get 'startedAt r))) runs)))))
-         ;; Stock folds a turn's work under its time; a turn with no tool work gets no row.
-         (worked (delete-dups
-                  (delq nil (mapcar (lambda (row)
-                                      (let ((item (alist-get 'item row)))
-                                        (and (member (alist-get 'type item) t3-shell-ui--tool-types)
-                                             (not (string-match-p "workspace-preparation" (or (alist-get 'id item) "")))
-                                             ;; Pages and send_to_user messages are not tool work.
-                                             (let ((source (alist-get 'sourceItemId row)))
-                                               (not (and (stringp source)
-                                                         (or (cdr (assoc-string source pages)) (cdr (assoc-string source sent))))))
-                                             (alist-get 'runId item))))
-                                    rows))))
-         (timed '())
+(defun t3-shell-ui--turn-blocks (rows context)
+  "Blocks of ROWS, one turn of a transcript, newest last.
+CONTEXT is a plist of the whole render's state: :projection, :working (non-nil
+only for the newest turn while it runs), :final (non-nil for the newest turn),
+:owner, :pages, :sent, :runs-by-id, :items-by-run, :latest-run, :worked and
+:timed (tables of run ids), and the Markdown generations :previous and :next."
+  (let* ((projection (plist-get context :projection))
+         (working (plist-get context :working))
+         (owner (plist-get context :owner))
+         (pages (plist-get context :pages))
+         (sent (plist-get context :sent))
+         (runs-by-id (plist-get context :runs-by-id))
+         (items-by-run (plist-get context :items-by-run))
+         (latest-run (plist-get context :latest-run))
+         (worked (plist-get context :worked))
+         (timed (plist-get context :timed))
+         (previous-markdown (plist-get context :previous))
+         (next-markdown (plist-get context :next))
          (parents (make-hash-table :test #'equal))
          (blocks '())
          (group '()))
-    (when (or (t3-shell-truthy (alist-get 'hasMoreHistory history)) (alist-get 'historyCursor history))
-      (push (cons "history"
-                  (concat (if (t3-shell-truthy (alist-get 'loading history))
-                              (propertize "  ◔ Loading earlier messages…" 'face 't3-shell-dim)
-                            (t3-shell-ui-button "Earlier messages" #'t3-shell-load-earlier "Load the previous page of history"))
-                          "\n\n"))
-            blocks))
     (cl-labels
         ((flush (&optional last)
            (when group
@@ -1230,11 +1211,11 @@ SESSION, when supplied, gives interactive request cards an exact owner."
           ;; The turn's time leads its work, as stock's fold row does.
           (when-let* (run-id
                       ((not (equal type "user_message")))
-                      ((not (member run-id timed)))
-                      ((member run-id worked))
+                      ((not (gethash run-id timed)))
+                      ((gethash run-id worked))
                       (line (t3-shell-ui--run-timing run-id (gethash run-id runs-by-id)
                                                      (equal run-id latest-run) (gethash run-id items-by-run))))
-            (push run-id timed)
+            (puthash run-id t timed)
             (flush)
             (let* ((key (concat "t:" run-id))
                    (work (and (equal (alist-get 'status (gethash run-id runs-by-id)) "completed")
@@ -1321,12 +1302,179 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                                            (item . ((id . ,id) (type . ,type) (status . ,(alist-get 'status item))
                                                     (runId . ,(alist-get 'runId item)))))))
                     blocks))))))
+      ;; The next turn's prompt clears `parents' before it flushes this group.
+      (unless (plist-get context :final) (clrhash parents))
       (flush t))
+    (nreverse blocks)))
+
+(defvar-local t3-shell-ui--turn-cache nil
+  "Blocks of the last render's turns, as (SETTINGS MARKDOWN . TABLE).
+SETTINGS are the render settings they depend on and MARKDOWN the Markdown
+generation they registered in.  TABLE maps a turn's first item id to
+\(KEY BLOCKS TIMED ENTRIES): KEY is everything the turn's blocks were built
+from, TIMED the run ids it timed, ENTRIES its Markdown entries by item id.")
+
+(defun t3-shell-ui-invalidate-cache ()
+  "Forget this buffer's rendered Markdown and turn blocks.
+Call it when something a render read has changed behind its back, such as an
+image or diagram that finished loading; then redraw."
+  (setq t3-shell-ui--turn-cache nil t3-shell-ui--markdown-cache nil))
+
+(defun t3-shell-ui--turns (rows)
+  "ROWS split into turns, each starting at a prompt, oldest first.
+Rows before the first prompt form a turn of their own."
+  (let ((turns '()) (turn '()))
+    (dolist (row rows)
+      (when (and turn (equal (alist-get 'type (alist-get 'item row)) "user_message"))
+        (push (nreverse turn) turns)
+        (setq turn nil))
+      (push row turn))
+    (when turn (push (nreverse turn) turns))
+    (nreverse turns)))
+
+(defun t3-shell-ui--worked-runs (rows pages sent)
+  "Table of the run ids in ROWS that did tool work.
+Stock folds a turn's work under its time; a turn with no tool work gets no row.
+PAGES and SENT are the projection's html pages and sent messages by source."
+  (let ((worked (make-hash-table :test #'equal)))
+    (dolist (row rows)
+      (let ((item (alist-get 'item row)))
+        (when-let* (((member (alist-get 'type item) t3-shell-ui--tool-types))
+                    ((not (string-match-p "workspace-preparation" (or (alist-get 'id item) ""))))
+                    ;; Pages and send_to_user messages are not tool work.
+                    ((let ((source (alist-get 'sourceItemId row)))
+                       (not (and (stringp source)
+                                 (or (cdr (assoc-string source pages)) (cdr (assoc-string source sent)))))))
+                    (run (alist-get 'runId item)))
+          (puthash run t worked))))
+    worked))
+
+(defun t3-shell-ui--turn-key (rows context)
+  "Everything the blocks of turn ROWS read from CONTEXT besides render settings."
+  (let ((runs '()) (sources '()) (requests '()))
+    (dolist (row rows)
+      (let* ((item (alist-get 'item row))
+             (run (alist-get 'runId item))
+             (source (alist-get 'sourceItemId row)))
+        (when (and run (not (member run runs))) (push run runs))
+        (when (stringp source)
+          (when-let* ((entry (or (assoc-string source (plist-get context :pages))
+                                 (assoc-string source (plist-get context :sent)))))
+            (push entry sources)))
+        (when (member (alist-get 'type item) '("approval_request" "user_input_request"))
+          (push (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+                requests))))
+    (list rows
+          (mapcar (lambda (run)
+                    (list run (gethash run (plist-get context :runs-by-id))
+                          (equal run (plist-get context :latest-run))
+                          (gethash run (plist-get context :items-by-run))
+                          (gethash run (plist-get context :worked))
+                          (gethash run (plist-get context :timed))))
+                  runs)
+          sources requests (and requests (plist-get context :owner))
+          (plist-get context :working) (plist-get context :final))))
+
+(defun t3-shell-ui--fold-settings ()
+  "This buffer's fold overrides as a sorted alist."
+  (let (pairs)
+    (when (hash-table-p t3-shell-ui--folds)
+      (maphash (lambda (k v) (push (cons k v) pairs)) t3-shell-ui--folds))
+    (sort pairs (lambda (a b) (string< (format "%s" (car a)) (format "%s" (car b)))))))
+
+(defun t3-shell-ui-blocks (projection history &optional working session)
+  "Turn PROJECTION into a list of (KEY . STRING) blocks.
+HISTORY is paging metadata; WORKING is non-nil while a turn runs.
+SESSION, when supplied, gives interactive request cards an exact owner.
+Turns whose rows and settings are unchanged since this buffer's last render
+reuse their blocks."
+  (let* ((owner (when (and session (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
+                                            (alist-get 'runtimeRequests projection)))
+                  (t3-shell-request-owner-label (t3-shell-session-env session)
+                                               `((title . ,(t3-shell-session-title session))
+                                                 (id . ,(t3-shell-session-thread-id session))) t)))
+         (t3-shell-markdown-table-width (t3-shell-ui--table-width))
+         (style (list t3-shell-markdown-table-width t3-shell-markdown-fontify-limit t3-shell-markdown-languages
+                      t3-shell-markdown-link-label-function t3-shell-markdown-link-map
+                      custom-enabled-themes))
+         (caching (not t3-shell-ui-all-open))
+         (previous-markdown (and caching (equal style t3-shell-ui--markdown-style)
+                                 t3-shell-ui--markdown-cache))
+         ;; One generation, so unloaded/replaced history does not retain old strings.
+         (next-markdown (make-hash-table :test #'equal))
+         (rows (t3-shell-ui--visible-rows (alist-get 'visibleTurnItems projection) projection))
+         (sent (alist-get 'sentMessages projection))
+         (pages (alist-get 'htmlRenders projection))
+         (runs (alist-get 'runs projection))
+         (runs-by-id (let ((ht (make-hash-table :test #'equal)))
+                       (dolist (r (append runs nil)) (puthash (alist-get 'id r) r ht))
+                       ht))
+         (items-by-run (let ((ht (make-hash-table :test #'equal)))
+                         (dolist (row rows)
+                           (let ((item (alist-get 'item row)))
+                             (when-let* ((rid (alist-get 'runId item))
+                                         ((not (equal (alist-get 'type item) "user_message"))))
+                               (push item (gethash rid ht)))))
+                         (maphash (lambda (k v) (puthash k (nreverse v) ht)) ht)
+                         ht))
+         (latest-run (alist-get 'id (car (last (seq-filter (lambda (r) (t3-shell-string (alist-get 'startedAt r))) runs)))))
+         (timed (make-hash-table :test #'equal))
+         (context (list :projection projection :owner owner :pages pages :sent sent
+                        :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
+                        :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
+                        :previous previous-markdown))
+         ;; Render settings a turn's blocks depend on beyond its own rows.
+         (settings (list style (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
+                         t3-shell-ui-tool-visibility t3-shell-expand-running-activity
+                         t3-shell-tool-output-limit t3-shell-ui-checkpoint-files-shown
+                         t3-shell-ui-t3-tool-labels t3-shell-ui-prompt-chips-function))
+         (cache t3-shell-ui--turn-cache)
+         (old (and caching previous-markdown cache
+                   (equal (car cache) settings) (eq (cadr cache) previous-markdown)
+                   (cddr cache)))
+         (table (make-hash-table :test #'equal))
+         (turns (t3-shell-ui--turns rows))
+         (blocks '()))
+    (when (or (t3-shell-truthy (alist-get 'hasMoreHistory history)) (alist-get 'historyCursor history))
+      (push (cons "history"
+                  (concat (if (t3-shell-truthy (alist-get 'loading history))
+                              (propertize "  ◔ Loading earlier messages…" 'face 't3-shell-dim)
+                            (t3-shell-ui-button "Earlier messages" #'t3-shell-load-earlier "Load the previous page of history"))
+                          "\n\n"))
+            blocks))
+    (while turns
+      (let* ((turn (pop turns))
+             (id (alist-get 'id (alist-get 'item (car turn))))
+             (turn-context (append (list :working (and working (null turns)) :final (null turns))
+                                   context))
+             (key (t3-shell-ui--turn-key turn turn-context))
+             (entry (and old (gethash id old))))
+        (unless (and entry (equal (car entry) key)
+                     (cl-every (lambda (cell)
+                                 (and (eq (gethash (car cell) previous-markdown) (cdr cell))
+                                      (t3-shell-ui--markdown-current-p (cdr cell))))
+                               (nth 3 entry)))
+          (let* ((entries (make-hash-table :test #'equal))
+                 (built (t3-shell-ui--turn-blocks turn (append (list :next entries) turn-context)))
+                 cells)
+            (maphash (lambda (k v) (push (cons k v) cells)) entries)
+            ;; Copy the key: callers may still edit this projection in place.
+            (setq entry (list (copy-tree key t) built
+                              (delq nil (mapcar (lambda (run) (and (not (nth 5 run)) (gethash (car run) timed)
+                                                                   (car run)))
+                                                (nth 1 key)))
+                              cells))))
+        (dolist (run (nth 2 entry)) (puthash run t timed))
+        (dolist (cell (nth 3 entry)) (puthash (car cell) (cdr cell) next-markdown))
+        (puthash id entry table)
+        (setq blocks (append (reverse (nth 1 entry)) blocks))))
     (when-let* ((queue (t3-shell-ui--queue-block projection)))
       (push (cons "queue" (concat queue "\n")) blocks))
     (dolist (card (t3-shell-ui--child-approval-blocks projection session)) (push card blocks))
-    (setq t3-shell-ui--render-width t3-shell-markdown-table-width
-          t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown)
+    (setq t3-shell-ui--render-width t3-shell-markdown-table-width)
+    (when caching
+      (setq t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown
+            t3-shell-ui--turn-cache (cons settings (cons next-markdown table))))
     (t3-shell-ui--space-notices (t3-shell-ui--drop-repeated-notices (nreverse blocks)))))
 
 (defun t3-shell-ui--drop-repeated-notices (blocks)

@@ -72,6 +72,156 @@
         (t3-shell-ui-blocks proj nil)
         (should (= 1 (hash-table-count t3-shell-ui--markdown-cache)))))))
 
+;;;; Turn cache
+
+(defun t3-shell-perf--item (id type &rest props)
+  `((sourceItemId . ,(concat "s" id)) (item . ((id . ,id) (type . ,type) ,@props))))
+
+(defun t3-shell-perf--time (seconds)
+  (format-time-string "%Y-%m-%dT%H:%M:%SZ" (+ 1797000000 seconds) t))
+
+(defun t3-shell-perf--turn (n &optional status)
+  "Rows of turn N in run rN: a prompt, two commands and an answer."
+  (let ((run (format "r%d" n)) (at (* n 100)))
+    (list (t3-shell-perf--item (format "u%d" n) "user_message" `(text . ,(format "prompt %d" n)) `(runId . ,run))
+          (t3-shell-perf--item (format "c%d" n) "command_execution" '(input . "ls") '(output . "x")
+                               `(status . ,(or status "completed")) `(runId . ,run)
+                               `(startedAt . ,(t3-shell-perf--time at)) `(completedAt . ,(t3-shell-perf--time (+ at 2))))
+          (t3-shell-perf--item (format "d%d" n) "command_execution" '(input . "pwd") '(output . "/")
+                               `(status . ,(or status "completed")) `(runId . ,run)
+                               `(startedAt . ,(t3-shell-perf--time (+ at 3))) `(completedAt . ,(t3-shell-perf--time (+ at 4))))
+          (t3-shell-perf--item (format "a%d" n) "assistant_message"
+                               `(text . ,(format "Answer %d with [a link](notes-%d.md) and `code`." n n))
+                               `(runId . ,run) `(updatedAt . ,(t3-shell-perf--time (+ at 9)))))))
+
+(defun t3-shell-perf--run (n status)
+  "Run rN; a finished run took longer than its items show."
+  `((id . ,(format "r%d" n)) (status . ,status) (startedAt . ,(t3-shell-perf--time (* n 100)))
+    ,@(unless (equal status "running") `((completedAt . ,(t3-shell-perf--time (+ (* n 100) 30)))))))
+
+(defun t3-shell-perf--thread (turns)
+  "A projection of TURNS turns; the newest run is still running.
+Turn 2's commands failed."
+  `((runs . ,(cl-loop for n from 1 to turns collect (t3-shell-perf--run n (if (= n turns) "running" "completed"))))
+    (visibleTurnItems . ,(cl-loop for n from 1 to turns append (t3-shell-perf--turn n (and (= n 2) "failed"))))))
+
+(defun t3-shell-perf--fresh-blocks (projection &optional working)
+  "PROJECTION's blocks rendered without any cached Markdown or turn."
+  (let ((t3-shell-ui--turn-cache nil) (t3-shell-ui--markdown-cache nil) (t3-shell-ui--markdown-style nil))
+    (t3-shell-ui-blocks projection nil working)))
+
+(defun t3-shell-perf--answer (projection text)
+  "A fresh copy of PROJECTION whose newest answer reads TEXT."
+  (let ((copy (copy-tree projection t)))
+    (setf (alist-get 'text (alist-get 'item (car (last (alist-get 'visibleTurnItems copy))))) text)
+    copy))
+
+(ert-deftest t3-shell-render-rebuilds-only-changed-turns ()
+  "Streaming into the newest answer leaves the other turns' blocks alone."
+  (with-temp-buffer
+    (let* ((proj (t3-shell-perf--thread 5)) (prompts 0)
+           (user-block (symbol-function 't3-shell-ui--user-block)))
+      (cl-letf (((symbol-function 't3-shell-ui--user-block)
+                 (lambda (item) (cl-incf prompts) (funcall user-block item))))
+        (let ((first (t3-shell-ui-blocks proj nil t)))
+          (should (= 5 prompts))
+          (dotimes (i 10)
+            (setq proj (t3-shell-perf--answer proj (format "Streaming %s" (make-string i ?x))))
+            (let ((blocks (t3-shell-ui-blocks proj nil t)))
+              (should (string-match-p (format "Streaming %s$" (make-string i ?x)) (cdr (car (last blocks)))))
+              ;; Unchanged turns reuse their very strings.
+              (should (eq (cdr (assoc "u1" first)) (cdr (assoc "u1" blocks))))))
+          (should (= 15 prompts)))))))
+
+(ert-deftest t3-shell-render-turn-cache-matches-a-fresh-render ()
+  "After each kind of change, cached blocks equal a render from scratch.
+Each step changes one input, so a cache that misses it shows a stale turn."
+  (with-temp-buffer
+    (setq-local t3-shell-ui--folds (make-hash-table :test #'equal))
+    (let* ((label "old title")
+           (t3-shell-markdown-link-label-function (lambda (_dest text) (if (equal text "a link") label text)))
+           (proj (t3-shell-perf--thread 3))
+           (working t)
+           (steps 0))
+      (cl-labels ((check (description)
+                    (cl-incf steps)
+                    (let ((cached (t3-shell-ui-blocks proj nil working))
+                          (fresh (t3-shell-perf--fresh-blocks proj working)))
+                      (should (equal (list description fresh) (list description cached)))))
+                  (rows () (alist-get 'visibleTurnItems proj))
+                  (item (id) (alist-get 'item (seq-find (lambda (row) (equal id (alist-get 'id (alist-get 'item row))))
+                                                        (rows))))
+                  (set-field (id key value)
+                    ;; In place: the item is shared with the projection.
+                    (let* ((alist (item id)) (cell (assq key alist)))
+                      (if cell (setcdr cell value) (nconc alist (list (cons key value))))))
+                  (edit (fn) (setq proj (copy-tree proj t)) (funcall fn)))
+        (check "initial")
+        (setq proj (t3-shell-perf--answer proj "Streaming [a link](notes-3.md)"))
+        (check "streamed answer")
+        ;; A steer: the running run continues on a new page with more work.
+        (edit (lambda ()
+                (setf (alist-get 'visibleTurnItems proj)
+                      (append (rows)
+                              (list (t3-shell-perf--item "u3s" "user_message" '(text . "steer") '(runId . "r3")
+                                                         '(inputIntent . "steer"))
+                                    (t3-shell-perf--item "c3s" "command_execution" '(input . "make")
+                                                         '(status . "running") '(runId . "r3")))))))
+        (check "steer mid-run")
+        (edit (lambda () (set-field "c3s" 'status "completed")))
+        (check "command finished")
+        (edit (lambda ()
+                (setf (alist-get 'runs proj) (append (butlast (alist-get 'runs proj))
+                                                     (list (t3-shell-perf--run 3 "completed"))))))
+        (check "run finished")
+        ;; A new run starts: r3 is no longer the latest, so its time comes from its items.
+        (edit (lambda ()
+                (setf (alist-get 'runs proj) (append (alist-get 'runs proj) (list (t3-shell-perf--run 4 "running")))
+                      (alist-get 'visibleTurnItems proj) (append (rows) (t3-shell-perf--turn 4)))))
+        (check "new run")
+        ;; Work on the steer's page lengthens the time shown on the page before it.
+        (edit (lambda ()
+                (set-field "c3s" 'startedAt (t3-shell-perf--time 310))
+                (set-field "c3s" 'completedAt (t3-shell-perf--time 360))))
+        (check "later work in the same run")
+        ;; A notice ends a page, so the next page's prompt gets a blank line.
+        (edit (lambda ()
+                (setf (alist-get 'visibleTurnItems proj)
+                      (append (rows)
+                              (list (t3-shell-perf--item "n4" "run_interrupt_result" '(message . "Stopped")
+                                                         '(runId . "r4")))
+                              ;; Still running its commands, no answer yet.
+                              (butlast (t3-shell-perf--turn 5 "running"))))))
+        (check "notice before a prompt")
+        ;; A request arrives on an earlier page, then settles.
+        (edit (lambda ()
+                (setf (alist-get 'visibleTurnItems proj)
+                      (append (seq-take (rows) 4)
+                              (list (t3-shell-perf--item "q1" "approval_request" '(requestId . "q1")
+                                                         '(requestKind . "command") '(prompt . "rm -rf build")
+                                                         '(runId . "r1")))
+                              (nthcdr 4 (rows)))
+                      (alist-get 'runtimeRequests proj) '(((id . "q1") (status . "pending"))))))
+        (check "pending request")
+        (edit (lambda () (setf (alist-get 'runtimeRequests proj) '(((id . "q1") (status . "resolved"))))))
+        (check "settled request")
+        ;; The newest turn's running group folds once the session stops working.
+        (setq working nil)
+        (check "session idle")
+        (dolist (mode '(hide-successful zen hide-all show-all))
+          (setq-local t3-shell-ui-tool-visibility mode)
+          (check (format "visibility %s" mode)))
+        (puthash "t:r1" 'open t3-shell-ui--folds)
+        (check "timing fold opened")
+        (puthash "g:c1" 'open t3-shell-ui--folds)
+        (check "group fold opened")
+        (setq label "new title")
+        (check "link label changed")
+        ;; Callers may edit a projection in place.
+        (set-field "c1" 'input "ls -la")
+        (check "edited in place")
+        (should (= steps 19))))))
+
 (ert-deftest t3-shell-tool-source-ids-are-data-not-symbols ()
   (with-temp-buffer
     (let* ((id (format "t3-perf-%s" (random most-positive-fixnum)))
