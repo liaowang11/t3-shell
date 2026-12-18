@@ -212,6 +212,7 @@ Optional integrations (opt-in):
 - `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
 - `(t3-shell-sidebar-mode-line-mode 1)` — show pending attention count in `global-mode-string`.
 - `(add-to-list 'consult-buffer-sources 't3-shell-consult-buffer-source 'append)` — narrow T3 Shell buffers under `consult-buffer` with `3`.
+- [`pele-native`](https://github.com/LuciusChen/pele.el) on `load-path` — draw Mermaid diagrams as SVG; `omp` on `PATH` draws them as text otherwise.
 
 ## Use
 
@@ -266,6 +267,17 @@ properties, so copied text has no added spaces. The sent prompt uses the
 Tables fit the narrowest window showing the buffer. Very narrow windows show
 each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to
 copy its unwrapped contents as Markdown, or add `C-u` for CSV.
+
+Images and closed ```` ```mermaid ```` fences show inline in graphic frames;
+the `🖼 label` link or the source stays underneath, and a tty shows that text.
+Images come from workspace files (local, mapped, or through T3's asset URLs on
+a remote server) and sent image attachments. Web images are fetched only with
+`t3-shell-figures-web-images`. Mermaid uses `pele-native` for SVG when it
+loads, else `t3-shell-figures-mermaid-program` (`omp figure mermaid`) for text
+art, else the source. `C-c M-f` (`t3-shell-figures-toggle`) switches a figure
+to its source and back; `t3-shell-copy-block` still copies Mermaid source.
+`M-x t3-shell-figures-clear-cache` forgets drawn figures and failures. See
+`M-x customize-group RET t3-shell-figures` for sizes, timeouts and programs.
 
 From an editor buffer, select text and run `M-x t3-shell-stage-region`.
 It appends a file/line reference and the selection to a draft; review it and

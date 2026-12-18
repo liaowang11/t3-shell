@@ -17,7 +17,7 @@ Package prefix: `t3-shell` (mirrors `agent-shell`).
 | --- | --- | --- |
 | Transport | `helper.ts`, `t3-shell-client.el` | Helper process per T3 environment, request/notify, auth token files, reconnect with replay or replacement snapshot. Extracted from the old UI's transport; no UI. |
 | Session | `t3-shell-session.el` | One session record per open T3 thread (and per unsent draft). Derives status and emits events (below) from T3 projection changes. Every UI module reads only this layer. |
-| Shell | `t3-shell.el`, `t3-shell-ui.el`, `t3-shell-markdown.el` | The session buffer, fragments, rendering, input, pickers, completion, attachments. |
+| Shell | `t3-shell.el`, `t3-shell-ui.el`, `t3-shell-markdown.el`, `t3-shell-figures.el` | The session buffer, fragments, rendering, inline images and Mermaid diagrams, input, pickers, completion, attachments. |
 | Projects | `t3-shell-projects.el`, `t3-shell-acp.el` | Project index and management (add, clone, hosted clone, settings, groups, order), Claude/Codex session import, ACP registry sessions. |
 | Command output | `t3-shell-output.el` | Live output of a command (stock's output panel). |
 | Viewport | `t3-shell-viewport.el` | View/compose pages, one per interaction. |
