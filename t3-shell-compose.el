@@ -491,14 +491,13 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
       (let ((base (file-name-nondirectory (plist-get f :path))))
         (puthash base (1+ (gethash base counts 0)) counts)))
     (cl-loop for f in files
-             for i from 1
              collect
              (let* ((path (plist-get f :path))
-                    (base (file-name-nondirectory path))
-                    (label (if (= 1 (gethash base counts))
-                               base
-                             (format "%s (%s)" base (abbreviate-file-name (file-name-directory path))))))
-               (cons (if (assoc label nil) (format "%s #%d" label i) label) f)))))
+                    (base (file-name-nondirectory path)))
+               (cons (if (= 1 (gethash base counts))
+                         base
+                       (format "%s (%s)" base (abbreviate-file-name (file-name-directory path))))
+                     f)))))
 
 (defun t3-shell-detach ()
   "Remove a staged attachment, or a stored one while editing a queued prompt."

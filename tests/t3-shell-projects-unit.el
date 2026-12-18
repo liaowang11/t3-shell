@@ -341,7 +341,7 @@
   (let ((t3-shell--projects (make-hash-table :test #'equal))
         (t3-shell--projects-loaded (make-hash-table :test #'equal))
         (t3-shell-project-order '("k2"))
-        (t3-shell-project-grouping-mode 'repository)
+        (t3-shell-project-grouping-mode "repository")
         (t3-shell-project-grouping-overrides nil)
         (env (t3-shell-env--make :url "one" :state 'connected))
         (sync-calls 0))

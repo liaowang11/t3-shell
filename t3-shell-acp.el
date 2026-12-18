@@ -118,7 +118,7 @@ argument), permanently delete a native session that was never imported instead."
       (when (yes-or-no-p (format "Permanently delete native ACP session \"%s\"? " name))
         (t3-shell-request env "acp-session-delete" `(,@params (sessionId . ,id))
                           (lambda (_result failure)
-                            (message (if failure (format "T3: %s" failure) (format "T3: Deleted ACP session %s" name))))
+                            (message "T3: %s" (or failure (format "Deleted ACP session %s" name))))
                           90)))
      ((not (t3-shell-acp--needs-import session))
       (message "T3: ACP session already imported")

@@ -1947,7 +1947,7 @@ RET there opens it."
     (let* ((count (t3-shell-sidebar-need-you-count))
            (text (if (zerop count) ""
                    (propertize (format " T3: %d need you" count) 'face 'warning
-                               'help-echo "mouse-1: jump to the next thread that needs you"
+                               'help-echo "mouse-1: jump to the first thread that needs you"
                                'mouse-face 'mode-line-highlight
                                'local-map (let ((map (make-sparse-keymap)))
                                             (define-key map [mode-line mouse-1] #'t3-shell-sidebar-jump-to-attention)

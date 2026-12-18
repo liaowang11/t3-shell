@@ -21,7 +21,6 @@
 (require 't3-shell-ui)
 
 (defvar t3-shell--session)
-(defvar t3-shell--runtime-mode-labels)
 
 (defconst t3-shell-requests-access-levels
   '(("read-only" . "Read only") ("approval-required" . "Supervised") ("auto-accept-edits" . "Auto-accept edits")

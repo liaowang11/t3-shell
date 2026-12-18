@@ -384,3 +384,20 @@
 
 (provide 't3-shell-auth-unit)
 ;;; t3-shell-auth-unit.el ends here
+
+(ert-deftest t3-shell-auth-typed-secrets-stay-out-of-command-history ()
+  "M-x records a command with its arguments; a typed token or pairing code must not stay there."
+  (let* ((t3-shell--environments (make-hash-table :test #'equal))
+         (t3-shell--tokens (make-hash-table :test #'equal))
+         (t3-shell-servers nil)
+         (env (t3-shell-env--make :url "https://box.example" :auth-mode 'bearer :state 'connected))
+         (command-history nil))
+    (cl-letf (((symbol-function 't3-shell-read-environment) (lambda (&rest _) env))
+              ((symbol-function 'read-passwd) (lambda (&rest _) "typed-secret"))
+              ((symbol-function 'read-string) (lambda (&rest _) "https://box.example"))
+              ((symbol-function 't3-shell-request) #'ignore)
+              ((symbol-function 't3-shell--start-helper) (lambda (&rest _) 'updating)))
+      (call-interactively #'t3-shell-update-token t)
+      (should (equal (gethash "https://box.example" t3-shell--tokens) "typed-secret"))
+      (call-interactively #'t3-shell-pair t)
+      (should-not (string-search "typed-secret" (format "%S" command-history))))))

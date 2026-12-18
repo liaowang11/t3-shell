@@ -553,8 +553,10 @@ and QUERY (or its first word) is highlighted in it."
       (remove-from-invisibility-spec 't3-shell-recall-activity)
     (add-to-invisibility-spec 't3-shell-recall-activity))
   (save-excursion
+    ;; The status line is the second line; the first is the thread title.
     (goto-char (point-min))
-    (when (re-search-forward "\\(clean\\|full\\) view" (line-end-position 2) t)
+    (forward-line 1)
+    (when (re-search-forward "\\(clean\\|full\\) view" (line-end-position) t)
       (let ((inhibit-read-only t))
         (replace-match (if (t3-shell-recall-reader--clean-p) "clean view" "full view") t t))))
   (message "%s view" (if (t3-shell-recall-reader--clean-p) "Clean" "Full")))

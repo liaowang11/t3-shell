@@ -56,7 +56,6 @@
 (defvar-local t3-shell-viewport--page-starts nil "Alist of page id -> window-start last read there.")
 (defvar-local t3-shell-viewport--tail-id nil "Last known prompt id of the newest page.")
 (defvar-local t3-shell-viewport--pages-cache nil "Cached (KEY . PAGES) for `t3-shell-viewport-pages'.")
-(defvar-local t3-shell-viewport--folds-version 0 "Counter bumped when folds are toggled.")
 (defvar-local t3-shell-viewport--compose-snapshot nil
   "A parked compose draft: plist (:string :files :point).")
 (defvar-local t3-shell-viewport--position nil "(INDEX . TOTAL) of the page shown, 1-based.")
@@ -64,7 +63,7 @@
 (dolist (var '(t3-shell-viewport--shell t3-shell-viewport--session t3-shell-viewport--subscription
                t3-shell-viewport--page t3-shell-viewport--pending-earlier t3-shell-viewport--fold-table
                t3-shell-viewport--page-points t3-shell-viewport--page-starts t3-shell-viewport--tail-id
-               t3-shell-viewport--pages-cache t3-shell-viewport--folds-version
+               t3-shell-viewport--pages-cache
                t3-shell-viewport--compose-snapshot t3-shell-compose--temp-dir))
   (put var 'permanent-local t))
 
@@ -137,11 +136,23 @@
   (when-let* ((pos (text-property-not-all 0 (length text) 't3-shell-row nil text)))
     (alist-get 'type (alist-get 'item (get-text-property pos 't3-shell-row text)))))
 
+(defun t3-shell-viewport--shell-view (session)
+  "SESSION's shell tool visibility and Zen reveal, as (VISIBILITY . REVEALED).
+Both are set per shell buffer; its viewport pages follow them."
+  (let ((shell (t3-shell-session-buffer session)))
+    (if (buffer-live-p shell)
+        (cons (buffer-local-value 't3-shell-ui-tool-visibility shell)
+              (buffer-local-value 't3-shell-ui-revealed-message shell))
+      (cons t3-shell-ui-tool-visibility t3-shell-ui-revealed-message))))
+
 (defun t3-shell-viewport--compute-pages (session)
   "Build SESSION's interaction pages as a list of (ID . BLOCKS), oldest first."
   (let* ((projection (t3-shell-session-projection session))
          (working (eq (t3-shell-session-status session) 'working))
          (t3-shell-ui-show-prompt-prefix nil)
+         (view (t3-shell-viewport--shell-view session))
+         (t3-shell-ui-tool-visibility (car view))
+         (t3-shell-ui-revealed-message (cdr view))
          (blocks (and projection (t3-shell-ui-blocks projection (t3-shell-session-history session) working session)))
          (pages '()) (current nil) (id nil) (leading '()))
     (dolist (block blocks)
@@ -186,6 +197,7 @@ queue and, while the agent works, a working line."
              (folds (t3-shell-viewport--folds-sig))
              ;; A child can settle or lose its provider without a new parent projection.
              (children (gethash session t3-shell--child-approval-keys))
+             (view (t3-shell-viewport--shell-view session))
              (cached-key (car t3-shell-viewport--pages-cache)))
         (if (and t3-shell-viewport--pages-cache
                  (eq (nth 0 cached-key) proj)
@@ -193,10 +205,11 @@ queue and, while the agent works, a working line."
                  (eq (nth 2 cached-key) status)
                  (equal (nth 3 cached-key) folds)
                  (eq (nth 4 cached-key) children)
-                 (equal (nth 5 cached-key) (t3-shell-ui--table-width)))
+                 (equal (nth 5 cached-key) (t3-shell-ui--table-width))
+                 (equal (nth 6 cached-key) view))
             (cdr t3-shell-viewport--pages-cache)
           (let ((pages (t3-shell-viewport--compute-pages session)))
-            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children t3-shell-ui--render-width) pages))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children t3-shell-ui--render-width view) pages))
             pages)))
     (t3-shell-viewport--compute-pages session)))
 
@@ -552,7 +565,6 @@ ask T3 for the previous page of history when it has one."
                       (get-text-property pos 't3-shell-fold-default)))
            (closed (t3-shell-ui--folded-p key default)))
       (puthash key (if closed 'open 'closed) t3-shell-ui--folds)
-      (cl-incf t3-shell-viewport--folds-version)
       (setq t3-shell-viewport--pages-cache nil))
     (t3-shell-viewport--render)
     (when-let* ((pos (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key)))
@@ -565,8 +577,10 @@ With mouse EVENT, run the button at the click."
   (when (mouse-event-p event) (mouse-set-point event))
   (let ((action (get-text-property (point) 't3-shell-action)))
     (unless action (user-error "No button here"))
-    (with-current-buffer (t3-shell-viewport--live-shell)
-      (save-excursion (if (commandp action) (call-interactively action) (funcall action))))))
+    ;; The shell's point is elsewhere: hand the action the row this button is on.
+    (let ((t3-shell-row-override (t3-shell-row-at-point)))
+      (with-current-buffer (t3-shell-viewport--live-shell)
+        (save-excursion (if (commandp action) (call-interactively action) (funcall action)))))))
 
 (defun t3-shell-viewport-return ()
   "Act on the button, fold or link at point."

@@ -591,3 +591,11 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
           (when (buffer-live-p out2) (kill-buffer out2)))))))
 
 ;;; t3-shell-recall-unit.el ends here
+
+(ert-deftest t3-shell-recall-reader-toggle-leaves-the-title-alone ()
+  "A title that says \"full view\" is not the status line."
+  (with-temp-buffer
+    (insert "Add a full view toggle\nbox · full view · 3 items\n\nbody\n")
+    (setq buffer-invisibility-spec nil)
+    (t3-shell-recall-reader-toggle-clean)
+    (should (equal (buffer-string) "Add a full view toggle\nbox · clean view · 3 items\n\nbody\n"))))

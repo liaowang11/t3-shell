@@ -43,9 +43,15 @@
     (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
     session))
 
+(defvar t3-shell-row-override nil
+  "When non-nil, the row `t3-shell-row-at-point' returns.
+The viewport binds it while it runs a page's button in the shell buffer,
+whose point is not on that row.")
+
 (defun t3-shell-row-at-point ()
   "The visible turn row (sourceThreadId, sourceItemId, item) at or before point."
-  (or (get-text-property (point) 't3-shell-row)
+  (or t3-shell-row-override
+      (get-text-property (point) 't3-shell-row)
       (when-let* ((pos (previous-single-property-change (point) 't3-shell-row)))
         (or (get-text-property pos 't3-shell-row)
             (and (> pos (point-min)) (get-text-property (1- pos) 't3-shell-row))))))
@@ -737,6 +743,11 @@ Shell rows leave the archive out, so this reads it from T3."
   "b" #'t3-shell-choose-branch
   "B" #'t3-shell-create-branch
   "n" #'t3-shell-new-on-branch)
+
+(defun t3-shell-thread-commands ()
+  "Read the next key in `t3-shell-thread-map' and run its thread command."
+  (interactive)
+  (set-transient-map t3-shell-thread-map))
 
 (provide 't3-shell-lifecycle)
 ;;; t3-shell-lifecycle.el ends here

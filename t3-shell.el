@@ -1915,7 +1915,7 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c M-s" "Stash menu" t3-shell-stash)
       ("C-c C-u" "Command output" t3-shell-command-output)
       ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
-      ("C-c C-x" "Thread map" t3-shell-thread-map)
+      ("C-c C-x" "Thread commands" t3-shell-thread-commands)
       ("C-c C-l" "Rerender" t3-shell-rerender)]])
 
 (defun t3-shell-help (&optional raw)

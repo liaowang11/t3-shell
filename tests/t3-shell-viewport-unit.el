@@ -446,3 +446,36 @@
 
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here
+
+(ert-deftest t3-shell-viewport-button-acts-on-the-row-it-is-on ()
+  "A page's button uses the row under the viewport's point, not the shell's point."
+  (require 't3-shell-lifecycle)
+  (t3-viewport-unit--with-shell
+      (session shell (list '((id . "u1") (type . "user_message") (text . "one") (status . "completed"))
+                           '((id . "a1") (type . "assistant_message") (text . "r1") (status . "completed") (runId . "r1"))
+                           '((id . "k1") (type . "checkpoint") (runId . "r1") (files . [((path . "a.el") (additions . 1) (deletions . 0))]))
+                           '((id . "u2") (type . "user_message") (text . "two") (status . "completed"))
+                           '((id . "a2") (type . "assistant_message") (text . "r2") (status . "completed") (runId . "r2"))
+                           '((id . "k2") (type . "checkpoint") (runId . "r2") (files . [((path . "b.el") (additions . 1) (deletions . 0))]))))
+    (with-current-buffer shell (t3-shell-rerender) (goto-char (point-max)))
+    (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
+      (t3-shell-viewport-first-page)
+      (goto-char (point-min))
+      (search-forward "View diff")
+      (backward-char 3)
+      (setq t3-viewport-unit--requests nil)
+      (t3-shell-viewport-press)
+      (should (equal "r1" (alist-get 'runId (cdr (assoc "checkpoint-diff" t3-viewport-unit--requests))))))))
+
+(ert-deftest t3-shell-viewport-follows-the-shell-tool-visibility ()
+  "Tool visibility chosen in the shell applies to its viewport pages."
+  (t3-viewport-unit--with-shell
+      (session shell (list '((id . "u1") (type . "user_message") (text . "one") (status . "completed"))
+                           '((id . "c1") (type . "command_execution") (input . "ls") (output . "x") (status . "completed") (runId . "r1"))
+                           '((id . "a1") (type . "assistant_message") (text . "r1") (status . "running") (runId . "r1"))))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (should (t3-viewport-unit--shows viewport "Command"))
+      (with-current-buffer shell (t3-shell-set-tool-visibility 'hide-all))
+      (with-current-buffer viewport (t3-shell-viewport--render))
+      (should-not (t3-viewport-unit--shows shell "Command"))
+      (should-not (t3-viewport-unit--shows viewport "Command")))))

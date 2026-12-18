@@ -1477,6 +1477,13 @@ Old release bundles may report the same version as development Elisp."
     (unless (eq start 'updating)
       (t3-shell--send-connect env callback))))
 
+(defun t3-shell--forget-typed-secret (command)
+  "Drop COMMAND's newest `command-history' entry.
+Its arguments hold a typed secret; `call-interactively' records the
+entry before it runs COMMAND."
+  (when (eq (car-safe (car command-history)) command)
+    (pop command-history)))
+
 ;;;###autoload
 (defun t3-shell-update-token (env token &optional callback)
   "Update ENV's session credential to TOKEN without dropping an open connection.
@@ -1487,6 +1494,7 @@ When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
        (user-error "Server %s uses pairing authentication; run M-x t3-shell-pair to re-pair"
                    (t3-shell-env-label env)))
      (list env (read-passwd (format "New T3 token for %s: " (t3-shell-env-label env))))))
+  (t3-shell--forget-typed-secret 't3-shell-update-token)
   (when (eq (t3-shell-env-auth-mode env) 'pairing)
     (user-error "Server %s uses pairing authentication; run M-x t3-shell-pair to re-pair"
                 (t3-shell-env-label env)))
@@ -1620,6 +1628,7 @@ INPUT may be a full pairing link (direct, hosted, or `t3code://pair') or a
 server URL (or configured server :name when CODE is supplied).  Persists a
 per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
   (interactive (t3-shell--read-pair-interactive))
+  (t3-shell--forget-typed-secret 't3-shell-pair)
   (let* ((raw-input (string-trim (or input "")))
          (named-server (seq-find (lambda (server) (equal (plist-get server :name) raw-input))
                                  t3-shell-servers))

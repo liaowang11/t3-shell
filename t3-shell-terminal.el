@@ -21,7 +21,6 @@
 (declare-function ghostel-window-size "ghostel" ())
 (declare-function ghostel-ensure-module "ghostel-module-install" ())
 
-(declare-function t3-shell-session-title "t3-shell" (session))
 (declare-function t3-shell--settings "t3-shell" (session))
 (declare-function t3-shell--context-workspace "t3-shell" (session))
 (declare-function t3-shell-tools--directory "t3-shell-tools" (session &optional root))

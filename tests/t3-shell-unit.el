@@ -1353,3 +1353,17 @@
     (should (string-prefix-p "▶ " (substring-no-properties (t3-shell-ui-fragment "k1" "✓" "Command" "ls" nil "out" t))))
     (should (string-prefix-p "▼ " (substring-no-properties (t3-shell-ui-fragment "k2" "✓" "Command" "ls" nil "out" nil))))
     (should (string-prefix-p "  " (substring-no-properties (t3-shell-ui-fragment "k3" "✓" "Command" "ls" nil nil t))))))
+
+(ert-deftest t3-shell-help-menu-suffixes-are-commands ()
+  "Transient refuses to open a menu that names a suffix which is not a command."
+  (let (commands)
+    (named-let walk ((node (get 't3-shell-help-menu 'transient--layout)))
+      (cond ((vectorp node) (mapc #'walk node))
+            ((consp node)
+             (when (and (eq (car node) :command) (consp (cdr node)) (symbolp (cadr node)))
+               (push (cadr node) commands))
+             (walk (car node))
+             (walk (cdr node)))))
+    (should (memq 't3-shell-return commands))
+    (dolist (command commands)
+      (should (or (commandp command) (autoloadp (symbol-function command)))))))

@@ -953,7 +953,7 @@ is not signed out is offered."
 The value is nil when no saved group is on ENV."
   (when t3-shell-project-order
     (let* ((raw (if (and (t3-shell-projects-loaded-p env)
-                         (eq t3-shell-project-grouping-mode 'repository)
+                         (equal t3-shell-project-grouping-mode "repository")
                          (null t3-shell-project-grouping-overrides))
                     (t3-shell-projects env)
                   (t3-shell-request-sync env "projects" (t3-shell-projects--grouping-params) 10)))

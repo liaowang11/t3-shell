@@ -35,3 +35,18 @@
     (should (string-match-p "2026-11-20 10:00.*/w.*Import\\'" (t3-shell-acp--annotate (nth 0 choices))))
     (should (string-match-p "/w.*Imported\\'" (t3-shell-acp--annotate (nth 1 choices))))
     (should (string-match-p "History pending\\'" (t3-shell-acp--annotate (nth 2 choices))))))
+
+(ert-deftest t3-shell-acp-delete-reports-a-title-with-a-percent-sign ()
+  "The session title is data, not a format string."
+  (let (shown)
+    (cl-letf (((symbol-function 't3-shell-acp--read-target) (lambda () (cons 'env '((id . "p1")))))
+              ((symbol-function 't3-shell-acp--read-instance)
+               (lambda (_env) '((instanceId . "a") (nativeSessions (canDelete . t)))))
+              ((symbol-function 't3-shell-acp--read-session)
+               (lambda (&rest _) '((sessionId . "s1") (title . "Fix 100% CPU"))))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) t))
+              ((symbol-function 't3-shell-request)
+               (lambda (_env _method _params callback &rest _) (funcall callback nil nil)))
+              ((symbol-function 'message) (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+      (t3-shell-acp-sessions t)
+      (should (equal shown "T3: Deleted ACP session Fix 100% CPU")))))
