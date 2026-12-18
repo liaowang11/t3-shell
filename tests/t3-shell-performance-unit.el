@@ -138,8 +138,9 @@ Turn 2's commands failed."
 Each step changes one input, so a cache that misses it shows a stale turn."
   (with-temp-buffer
     (setq-local t3-shell-ui--folds (make-hash-table :test #'equal))
-    (let* ((label "old title")
-           (t3-shell-markdown-link-label-function (lambda (_dest text) (if (equal text "a link") label text)))
+    (let* ((label "old title") (sub-label "old agent")
+           (t3-shell-markdown-link-label-function
+            (lambda (_dest text) (pcase text ("a link" label) ("sub link" sub-label) (_ text))))
            (proj (t3-shell-perf--thread 3))
            (working t)
            (steps 0))
@@ -156,6 +157,14 @@ Each step changes one input, so a cache that misses it shows a stale turn."
                     (let* ((alist (item id)) (cell (assq key alist)))
                       (if cell (setcdr cell value) (nconc alist (list (cons key value))))))
                   (edit (fn) (setq proj (copy-tree proj t)) (funcall fn)))
+        ;; A subagent's result renders its links outside the Markdown cache.
+        (edit (lambda ()
+                (setf (alist-get 'visibleTurnItems proj)
+                      (append (seq-take (rows) 3)
+                              (list (t3-shell-perf--item "sa" "subagent" '(status . "completed") '(runId . "r1")
+                                                         '(prompt . "look") '(result . "See [sub link](x.md).")))
+                              (nthcdr 3 (rows))))))
+        (puthash "i:sa" 'open t3-shell-ui--folds)
         (check "initial")
         (setq proj (t3-shell-perf--answer proj "Streaming [a link](notes-3.md)"))
         (check "streamed answer")
@@ -217,10 +226,12 @@ Each step changes one input, so a cache that misses it shows a stale turn."
         (check "group fold opened")
         (setq label "new title")
         (check "link label changed")
+        (setq sub-label "new agent")
+        (check "tool link label changed")
         ;; Callers may edit a projection in place.
         (set-field "c1" 'input "ls -la")
         (check "edited in place")
-        (should (= steps 19))))))
+        (should (= steps 20))))))
 
 (ert-deftest t3-shell-render-all-open-reuses-markdown-and-leaves-caches ()
   "A search's all-open render reuses plain Markdown and does not replace the caches."

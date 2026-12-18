@@ -39,6 +39,8 @@
 
 (require 't3-shell)
 (require 't3-shell-viewport)
+;; Real sessions label thread links through it.
+(require 't3-shell-links)
 
 (defvar t3-bench-updates (string-to-number (or (getenv "T3_BENCH_UPDATES") "40")))
 

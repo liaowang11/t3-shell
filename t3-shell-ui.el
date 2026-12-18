@@ -1090,16 +1090,20 @@ Leave room for the display-only `t3-shell-ui--inset'."
 (defvar-local t3-shell-ui--markdown-style nil
   "Rendering settings used for the buffer's Markdown cache.")
 
+(defun t3-shell-ui--labels-current-p (labels)
+  "Non-nil when every (DEST LABEL RESULT) in LABELS still labels as RESULT."
+  (let ((labeler t3-shell-markdown-link-label-function))
+    (cl-every (lambda (dep)
+                (equal-including-properties
+                 (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
+              labels)))
+
 (defun t3-shell-ui--markdown-current-p (entry)
   "Non-nil when the folds and link labels Markdown ENTRY used are unchanged."
-  (let ((labeler t3-shell-markdown-link-label-function))
-    (and (cl-every (lambda (fold)
-                     (eq (nth 2 fold) (t3-shell-ui--folded-p (car fold) (cadr fold))))
-                   (nth 3 entry))
-         (cl-every (lambda (dep)
-                     (equal-including-properties
-                      (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
-                   (nth 2 entry)))))
+  (and (cl-every (lambda (fold)
+                   (eq (nth 2 fold) (t3-shell-ui--folded-p (car fold) (cadr fold))))
+                 (nth 3 entry))
+       (t3-shell-ui--labels-current-p (nth 2 entry))))
 
 (defun t3-shell-ui--cached-markdown (id text previous next)
   "Render TEXT under ID, reusing its entry in PREVIOUS and retaining it in NEXT.
@@ -1311,8 +1315,9 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
   "Blocks of the last render's turns, as (SETTINGS MARKDOWN . TABLE).
 SETTINGS are the render settings they depend on and MARKDOWN the Markdown
 generation they registered in.  TABLE maps a turn's first item id to
-\(KEY BLOCKS TIMED ENTRIES): KEY is everything the turn's blocks were built
-from, TIMED the run ids it timed, ENTRIES its Markdown entries by item id.")
+\(KEY BLOCKS TIMED ENTRIES LABELS): KEY is everything the turn's blocks were
+built from, TIMED the run ids it timed, ENTRIES its Markdown entries by item
+id and LABELS the link labels its tool rows asked for.")
 
 (defun t3-shell-ui-invalidate-cache ()
   "Forget this buffer's rendered Markdown and turn blocks.
@@ -1454,8 +1459,17 @@ reuse their blocks."
                      (cl-every (lambda (cell)
                                  (and (eq (gethash (car cell) previous-markdown) (cdr cell))
                                       (t3-shell-ui--markdown-current-p (cdr cell))))
-                               (nth 3 entry)))
+                               (nth 3 entry))
+                     (t3-shell-ui--labels-current-p (nth 4 entry)))
           (let* ((entries (make-hash-table :test #'equal))
+                 (labels '())
+                 (labeler t3-shell-markdown-link-label-function)
+                 ;; Tool rows render some Markdown outside the cache.
+                 (t3-shell-markdown-link-label-function
+                  (and labeler (lambda (dest label)
+                                 (let ((result (funcall labeler dest label)))
+                                   (push (list dest label result) labels)
+                                   result))))
                  (built (t3-shell-ui--turn-blocks turn (append (list :next entries) turn-context)))
                  cells)
             (maphash (lambda (k v) (push (cons k v) cells)) entries)
@@ -1464,7 +1478,7 @@ reuse their blocks."
                               (delq nil (mapcar (lambda (run) (and (not (nth 5 run)) (gethash (car run) timed)
                                                                    (car run)))
                                                 (nth 1 key)))
-                              cells))))
+                              cells labels))))
         (dolist (run (nth 2 entry)) (puthash run t timed))
         (dolist (cell (nth 3 entry)) (puthash (car cell) (cdr cell) next-markdown))
         (puthash id entry table)
