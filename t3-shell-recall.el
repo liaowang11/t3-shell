@@ -702,11 +702,11 @@ page."
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
                  (setq t3-shell--find-state (list :query query :index idx :total total)))
-               (when target
-                 (t3-shell-recall--page-to
-                  shell target query
-                  (unless (eq shell buffer)
-                    (lambda () (t3-shell-viewport-show-shell-point buffer))))))
+               (cond ((not target))
+                     ((eq shell buffer) (t3-shell-recall--page-to shell target query))
+                     (t (t3-shell-recall--page-to
+                         shell target query
+                         (lambda () (t3-shell-viewport-show-shell-point buffer))))))
              (message "Match %d/%d for %S" (1+ idx) total query))))))))
 
 ;;;###autoload

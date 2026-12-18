@@ -243,6 +243,25 @@ streamed update to it while the first page is shown."
             (push (t3-bench--ms #'t3-shell-viewport-last-page) samples)))
         (t3-bench--stats samples)))))
 
+(defun t3-bench--header (turns per-turn)
+  "Median/max ms of the viewport's header line, as redisplay evaluates it.
+Return (AFTER-UPDATE . AGAIN): the first evaluation after each streamed
+update, and a second one with nothing changed in between."
+  (save-window-excursion
+    (t3-bench--with-thread (env _session shell turns per-turn)
+      (let ((frames (t3-bench--frames turns per-turn))
+            (viewport (t3-bench--layout shell 'viewport))
+            (after '()) (again '()))
+        (t3-shell--dispatch env (pop frames))
+        (with-current-buffer viewport
+          (let ((form (cadr (car header-line-format))))
+            (eval form t)
+            (dolist (frame frames)
+              (t3-shell--dispatch env frame)
+              (push (t3-bench--ms (lambda () (eval form t))) after)
+              (push (t3-bench--ms (lambda () (eval form t))) again))))
+        (cons (t3-bench--stats after) (t3-bench--stats again))))))
+
 (defun t3-bench--burst (turns per-turn)
   "Redraws of shell and viewport for updates 10 ms apart with coalescing on.
 Return (UPDATES SHELL-DRAWS VIEWPORT-DRAWS), or nil before coalescing existed."
@@ -292,6 +311,9 @@ Return (UPDATES SHELL-DRAWS VIEWPORT-DRAWS), or nil before coalescing existed."
                        (t3-bench--fmt (t3-bench--navigation turns per-turn nil))))
         (princ (format "%-9s %-23s %5s %5s | %s |\n" name "page moves after update" "" ""
                        (t3-bench--fmt (t3-bench--navigation turns per-turn t))))
+        (pcase-let ((`(,after . ,again) (t3-bench--header turns per-turn)))
+          (princ (format "%-9s %-23s %5s %5s | %s |\n" name "header after update" "" "" (t3-bench--fmt after)))
+          (princ (format "%-9s %-23s %5s %5s | %s |\n" name "header unchanged" "" "" (t3-bench--fmt again))))
         (pcase (t3-bench--burst turns per-turn)
           (`(,updates ,shell ,viewport)
            (princ (format "%-9s %-23s %d updates 10 ms apart: shell drew %d times, viewport %d\n"

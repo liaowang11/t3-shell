@@ -1809,6 +1809,10 @@ Use g r for refresh so g remains a navigation prefix."
         (kbd "g b") #'t3-shell-viewport-previous-page
         (kbd "g r") #'t3-shell-viewport-reply
         (kbd "g R") #'t3-shell-viewport-quote-reply
+        (kbd "g m") #'t3-shell-viewport-follow-up
+        (kbd "g a") #'t3-shell-jump-to-request
+        (kbd "] ]") #'t3-shell-ui-next-item
+        (kbd "[ [") #'t3-shell-ui-previous-item
         (kbd "g y") #'t3-shell-request-accept
         (kbd "g !") #'t3-shell-request-accept-always
         (kbd "g n") #'t3-shell-request-decline

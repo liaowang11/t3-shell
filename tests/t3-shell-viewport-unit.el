@@ -929,3 +929,150 @@
         (should (equal "shell draft" (with-current-buffer shell (t3-shell--input))))
         (should-not t3-shell-viewport--compose-snapshot)
         (should-not (assoc "send" t3-viewport-unit--requests))))))
+
+;;;; Header
+
+(defvar t3-viewport-unit--emulating nil)
+
+(defun t3-viewport-unit--header (&optional width)
+  (substring-no-properties (t3-shell-viewport--header-line width)))
+
+(ert-deftest t3-shell-viewport-header-hints-follow-the-active-bindings ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
+    (setf (t3-shell-session-status session) 'done)
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+          (t3-shell-viewport-key-hints t))
+      (with-current-buffer viewport
+        (t3-shell-viewport-previous-page)
+        (let ((header (t3-viewport-unit--header)))
+          (should (string-search "f: next page" header))
+          (should (string-search "r: reply" header))
+          (should (string-search "?: help" header)))
+        ;; Rebinding in place, after the header was drawn, shows the new key.
+        (let ((map (make-sparse-keymap)))
+          (set-keymap-parent map t3-shell-viewport-view-mode-map)
+          (use-local-map map)
+          (t3-viewport-unit--header)
+          (define-key map "f" #'ignore)
+          (define-key map (kbd "C-j") #'t3-shell-viewport-next-page)
+          (let ((header (t3-viewport-unit--header)))
+            (should (string-search "C-j: next page" header))
+            (should-not (string-search "f: next page" header))))
+        ;; A higher-priority map, as Evil's state maps are, shadows the mode map.
+        (let* ((emulation (make-sparse-keymap))
+               (t3-viewport-unit--emulating t)
+               (emulation-mode-map-alists (list (list (cons 't3-viewport-unit--emulating emulation)))))
+          (define-key emulation "?" #'ignore)
+          (define-key emulation (kbd "g ?") #'t3-shell-viewport-help)
+          (define-key emulation (kbd "g l") #'t3-shell-viewport-last-page)
+          (let ((header (t3-viewport-unit--header)))
+            (should (string-search "g ?: help" header))
+            (should-not (string-search "· ?: help" header))
+            (should (string-search "g l: latest" header))))
+        ;; Point on a card or link does not change them.
+        (let ((at-min (progn (goto-char (point-min)) (t3-viewport-unit--header))))
+          (goto-char (point-max))
+          (should (equal at-min (t3-viewport-unit--header))))))))
+
+
+(ert-deftest t3-shell-viewport-header-hints-follow-the-context ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1")))
+    (setf (t3-shell-session-status session) 'done)
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+          (t3-shell-viewport-key-hints t))
+      (with-current-buffer viewport
+        (should-not (string-search "interrupt" (t3-viewport-unit--header)))
+        (setf (t3-shell-session-status session) 'working)
+        (should (string-search "C-c C-c: interrupt" (t3-viewport-unit--header)))
+        (setf (t3-shell-session-status session) 'blocked
+              (alist-get 'runtimeRequests (t3-shell-session-projection session))
+              '(((id . "q") (status . "pending") (kind . "command")
+                 (responseCapability . ((type . "live"))))))
+        (let ((header (t3-viewport-unit--header)))
+          (should (string-search "C-c C-a: request" header))
+          (should-not (string-search "interrupt" header)))
+        (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) nil
+              (t3-shell-session-status session) 'done)
+        (t3-shell-viewport-reply)
+        (let ((header (t3-viewport-unit--header)))
+          (should (string-search "C-c C-c: submit" header))
+          (should (string-search "M-p: history" header))
+          (should (string-search "C-c ?: help" header))
+          (should-not (string-search "next page" header)))
+        ;; The option turns the extra hints off.
+        (let ((t3-shell-viewport-key-hints nil))
+          (should-not (string-search "M-p: history" (t3-viewport-unit--header)))
+          (t3-shell-viewport-previous-page)
+          (should-not (string-search "next page" (t3-viewport-unit--header))))))))
+
+(ert-deftest t3-shell-viewport-header-keeps-the-position-in-a-narrow-window ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
+    (setf (t3-shell-session-status session) 'done
+          (alist-get 'title (alist-get 'thread (t3-shell-session-projection session)))
+          (concat "A very long thread title " (make-string 200 ?x)))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+          (t3-shell-viewport-key-hints t))
+      (with-current-buffer viewport
+        (should (string-search (make-string 200 ?x) (t3-viewport-unit--header)))
+        (dolist (width '(100 60 30 12))
+          (let ((header (t3-viewport-unit--header width)))
+            (should (string-suffix-p "2/2" header))
+            (when (>= width 30) (should (<= (string-width header) width)))
+            (should-not (string-search (make-string 200 ?x) header))))
+        ;; The title gives way before the hints do.
+        (let ((header (t3-viewport-unit--header 100)))
+          (should (string-search "A very long" header))
+          (should (string-search "…" header))
+          (should (string-search "next page" header)))
+        ;; Displayed, the window's width applies.
+        (save-window-excursion
+          (delete-other-windows)
+          (switch-to-buffer viewport)
+          (split-window-right 40)
+          (let ((header (substring-no-properties
+                         (eval (cadr (car header-line-format)) t))))
+            (should (string-suffix-p "2/2" (string-trim-right header)))
+            (should (<= (string-width header) (window-width)))))))))
+
+(ert-deftest t3-shell-viewport-evil-keys-add-navigation-without-collisions ()
+  (require 't3-shell-sidebar)
+  (let ((bound '()) (hooks '(evil-normal-state-entry-hook evil-visual-state-entry-hook
+                              evil-motion-state-entry-hook evil-operator-state-entry-hook
+                              evil-insert-state-entry-hook evil-emacs-state-entry-hook
+                              t3-shell-mode-hook t3-shell-viewport-view-mode-hook)))
+    (cl-progv hooks (mapcar (lambda (h) (and (boundp h) (copy-sequence (symbol-value h)))) hooks)
+      (cl-letf (((symbol-function 'evil-define-key*)
+                 (lambda (state map &rest bindings)
+                   (while bindings
+                     (push (list state map (key-description (pop bindings)) (pop bindings)) bound)))))
+        (t3-shell-evil-setup)))
+    (let ((view (seq-filter (lambda (b) (eq (nth 1 b) t3-shell-viewport-view-mode-map)) bound)))
+      (dolist (expected '(("] ]" t3-shell-ui-next-item) ("[ [" t3-shell-ui-previous-item)
+                          ("g m" t3-shell-viewport-follow-up) ("g a" t3-shell-jump-to-request)))
+        (should (equal (cadr expected) (nth 3 (seq-find (lambda (b) (equal (nth 2 b) (car expected))) view)))))
+      ;; No key is bound twice for one map and state, and TAB stays unbound.
+      (dolist (map (delete-dups (mapcar #'cadr bound)))
+        (let ((keys (mapcar (lambda (b) (format "%S %s" (car b) (nth 2 b)))
+                            (seq-filter (lambda (b) (eq (nth 1 b) map)) bound))))
+          (should (equal (length keys) (length (delete-dups (copy-sequence keys)))))
+          (should-not (seq-find (lambda (k) (string-match-p " \\(?:TAB\\|<tab>\\|RET\\)\\'" k)) keys)))))))
+
+(ert-deftest t3-shell-viewport-help-lists-the-keys-bound-here ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (save-window-excursion
+        (with-current-buffer viewport
+          (let ((map (make-sparse-keymap)))
+            (set-keymap-parent map t3-shell-viewport-view-mode-map)
+            (use-local-map map)
+            (define-key map "f" #'ignore)
+            (define-key map (kbd "C-j") #'t3-shell-viewport-next-page)
+            (t3-shell-viewport-help)))
+        (with-current-buffer (help-buffer)
+          (setq-local case-fold-search nil)
+          (goto-char (point-min))
+          (should (re-search-forward "^C-j +Next page$" nil t))
+          (goto-char (point-min))
+          (should-not (re-search-forward "^f[ ,]" nil t))
+          (goto-char (point-min))
+          (should (re-search-forward "^n, .*TAB +Next item" nil t)))))))
