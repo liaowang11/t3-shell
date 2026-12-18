@@ -257,7 +257,11 @@ In the shell or viewport, press `RET` on **Worked for…** to see a completed
 turn's tool calls, plan updates and progress messages. Use `RET` again on a
 group or command for more detail. A `◐` marks mixed outcomes. For example,
 a failed command and a successful retry show both exit codes when expanded.
-Markdown `<details>` sections use the same controls.
+Markdown `<details>` sections use the same controls. Completed activity rows
+use the dim `t3-shell-activity-settled` face; failures keep their emphasis.
+Viewport pages indent the prompt and response two columns with display
+properties, so copied text has no added spaces. The sent prompt uses the
+`t3-shell-viewport-prompt` face.
 
 Tables fit the narrowest window showing the buffer. Very narrow windows show
 each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to

@@ -39,6 +39,10 @@
   "View and compose pages for T3 Shell."
   :group 't3-shell)
 
+(defface t3-shell-viewport-prompt '((t :inherit font-lock-doc-face))
+  "Face for the sent prompt on a viewport's view page."
+  :group 't3-shell-viewport)
+
 (defconst t3-shell-viewport--suffix " [viewport]"
   "Suffix of a viewport buffer's name, after its shell's name.")
 
@@ -278,6 +282,38 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
         (setq pos next)))
     text))
 
+(defun t3-shell-viewport--inset (text)
+  "Set TEXT's prompt and response in the reading column; return TEXT.
+Indent them by `t3-shell-ui--inset' with display prefixes, leaving fold
+arrows, notices and tool output in their own columns, and show the prompt
+in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
+  (let ((end (length text)) (pos 0))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 't3-shell-turn text end)))
+        (when (get-text-property pos 't3-shell-turn text)
+          (t3-shell-ui-prefix-lines text t3-shell-ui--inset pos next)
+          (let ((at pos))
+            (while (< at next)
+              (let ((stop (next-single-property-change at 'face text next))
+                    (face (get-text-property at 'face text)))
+                (when (memq 't3-shell-user-input (ensure-list face))
+                  (put-text-property at stop 'face
+                                     (if (consp face)
+                                         (cl-substitute 't3-shell-viewport-prompt 't3-shell-user-input face)
+                                       't3-shell-viewport-prompt)
+                                     text))
+                (setq at stop)))))
+        (setq pos next)))
+    ;; Rendered Markdown, unless it is output inside a tool's fold.
+    (setq pos 0)
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 't3-shell-markdown-doc text end)))
+        (when (and (get-text-property pos 't3-shell-markdown-doc text)
+                   (not (get-text-property pos 't3-shell-fold-body text)))
+          (t3-shell-ui-prefix-lines text t3-shell-ui--inset pos next))
+        (setq pos next)))
+    text))
+
 (defun t3-shell-viewport--property-equal (start end prop value)
   "First position in START..END whose PROP is `equal' to VALUE, or nil."
   (let ((pos start) found)
@@ -359,7 +395,9 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
         (setq t3-shell-viewport--tail-id (car page)))
       (t3-shell-ui-update
        (if page
-           (mapcar (lambda (block) (cons (car block) (t3-shell-viewport--adapt (cdr block) shell))) (cdr page))
+           (mapcar (lambda (block)
+                     (cons (car block) (t3-shell-viewport--inset (t3-shell-viewport--adapt (cdr block) shell))))
+                   (cdr page))
          (list (cons "empty" (propertize "  No interactions yet.  Press r to write a prompt.\n" 'face 't3-shell-dim)))))
       (pcase goto
         ('top (goto-char (point-min)))
@@ -433,6 +471,7 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
   (setq-local t3-shell-markdown-link-function #'t3-shell-viewport--follow-link)
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
+  (setq-local t3-shell-ui--inset "  ")
   (setq-local font-lock-defaults '(nil t))
   (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format '((:eval (t3-shell-viewport--header-line))))

@@ -107,8 +107,9 @@
             (run-hook-with-args 'window-size-change-functions win)
             (goto-char (point-min))
             (search-forward "┌")
-            (let ((width (1+ (- (line-end-position) (point)))))
-              (should (<= width (window-body-width win)))
+            (let ((width (1+ (- (line-end-position) (point))))
+                  (inset (string-width (or (get-text-property (line-beginning-position) 'line-prefix) ""))))
+              (should (<= (+ width inset) (window-body-width win)))
               (while (looking-at-p ".*[┬┼│┴]")
                 (should (= width (string-width (buffer-substring (line-beginning-position) (line-end-position)))))
                 (forward-line)))
@@ -479,3 +480,48 @@
       (with-current-buffer viewport (t3-shell-viewport--render))
       (should-not (t3-viewport-unit--shows shell "Command"))
       (should-not (t3-viewport-unit--shows viewport "Command")))))
+
+;; View pages set the prompt and its answer in a two-column reading column
+;; drawn by display prefixes, so the buffer text, and any copy of it, holds
+;; no presentational whitespace.  The prompt has its own face.
+(ert-deftest t3-shell-viewport-reading-column ()
+  (save-window-excursion
+    (delete-other-windows)
+    (t3-viewport-unit--with-shell
+        (session shell (t3-viewport-unit--items
+                        `(1 "please explain" "Answer **text**\n\n- item"
+                            (((id . "c1") (type . "command_execution") (input . "ls")
+                              (output . "out") (status . "completed"))))))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (with-current-buffer viewport
+          (goto-char (point-min))
+          (search-forward "please")
+          (let ((pos (match-beginning 0)))
+            (should (equal "  " (get-text-property pos 'line-prefix)))
+            (should (equal "  " (get-text-property pos 'wrap-prefix)))
+            (should (eq 't3-shell-viewport-prompt (get-text-property pos 'face)))
+            (should (eq 't3-shell-viewport-prompt (get-text-property pos 'font-lock-face))))
+          (should (eq 'font-lock-doc-face (face-attribute 't3-shell-viewport-prompt :inherit)))
+          (search-forward "Answer")
+          (should (equal "  " (get-text-property (match-beginning 0) 'line-prefix)))
+          (search-forward "item")
+          (should (equal "  " (get-text-property (match-beginning 0) 'line-prefix)))
+          (should (equal "    " (get-text-property (match-beginning 0) 'wrap-prefix)))
+          ;; Fold arrows stay in the gutter; expanded output nests deeper.
+          (goto-char (point-min))
+          (search-forward "▶")
+          (should-not (get-text-property (match-beginning 0) 'line-prefix))
+          (t3-shell-viewport-toggle-fold)
+          (goto-char (point-min))
+          (search-forward "$ ls")
+          (should (equal "    " (get-text-property (match-beginning 0) 'line-prefix)))
+          (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+            (should (string-prefix-p "please explain\n" text))
+            (should-not (string-match-p "^[ \t]+[^ \t\n]" text))
+            (kill-ring-save (point-min) (point-max))
+            (should (equal text (current-kill 0)))))
+        ;; The shell keeps its own column.
+        (with-current-buffer shell
+          (goto-char (point-min))
+          (search-forward "Answer")
+          (should-not (get-text-property (match-beginning 0) 'line-prefix)))))))
