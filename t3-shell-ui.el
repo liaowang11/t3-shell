@@ -1398,7 +1398,8 @@ reuse their blocks."
                       t3-shell-markdown-link-label-function t3-shell-markdown-link-map
                       custom-enabled-themes))
          (caching (not t3-shell-ui-all-open))
-         (previous-markdown (and caching (equal style t3-shell-ui--markdown-style)
+         ;; Entries recheck their folds, so an all-open render may read them too.
+         (previous-markdown (and (equal style t3-shell-ui--markdown-style)
                                  t3-shell-ui--markdown-cache))
          ;; One generation, so unloaded/replaced history does not retain old strings.
          (next-markdown (make-hash-table :test #'equal))

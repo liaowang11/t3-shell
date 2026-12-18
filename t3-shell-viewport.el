@@ -650,6 +650,7 @@ ask T3 for the previous page of history when it has one."
   (interactive)
   (t3-shell-viewport--ensure-view)
   (setq t3-shell-viewport--pages-cache nil)
+  (t3-shell-ui-invalidate-cache)
   (t3-shell-viewport--render))
 
 (defun t3-shell-viewport-toggle-fold (&optional event)

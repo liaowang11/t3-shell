@@ -601,6 +601,22 @@
       (should-not (buffer-local-value 't3-shell--render-timer viewport))
       (should (t3-viewport-unit--shows viewport "streaming 4")))))
 
+(ert-deftest t3-shell-viewport-refresh-redraws-what-the-caches-hold ()
+  "`g' renders Markdown again, as after a figure finishes loading."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "show" "a figure")))
+    (let* ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+           (state "loading")
+           (renderer (symbol-function 't3-shell-markdown-render)))
+      (cl-letf (((symbol-function 't3-shell-markdown-render)
+                 (lambda (text) (concat (funcall renderer text) "[" state "]\n"))))
+        (with-current-buffer viewport (t3-shell-viewport-refresh))
+        (should (t3-viewport-unit--shows viewport "[loading]"))
+        (setq state "loaded")
+        (t3-viewport-unit--project session (t3-viewport-unit--items '(1 "show" "a figure")))
+        (should (t3-viewport-unit--shows viewport "[loading]"))
+        (with-current-buffer viewport (t3-shell-viewport-refresh))
+        (should (t3-viewport-unit--shows viewport "[loaded]"))))))
+
 (ert-deftest t3-shell-viewport-earlier-page-shows-requests-at-once ()
   "A request on the newest page reaches the header and shell while reading an earlier one."
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--streamed 0 "streaming"))

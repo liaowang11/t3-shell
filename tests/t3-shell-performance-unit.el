@@ -222,6 +222,21 @@ Each step changes one input, so a cache that misses it shows a stale turn."
         (check "edited in place")
         (should (= steps 19))))))
 
+(ert-deftest t3-shell-render-all-open-reuses-markdown-and-leaves-caches ()
+  "A search's all-open render reuses plain Markdown and does not replace the caches."
+  (with-temp-buffer
+    (let* ((proj (t3-shell-perf--thread 3)) (n 0)
+           (renderer (symbol-function 't3-shell-markdown-render)))
+      (cl-letf (((symbol-function 't3-shell-markdown-render)
+                 (lambda (text) (cl-incf n) (funcall renderer text))))
+        (t3-shell-ui-blocks proj nil t)
+        (let ((rendered n) (cache t3-shell-ui--markdown-cache) (turns t3-shell-ui--turn-cache))
+          (let ((t3-shell-ui-all-open t))
+            (should (string-match-p "pwd" (mapconcat #'cdr (t3-shell-ui-blocks proj nil t) ""))))
+          (should (= rendered n))
+          (should (eq cache t3-shell-ui--markdown-cache))
+          (should (eq turns t3-shell-ui--turn-cache)))))))
+
 (ert-deftest t3-shell-tool-source-ids-are-data-not-symbols ()
   (with-temp-buffer
     (let* ((id (format "t3-perf-%s" (random most-positive-fixnum)))
