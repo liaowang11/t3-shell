@@ -244,7 +244,7 @@ they are, so copying the text copies no indentation.  Modifies TEXT."
 
 (defvar t3-shell-ui-all-open nil
   "Non-nil while rendering every fragment open, as a transcript search does.
-Such renders neither read nor update the transcript caches.")
+Such renders reuse no cached turn and leave the caches as they were.")
 
 (defun t3-shell-ui--folded-p (key default-closed)
   (and (not t3-shell-ui-all-open)

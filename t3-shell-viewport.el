@@ -240,7 +240,6 @@ when following the newest page, or when the shown page cannot be found."
         (setcdr last (append (cdr last) (list (cons "working" (propertize "  ◔ Working…\n" 'face 't3-shell-running)))))))
     pages))
 
-
 (defun t3-shell-viewport-pages (session)
   "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
 ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt and
