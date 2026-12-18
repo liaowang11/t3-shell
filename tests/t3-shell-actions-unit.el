@@ -158,5 +158,104 @@
           (should-not (assoc "New draft in this project" options))
           (should (assoc "Connect to a server" options)))))))
 
+;;;; Viewport buffers
+
+(defun t3-actions-test--queue (session run-id)
+  "Give SESSION one queued prompt, RUN-ID."
+  (setf (alist-get 'runs (t3-shell-session-projection session))
+        `(((id . ,run-id) (status . "queued") (userMessageId . ,(concat "m-" run-id))))
+        (alist-get 'messages (t3-shell-session-projection session))
+        `(((id . ,(concat "m-" run-id)) (text . ,(concat "queued " run-id))))))
+
+(defun t3-actions-test--answers (&rest answers)
+  "A `completing-read' stub returning ANSWERS in turn; each a string or function."
+  (lambda (prompt table &rest _)
+    (let ((answer (pop answers)))
+      (if (functionp answer) (funcall answer prompt table) answer))))
+
+(ert-deftest t3-shell-actions-viewport-offers-shell-workflows ()
+  (require 't3-shell-review)
+  (t3-actions-test--with-shell
+    (t3-actions-test--queue session "r1")
+    (with-current-buffer (t3-shell-viewport-view)
+      (let ((labels (mapcar #'car (t3-shell-actions--choices))))
+        (dolist (label '("Find a message in this thread" "Review work in this thread"
+                         "Inspect queued prompts" "Follow up from the minibuffer"))
+          (should (member label labels)))))
+    (with-current-buffer (t3-shell-viewport-compose)
+      (let ((labels (mapcar #'car (t3-shell-actions--choices))))
+        (should (member "Inspect queued prompts" labels))
+        (should (member "Review work in this thread" labels))
+        (should-not (member "Find a message in this thread" labels))))))
+
+(ert-deftest t3-shell-actions-viewport-queue-acts-on-its-own-shell ()
+  (t3-actions-test--with-shell
+    (t3-actions-test--queue session "r1")
+    (let* ((other (t3-shell-make-session env "t2"))
+           (other-shell (t3-shell--session-buffer other)))
+      (unwind-protect
+          (progn
+            (setf (t3-shell-session-projection other) (copy-tree (t3-shell-session-projection session)))
+            (t3-actions-test--queue other "r2")
+            (with-current-buffer (t3-shell-viewport-view)
+              ;; The other shell is the most recent T3 buffer.
+              (switch-to-buffer other-shell)
+              (set-buffer (t3-shell-viewport-buffer shell t))
+              (cl-letf (((symbol-function 'completing-read)
+                         (t3-actions-test--answers
+                          "Inspect queued prompts"
+                          (lambda (_prompt table)
+                            (let ((all (all-completions "" table)))
+                              (should-not (seq-find (lambda (c) (string-search "queued r2" c)) all))
+                              (seq-find (lambda (c) (string-search "queued r1" c)) all)))
+                          "remove")))
+                (t3-shell-actions)))
+            (pcase-let ((`(,e ,method ,params) (car calls)))
+              (should (eq env e))
+              (should (equal "cancel-queued-prompt" method))
+              (should (equal "r1" (alist-get 'runId params)))
+              (should (equal "t1" (alist-get 'threadId params)))))
+        (kill-buffer other-shell)))))
+
+(ert-deftest t3-shell-actions-viewport-review-work-targets-its-thread ()
+  (require 't3-shell-review)
+  (t3-actions-test--with-shell
+    (setf (t3-shell-session-env-id session) "env1")
+    (let (review-prompt)
+      (with-current-buffer (t3-shell-viewport-view)
+        (cl-letf (((symbol-function 'completing-read)
+                   (t3-actions-test--answers
+                    "Review work in this thread"
+                    (lambda (prompt _table) (setq review-prompt prompt) "Close without changes"))))
+          (t3-shell-actions)))
+      (should (string-search "Fix tests [t1]" review-prompt)))))
+
+(ert-deftest t3-shell-actions-viewport-find-shows-the-match-page ()
+  (t3-actions-test--with-shell
+    (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session))
+          (cl-loop for (id type text) in '(("u1" "user_message" "first ask") ("a1" "assistant_message" "needle here")
+                                           ("u2" "user_message" "second ask") ("a2" "assistant_message" "other"))
+                   collect `((sourceItemId . ,(concat "s" id))
+                             (item . ((id . ,id) (type . ,type) (text . ,text) (messageId . ,(concat "m" id))
+                                      (status . "completed"))))))
+    (t3-shell-rerender)
+    (cl-letf (((symbol-function 't3-shell-request)
+               (lambda (e method params &optional callback _timeout)
+                 (push (list e method params) calls)
+                 (when callback
+                   (funcall callback (and (equal method "find")
+                                          '((total . 1) (index . 0) (match . ((messageId . "ma1")))))
+                            nil)))))
+      (with-current-buffer (t3-shell-viewport-view)
+        (should (equal '(2 . 2) (t3-shell-viewport-position)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (t3-actions-test--answers "Find a message in this thread"))
+                  ((symbol-function 'read-string) (lambda (&rest _) "needle")))
+          (t3-shell-actions))
+        (should (equal "find" (nth 1 (car (last calls)))))
+        (should (equal "t1" (alist-get 'threadId (nth 2 (car (last calls))))))
+        (should (equal '(1 . 2) (t3-shell-viewport-position)))
+        (should (looking-at-p "needle"))))))
+
 (provide 't3-shell-actions-unit)
 ;;; t3-shell-actions-unit.el ends here

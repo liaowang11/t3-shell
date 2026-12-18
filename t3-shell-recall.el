@@ -35,6 +35,9 @@
 (require 't3-shell)
 (require 't3-shell-markdown)
 
+(declare-function t3-shell-viewport--live-shell "t3-shell-viewport")
+(declare-function t3-shell-viewport-show-shell-point "t3-shell-viewport" (viewport))
+
 (defgroup t3-shell-recall nil
   "Recall T3 threads and prompts."
   :group 't3-shell)
@@ -239,11 +242,13 @@ Returns point, or nil when the message is not shown."
                             (t3-shell-recall--block-start item))))
     (t3-shell-recall--highlight start 't3-shell-row query)))
 
-(defun t3-shell-recall--page-to (buffer message-id query)
-  "Load BUFFER's history through MESSAGE-ID, then go to it."
+(defun t3-shell-recall--page-to (buffer message-id query &optional then)
+  "Load BUFFER's history through MESSAGE-ID, then go to it.
+THEN, when non-nil, is called with no arguments once BUFFER shows it."
   (let ((session (t3-shell-buffer-session buffer)))
     (if (with-current-buffer buffer (t3-shell-recall-goto message-id query))
-        (message "Recalled %s" (t3-shell-session-title session))
+        (progn (when then (funcall then))
+               (message "Recalled %s" (t3-shell-session-title session)))
       (t3-shell-session-call
        session "history" `((throughEntryId . ,message-id))
        (lambda (result failure)
@@ -251,6 +256,7 @@ Returns point, or nil when the message is not shown."
           (failure (message "T3: %s" failure))
           ((not (buffer-live-p buffer)))
           ((with-current-buffer buffer (t3-shell-rerender) (t3-shell-recall-goto message-id query))
+           (when then (funcall then))
            (message "Recalled %s" (t3-shell-session-title session)))
           ((t3-shell-truthy (alist-get 'found result))
            (message "T3 found the message, but this shell shows no row for it"))
@@ -670,11 +676,17 @@ This shell's come first, with no repeats."
 
 ;;;###autoload
 (defun t3-shell-find (query &optional index)
-  "Search this thread's full history for QUERY via the helper and jump to INDEX."
+  "Search this thread's full history for QUERY via the helper and jump to INDEX.
+From a viewport's view page, search its shell's thread and show the match's
+page."
   (interactive (list (read-string "Find in thread: ")))
   (when (string-blank-p query) (user-error "Enter text to search"))
   (let* ((buffer (current-buffer))
-         (session (or (t3-shell-buffer-session buffer) (user-error "Not in a T3 Shell"))))
+         (shell (if (and (not (t3-shell-buffer-session buffer))
+                         (derived-mode-p 't3-shell-viewport-view-mode))
+                    (t3-shell-viewport--live-shell)
+                  buffer))
+         (session (or (t3-shell-buffer-session shell) (user-error "Not in a T3 Shell"))))
     (t3-shell-session-call
      session "find" `((query . ,query) ,@(and index `((index . ,index))))
      (lambda (result failure)
@@ -690,7 +702,11 @@ This shell's come first, with no repeats."
              (when (buffer-live-p buffer)
                (with-current-buffer buffer
                  (setq t3-shell--find-state (list :query query :index idx :total total)))
-               (when target (t3-shell-recall--page-to buffer target query)))
+               (when target
+                 (t3-shell-recall--page-to
+                  shell target query
+                  (unless (eq shell buffer)
+                    (lambda () (t3-shell-viewport-show-shell-point buffer))))))
              (message "Match %d/%d for %S" (1+ idx) total query))))))))
 
 ;;;###autoload

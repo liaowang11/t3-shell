@@ -34,6 +34,7 @@
 (require 't3-shell)
 
 (declare-function t3-shell-imenu-create-index "t3-shell")
+(declare-function t3-shell-review-work "t3-shell-review")
 
 (defgroup t3-shell-viewport nil
   "View and compose pages for T3 Shell."
@@ -1082,6 +1083,21 @@ shell draft exists; a send that is refused keeps TEXT as the compose draft."
            (force-mode-line-update)))
        (user-error "%s; the follow-up is kept on the compose page" (error-message-string err))))))
 
+;;;; Shell commands, run from the viewport
+
+(defun t3-shell-viewport-queue ()
+  "Pick one of this viewport's shell's queued prompts and act on it.
+Editing one opens it in the shell's prompt, as the queue's Edit button does."
+  (interactive)
+  (with-current-buffer (t3-shell-viewport--live-shell)
+    (call-interactively #'t3-shell-queue)))
+
+(defun t3-shell-viewport-review-work ()
+  "Review the work of this viewport's thread; see `t3-shell-review-work'."
+  (interactive)
+  (with-current-buffer (t3-shell-viewport--live-shell)
+    (call-interactively #'t3-shell-review-work)))
+
 ;;;; Entry points and the shell <-> viewport toggle
 
 (defun t3-shell-viewport--page-of-key (pages key)
@@ -1112,6 +1128,27 @@ land on the same character of a prompt."
           (funcall t3-shell-before-display-function viewport))
         (switch-to-buffer viewport))
     (t3-shell--display-buffer viewport)))
+
+(defun t3-shell-viewport--show-location (location)
+  "Show the page holding LOCATION, a (KEY . OFFSET), or the newest page.
+Point goes to LOCATION when a page holds it."
+  (t3-shell-viewport--park-draft)
+  (unless (derived-mode-p 't3-shell-viewport-view-mode) (t3-shell-viewport-view-mode))
+  (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
+         (page (and location (t3-shell-viewport--page-of-key pages (car location)))))
+    (t3-shell-viewport--remember-point)
+    (setq t3-shell-viewport--page (and page (not (eq page (car (last pages)))) (car page)))
+    (t3-shell-viewport--render (if page location 'top))))
+
+(defun t3-shell-viewport-show-shell-point (viewport)
+  "Show in VIEWPORT the page holding its shell's point, as a search left it.
+A compose page is left alone."
+  (when (buffer-live-p viewport)
+    (with-current-buffer viewport
+      (when (and (derived-mode-p 't3-shell-viewport-view-mode) (buffer-live-p t3-shell-viewport--shell))
+        (let ((location (with-current-buffer t3-shell-viewport--shell
+                          (t3-shell-viewport--block-key-at (point)))))
+          (when location (t3-shell-viewport--show-location location)))))))
 
 ;;;###autoload
 (defun t3-shell-viewport-view (&optional location)
