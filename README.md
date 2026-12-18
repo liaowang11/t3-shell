@@ -262,7 +262,12 @@ Markdown `<details>` sections use the same controls. Completed activity rows
 use the dim `t3-shell-activity-settled` face; failures keep their emphasis.
 Viewport pages indent the prompt and response two columns with display
 properties, so copied text has no added spaces. The sent prompt uses the
-`t3-shell-viewport-prompt` face.
+`t3-shell-viewport-prompt` face. The viewport's header line shows the page
+kind, the thread's title and status, and the page position (such as `27/27`),
+which stays visible when the window is narrow: the title is cut first. Key
+hints follow the page (reading, composing, a pending request, a running turn)
+and show the keys as your bindings and Evil leave them; set
+`t3-shell-viewport-key-hints` to nil to hide them.
 
 Tables fit the narrowest window showing the buffer. Very narrow windows show
 each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to
@@ -324,7 +329,7 @@ In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 | `M-p`, `M-n`, `M-r` | Previous or next sent prompt; search them. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. |
 | `C-c C-e` | Load earlier history. |
-| `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item; jump to a pending request. |
+| `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item (prompt, start of a response, fold or expanded output, link, button, code block, figure, request); jump to a pending request. |
 | `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |
@@ -348,6 +353,34 @@ the same profile with `C-c C-c` and `M-RET`; plain `RET` still inserts a
 newline there. Idle primary submission, queued edits and request responses
 are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
+
+### Viewport
+
+`C-c C-o` switches between a shell and its viewport. On a view page:
+
+| Key | Action |
+| --- | --- |
+| `n`, `p`, `TAB`, `S-TAB` | Next or previous item, as `C-c C-n`/`C-c C-p` in the shell. Past the page's last item, the next page's first; before its first, the previous page's last (on the first loaded page, earlier history). |
+| `f`, `b`, `<`, `>` | Next, previous, first and newest page. |
+| `RET` | Act on the button, fold or link at point. |
+| `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
+| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). It refuses while a compose or shell draft exists; a refused send keeps the text as the compose draft. |
+| `C-c C-a`, `C-c C-c` | Go to the pending request; stop the running turn. |
+| `C-c .` | Actions, including finding a message in the thread (the match's page is shown), review work and queued prompts, which run against the viewport's shell. |
+| `?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
+
+Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
+`-yank` put their text in the compose draft, after any parked draft.
+
+On the compose page, `C-c C-c` and `M-RET` submit, `C-c C-q` queues, `C-c C-k`
+discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
+`M-n` cycle this thread's earlier prompts and `M-r` searches them; the unsent
+draft is kept, and `M-n` past the newest prompt brings it back. `C-c ?` lists
+the keys.
+
+With Evil, view pages also get `g f`/`g b` (pages), `] ]`/`[ [` (items),
+`g r`/`g R` (reply), `g m` (follow up), `g a` (pending request) and `g y`,
+`g !`, `g n`, `g v` (request responses). `TAB` and `RET` keep their meaning.
 
 ### Sidebar
 
