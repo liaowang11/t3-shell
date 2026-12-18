@@ -1367,3 +1367,71 @@
     (should (memq 't3-shell-return commands))
     (dolist (command commands)
       (should (or (commandp command) (autoloadp (symbol-function command)))))))
+
+;; Fragment bodies are indented by display prefixes that nest, so wrapped
+;; output keeps its column and copying it copies no indentation.
+(ert-deftest t3-shell-ui-fragment-body-indents-by-display-prefix ()
+  (let* ((t3-shell-ui--folds nil)
+         (inner (t3-shell-ui-fragment "i" nil "Inner" nil nil "line one\nline two\n\n" nil))
+         (outer (t3-shell-ui-fragment "o" nil "Outer" nil nil (string-trim-right inner "\n") nil)))
+    (should (equal "▼ Outer\n▼ Inner\nline one\nline two\n" (substring-no-properties outer)))
+    (should-not (get-text-property 0 'line-prefix outer))
+    (should (equal "    " (get-text-property (string-search "Inner" outer) 'line-prefix outer)))
+    (dolist (prop '(line-prefix wrap-prefix))
+      (should (equal "        " (get-text-property (string-search "two" outer) prop outer))))
+    (with-temp-buffer
+      (insert outer)
+      (kill-ring-save (point-min) (point-max))
+      (should (equal "▼ Outer\n▼ Inner\nline one\nline two\n" (current-kill 0))))))
+
+;; Completed activity reads quieter than the answer but stays foldable;
+;; failures keep their emphasis.
+(ert-deftest t3-shell-ui-settled-activity-is-dim ()
+  (let* ((t3-shell-ui--folds nil)
+         (render (lambda (status)
+                   (mapconcat #'cdr (t3-shell-ui-blocks
+                                     `((visibleTurnItems
+                                        . (((item . ((id . "c1") (type . "command_execution") (status . ,status)
+                                                     (input . "git push") (output . "done")))))))
+                                     nil)
+                              "")))
+         (done (funcall render "completed"))
+         (failed (funcall render "failed"))
+         (label (lambda (text icon) (+ (string-search icon text) 2))))
+    (should (eq 't3-shell-activity-settled (get-text-property (funcall label done "✓") 'face done)))
+    (should (get-text-property (funcall label done "✓") 't3-shell-fold done))
+    (should (eq 'highlight (get-text-property (funcall label done "✓") 'mouse-face done)))
+    (should (eq 't3-shell-ok (get-text-property (string-search "✓" done) 'face done)))
+    (should (eq 't3-shell-fragment-label (get-text-property (funcall label failed "✗") 'face failed)))))
+
+(ert-deftest t3-shell-ui-worked-for-row-is-dim ()
+  (let* ((projection
+          '((runs . (((id . "r1") (status . "completed") (startedAt . "2026-11-24T10:00:00.000Z")
+                      (completedAt . "2026-11-24T10:00:05.000Z"))))
+            (visibleTurnItems
+             . (((item . ((id . "u1") (type . "user_message") (text . "one") (runId . "r1"))))
+                ((item . ((id . "c1") (type . "command_execution") (input . "ls") (runId . "r1") (status . "completed"))))
+                ((item . ((id . "a1") (type . "assistant_message") (text . "answer") (runId . "r1") (status . "completed"))))))))
+         (text (mapconcat #'cdr (t3-shell-ui-blocks projection nil) ""))
+         (at (string-search "Worked for" text)))
+    (should (eq 't3-shell-activity-settled (get-text-property at 'face text)))
+    (should (equal "t:r1" (get-text-property at 't3-shell-fold text)))))
+
+;; The shell keeps its own column: no reading inset on the transcript, and
+;; nothing presentational leaks into typed input.
+(ert-deftest t3-shell-transcript-prefixes-stay-out-of-input ()
+  (let* ((session (t3-shell-unit--session
+                   '(((id . "m") (type . "assistant_message") (text . "Answer\n\n- a long list item") (status . "completed")))))
+         (buffer (t3-shell--session-buffer session)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (goto-char (point-min))
+          (search-forward "Answer")
+          (should-not (get-text-property (match-beginning 0) 'line-prefix))
+          (goto-char (point-max))
+          (insert "typed")
+          (should (equal "typed" (t3-shell--input)))
+          (dolist (pos (number-sequence (marker-position t3-shell--input-start) (1- (point-max))))
+            (should-not (get-text-property pos 'line-prefix))
+            (should-not (get-text-property pos 'wrap-prefix))))
+      (kill-buffer buffer))))

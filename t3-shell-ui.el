@@ -66,6 +66,9 @@
   "Permission and question box borders.")
 (defface t3-shell-button '((t :inherit (bold link) :underline nil))
   "Inline buttons.")
+(defface t3-shell-activity-settled '((t :inherit shadow))
+  "Face for the labels of completed activity rows, such as Worked for."
+  :group 't3-shell)
 (defface t3-shell-error-box '((t :inherit error))
   "Error box borders.")
 
@@ -215,10 +218,20 @@ thread.  `unlisted' is the switcher's status for a draft."
   (let ((line (car (split-string (string-trim (or text "")) "\n"))))
     (truncate-string-to-width (or line "") (or limit 100) nil nil "…")))
 
-(defun t3-shell-ui--indent (text prefix)
-  (if (string-empty-p text) ""
-    (let ((lines (split-string (string-trim-right text "\n") "\n")))
-      (concat (mapconcat (lambda (line) (concat prefix line)) lines "\n") "\n"))))
+(defun t3-shell-ui-prefix-lines (text prefix &optional start end)
+  "Indent TEXT from START to END by PREFIX for display only; return TEXT.
+PREFIX goes before each character's `line-prefix' and `wrap-prefix', so text
+that already lays out its own prefixes nests inside.  The characters stay as
+they are, so copying the text copies no indentation.  Modifies TEXT."
+  (let ((end (or end (length text))))
+    (dolist (prop '(line-prefix wrap-prefix))
+      (let ((pos (or start 0)))
+        (while (< pos end)
+          (let ((next (next-single-property-change pos prop text end))
+                (old (get-text-property pos prop text)))
+            (put-text-property pos next prop (if (stringp old) (concat prefix old) prefix) text)
+            (setq pos next)))))
+    text))
 
 (defun t3-shell-ui--tail (text)
   (let ((text (or text "")))
@@ -232,11 +245,14 @@ thread.  `unlisted' is the switcher's status for a draft."
   (pcase (and t3-shell-ui--folds (gethash key t3-shell-ui--folds))
     ('open nil) ('closed t) (_ default-closed)))
 
-(defun t3-shell-ui--fold-header (key icon label title right default-closed arrow)
-  "Build a clickable header for a fragment or a whole turn."
+(defun t3-shell-ui--fold-header (key icon label title right default-closed arrow &optional face)
+  "Build a clickable header for a fragment or a whole turn.
+FACE, when non-nil, replaces the label and title faces."
   (let ((header (concat (propertize arrow 'face 't3-shell-dim)
-                         (when icon (concat icon " ")) (propertize label 'face 't3-shell-fragment-label)
-                         (if (t3-shell-string title) (concat "  " (propertize title 'face 't3-shell-fragment-title)) "")
+                         (when icon (concat icon " ")) (propertize label 'face (or face 't3-shell-fragment-label))
+                         (if (t3-shell-string title)
+                             (concat "  " (propertize title 'face (or face 't3-shell-fragment-title)))
+                           "")
                          (if (t3-shell-string right) (concat "  " right) "")
                          ;; The newline belongs to the header, so RET at its end still folds.
                          "\n")))
@@ -247,21 +263,26 @@ thread.  `unlisted' is the switcher's status for a draft."
                          header)
     header))
 
-(defun t3-shell-ui-fragment (key icon label title right body &optional default-closed)
+(defun t3-shell-ui-fragment (key icon label title right body &optional default-closed face)
   "A foldable fragment string.
 KEY identifies its fold state; ICON, LABEL and TITLE build the header,
-RIGHT is a right-hand annotation and BODY the expandable text."
+RIGHT is a right-hand annotation and BODY the expandable text, indented
+by display prefixes.  FACE, when non-nil, replaces the header's faces."
   (let* ((has-body (and body (not (string-empty-p body))))
          (closed (and has-body (t3-shell-ui--folded-p key default-closed)))
          (arrow (cond ((not has-body) "  ") (closed "▶ ") (t "▼ ")))
-         (header (t3-shell-ui--fold-header key icon label title right default-closed arrow)))
+         (header (t3-shell-ui--fold-header key icon label title right default-closed arrow face)))
     (concat header
             (if (or closed (not has-body)) ""
-              (let ((text (t3-shell-ui--indent body "    ")))
+              (let ((text (t3-shell-ui-prefix-lines (concat (string-trim-right body "\n") "\n") "    ")))
                 (add-text-properties 0 (length text) (list 't3-shell-fold-body key) text)
                 text)))))
 
 ;;;; Tool items
+
+(defun t3-shell-ui--settled-face (status)
+  "`t3-shell-activity-settled' when STATUS is finished without failing."
+  (and (member status '("completed" "idle" "cancelled" "interrupted")) 't3-shell-activity-settled))
 
 (defconst t3-shell-ui--tool-types
   '("command_execution" "file_change" "file_search" "web_search" "dynamic_tool" "subagent" "reasoning"))
@@ -1027,10 +1048,16 @@ Like stock, workspace preparation is hidden unless it deferred work."
                (_ t))))
          rows)))))
 
+(defvar-local t3-shell-ui--inset ""
+  "Display-only indentation of prompts and responses in this buffer.
+Viewport view pages set it; the shell leaves its transcript flush left.")
+
 (defun t3-shell-ui--table-width ()
-  "Fit tables to the narrowest window displaying this transcript."
+  "Fit tables to the narrowest window displaying this transcript.
+Leave room for the display-only `t3-shell-ui--inset'."
   (let ((windows (get-buffer-window-list nil nil t)))
-    (when windows (max 1 (1- (apply #'min (mapcar #'window-body-width windows)))))))
+    (when windows
+      (max 1 (- (apply #'min (mapcar #'window-body-width windows)) 1 (string-width t3-shell-ui--inset))))))
 
 (defvar-local t3-shell-ui--render-width nil
   "Table width used for the last transcript render.")
@@ -1172,7 +1199,8 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                                  (pcase-let ((`(,label ,title ,right ,body) (t3-shell-ui-tool-label item)))
                                    (t3-shell-ui-fragment (concat "i:" (alist-get 'id item))
                                                          (t3-shell-ui--icon (alist-get 'status item))
-                                                         label title right body t)))
+                                                         label title right body t
+                                                         (t3-shell-ui--settled-face (alist-get 'status item)))))
                                items "")))
                (if (= (length items) 1)
                    (push (cons key (concat children "\n")) blocks)
@@ -1180,7 +1208,8 @@ SESSION, when supplied, gives interactive request cards an exact owner."
                              (concat (t3-shell-ui-fragment
                                       key (t3-shell-ui--icon status) (t3-shell-ui-activity-summary items) nil
                                       (and (equal status "mixed") (> failed 0) (format "%d failed" failed))
-                                      (string-trim-right children "\n") default-closed)
+                                      (string-trim-right children "\n") default-closed
+                                      (t3-shell-ui--settled-face status))
                                      "\n"))
                        blocks))
                (when-let* ((parent (gethash (alist-get 'id (car items)) parents)))
@@ -1211,7 +1240,9 @@ SESSION, when supplied, gives interactive request cards an exact owner."
               (dolist (entry work) (puthash (alist-get 'id entry) key parents))
               (push (cons key (if work
                                   (concat (t3-shell-ui--fold-header
-                                           key nil line nil nil t (if (t3-shell-ui--folded-p key t) "▶ " "▼ ")) "\n")
+                                           key nil line nil nil t (if (t3-shell-ui--folded-p key t) "▶ " "▼ ")
+                                           't3-shell-activity-settled)
+                                          "\n")
                                 (t3-shell-ui--notice line)))
                     blocks)))
           (cond

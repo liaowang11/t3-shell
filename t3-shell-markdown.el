@@ -1075,6 +1075,39 @@ Return (RENDERED . CONSUMED) or nil for incomplete streamed markup."
 
 (defconst t3-shell-markdown--quote-prefix (rx bos (* blank) ">" (? blank)))
 
+(defun t3-shell-markdown--list-item (indent marker text)
+  "A rendered list item line: INDENT, MARKER and TEXT.
+Wrapped lines hang under TEXT through `wrap-prefix', a display property."
+  (let ((item (concat indent marker " " text)))
+    (add-text-properties 0 (length item)
+                         (list 'wrap-prefix (make-string (string-width (concat indent marker " ")) ?\s)
+                               't3-shell-markdown-list t)
+                         item)
+    (concat item "\n")))
+
+(defun t3-shell-markdown--block-kind (chunk)
+  "The kind of rendered block CHUNK: `code', `table', `list' or `prose'."
+  (cond ((text-property-not-all 0 (length chunk) 't3-shell-code nil chunk) 'code)
+        ((get-text-property 0 't3-shell-table chunk) 'table)
+        ((get-text-property 0 't3-shell-markdown-list chunk) 'list)
+        (t 'prose)))
+
+(defun t3-shell-markdown--space-blocks (chunks)
+  "CHUNKS with exactly one blank line where a list, table or code block meets
+another block, and never two blank lines in a row.  Like agent-shell, prose
+next to prose or headings keeps the source's spacing."
+  (let ((out '()) (previous nil))
+    (dolist (chunk chunks)
+      (if (equal chunk "\n")
+          (unless (or (null out) (equal (car out) "\n")) (push chunk out))
+        (let ((kind (t3-shell-markdown--block-kind chunk)))
+          (when (and previous (not (equal (car out) "\n"))
+                     (or (not (eq kind previous)) (memq kind '(code table))))
+            (push "\n" out))
+          (push chunk out)
+          (setq previous kind))))
+    (nreverse out)))
+
 (defun t3-shell-markdown-render (text)
   "Render Markdown TEXT into a propertized string ending in a newline.
 Headings and footnotes carry `t3-shell-markdown-anchor' for fragment links;
@@ -1184,21 +1217,22 @@ the whole result carries one `t3-shell-markdown-doc' value."
                    (bullet (cond ((null task) (nth (mod depth 3) '("•" "◦" "▪")))
                                  ((string-match-p "[xX]" task) "☑")
                                  (t "☐"))))
-              (push (concat (match-string 1 line)
-                            (propertize bullet 'face 't3-shell-markdown-bullet) " "
-                            (t3-shell-markdown-inline (match-string 4 line)) "\n")
+              (push (t3-shell-markdown--list-item
+                     (match-string 1 line) (propertize bullet 'face 't3-shell-markdown-bullet)
+                     (t3-shell-markdown-inline (match-string 4 line)))
                     out)))
            ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
             (flush)
-            (push (concat (match-string 1 line) (propertize (match-string 2 line) 'face 't3-shell-markdown-bullet) " "
-                          (t3-shell-markdown-inline (match-string 3 line)) "\n")
+            (push (t3-shell-markdown--list-item
+                   (match-string 1 line) (propertize (match-string 2 line) 'face 't3-shell-markdown-bullet)
+                   (t3-shell-markdown-inline (match-string 3 line)))
                   out))
            ((string-blank-p line)
             (flush)
             (unless (or (null out) (equal (car out) "\n")) (push "\n" out)))
            (t (push line para)))))
       (flush))
-    (let ((result (apply #'concat (nreverse out))))
+    (let ((result (apply #'concat (t3-shell-markdown--space-blocks (nreverse out)))))
       (when (string-suffix-p "\n\n" result) (setq result (substring result 0 -1)))
       (put-text-property 0 (length result) 't3-shell-markdown-doc (list 'doc) result)
       result)))

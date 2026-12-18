@@ -110,9 +110,12 @@ and :kind (`prompt', `response', `activity' or nil)."
              (line (substring-no-properties text pos eol)))
         (unless (string-blank-p line)
           (let* ((indent (- (length line) (length (string-trim-left line))))
-                 (header (get-text-property (+ pos indent) 't3-shell-fold text)))
+                 (header (get-text-property (+ pos indent) 't3-shell-fold text))
+                 ;; Fold bodies are indented by `line-prefix', not by spaces.
+                 (prefix (get-text-property (+ pos indent) 'line-prefix text))
+                 (column (+ indent (if (stringp prefix) (string-width prefix) 0))))
             ;; Fold headers nest by indentation: a group's children sit four columns in.
-            (setq stack (seq-remove (lambda (entry) (>= (car entry) indent)) stack))
+            (setq stack (seq-remove (lambda (entry) (>= (car entry) column)) stack))
             (let* ((anchor (or header (cdar stack)))
                    (count (puthash (cons anchor line) (1+ (gethash (cons anchor line) counts 0)) counts)))
               (push (list :line line :block key :page page :anchor anchor :occurrence count
@@ -125,7 +128,7 @@ and :kind (`prompt', `response', `activity' or nil)."
                                       ((and first (equal type "assistant_message")) 'response)))
                     records))
             (setq first nil)
-            (when header (push (cons indent header) stack))))
+            (when header (push (cons column header) stack))))
         (setq pos (1+ eol))))
     (nreverse records)))
 

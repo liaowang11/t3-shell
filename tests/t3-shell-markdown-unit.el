@@ -182,7 +182,8 @@
 
 (ert-deftest t3-shell-markdown-blocks-after-formatted-paragraph ()
   (pcase-dolist (`(,source ,expected)
-                 '(("1. **First**" "1. First") ("- [x] Done" "☑ Done")
+                 ;; A list is framed by a blank line; prose-like blocks are not.
+                 '(("1. **First**" "\n1. First") ("- [x] Done" "\n☑ Done")
                    ("> Quote" "▎ Quote") ("## Heading" "Heading")
                    ("[^a]: Note" "[a]: Note")))
     (should (equal (concat "Intro\n" expected "\n")
@@ -195,7 +196,7 @@
 
 (ert-deftest t3-shell-markdown-fence-indent-and-line-endings ()
   (let ((out (t3-shell-markdown-render "  ~~~\r\n a\r\n   b\r\n  ~~~\r\nEnd")))
-    (should (equal "a\n b\nEnd\n" out))
+    (should (equal "a\n b\n\nEnd\n" out))
     (should (equal "a\n b" (get-text-property 0 't3-shell-code out)))))
 
 (ert-deftest t3-shell-markdown-fence-only-selects-configured-modes ()
@@ -208,7 +209,7 @@
 
 (ert-deftest t3-shell-markdown-definition-after-code ()
   (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
-    (should (equal "doc\nx\n" out))
+    (should (equal "doc\n\nx\n" out))
     (should (equal "notes.md" (t3-shell-markdown-unit--link out "doc")))))
 
 (ert-deftest t3-shell-markdown-table-code-and-column-count ()
@@ -277,8 +278,30 @@
 (ert-deftest t3-shell-markdown-nested-lists-and-quoted-blocks ()
   (let ((out (t3-shell-markdown-render
               "1. First\n   - **Indented**\n\n> - [x] Done\n> > [Read](notes.md)\n> ```\n> *literal*\n> ```")))
-    (should (equal "1. First\n   ◦ Indented\n\n▎ ☑ Done\n▎ ▎ Read\n▎ *literal*\n" out))
+    (should (equal "1. First\n   ◦ Indented\n\n▎ ☑ Done\n▎ \n▎ ▎ Read\n▎ \n▎ *literal*\n" out))
     (should (equal "notes.md" (t3-shell-markdown-unit--link out "Read")))))
+
+;; Wrapped list items hang under their text, not under the bullet.  The
+;; hanging indent is display-only: the text keeps just its source indentation.
+(ert-deftest t3-shell-markdown-list-items-hang-when-wrapped ()
+  (let ((out (t3-shell-markdown-render "- first item\n  - nested item\n10. tenth item")))
+    (should (equal "  " (get-text-property (string-search "first" out) 'wrap-prefix out)))
+    (should (equal "    " (get-text-property (string-search "nested" out) 'wrap-prefix out)))
+    (should (equal "    " (get-text-property (string-search "tenth" out) 'wrap-prefix out)))
+    (should-not (get-text-property (string-search "first" out) 'line-prefix out))
+    (should (equal "• first item\n  ◦ nested item\n10. tenth item\n" (substring-no-properties out)))))
+
+;; Lists, tables and code blocks get exactly one blank line where they meet
+;; other blocks, however the source spaced them; prose next to headings stays.
+(ert-deftest t3-shell-markdown-one-blank-line-between-block-types ()
+  (should (equal (concat "Intro\n\n• a\n• b\n\nAfter list\n\ncode\n\nmore\n\n"
+                         "┌───┬───┐\n│ h │ i │\n├───┼───┤\n│ 1 │ 2 │\n└───┴───┘\n\n"
+                         "Tail\n\nSteps\n\n• one\n\nNotes\nplain\n\nEnd\n")
+                 (substring-no-properties
+                  (t3-shell-markdown-render
+                   (concat "Intro\n- a\n- b\nAfter list\n```\ncode\n```\n```\nmore\n```\n"
+                           "| h | i |\n|---|---|\n| 1 | 2 |\nTail\n\n\n\n## Steps\n- one\n\n\n"
+                           "## Notes\nplain\n \n\t\nEnd"))))))
 
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here
