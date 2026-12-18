@@ -578,6 +578,29 @@
           (announce)
           (should-not (t3-viewport-unit--shows viewport "reply two")))))))
 
+(ert-deftest t3-shell-viewport-coalesces-streamed-pages ()
+  "The newest page gathers streamed updates into one redraw and ends on the last."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--streamed 0 "streaming"))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view)))
+          (t3-shell-render-synchronously nil)
+          (t3-shell-render-delay 30))
+      (with-current-buffer viewport (t3-shell-viewport--render))
+      (dotimes (i 4)
+        (t3-viewport-unit--project session (t3-viewport-unit--streamed 0 (format "streaming %d" i))))
+      (should-not (t3-viewport-unit--shows viewport "streaming 3"))
+      (with-current-buffer viewport
+        (let ((timer t3-shell--render-timer))
+          (should (timerp timer))
+          (cancel-timer timer)
+          (apply (timer--function timer) (timer--args timer))))
+      (should (t3-viewport-unit--shows viewport "streaming 3"))
+      ;; A state change draws the pending update at once.
+      (t3-viewport-unit--project session (t3-viewport-unit--streamed 0 "streaming 4"))
+      (should (timerp (buffer-local-value 't3-shell--render-timer viewport)))
+      (t3-shell--set-status session 'done nil)
+      (should-not (buffer-local-value 't3-shell--render-timer viewport))
+      (should (t3-viewport-unit--shows viewport "streaming 4")))))
+
 (ert-deftest t3-shell-viewport-earlier-page-shows-requests-at-once ()
   "A request on the newest page reaches the header and shell while reading an earlier one."
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--streamed 0 "streaming"))

@@ -1436,3 +1436,90 @@
             (should-not (get-text-property pos 'line-prefix))
             (should-not (get-text-property pos 'wrap-prefix))))
       (kill-buffer buffer))))
+
+;;;; Coalesced redraws
+
+(defun t3-shell-unit--answer (session text &optional request)
+  "Give SESSION a fresh projection whose answer reads TEXT and announce it.
+With REQUEST, a permission request is pending."
+  (setf (t3-shell-session-projection session)
+        `((thread . ((id . "t1") (title . "Unit")))
+          (visibleTurnItems . (((sourceItemId . "s0") (item . ((id . "u") (type . "user_message") (text . "go"))))
+                               ((sourceItemId . "s1") (item . ((id . "a") (type . "assistant_message") (text . ,text))))
+                               ,@(when request
+                                   '(((sourceItemId . "s2")
+                                      (item . ((id . "q") (type . "approval_request") (requestId . "q")
+                                               (requestKind . "command") (prompt . "rm -rf build"))))))))
+          ,@(when request '((runtimeRequests . (((id . "q") (status . "pending"))))))))
+  (t3-shell--emit "projection" session))
+
+(defun t3-shell-unit--fire-render-timer ()
+  "Run this buffer's pending redraw now, as its timer would."
+  (let ((timer t3-shell--render-timer))
+    (should (timerp timer))
+    (cancel-timer timer)
+    (apply (timer--function timer) (timer--args timer))))
+
+(ert-deftest t3-shell-coalesces-streamed-redraws ()
+  (let* ((t3-shell--sessions nil)
+         (t3-shell-render-synchronously nil)
+         (t3-shell-render-delay 30)
+         (session (t3-shell-unit--session nil))
+         (buffer (t3-shell--session-buffer session))
+         (draws 0))
+    (unwind-protect
+        (with-current-buffer buffer
+          (cl-letf* ((update (symbol-function 't3-shell-ui-update))
+                     ((symbol-function 't3-shell-ui-update)
+                      (lambda (blocks) (when (eq (current-buffer) buffer) (cl-incf draws)) (funcall update blocks))))
+            ;; Chunks within the interval after a redraw wait for one redraw.
+            (dotimes (i 5) (t3-shell-unit--answer session (format "chunk %d" i)))
+            (should (= 0 draws))
+            (t3-shell-unit--fire-render-timer)
+            (should (= 1 draws))
+            (should-not t3-shell--render-timer)
+            ;; The last chunk is the one shown.
+            (should (t3-shell-unit--shows buffer "chunk 4"))
+            ;; A request is drawn at once.
+            (t3-shell-unit--answer session "chunk 5" t)
+            (should (= 2 draws))
+            (should (t3-shell-unit--shows buffer "rm -rf build"))
+            (should-not t3-shell--render-timer)
+            ;; A pending redraw is flushed by the turn's end.
+            (t3-shell-unit--answer session "final answer" t)
+            (should (timerp t3-shell--render-timer))
+            (t3-shell--set-status session 'done nil)
+            (should-not t3-shell--render-timer)
+            (should (t3-shell-unit--shows buffer "final answer"))
+            ;; An explicit redraw cancels the pending one.
+            (t3-shell-unit--answer session "after" t)
+            (should (timerp t3-shell--render-timer))
+            (t3-shell-rerender)
+            (should-not t3-shell--render-timer)
+            (should (t3-shell-unit--shows buffer "after"))
+            ;; Zero delay redraws every update.
+            (let ((t3-shell-render-delay 0) (before draws))
+              (t3-shell-unit--answer session "sync 1" t)
+              (t3-shell-unit--answer session "sync 2" t)
+              (should (= (+ before 2) draws))
+              (should-not t3-shell--render-timer))))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-blocked-transition-redraws-once ()
+  (let* ((t3-shell--sessions nil)
+         (session (t3-shell-unit--session nil))
+         (buffer (t3-shell--session-buffer session))
+         (draws 0))
+    (unwind-protect
+        (with-current-buffer buffer
+          (t3-shell-unit--answer session "asking" t)
+          (cl-letf* ((rerender (symbol-function 't3-shell-rerender))
+                     ((symbol-function 't3-shell-rerender)
+                      (lambda () (cl-incf draws) (funcall rerender))))
+            (t3-shell--set-status session 'blocked 'permission)
+            (should (= 1 draws))
+            (should (t3-shell-unit--shows buffer "rm -rf build"))))
+      (kill-buffer buffer))))
+
+(defun t3-shell-unit--shows (buffer text)
+  (with-current-buffer buffer (save-excursion (goto-char (point-min)) (search-forward text nil t))))

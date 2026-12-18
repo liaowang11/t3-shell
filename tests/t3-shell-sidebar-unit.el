@@ -607,6 +607,39 @@
                            '("accept" "acceptForSession" "decline"))))
           (kill-buffer peek))))))
 
+(ert-deftest t3-shell-sidebar-peek-redraws-once-per-streamed-batch ()
+  "Item chunks do not redraw the peek; streamed projections redraw it once per batch."
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "b" "Streams"))
+    (let ((session (t3-shell-sidebar-unit--peek-session
+                    env "b" '((visibleTurnItems . [((item . ((type . "assistant_message") (text . "Hello"))))]))))
+          (t3-shell-render-synchronously nil)
+          (t3-shell-render-delay 30)
+          (draws 0))
+      (t3-shell-sidebar-render)
+      (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) (get-buffer-create " unit shell")))
+                ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
+        (goto-char (point-min))
+        (t3-shell-sidebar-next-row)
+        (let* ((peek (t3-shell-sidebar-peek))
+               (refresh (symbol-function 't3-shell-sidebar-peek-refresh)))
+          (unwind-protect
+              (cl-letf (((symbol-function 't3-shell-sidebar-peek-refresh)
+                         (lambda () (cl-incf draws) (funcall refresh))))
+                (dotimes (_ 3)
+                  (t3-shell--emit "agent-message-chunk" session '(:first nil))
+                  (t3-shell--emit "projection" session))
+                (should (= 0 draws))
+                (with-current-buffer peek
+                  (let ((timer t3-shell--render-timer))
+                    (cancel-timer timer)
+                    (apply (timer--function timer) (timer--args timer))))
+                (should (= 1 draws))
+                ;; Other events redraw at once.
+                (t3-shell--emit "state-changed" session nil)
+                (should (= 2 draws)))
+            (kill-buffer peek)))))))
+
 (ert-deftest t3-shell-sidebar-new-selects-exact-host-with-identical-checkout ()
   (let* ((t3-shell--projects (make-hash-table :test #'equal))
          (t3-shell--environments (make-hash-table :test #'equal))

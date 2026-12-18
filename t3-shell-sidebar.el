@@ -1701,6 +1701,7 @@ The value is (REQUEST . ITEM)."
                  (row (t3-shell-row env id))
                  (session (t3-shell-find-session env id))
                  (inhibit-read-only t))
+      (t3-shell-rendered session)
       (erase-buffer)
       (if (null row) (insert "This thread is gone.\n")
         (insert (mapconcat #'identity
@@ -1740,9 +1741,17 @@ thread, so it is not marked read.  Point stays in the sidebar."
       (setq t3-shell-sidebar--peek (cons env id))
       (when-let* ((session (t3-shell-find-session env id)))
         (setq t3-shell-sidebar--peek-token
-              (t3-shell-subscribe-to :session session
-                                     :on-event (lambda (_) (when (buffer-live-p peek)
-                                                             (with-current-buffer peek (t3-shell-sidebar-peek-refresh)))))))
+              (t3-shell-subscribe-to
+               :session session
+               :on-event (lambda (event)
+                           (when (buffer-live-p peek)
+                             (with-current-buffer peek
+                               (pcase (plist-get event :event)
+                                 ;; A "projection" follows each item's update.
+                                 ((or "agent-message-chunk" "tool-call-update"))
+                                 ("projection"
+                                  (t3-shell-schedule-render session #'t3-shell-sidebar-peek-refresh))
+                                 (_ (t3-shell-sidebar-peek-refresh)))))))))
       (t3-shell-sidebar-peek-refresh))
     (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--refresh-peeks)
     (display-buffer-in-side-window peek `((side . ,t3-shell-sidebar-side) (slot . 1)

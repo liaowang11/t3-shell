@@ -241,6 +241,30 @@ streamed update to it while the first page is shown."
             (push (t3-bench--ms #'t3-shell-viewport-last-page) samples)))
         (t3-bench--stats samples)))))
 
+(defun t3-bench--burst (turns per-turn)
+  "Redraws of shell and viewport for updates 10 ms apart with coalescing on.
+Return (UPDATES SHELL-DRAWS VIEWPORT-DRAWS), or nil before coalescing existed."
+  (when (boundp 't3-shell-render-synchronously)
+    (save-window-excursion
+      (t3-bench--with-thread (env _session shell turns per-turn)
+        (let* ((frames (t3-bench--frames turns per-turn))
+               (viewport (t3-bench--layout shell 'both))
+               (draws (list (cons shell 0) (cons viewport 0)))
+               (count (lambda (&rest _)
+                        (when-let* ((cell (assq (current-buffer) draws))) (cl-incf (cdr cell)))))
+               (t3-shell-render-synchronously nil))
+          (t3-shell--dispatch env (pop frames))
+          (sleep-for 0.1)
+          (advice-add 't3-shell-ui-update :before count)
+          (unwind-protect
+              (progn
+                (dolist (frame frames)
+                  (t3-shell--dispatch env frame)
+                  (sleep-for 0.01))
+                (sleep-for 0.1))
+            (advice-remove 't3-shell-ui-update count))
+          (list (length frames) (alist-get shell draws) (alist-get viewport draws)))))))
+
 (defun t3-bench--fmt (stats)
   (if stats (format "%7.2f %7.2f" (nth 0 stats) (nth 1 stats)) (format "%7s %7s" "-" "-")))
 
@@ -265,7 +289,11 @@ streamed update to it while the first page is shown."
         (princ (format "%-9s %-23s %5s %5s | %s |\n" name "page moves, cached" "" ""
                        (t3-bench--fmt (t3-bench--navigation turns per-turn nil))))
         (princ (format "%-9s %-23s %5s %5s | %s |\n" name "page moves after update" "" ""
-                       (t3-bench--fmt (t3-bench--navigation turns per-turn t))))))
+                       (t3-bench--fmt (t3-bench--navigation turns per-turn t))))
+        (pcase (t3-bench--burst turns per-turn)
+          (`(,updates ,shell ,viewport)
+           (princ (format "%-9s %-23s %d updates 10 ms apart: shell drew %d times, viewport %d\n"
+                          name "coalesced burst" updates shell viewport))))))
     (when t3-bench--compiled (delete-directory t3-bench--compiled t))))
 
 (defvar t3-bench-no-main nil "Non-nil to load the benchmark without running it.")

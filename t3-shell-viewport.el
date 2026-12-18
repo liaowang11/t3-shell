@@ -133,9 +133,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
        (rename-buffer (concat (buffer-name t3-shell-viewport--shell) t3-shell-viewport--suffix) t))
      (force-mode-line-update))
     ("projection"
-     (when (derived-mode-p 't3-shell-viewport-view-mode)
-       (t3-shell-viewport--update))
-     (force-mode-line-update))
+     (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
     ((or "state-changed" "history-paged" "connection" "thread-deleted" "error")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
@@ -145,10 +143,13 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
   "Show the session's new projection.
 An earlier page whose inputs are unchanged keeps its text; only the page count
 and header can have changed, and those it already shows."
-  (let ((shown t3-shell-viewport--shown))
-    (unless (and shown (eq (cdr shown) t3-shell-ui--blocks)
-                 (equal (car shown) (t3-shell-viewport--page-inputs)))
-      (t3-shell-viewport--render))))
+  (when (derived-mode-p 't3-shell-viewport-view-mode)
+    (let ((shown t3-shell-viewport--shown))
+      (if (and shown (eq (cdr shown) t3-shell-ui--blocks)
+               (equal (car shown) (t3-shell-viewport--page-inputs)))
+          (t3-shell-rendered t3-shell-viewport--session)
+        (t3-shell-viewport--render))))
+  (force-mode-line-update))
 
 ;;;; Pages
 
@@ -423,6 +424,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
 
 (defun t3-shell-viewport--render (&optional goto)
   "Show the current page.  GOTO is `top', `remembered' or (KEY . OFFSET)."
+  (t3-shell-rendered t3-shell-viewport--session)
   (let* ((session t3-shell-viewport--session)
          (shell t3-shell-viewport--shell)
          (pages (t3-shell-viewport-pages session)))

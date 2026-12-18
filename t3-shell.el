@@ -270,20 +270,99 @@ Neither preset changes an idle submission, request answer or explicit command."
     (mapc #'t3-shell-unsubscribe t3-shell--buffer-subscriptions)
     (t3-shell-close-session t3-shell--session)))
 
+;;;; Coalesced redraws
+
+(defcustom t3-shell-render-delay 0.04
+  "Seconds over which a transcript gathers streamed updates into one redraw.
+While an agent streams, its shell and viewport redraw at most once per this
+interval and always end on the newest update.  Requests, errors, state changes
+and the turn's end redraw at once.  Zero redraws on every update."
+  :type 'number
+  :group 't3-shell)
+
+(defvar t3-shell-render-synchronously noninteractive
+  "Non-nil to redraw on every update, ignoring `t3-shell-render-delay'.
+Batch sessions, such as tests, start with it on.")
+
+(defvar-local t3-shell--render-timer nil "Timer of this buffer's pending redraw.")
+(defvar-local t3-shell--render-time 0 "When this buffer last redrew, as a float time.")
+(defvar-local t3-shell--render-mark nil "`t3-shell--render-mark' at the last redraw.")
+(dolist (var '(t3-shell--render-timer t3-shell--render-time t3-shell--render-mark))
+  (put var 'permanent-local t))
+
+(defun t3-shell--render-mark (session)
+  "What in SESSION must redraw at once when it changes.
+Its pending requests, its children's approvals and its active runs."
+  (let ((projection (t3-shell-session-projection session)))
+    (list (delq nil (mapcar (lambda (request)
+                              (and (equal (alist-get 'status request) "pending") (alist-get 'id request)))
+                            (alist-get 'runtimeRequests projection)))
+          (gethash session t3-shell--child-approval-keys)
+          (delq nil (mapcar (lambda (run)
+                              (and (member (alist-get 'status run) '("preparing" "starting" "running" "waiting"))
+                                   (alist-get 'id run)))
+                            (alist-get 'runs projection))))))
+
+(defun t3-shell-rendered (session)
+  "Note that this buffer just redrew SESSION: drop any pending redraw.
+Renderers call this, so that an explicit redraw is never followed by a stale
+scheduled one and the next streamed update counts from it."
+  (when (timerp t3-shell--render-timer)
+    (cancel-timer t3-shell--render-timer))
+  (setq t3-shell--render-timer nil
+        t3-shell--render-time (float-time)
+        t3-shell--render-mark (and session (t3-shell--render-mark session))))
+
+(defun t3-shell-schedule-render (session render)
+  "Call RENDER in this buffer for SESSION's newest projection, soon.
+Call it at once unless this buffer redrew less than `t3-shell-render-delay'
+ago and SESSION's `t3-shell--render-mark' is unchanged; then call it once when
+the interval ends, however many updates arrive meanwhile.  RENDER reads the
+session when it runs and must call `t3-shell-rendered' when it redraws."
+  (cond
+   ((or t3-shell-render-synchronously (not (> t3-shell-render-delay 0))
+        (not (equal t3-shell--render-mark (t3-shell--render-mark session))))
+    (funcall render))
+   ((timerp t3-shell--render-timer))
+   (t
+    (let ((wait (- (+ t3-shell--render-time t3-shell-render-delay) (float-time))))
+      (if (<= wait 0)
+          (funcall render)
+        (setq t3-shell--render-timer
+              (run-at-time wait nil #'t3-shell--run-scheduled-render (current-buffer) render)))))))
+
+(defun t3-shell--run-scheduled-render (buffer render)
+  "Call RENDER in BUFFER, if it is live, for its scheduled redraw."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq t3-shell--render-timer nil)
+      (funcall render))))
+
+(defun t3-shell-flush-render ()
+  "Redraw now if this buffer has a redraw pending."
+  (when (timerp t3-shell--render-timer)
+    (apply #'t3-shell--run-scheduled-render (timer--args t3-shell--render-timer))))
+
+(defun t3-shell--refresh ()
+  "Redraw this shell and mark it visited when shown."
+  (t3-shell-rerender)
+  (t3-shell--maybe-visit))
+
 (defun t3-shell--on-session-event (event)
   (let ((session (plist-get event :session)))
     (when (t3-shell-session-live-p session)
       (with-current-buffer (t3-shell-session-buffer session)
         (pcase (plist-get event :event)
-          ((or "projection" "connection" "thread-deleted" "error" "provider-banners")
-           (t3-shell-rerender)
-           (t3-shell--maybe-visit))
+          ("projection" (t3-shell-schedule-render session #'t3-shell--refresh))
+          ((or "connection" "thread-deleted" "error" "provider-banners")
+           (t3-shell--refresh))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
            (t3-shell-rerender)
            (force-mode-line-update))
           ((or "permission-request" "question-request")
-           (t3-shell-rerender)
+           ;; "state-changed" has just redrawn; only a redraw still pending needs one.
+           (t3-shell-flush-render)
            (t3-shell--offer-request)))))))
 
 (defun t3-shell--rename ()
@@ -294,9 +373,12 @@ Neither preset changes an idle submission, request answer or explicit command."
         (rename-buffer name t)))))
 
 (defun t3-shell-rerender ()
-  "Redraw this buffer's transcript from its session."
+  "Redraw this buffer's transcript from its session.
+Interactively, first forget the rendering it caches."
   (interactive)
   (when-let* ((session t3-shell--session))
+    (when (called-interactively-p 'interactive) (t3-shell-ui-invalidate-cache))
+    (t3-shell-rendered session)
     (let ((projection (t3-shell-session-projection session)))
       (t3-shell-ui-update
        (append
