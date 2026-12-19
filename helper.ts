@@ -2295,7 +2295,7 @@ async function undoThreads(session: ConnectedSession) {
       else await executeThreadUndo(plan, async (step) => { await dispatch(session, undoCommand(threadId, step)); return true; }, (ok) => ok);
       undone++;
     } catch (error) {
-      failures.push(error instanceof Error ? error.message : String(error));
+      failures.push(message(error, "T3 could not undo this change."));
     }
   }));
   if (undone === 0 && failures.length) throw new HelperError(failures[0]!);
