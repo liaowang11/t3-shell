@@ -1242,6 +1242,21 @@ flight, enqueue ON-READY to run with (PROCESS ERROR) and return `updating'."
       (when (and notify (> restarted 0))
         (message "T3 Shell: restarted %d helper(s) with updated helper" restarted)))))
 
+(defun t3-shell-mode-line-escape (string)
+  "STRING with each % doubled, keeping text properties; nil stays nil.
+A string an `:eval' form returns to `header-line-format' or the mode line
+is read as a format, so a % in a thread title or a percentage would vanish
+or expand."
+  (if (not (and string (string-search "%" string)))
+      string
+    (let ((start 0) parts pos)
+      (while (setq pos (string-search "%" string start))
+        (push (substring string start (1+ pos)) parts)
+        (push (substring string pos (1+ pos)) parts)
+        (setq start (1+ pos)))
+      (push (substring string start) parts)
+      (apply #'concat (nreverse parts)))))
+
 (defvar t3-shell--sessions)
 (declare-function t3-shell-session-env "t3-shell-session")
 

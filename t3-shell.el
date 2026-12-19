@@ -186,7 +186,7 @@ Neither preset changes an idle submission, request answer or explicit command."
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
   (setq-local line-move-visual t)
-  (setq-local header-line-format '((:eval (t3-shell--header-line))))
+  (setq-local header-line-format '((:eval (t3-shell-mode-line-escape (t3-shell--header-line)))))
   (setq-local mode-line-process '((:eval (t3-shell--mode-line-status)) "  C-c . Actions"))
   (setq-local t3-shell-markdown-link-function #'t3-shell--follow-link)
   (setq-local font-lock-defaults '(nil t))

@@ -746,7 +746,7 @@ sets it off, and a folded header ends in \" ⋯\"."
       (setq t3-shell-sidebar--more (> (t3-shell-sidebar--unloaded) 0))
       (dolist (group (t3-shell-sidebar--groups entries))
         (when (t3-shell-sidebar--insert-group group width) (setq fetch t))))
-    (setq header-line-format (t3-shell-sidebar--header-line entries))
+    (setq header-line-format (t3-shell-mode-line-escape (t3-shell-sidebar--header-line entries)))
     (goto-char (point-min))
     (let ((row (and at-key (text-property-search-forward
                             't3-shell-sidebar-row at-key

@@ -543,7 +543,8 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   (setq-local font-lock-defaults '(nil t))
   (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format
-              '((:eval (t3-shell-viewport--header-line (t3-shell-viewport--header-width)))))
+              '((:eval (t3-shell-mode-line-escape
+                        (t3-shell-viewport--header-line (t3-shell-viewport--header-width))))))
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (setq-local t3-shell-ui-item-boundary-function #'t3-shell-viewport--item-boundary)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
@@ -1005,7 +1006,8 @@ While the agent works, name what each submit key does: steer or queue."
   (setq-local t3-shell-compose--clipboard-owner t3-shell-viewport--shell)
   (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format
-              '((:eval (t3-shell-viewport--header-line (t3-shell-viewport--header-width)))))
+              '((:eval (t3-shell-mode-line-escape
+                        (t3-shell-viewport--header-line (t3-shell-viewport--header-width))))))
   (t3-shell-compose-setup-attachments)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
