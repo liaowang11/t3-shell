@@ -299,6 +299,12 @@ const server = http.createServer((req, res) => {
     req.on("end", () => res.writeHead(204).end());
     return;
   }
+  // Slow uploads take 16 s each; a hung one never answers.
+  if (req.method === "POST" && /^\/api\/attachments\/upload\/(slow|hang)-/.test(req.url)) {
+    req.resume();
+    if (req.url.includes("/slow-")) req.on("end", () => setTimeout(() => res.writeHead(204).end(), 16_000));
+    return;
+  }
   if (req.method === "GET" && req.url === "/.well-known/t3/environment") {
     assert.equal(req.headers.authorization, undefined);
     res.writeHead(descriptorStatus, { "Content-Type": "application/json" });
@@ -548,13 +554,13 @@ createInterface({ input: helper.stdout }).on("line", (line) => {
   }
 });
 
-function request(method, params = {}) {
+function request(method, params = {}, timeout = 10_000) {
   const id = ++sequence;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Timed out waiting for ${method}`));
-    }, 10_000);
+    }, timeout);
     pending.set(id, (reply) => {
       clearTimeout(timer);
       resolve(reply);

@@ -1523,9 +1523,11 @@ const decodeUpload = Schema.decodeUnknownSync(AttachmentCreateUploadUrlInput);
 const decodeImageAttachment = Schema.decodeUnknownSync(ChatImageAttachment);
 const decodeFileAttachment = Schema.decodeUnknownSync(ChatFileAttachment);
 
+// Each upload gets the usual deadline plus time for its bytes at a slow 64 KiB/s.
+const UPLOAD_MIN_BYTES_PER_SECOND = 64 * 1024;
+
 async function uploadDraftFiles(session: ConnectedSession, files: readonly unknown[]) {
   if (files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
-  const signal = rpcSignal(session);
   const ids: string[] = [];
   const attachments = [];
   try {
@@ -1539,12 +1541,13 @@ async function uploadDraftFiles(session: ConnectedSession, files: readonly unkno
       const type = PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.some((mime) => mime === mimeType) ? "image" : "file";
       const metadata = decodeUpload({ type, name: basename(file.path), mimeType, sizeBytes: body.size });
       const { attachmentId, relativeUrl } = await Effect.runPromise(
-        session.client[WS_METHODS.attachmentsCreateUploadUrl](metadata), { signal });
+        session.client[WS_METHODS.attachmentsCreateUploadUrl](metadata), { signal: rpcSignal(session) });
       ids.push(attachmentId);
       const url = sessionUrl(session, relativeUrl);
       if (!url) throw new HelperError("T3 returned an invalid attachment upload URL.");
       const response = await fetch(url, {
-        method: "POST", redirect: "error", headers: { "Content-Type": mimeType }, body, signal,
+        method: "POST", redirect: "error", headers: { "Content-Type": mimeType }, body,
+        signal: rpcSignal(session, INITIAL_TIMEOUT_MS + Math.ceil(body.size / UPLOAD_MIN_BYTES_PER_SECOND * 1000)),
       });
       await response.body?.cancel();
       if (!response.ok) throw new HelperError(`T3 attachment upload failed (HTTP ${response.status}).`);
@@ -1554,6 +1557,8 @@ async function uploadDraftFiles(session: ConnectedSession, files: readonly unkno
     return attachments;
   } catch (error) {
     // No launch or send was dispatched, so each pending upload is safe to release.
+    // A fresh deadline: the upload's own may be what expired.
+    const signal = rpcSignal(session);
     await Promise.allSettled(ids.map((attachmentId) => Effect.runPromise(
       session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal })));
     throw error instanceof HelperError ? error : new HelperError("T3 could not upload the selected attachment. Check its type, size and server permissions.");

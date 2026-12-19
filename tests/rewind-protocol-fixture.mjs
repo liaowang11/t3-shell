@@ -45,6 +45,7 @@ const queued = { ...projection, thread: { ...projection.thread, id: queueThread 
 export function rewindFixture() {
   const review = reviewCheckoutFixture(projection);
   let dispatchCount = 0, lastCommand;
+  const deleted = [];
   return {
     respond(frame, emit) {
       const reply = (value) => emit({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value } });
@@ -54,7 +55,11 @@ export function rewindFixture() {
       } else if (frame.tag === "orchestration.subscribeThread" && frame.payload.threadId === queueThread) {
         emit({ _tag: "Chunk", requestId: frame.id, values: [{ kind: "snapshot", snapshotSequence: 2, projection: queued }, { kind: "synchronized" }] });
       } else if (frame.tag === "attachments.createUploadUrl") {
-        reply({ attachmentId: "note", relativeUrl: "/api/attachments/upload/note", expiresAt: Date.now() + 60_000 });
+        const attachmentId = /^(slow|hang)-/.test(frame.payload.name) ? frame.payload.name.replace(/\.txt$/, "") : "note";
+        reply({ attachmentId, relativeUrl: `/api/attachments/upload/${attachmentId}`, expiresAt: Date.now() + 60_000 });
+      } else if (frame.tag === "attachments.delete") {
+        deleted.push(frame.payload.attachmentId);
+        reply(null);
       } else if (frame.tag === "orchestration.getTurnItem" && frame.payload.threadId === threadId) {
         reply({ item });
       } else if (frame.tag === "orchestration.dispatchCommand") {
@@ -111,6 +116,22 @@ export function rewindFixture() {
         assert.equal(lastCommand.type, "message.dispatch");
         assert.match(lastCommand.text, /^\[app\.ts\]\(t3-context:/);
         assert.doesNotMatch(lastCommand.text, /without additional text/);
+        await request("close", { threadId });
+
+        // Each file gets its own upload deadline, and a timed-out upload still releases its slot.
+        for (const name of ["slow-a.txt", "slow-b.txt", "hang-c.txt"]) writeFileSync(join(directory, name), name);
+        const file = (name) => ({ path: join(directory, name), mimeType: "text/plain" });
+        assert.equal((await request("open", { threadId, keep: true })).error, undefined);
+        const before = dispatchCount;
+        const [slow, hung] = await Promise.all([
+          request("send", { threadId, text: "two slow files", files: [file("slow-a.txt"), file("slow-b.txt")] }, 50_000),
+          request("send", { threadId, text: "one hung file", files: [file("hang-c.txt")] }, 50_000),
+        ]);
+        assert.equal(slow.error, undefined, slow.error);
+        assert.deepEqual(lastCommand.attachments.map(({ id }) => id), ["slow-a", "slow-b"]);
+        assert.match(hung.error, /could not upload/i);
+        assert.equal(dispatchCount, before + 1);
+        assert.deepEqual(deleted, ["hang-c"]);
         await request("close", { threadId });
       } finally {
         rmSync(directory, { recursive: true, force: true });
