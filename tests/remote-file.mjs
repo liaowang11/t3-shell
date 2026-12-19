@@ -305,7 +305,7 @@ server.on("upgrade", (req, socket) => {
           exit: {
             _tag: "Success",
             value: {
-              relativeUrl: `/api/assets/tok123/${encodeURIComponent(resource.path.split("/").at(-1) || "file")}`,
+              relativeUrl: `/api/assets/tok123/${encodeURIComponent((resource.path ?? "").split("/").at(-1) || "file")}`,
               expiresAt: 1790000000000,
               sourcePath: resource.path,
             },
@@ -446,6 +446,11 @@ try {
     insideWorkspace: false,
   });
   assert.match(badUrl.error, /invalid asset URL|could not create a preview URL/);
+
+  const attachmentUrl = await request("attachment-url", { attachmentId: "att-1" });
+  assert.equal(attachmentUrl.error, undefined, attachmentUrl.error);
+  assert.equal(attachmentUrl.result.url, `${origin}/api/assets/tok123/file`);
+  assert.deepEqual(assetUrlCalls.at(-1), { _tag: "attachment", attachmentId: "att-1", disposition: "attachment" });
 
   console.log("Remote file and asset URL wire suite passed.");
 } finally {

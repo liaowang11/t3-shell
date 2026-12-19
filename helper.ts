@@ -1381,6 +1381,17 @@ function requireProject(session: Session, id: ProjectId): OrchestrationProjectSh
   return project;
 }
 
+/** Resolves a server-minted URL; undefined unless it stays on the connected origin under `prefix`. */
+function sessionUrl(session: Session, relativeUrl: string, prefix = "/"): URL | undefined {
+  let url: URL;
+  try {
+    url = new URL(relativeUrl, session.origin);
+  } catch {
+    return undefined;
+  }
+  return url.origin === session.origin && url.pathname.startsWith(prefix) ? url : undefined;
+}
+
 function rpcSignal(session: Session, timeout = INITIAL_TIMEOUT_MS): AbortSignal {
   return AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(timeout)]);
 }
@@ -1530,7 +1541,9 @@ async function uploadDraftFiles(session: ConnectedSession, files: readonly unkno
       const { attachmentId, relativeUrl } = await Effect.runPromise(
         session.client[WS_METHODS.attachmentsCreateUploadUrl](metadata), { signal });
       ids.push(attachmentId);
-      const response = await fetch(new URL(relativeUrl, session.origin), {
+      const url = sessionUrl(session, relativeUrl);
+      if (!url) throw new HelperError("T3 returned an invalid attachment upload URL.");
+      const response = await fetch(url, {
         method: "POST", redirect: "error", headers: { "Content-Type": mimeType }, body, signal,
       });
       await response.body?.cancel();
@@ -2453,8 +2466,8 @@ async function recallRewindFiles(session: ConnectedSession, attachments: readonl
       const { relativeUrl } = await Effect.runPromise(session.client[WS_METHODS.assetsCreateUrl]({
         resource: { _tag: "attachment", attachmentId: attachment.id, disposition: "attachment" },
       }), { signal });
-      const url = new URL(relativeUrl, session.origin);
-      if (url.origin !== session.origin) throw new Error();
+      const url = sessionUrl(session, relativeUrl);
+      if (!url) throw new Error();
       await mkdir(folder, { mode: 0o700 });
       const response = await fetch(url, { redirect: "error", signal });
       if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(); }
@@ -3833,8 +3846,8 @@ async function handle(method: unknown, params: Params) {
           resource: { _tag: "attachment", attachmentId: page.attachmentId, fileName: htmlRenderFileName(page.title),
             mimeType: "text/html", disposition: "attachment" },
         }));
-        const url = new URL(relativeUrl, session.origin);
-        if (url.origin !== session.origin) throw new Error();
+        const url = sessionUrl(session, relativeUrl);
+        if (!url) throw new Error();
         const response = await fetch(url, { redirect: "error", signal: rpcSignal(session) });
         if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(); }
         await pipeline(response.body, createWriteStream(path, { flags: "wx", mode: 0o600 }));
@@ -3848,7 +3861,9 @@ async function handle(method: unknown, params: Params) {
         resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
       }),
         "T3 could not open this attachment.");
-      return { url: new URL(relativeUrl, session.origin).href };
+      const url = sessionUrl(session, relativeUrl, "/api/assets/");
+      if (!url) throw new HelperError("T3 could not open this attachment.");
+      return { url: url.href };
     }
     case "build-prompt-link": {
       const text = stringParam(params, "text").trim();
@@ -4376,15 +4391,8 @@ async function handle(method: unknown, params: Params) {
           "T3 could not create a preview URL for this file.",
         );
         if (!outcome.ok) throw outcome.error;
-        let url: URL;
-        try {
-          url = new URL(outcome.result.relativeUrl, session.origin);
-        } catch {
-          throw new HelperError("T3 returned an invalid asset URL.");
-        }
-        if (url.origin !== session.origin || !url.pathname.startsWith("/api/assets/")) {
-          throw new HelperError("T3 returned an invalid asset URL.");
-        }
+        const url = sessionUrl(session, outcome.result.relativeUrl, "/api/assets/");
+        if (!url) throw new HelperError("T3 returned an invalid asset URL.");
         const sourcePath = "sourcePath" in outcome.result && typeof outcome.result.sourcePath === "string"
           ? outcome.result.sourcePath : null;
         return { url: url.href, expiresAt: outcome.result.expiresAt, sourcePath };
