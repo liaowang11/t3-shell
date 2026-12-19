@@ -295,6 +295,24 @@
         (t3-shell-sidebar-mark-unread)
         (should (equal '("live" "older") (nreverse calls)))))))
 
+;; A child paged in with `]' is not in the live table, but its parent is: it belongs in the
+;; parent's family and section, not at the top of Settled as an orphan.
+(ert-deftest t3-shell-sidebar-paged-child-stays-under-its-live-parent ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "c" "Live parent"))
+    (setq t3-shell-sidebar--older
+          (list (cons env (t3-shell-sidebar-unit--row "d" "Old side chat" 'shelf "settled"
+                                                      'lineage '((sideChat . t) (parentThreadId . "c"))))))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min)) (search-forward "Live parent")
+    (call-interactively (key-binding (kbd "TAB")))
+    (let* ((lines (t3-shell-sidebar-unit--lines))
+           (parent (seq-position lines "Live parent" (lambda (s line) (string-search line s))))
+           (child (seq-position lines "Old side chat" (lambda (s line) (string-search line s)))))
+      (should (and parent child (< parent child)))
+      (should (string-prefix-p "   " (nth child lines)))
+      (should-not (seq-some (lambda (line) (string-search line "Settled"))
+                            (seq-subseq lines parent child))))))
+
 (defmacro t3-shell-sidebar-unit--calls (&rest body)
   "Run BODY with `t3-shell-thread-call' recorded in `calls' as (ID METHOD PARAMS)."
   `(let (calls)

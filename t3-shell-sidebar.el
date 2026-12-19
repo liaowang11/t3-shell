@@ -469,14 +469,15 @@ LIMIT counts parents only.  Expanding a family never pushes a parent off a page.
               (setq hidden-depth depth))))))
     (nreverse out)))
 
-(defun t3-shell-sidebar--root-section (entry section-of)
+(defun t3-shell-sidebar--root-section (entry section-of by-key)
   "The section of ENTRY's top listed ancestor, so a family stays together.
-SECTION-OF maps row keys of the listed entries to their own sections."
+SECTION-OF maps row keys of the listed entries to their own sections, BY-KEY
+to the entries themselves (paged-in rows are not in the live table)."
   (let ((key (t3-shell-sidebar--key (car entry) (cdr entry)))
         (seen nil))
     (while (when-let* ((parent (and (not (member key seen))
-                                    (let ((env (t3-shell-env-by-url (car key))))
-                                      (and env (t3-shell-sidebar--parent (cons env (t3-shell-row env (cdr key)))))))))
+                                    (when-let* ((listed (gethash key by-key)))
+                                      (t3-shell-sidebar--parent listed)))))
              (push key seen)
              (when (gethash parent section-of) (setq key parent))))
     (gethash key section-of)))
@@ -526,6 +527,7 @@ For older records without a settlement time use the last message or run."
         (sort (nreverse groups) (lambda (a b) (string< (downcase (nth 1 a)) (downcase (nth 1 b))))))
     ;; A child goes with its top ancestor's section, so families stay together.
     (let ((section-of (make-hash-table :test #'equal))
+          (by-key (make-hash-table :test #'equal))
           (pinned (make-hash-table :test #'equal)))
       (dolist (entry entries)
         (when-let* ((id (t3-shell-get (cdr entry) 'group 'id))
@@ -537,10 +539,11 @@ For older records without a settlement time use the last message or run."
                           ((gethash (t3-shell-get row 'group 'id) pinned) 'pinned)
                           ((t3-shell-sidebar--inbox-p) 'inbox)
                           (t section))))
-          (puthash (t3-shell-sidebar--key (car entry) row) key section-of)))
+          (puthash (t3-shell-sidebar--key (car entry) row) key section-of)
+          (puthash (t3-shell-sidebar--key (car entry) row) entry by-key)))
       (let ((members (make-hash-table :test #'eq)))
         (dolist (entry (reverse entries))
-          (push entry (gethash (or (t3-shell-sidebar--root-section entry section-of)
+          (push entry (gethash (or (t3-shell-sidebar--root-section entry section-of by-key)
                                    (t3-shell-sidebar-section (cdr entry))) members)))
         (cl-loop for (key . label) in t3-shell-sidebar--sections
                  for rows = (gethash key members)
