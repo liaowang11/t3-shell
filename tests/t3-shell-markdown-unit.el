@@ -16,6 +16,17 @@
   (let ((at (string-search text out)))
     (and at (not (text-property-not-all at (+ at (length text)) 't3-shell-link nil out)))))
 
+;; Definitions are document-wide (CommonMark, stock): a quote or <details> body uses them too.
+(ert-deftest t3-shell-markdown-reference-links-resolve-in-nested-blocks ()
+  (let ((out (t3-shell-markdown-render
+              (concat "See [top][d].\n\n> Quoted [inner][d] and note[^n].\n\n"
+                      "<details>\n<summary>More</summary>\n\nHidden [deep][d].\n\n</details>\n\n"
+                      "[d]: https://example.com/docs\n\n[^n]: The note.\n"))))
+    (should (equal "https://example.com/docs" (t3-shell-markdown-unit--link out "top")))
+    (should (equal "https://example.com/docs" (t3-shell-markdown-unit--link out "inner")))
+    (should (equal "#fn-n" (t3-shell-markdown-unit--link out "[n]")))
+    (should (equal "https://example.com/docs" (t3-shell-markdown-unit--link out "deep")))))
+
 (ert-deftest t3-shell-markdown-link-forms ()
   (let ((out (t3-shell-markdown-render
               (concat "## Setup\n\nLINK-FORMS see [the docs][ref], www.example.com/start, mail me@example.com,"

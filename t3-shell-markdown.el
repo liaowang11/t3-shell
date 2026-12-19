@@ -1144,8 +1144,11 @@ the whole result carries one `t3-shell-markdown-doc' value."
 (defun t3-shell-markdown--render (text)
   (let* ((lines (split-string (or text "") "\r\n?\\|\n"))
          (definitions (t3-shell-markdown--definitions-of lines))
-         (t3-shell-markdown--definitions (nth 0 definitions))
-         (t3-shell-markdown--footnotes (nth 1 definitions))
+         ;; Definitions are document-wide: a nested block also sees its parents'.
+         (t3-shell-markdown--definitions
+          (append (nth 0 definitions) (and t3-shell-markdown--parents t3-shell-markdown--definitions)))
+         (t3-shell-markdown--footnotes
+          (append (nth 1 definitions) (and t3-shell-markdown--parents t3-shell-markdown--footnotes)))
          (skip (nth 2 definitions))
          (t3-shell-markdown--raw-html t)
          (slugs (if t3-shell-markdown--footnotes (list "footnote-label") nil))
