@@ -59,6 +59,10 @@
        (with-current-buffer viewport
          (unless (equal '(1 . 2) (t3-shell-viewport-position)) (error "Page %S" (t3-shell-viewport-position)))
          (unless (looking-back "VIEWPORT-ONE-DONE" (line-beginning-position)) (error "Point did not follow: %S" (point))))
+       ;; The page folds the turn's work like the shell, with its own fold state.
+       (t3-viewport-test-expect viewport "echo viewport-tool-out" nil)
+       (t3-shell-test-open-folds viewport "t:")
+       (with-current-buffer viewport (goto-char (point-min)) (search-forward "VIEWPORT-ONE-DONE"))
        (t3-viewport-test-expect viewport "VIEWPORT run the listing" t "echo viewport-tool-out" t
                                 "VIEWPORT-ONE-DONE" t "VIEWPORT explain pages" nil "folded-second-line" nil)
        (princ (format "View page 1/2: %S\n" (with-current-buffer viewport (string-trim (buffer-substring-no-properties (point-min) (point-max))))))

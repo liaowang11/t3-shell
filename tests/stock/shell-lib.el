@@ -99,7 +99,8 @@ client marks it visited, as the desktop does; take such shots after any unread a
                    (goto-char (prop-match-end found))
                    (setq found nil)))
                found)
-        (t3-shell-ui-toggle)))))
+        ;; The viewport remaps the toggle to its own page-local one.
+        (funcall (or (command-remapping 't3-shell-ui-toggle) #'t3-shell-ui-toggle))))))
 
 (defun t3-shell-test-type (buffer text &optional command)
   "Type TEXT at BUFFER's prompt and run COMMAND (default `t3-shell-return')."

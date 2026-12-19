@@ -109,7 +109,7 @@
        (princ "C renamed Alpha from the sidebar; its shell followed.\n")
        ;; Views and filter.
        (with-current-buffer sidebar (t3-shell-sidebar-toggle-view))
-       (unless (equal (t3-shell-project-name env project) (car (split-string (with-current-buffer sidebar (buffer-substring-no-properties (+ 2 (point-min)) (line-end-position 1))))))
+       (unless (equal (t3-shell-project-name env project) (car (split-string (with-current-buffer sidebar (buffer-substring-no-properties (point-min) (line-end-position 1))))))
          (error "Project view header: %S" (with-current-buffer sidebar (buffer-substring-no-properties (point-min) (line-end-position 1)))))
        (with-current-buffer sidebar (t3-shell-sidebar-toggle-view) (t3-shell-sidebar-filter "renamed"))
        (when (or (t3-sidebar-test-goto sidebar "Beta") (not (t3-sidebar-test-goto sidebar "Alpha renamed")))
