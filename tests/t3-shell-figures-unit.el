@@ -253,7 +253,7 @@ CALLS, a cons, counts fetches in its car."
       (should (= 0 (car calls)))
       (should (t3-shell-figures-unit--at "🖼 shot")))))
 
-(ert-deftest t3-shell-figures-web-images-are-opt-in ()
+(ert-deftest t3-shell-figures-web-images-can-be-turned-off ()
   (t3-shell-figures-unit--with (:gui t)
     (let ((fetched nil))
       (cl-letf (((symbol-function 't3-shell-figures--download) (lambda (url _web done) (push url fetched) (funcall done nil))))
