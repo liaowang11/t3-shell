@@ -299,6 +299,11 @@ server.on("upgrade", (req, socket) => {
         terminalClears.push(frame.payload);
         wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: null } });
         break;
+      case "orchestration.subscribeCommandOutput":
+        // Stays open, like a running command.
+        wsSend(socket, { _tag: "Chunk", requestId: frame.id,
+          values: [{ kind: "replace", text: "running", truncated: false, running: true }] });
+        break;
       case "terminal.close":
         terminalCloses.push(frame.payload);
         wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: null } });
@@ -321,11 +326,16 @@ const helper = spawn(
 );
 const pending = new Map();
 const terminalEvents = [];
+const commandOutputEvents = [];
 const waiters = new Set();
 let seq = 0;
 
 createInterface({ input: helper.stdout }).on("line", (line) => {
   const msg = JSON.parse(line);
+  if (msg.event === "command-output") {
+    commandOutputEvents.push(msg);
+    for (const check of waiters) check();
+  }
   if (msg.event === "terminal") {
     terminalEvents.push(msg);
     for (const check of waiters) check();
@@ -507,6 +517,14 @@ try {
 
   assert.equal((await request("terminal-close", { threadId: THREAD_ID, terminalId: "term-1", deleteHistory: true })).error, undefined);
   assert.deepEqual(terminalCloses[0], { threadId: THREAD_ID, terminalId: "term-1", deleteHistory: true });
+
+  // Closing the connection ends command-output watches without telling Emacs the output vanished.
+  assert.equal((await request("watch-command-output", { subscriptionId: "out-1", threadId: THREAD_ID, itemId: "item-1" })).error, undefined);
+  await waitForEvent(() => commandOutputEvents.some((e) => e.text === "running"), "command output");
+  assert.equal((await request("detach")).error, undefined);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal((await request("helper-info")).error, undefined);
+  assert.deepEqual(commandOutputEvents.filter((e) => e.error !== undefined), [], "detach is not a command-output failure");
 
   console.log("Terminal bridge wire suite passed.");
 } finally {

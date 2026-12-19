@@ -3514,7 +3514,7 @@ async function handle(method: unknown, params: Params) {
             text: view.output.text, truncated: view.output.truncated });
         })),
       ), { signal }).catch(() => {
-        if (!lifetime.signal.aborted) emit({ event: "command-output", subscriptionId,
+        if (!lifetime.signal.aborted && !session.lifetime.signal.aborted) emit({ event: "command-output", subscriptionId,
           error: "T3 command output is no longer available." });
       }).finally(() => {
         if (commandOutputSubscriptions.get(subscriptionId) === lifetime) commandOutputSubscriptions.delete(subscriptionId);
