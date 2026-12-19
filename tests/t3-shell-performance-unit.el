@@ -18,6 +18,24 @@
       (should (equal frames '(((id . 3)))))
       (should-not (t3-shell-env-fragments env)))))
 
+;; One failing event handler must not lose the frames after it in the same chunk: a reply
+;; there would otherwise only time out.  The failure is still reported.
+(ert-deftest t3-shell-framer-survives-a-failing-event-handler ()
+  (let* ((env (t3-shell-env--make :url "http://127.0.0.1:1" :name "unit"))
+         (debug-on-error nil)
+         (t3-shell-client-event-functions
+          (list (lambda (_env frame)
+                  (when (equal (alist-get 'event frame) "bad") (error "Handler broke")))))
+         answered messages)
+    (puthash 7 (cons (run-at-time 60 nil #'ignore) (lambda (result _failure) (setq answered result)))
+             (t3-shell-env-pending env))
+    (cl-letf (((symbol-function 'process-get) (lambda (&rest _) env))
+              ((symbol-function 'message)
+               (lambda (format &rest args) (push (apply #'format-message format args) messages))))
+      (t3-shell--filter 'stub "{\"event\":\"bad\"}\n{\"id\":7,\"result\":\"ok\"}\n"))
+    (should (equal "ok" answered))
+    (should (seq-some (lambda (text) (string-match-p "Handler broke" text)) messages))))
+
 (ert-deftest t3-shell-framer-preserves-split-utf8 ()
   ;; Use Emacs's real streaming decoder on a local echo pipe. Break a character
   ;; in half on the wire, not after decoding into Emacs characters.

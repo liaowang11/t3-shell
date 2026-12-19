@@ -1070,7 +1070,11 @@ PROCESS's utf-8-unix decoder handles multibyte characters across CHUNKs."
                                             :null-object nil :false-object :false)
                        (json-error nil))))
           (if (consp frame)
-              (t3-shell--dispatch env frame)
+              ;; A failing handler must not drop the frames after it in this chunk.
+              (condition-case-unless-debug err
+                  (t3-shell--dispatch env frame)
+                (error (message "T3 Shell %s handler: %s" (or (alist-get 'event frame) "reply")
+                                (t3-shell--redact env (error-message-string err)))))
             (message "T3 Shell: ignored an invalid helper frame")))))))
 
 (defun t3-shell--sentinel (process _event)
