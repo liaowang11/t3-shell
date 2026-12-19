@@ -504,3 +504,38 @@
               (should-not (t3-shell-env-reconnect-timer env))))
           (should (= 2 (t3-shell-env-connect-generation env))))
       (when env (t3-shell--stop-helper env)))))
+
+;; The helper keeps its subscriptions across a dropped socket and resubscribes them on
+;; reconnect, but it cannot take a `close' while disconnected.  A shell killed in that window
+;; must still drop its subscription once the environment is back.
+(ert-deftest t3-shell-reconnect-closes-threads-killed-while-reconnecting ()
+  (let* ((buffer (t3-shell-reconnect-unit--shell 'connecting))
+         (session (buffer-local-value 't3-shell--session buffer))
+         (env (t3-shell-session-env session))
+         calls)
+    (t3-shell-reconnect-unit--recording calls
+      (let ((kill-buffer-query-functions nil)) (kill-buffer buffer))
+      (should-not (assoc "close" calls))
+      (setf (t3-shell-env-state env) 'connected)
+      (t3-shell--on-state env)
+      (should (equal '((threadId . "t1")) (cdr (assoc "close" calls))))
+      ;; Only once.
+      (setq calls nil)
+      (t3-shell--on-state env)
+      (should-not (assoc "close" calls)))))
+
+;; A thread killed while offline and opened again before the reconnect keeps its subscription.
+(ert-deftest t3-shell-reconnect-keeps-a-thread-reopened-before-reconnect ()
+  (let* ((buffer (t3-shell-reconnect-unit--shell 'connecting))
+         (session (buffer-local-value 't3-shell--session buffer))
+         (env (t3-shell-session-env session))
+         reopened calls)
+    (unwind-protect
+        (t3-shell-reconnect-unit--recording calls
+          (let ((kill-buffer-query-functions nil)) (kill-buffer buffer))
+          (setq reopened (t3-shell--session-buffer (t3-shell-make-session env "t1")))
+          (setf (t3-shell-env-state env) 'connected)
+          (t3-shell--on-state env)
+          (should-not (assoc "close" calls)))
+      (when (buffer-live-p reopened)
+        (let ((kill-buffer-query-functions nil)) (kill-buffer reopened))))))

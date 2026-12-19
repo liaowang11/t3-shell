@@ -52,6 +52,9 @@
   "Environment to Settled cutoff and counts missing from live rows.")
 (defvar t3-shell--projects (make-hash-table :test #'equal)
   "Environment URL -> list of project alists.")
+(defvar t3-shell--closes-after-reconnect (make-hash-table :test #'eq :weakness 'key)
+  "Environment to thread ids closed while it was not connected.
+The helper keeps their subscriptions across a reconnect; close them then.")
 (defvar t3-shell--projects-loaded (make-hash-table :test #'equal)
   "Environment URL -> non-nil once a projects list has been loaded.")
 (defvar t3-shell--row-refresh (make-hash-table :test #'equal)
@@ -678,10 +681,11 @@ With NO-FOCUS non-nil, do not change the helper's focused thread."
   (setq t3-shell--sessions (delq session t3-shell--sessions))
   (let ((env (t3-shell-session-env session))
         (id (t3-shell-session-thread-id session)))
-    (when (and id (eq (t3-shell-env-state env) 'connected)
-               ;; Another session (a second view) may still use the subscription.
-               (not (t3-shell-find-session env id)))
-      (t3-shell-request env "close" `((threadId . ,id)) #'ignore)))
+    ;; Another session (a second view) may still use the subscription.
+    (when (and id (not (t3-shell-find-session env id)))
+      (if (eq (t3-shell-env-state env) 'connected)
+          (t3-shell-request env "close" `((threadId . ,id)) #'ignore)
+        (cl-pushnew id (gethash env t3-shell--closes-after-reconnect) :test #'equal))))
   (t3-shell--emit "clean-up" session))
 
 (defun t3-shell-thread-call (env thread-id method &optional params callback)
@@ -797,6 +801,10 @@ a message."
         (cl-incf t3-shell--rows-version)
         (run-hooks 't3-shell-rows-changed-hook))
       (when new-id (puthash url new-id t3-shell--last-env-ids))
+      (dolist (id (gethash env t3-shell--closes-after-reconnect))
+        (unless (t3-shell-find-session env id)
+          (t3-shell-request env "close" `((threadId . ,id)) #'ignore)))
+      (remhash env t3-shell--closes-after-reconnect)
       (when (and new-id (not (eql (gethash url t3-shell--refreshed-generation) gen)))
         (puthash url gen t3-shell--refreshed-generation)
         (t3-shell-refresh-rows env))))
