@@ -57,7 +57,7 @@ export function reviewCheckoutFixture(template) {
           }
           assert.deepEqual(frame.payload, { cwd: checkout, localOnly: true });
           reply({ isRepo: true, isDefaultRef: false, hasPrimaryRemote: false, refName: "feature",
-            hasWorkingTreeChanges: state === "dirty", workingTree: { rootPath: state === "unknown" ? "/wrong/root" : checkout,
+            hasWorkingTreeChanges: state === "dirty", workingTree: { rootPath: state === "unknown" ? "/wrong/root" : state === "trailing" ? `${checkout}/` : checkout,
               insertions: 0, deletions: 0, files: [] }, hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null });
           break;
         case "review.getDiffPreview":
@@ -92,6 +92,8 @@ export function reviewCheckoutFixture(template) {
           assert.equal(checked.result.status, state);
           assert.equal(reads.includes("vcs.refreshStatus"), state !== "shared");
         }
+        state = "trailing";
+        assert.equal((await call("review-worktree-cleanup")).result?.status, "clean", "a trailing slash names the same root");
         state = "git";
         const operate = (info, action, extra = {}) => request("git-action", { threadId, checkout, action,
           revision: info.revision, expectedBranch: info.refName, ...extra });

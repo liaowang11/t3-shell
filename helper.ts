@@ -4086,7 +4086,10 @@ async function handle(method: unknown, params: Params) {
       if (shared) return { status: "shared" };
       const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }),
         "Could not check the worktree. No files were removed.");
-      if (!("isRepo" in status) || !status.isRepo || status.workingTree.rootPath !== cwd) return { status: "unknown" };
+      if (!("isRepo" in status) || !status.isRepo || status.workingTree.rootPath === undefined ||
+          normalizeProjectPathForComparison(status.workingTree.rootPath) !== normalizeProjectPathForComparison(cwd)) {
+        return { status: "unknown" };
+      }
       return { status: status.hasWorkingTreeChanges ? "dirty" : "clean" };
     }
     case "checkpoint-diff": {
