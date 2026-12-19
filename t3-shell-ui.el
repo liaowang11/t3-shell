@@ -466,10 +466,12 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
             (alist-get 'runtimeRequests projection)))
 
 (defun t3-shell-ui--box (title lines &optional face)
-  "A rounded box with TITLE over LINES."
+  "A rounded box with TITLE over LINES.
+Its border is no wider than the window, so only long LINES wrap."
   (let* ((face (or face 't3-shell-box))
          (width (max 40 (+ 6 (string-width title))
                      (apply #'max 0 (mapcar (lambda (l) (+ 4 (string-width l))) lines))))
+         (width (min width (max (+ 6 (string-width title)) (1- (or (t3-shell-ui--table-width) (1+ width))))))
          (top (concat "╭─ " title " " (make-string (max 0 (- width (string-width title) 4)) ?─) "╮"))
          (bottom (concat "╰" (make-string (- (string-width top) 2) ?─) "╯")))
     (concat (propertize top 'face face) "\n"

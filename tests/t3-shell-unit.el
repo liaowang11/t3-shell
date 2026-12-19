@@ -1582,3 +1582,33 @@ deadline per open thread it replays."
           (should (equal 5 (car delays))))
       (delete-process process)
       (delete-file file))))
+
+(ert-deftest t3-shell-mode-line-escape-keeps-percent-signs-literal ()
+  "A header built from thread data must not let the mode line read its % signs."
+  (should (equal "Context 5%%  50%% done" (t3-shell-mode-line-escape "Context 5%  50% done")))
+  (should (equal "plain" (t3-shell-mode-line-escape "plain")))
+  (should-not (t3-shell-mode-line-escape nil))
+  (let ((escaped (t3-shell-mode-line-escape (concat "a" (propertize "9%" 'face 'bold) "b"))))
+    (should (equal "a9%%b" escaped))
+    (should (eq 'bold (get-text-property 2 'face escaped)))
+    (should (eq 'bold (get-text-property 3 'face escaped)))
+    (should-not (get-text-property 4 'face escaped)))
+  ;; The shell and viewport headers go through it.
+  (with-temp-buffer
+    (t3-shell-mode)
+    (cl-letf (((symbol-function 't3-shell--header-line) (lambda () "Context 5%  title")))
+      (should (equal "Context 5%%  title" (eval (cadr (car header-line-format)) t))))))
+
+(ert-deftest t3-shell-ui-box-border-fits-a-narrow-window ()
+  "A request box's border never runs past the window, where it would wrap."
+  (let ((lines '("Responds in: Gamma @ stock [010896d2-44df-4491-8034-e2f3f3b64e88]" "Run command:")))
+    (cl-letf (((symbol-function 't3-shell-ui--table-width) (lambda () 48)))
+      (let ((rows (split-string (t3-shell-ui--box "⚠ Tool Permission ⚠" lines) "\n" t)))
+        (should (= 48 (string-width (car rows))))
+        (should (= 48 (string-width (car (last rows)))))
+        (should (equal (concat "  " (car lines)) (nth 1 rows)))))
+    ;; With room, or no window yet, the box is as wide as its longest line.
+    (dolist (width '(200 nil))
+      (cl-letf (((symbol-function 't3-shell-ui--table-width) (lambda () width)))
+        (should (= (+ 5 (string-width (car lines)))
+                   (string-width (car (split-string (t3-shell-ui--box "T" lines) "\n")))))))))
