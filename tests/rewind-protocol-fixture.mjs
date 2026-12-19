@@ -101,6 +101,17 @@ export function rewindFixture() {
         assert.equal(lastCommand.attachments?.[0]?.id, "note");
         assert.equal(lastCommand.context?.records?.[0]?.attachmentId, "note", "queued edit must preserve the file reference");
         await request("close", { threadId: queueThread });
+
+        // An attachment with only file mentions sends just the mentions, as launch and send do.
+        assert.equal((await request("open", { threadId })).error, undefined);
+        const workspace = "/tmp/t3-role-fixture"; // model-option-role's project root
+        const side = await request("side-chat-create", { threadId, text: "", files: [{ path, mimeType: "text/plain" }],
+          mentions: ["src/app.ts"], mentionWorkspace: workspace });
+        assert.equal(side.error, undefined, side.error);
+        assert.equal(lastCommand.type, "message.dispatch");
+        assert.match(lastCommand.text, /^\[app\.ts\]\(t3-context:/);
+        assert.doesNotMatch(lastCommand.text, /without additional text/);
+        await request("close", { threadId });
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }

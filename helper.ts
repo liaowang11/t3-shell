@@ -4429,8 +4429,7 @@ async function handle(method: unknown, params: Params) {
       const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (id !== params.threadId) throw new HelperError("The parent thread is no longer open.");
       const files = Array.isArray(params.files) ? params.files : [];
-      let text = files.length && typeof params.text === "string" && !params.text.trim()
-        ? ATTACHMENT_ONLY_BOOTSTRAP_PROMPT : stringParam(params, "text");
+      let text = typeof params.text === "string" ? params.text : "";
       const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
       const mentions = paths.length ? fileMentionRecords(paths) : [];
       if (mentions.length) {
@@ -4439,6 +4438,10 @@ async function handle(method: unknown, params: Params) {
           throw new HelperError("The thread workspace changed; remove the file mentions and search again.");
         }
         text = withMentionText(text, mentions);
+      }
+      if (!text.trim()) {
+        if (!files.length) throw new HelperError("Missing or empty text.");
+        text = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
       }
       // Pasted thread and response references ride along, as they do on an ordinary send.
       const references = await submittedThreadContext(session, text, params.threadReferences);
