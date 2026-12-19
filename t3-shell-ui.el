@@ -280,8 +280,22 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
          (header (t3-shell-ui--fold-header key icon label title right default-closed arrow face)))
     (concat header
             (if (or closed (not has-body)) ""
-              (let ((text (t3-shell-ui-prefix-lines (concat (string-trim-right body "\n") "\n") "    ")))
-                (add-text-properties 0 (length text) (list 't3-shell-fold-body key) text)
+              (let* ((end (length body))
+                     ;; Keep the final child header or output's newline properties.
+                     (text (if (string-suffix-p "\n" body)
+                               (progn
+                                 (while (and (> end 1) (= (aref body (- end 2)) ?\n))
+                                   (cl-decf end))
+                                 (substring body 0 end))
+                             (concat body "\n")))
+                     (pos 0))
+                (t3-shell-ui-prefix-lines text "    ")
+                ;; Nested output keeps its own fold target and item boundary.
+                (while (< pos (length text))
+                  (let ((next (next-single-property-change pos 't3-shell-fold-body text (length text))))
+                    (unless (get-text-property pos 't3-shell-fold-body text)
+                      (put-text-property pos next 't3-shell-fold-body key text))
+                    (setq pos next)))
                 text)))))
 
 ;;;; Tool items
@@ -1198,7 +1212,7 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                              (concat (t3-shell-ui-fragment
                                       key (t3-shell-ui--icon status) (t3-shell-ui-activity-summary items) nil
                                       (and (equal status "mixed") (> failed 0) (format "%d failed" failed))
-                                      (string-trim-right children "\n") default-closed
+                                      children default-closed
                                       (t3-shell-ui--settled-face status))
                                      "\n"))
                        blocks))
@@ -1321,6 +1335,14 @@ generation they registered in.  TABLE maps a turn's first item id to
 built from, TIMED the run ids it timed, ENTRIES its Markdown entries by item
 id and LABELS the link labels its tool rows asked for.")
 
+(defun t3-shell-ui--turn-current-p (entry previous-markdown)
+  "Check ENTRY against PREVIOUS-MARKDOWN and the current link labels."
+  (and (cl-every (lambda (cell)
+                   (and (eq (gethash (car cell) previous-markdown) (cdr cell))
+                        (t3-shell-ui--markdown-current-p (cdr cell))))
+                 (nth 3 entry))
+       (t3-shell-ui--labels-current-p (nth 4 entry))))
+
 (defun t3-shell-ui-invalidate-cache ()
   "Forget this buffer's rendered Markdown and turn blocks.
 Call it when something a render read has changed behind its back, such as an
@@ -1435,7 +1457,8 @@ reuse their blocks."
          (settings (list style (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
                          t3-shell-ui-tool-visibility t3-shell-expand-running-activity
                          t3-shell-tool-output-limit t3-shell-ui-checkpoint-files-shown
-                         t3-shell-ui-t3-tool-labels t3-shell-ui-prompt-chips-function))
+                         t3-shell-ui-t3-tool-labels t3-shell-ui-prompt-chips-function
+                         (bound-and-true-p t3-shell-links-card-width)))
          (cache t3-shell-ui--turn-cache)
          (old (and caching previous-markdown cache
                    (equal (car cache) settings) (eq (cadr cache) previous-markdown)
@@ -1458,11 +1481,7 @@ reuse their blocks."
              (key (t3-shell-ui--turn-key turn turn-context))
              (entry (and old (gethash id old))))
         (unless (and entry (equal (car entry) key)
-                     (cl-every (lambda (cell)
-                                 (and (eq (gethash (car cell) previous-markdown) (cdr cell))
-                                      (t3-shell-ui--markdown-current-p (cdr cell))))
-                               (nth 3 entry))
-                     (t3-shell-ui--labels-current-p (nth 4 entry)))
+                     (t3-shell-ui--turn-current-p entry previous-markdown))
           (let* ((entries (make-hash-table :test #'equal))
                  (labels '())
                  (labeler t3-shell-markdown-link-label-function)
@@ -1628,8 +1647,9 @@ BLOCKS is a list of (KEY . STRING)."
 
 (defvar-local t3-shell-ui-item-boundary-function nil
   "Function of (DIRECTION) called when item motion finds no further item.
-DIRECTION is 1 going forward and -1 going back.  A viewport sets it to
-continue onto the adjacent page; nil signals a user error.")
+DIRECTION is 1 going forward and -1 going back.  Return non-nil after
+moving one item, or nil to stop while waiting for history.  Without a
+boundary function, motion past the last item signals a user error.")
 
 (defconst t3-shell-ui--item-properties
   '(t3-shell-request t3-shell-turn t3-shell-fold t3-shell-fold-body
@@ -1687,10 +1707,9 @@ onto the adjacent page does."
       (dotimes (_ (abs n))
         (if-let* ((pos (t3-shell-ui--next-item-pos forward)))
             (goto-char pos)
-          (if t3-shell-ui-item-boundary-function
-              (progn (funcall t3-shell-ui-item-boundary-function (if forward 1 -1))
-                     (throw 'done nil))
-            (user-error "No more items")))))))
+          (unless t3-shell-ui-item-boundary-function (user-error "No more items"))
+          (unless (funcall t3-shell-ui-item-boundary-function (if forward 1 -1))
+            (throw 'done nil)))))))
 
 (defun t3-shell-ui-previous-item (&optional n)
   "Move to the previous item N times; see `t3-shell-ui-next-item'."

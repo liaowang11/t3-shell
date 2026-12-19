@@ -133,8 +133,10 @@ Same contract as `t3-shell-figures-image-source-function'.")
   "Settled cache keys, newest first, for eviction.")
 (defvar t3-shell-figures--waiters (make-hash-table :test #'equal)
   "Cache key -> buffers to patch when it settles.")
-(defvar t3-shell-figures--sources-shown (make-hash-table :test #'equal)
-  "Figure identities toggled to show their fallback text.")
+(defvar-local t3-shell-figures--sources-shown nil
+  "Table of figures toggled to show their source in this transcript.")
+(defvar t3-shell-figures--source-thread nil
+  "Source thread ID of the row being resolved, if known.")
 (defvar t3-shell-figures--dirty nil "Buffers waiting for a refresh.")
 (defvar t3-shell-figures--fresh nil "Keys settled since the last refresh.")
 (defvar t3-shell-figures--refresh-timer nil)
@@ -252,17 +254,25 @@ must not refetch figures that were drawn and later evicted."
               (pos start))
           (with-silent-modifications
             (while (< pos end)
-              (let ((next (next-single-property-change pos 't3-shell-figure nil end))
+              (let ((waiting (and waiting-only (get-text-property pos 't3-shell-figure-waiting)))
+                    (next (next-single-property-change pos 't3-shell-figure nil end))
                     (figure (get-text-property pos 't3-shell-figure)))
                 (when (and (consp figure)
-                           (or (not waiting-only) (get-text-property pos 't3-shell-figure-waiting))
+                           (or (not waiting-only) waiting)
                            (equal (buffer-substring-no-properties pos next) (t3-shell-figures--text figure)))
-                  (let ((display (unless (gethash (t3-shell-figures--identity figure) t3-shell-figures--sources-shown)
-                                   (t3-shell-figures--display figure gui))))
-                    (if (eq display 'pending)
-                        (put-text-property pos next 't3-shell-figure-waiting t)
+                  ;; Resume the text stage even if its result evicted the
+                  ;; native failure that caused the fallback.
+                  (let* ((t3-shell-figures--source-thread
+                          (alist-get 'sourceThreadId (get-text-property pos 't3-shell-row)))
+                         (display (unless (and t3-shell-figures--sources-shown
+                                               (gethash (t3-shell-figures--identity figure)
+                                                        t3-shell-figures--sources-shown))
+                                    (t3-shell-figures--display figure (and gui (not (eq waiting 'pending-text))))))
+                         (pending (memq display '(pending pending-text))))
+                    (if pending
+                        (put-text-property pos next 't3-shell-figure-waiting display)
                       (remove-text-properties pos next '(t3-shell-figure-waiting nil)))
-                    (if (and display (not (eq display 'pending)))
+                    (if (and display (not pending))
                         (progn (put-text-property pos next 'display display)
                                (t3-shell-figures--track-width))
                       (remove-text-properties pos next '(display nil)))
@@ -294,7 +304,8 @@ must not refetch figures that were drawn and later evicted."
           (t3-shell-figures-apply (point-min) (point-max)))))))
 
 (defun t3-shell-figures--display (figure gui)
-  "The display property for FIGURE now, nil to show its text, or `pending'.
+  "Return FIGURE's display property or nil to show its source.
+Pending jobs return `pending' or `pending-text' for a text diagram.
 GUI is non-nil when images can show."
   (pcase (car figure)
     ('mermaid (and t3-shell-figures-mermaid (t3-shell-figures--mermaid-display (nth 1 figure) gui)))
@@ -308,6 +319,8 @@ GUI is non-nil when images can show."
          (figure (or (get-text-property pos 't3-shell-figure)
                      (and (> pos (point-min)) (get-text-property (1- pos) 't3-shell-figure)))))
     (unless (consp figure) (user-error "No image or diagram here"))
+    (unless t3-shell-figures--sources-shown
+      (setq t3-shell-figures--sources-shown (make-hash-table :test #'equal)))
     (let ((id (t3-shell-figures--identity figure)))
       (if (gethash id t3-shell-figures--sources-shown)
           (remhash id t3-shell-figures--sources-shown)
@@ -397,7 +410,7 @@ WEB data may not be SVG."
 (defun t3-shell-figures--read-file (file)
   "FILE's bytes when it is a small local regular file, else nil."
   (let ((attrs (and (stringp file) (not (file-remote-p file)) (file-attributes file))))
-    (when (and attrs (null (file-attribute-type attrs))
+    (when (and attrs (string-prefix-p "-" (file-attribute-modes attrs))
                (<= (file-attribute-size attrs) t3-shell-figures-max-bytes))
       (with-temp-buffer
         (set-buffer-multibyte nil)
@@ -428,7 +441,7 @@ WEB allows a few http(s) redirects; T3 asset URLs allow none."
                   (make-process
                    :name "t3-shell-figure" :buffer buffer :stderr stderr :noquery t
                    :coding 'binary :connection-type 'pipe
-                   :command `(,program "--silent" "--fail" "--proto" "=http,https"
+                   :command `(,program "--globoff" "--silent" "--fail" "--proto" "=http,https"
                                        "--max-time" ,(number-to-string t3-shell-figures-fetch-timeout)
                                        "--max-filesize" ,(number-to-string max)
                                        ,@(if web '("--location" "--max-redirs" "3" "--proto-redir" "=http,https")
@@ -455,7 +468,7 @@ WEB allows a few http(s) redirects; T3 asset URLs allow none."
 
 (defun t3-shell-figures--mermaid-display (source gui)
   "Display for Mermaid SOURCE: SVG when GUI, else text art, else nil.
-It is `pending' while a stage runs."
+Return `pending' for a native job or `pending-text' for a text job."
   (or (and gui (t3-shell-figures--pele-stage source))
       (t3-shell-figures--omp-stage source)))
 
@@ -498,7 +511,7 @@ Start it with STARTER when KEY is new."
            (entry (t3-shell-figures--stage
                    (list 'omp columns source)
                    (lambda (done) (t3-shell-figures--omp-render source columns done)))))
-      (if (consp entry) (nth 1 entry) entry))))
+      (if (eq entry 'pending) 'pending-text (nth 1 entry)))))
 
 ;;;;; Text diagrams
 

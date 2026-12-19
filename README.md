@@ -280,7 +280,8 @@ a remote server) and sent image attachments. Web images are fetched only with
 `t3-shell-figures-web-images`. Mermaid uses `pele-native` for SVG when it
 loads, else `t3-shell-figures-mermaid-program` (`omp figure mermaid`) for text
 art, else the source. `C-c M-f` (`t3-shell-figures-toggle`) switches a figure
-to its source and back; `t3-shell-copy-block` still copies Mermaid source.
+to its source and back in the current buffer. `t3-shell-copy-block` still
+copies Mermaid source.
 `M-x t3-shell-figures-clear-cache` forgets drawn figures and failures. See
 `M-x customize-group RET t3-shell-figures` for sizes, timeouts and programs.
 
@@ -364,8 +365,8 @@ are unchanged. For explicit queuing regardless of the profile, use
 | `f`, `b`, `<`, `>` | Next, previous, first and newest page. |
 | `RET` | Act on the button, fold or link at point. |
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
-| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). It refuses while a compose or shell draft exists; a refused send keeps the text as the compose draft. |
-| `C-c C-a`, `C-c C-c` | Go to the pending request; stop the running turn. |
+| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). It refuses while a compose or shell draft exists. If the action or pending request changes while you type, it keeps your text as a compose draft for review. |
+| `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page, or stop the running turn. |
 | `C-c .` | Actions, including finding a message in the thread (the match's page is shown), review work and queued prompts, which run against the viewport's shell. |
 | `?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
 

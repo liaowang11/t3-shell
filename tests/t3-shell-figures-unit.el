@@ -26,7 +26,6 @@ BODY sees `pele-calls' and `omp-calls', lists of (SOURCE DONE), newest first."
   (declare (indent 1))
   `(let ((t3-shell-figures--cache (make-hash-table :test #'equal))
          (t3-shell-figures--waiters (make-hash-table :test #'equal))
-         (t3-shell-figures--sources-shown (make-hash-table :test #'equal))
          (t3-shell-figures--programs (make-hash-table :test #'equal))
          (t3-shell-figures--order nil)
          (t3-shell-figures--dirty nil)
@@ -94,6 +93,20 @@ BODY sees `pele-calls' and `omp-calls', lists of (SOURCE DONE), newest first."
     (should (= 1 (length pele-calls)))
     (should (= 1 (length omp-calls)))
     (should (string-search t3-shell-figures-unit--source (buffer-string)))))
+
+(ert-deftest t3-shell-figures-text-fallback-survives-native-eviction ()
+  (dolist (result '("ART" nil))
+    (t3-shell-figures-unit--with (:gui t :pele t :omp t)
+      (let ((t3-shell-figures-cache-size 1))
+        (t3-shell-figures-unit--show t3-shell-figures-unit--doc)
+        (funcall (cadar pele-calls) nil)
+        (t3-shell-figures-unit--settle)
+        (funcall (cadar omp-calls) result)
+        (t3-shell-figures-unit--settle)
+        (should (equal result (t3-shell-figures-unit--display "graph TD")))
+        (should-not (get-text-property (t3-shell-figures-unit--at "graph TD") 't3-shell-figure-waiting))
+        (should (= 1 (length pele-calls)))
+        (should (= 1 (hash-table-count t3-shell-figures--cache)))))))
 
 (ert-deftest t3-shell-figures-mermaid-svg-swaps-in-and-survives-rerenders ()
   (t3-shell-figures-unit--with (:gui t :pele t :omp t)
@@ -183,6 +196,11 @@ BODY sees `pele-calls' and `omp-calls', lists of (SOURCE DONE), newest first."
     (should (eq t3-shell-figures-map (get-text-property (point) 'keymap)))
     (t3-shell-figures-toggle)
     (should-not (get-text-property (point) 'display))
+    ;; The same diagram stays drawn in another transcript.
+    (with-temp-buffer
+      (insert (t3-shell-markdown-render t3-shell-figures-unit--doc))
+      (t3-shell-figures-apply (point-min) (point-max))
+      (should (equal "ART" (t3-shell-figures-unit--display "graph TD"))))
     ;; A rewrite keeps the choice.
     (t3-shell-figures-unit--show "x\n" t3-shell-figures-unit--doc)
     (should-not (t3-shell-figures-unit--display "graph TD"))
@@ -252,6 +270,31 @@ CALLS, a cons, counts fetches in its car."
       (t3-shell-figures-unit--show "![shot](img/a.png)\n")
       (should (= 0 (car calls)))
       (should (t3-shell-figures-unit--at "🖼 shot")))))
+
+(ert-deftest t3-shell-figures-rejects-fifo-before-reading ()
+  (skip-unless (executable-find "mkfifo"))
+  (let* ((dir (make-temp-file "t3-figure" t))
+         (fifo (expand-file-name "image.png" dir)))
+    (unwind-protect
+        (progn
+          (should (zerop (call-process "mkfifo" nil nil nil fifo)))
+          (cl-letf (((symbol-function 'insert-file-contents-literally)
+                     (lambda (&rest _) (ert-fail "Tried to read a FIFO"))))
+            (should-not (t3-shell-figures--read-file fifo))))
+      (delete-directory dir t))))
+
+(ert-deftest t3-shell-figures-download-treats-url-literally ()
+  (let ((url "https://example.com/{a,b}/[1-9].png") command)
+    (cl-letf (((symbol-function 't3-shell-figures--program) (lambda (_) "curl"))
+              ((symbol-function 'make-process)
+               (lambda (&rest args)
+                 (setq command (plist-get args :command))
+                 (error "Stop before network access"))))
+      (dolist (web '(nil t))
+        (setq command nil)
+        (t3-shell-figures--download url web #'ignore)
+        (should (member "--globoff" command))
+        (should (equal (list "--" url) (last command 2)))))))
 
 (ert-deftest t3-shell-figures-web-images-are-opt-in ()
   (t3-shell-figures-unit--with (:gui t)
@@ -335,7 +378,8 @@ CALLS, a cons, counts fetches in its car."
       (setq t3-shell-figures-image-source-function
             (lambda (dest)
               (let ((session (t3-shell--figure-session)))
-                (push (list (buffer-name) (and session (t3-shell-session-thread-id session))) keys))
+                (push (list (buffer-name) (and session (t3-shell-session-thread-id session))
+                            t3-shell-figures--source-thread) keys))
               (cons (list 'test dest) (lambda (callback) (funcall callback (list :data dest))))))
       (cl-letf (((symbol-function 't3-shell-request)
                  (lambda (_env _method _params &optional callback _timeout)
@@ -347,7 +391,7 @@ CALLS, a cons, counts fetches in its car."
                 (visibleTurnItems
                  . (((sourceItemId . "s0")
                      (item . ((id . "u1") (type . "user_message") (text . "draw") (status . "completed"))))
-                    ((sourceItemId . "s1")
+                    ((sourceThreadId . "origin") (sourceItemId . "s1")
                      (item . ((id . "a1") (type . "assistant_message") (text . ,reply) (status . "completed"))))))))
         (t3-shell--emit "projection" session)
         (setq shell (t3-shell--session-buffer session))
@@ -368,8 +412,8 @@ CALLS, a cons, counts fetches in its car."
                 (should (equal "ART" (substring-no-properties (t3-shell-figures-unit--display "graph TD"))))
                 (should (eq 'image (car-safe (t3-shell-figures-unit--display "🖼 shot")))))
               ;; Both buffers resolved the image against the thread.
-              (should (member (list (buffer-name viewport) "t1") keys))
-              (should (member (list (buffer-name shell) "t1") keys)))
+              (should (member (list (buffer-name viewport) "t1" "origin") keys))
+              (should (member (list (buffer-name shell) "t1" "origin") keys)))
           (when (buffer-live-p viewport) (kill-buffer viewport))
           (kill-buffer shell))))))
 

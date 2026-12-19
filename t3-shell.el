@@ -61,10 +61,12 @@
 (autoload 't3-shell-viewport-toggle "t3-shell-viewport" nil t)
 (autoload 't3-shell-consult-setup "t3-shell-consult" nil t)
 (declare-function evil-define-key* "evil-core")
+(declare-function t3-shell-viewport--show-request-page "t3-shell-viewport" ())
 (declare-function t3-shell-viewport-next-page "t3-shell-viewport")
 (declare-function t3-shell-viewport-previous-page "t3-shell-viewport")
 (declare-function t3-shell-viewport-reply "t3-shell-viewport")
 (declare-function t3-shell-viewport-quote-reply "t3-shell-viewport")
+(declare-function t3-shell-viewport-follow-up "t3-shell-viewport")
 (declare-function t3-shell-sidebar-next-attention "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-delete "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-peek "t3-shell-sidebar")
@@ -297,6 +299,7 @@ Its pending requests, its children's approvals and its active runs."
     (list (delq nil (mapcar (lambda (request)
                               (and (equal (alist-get 'status request) "pending") (alist-get 'id request)))
                             (alist-get 'runtimeRequests projection)))
+          (t3-shell-session-pending-cards session)
           (gethash session t3-shell--child-approval-keys)
           (delq nil (mapcar (lambda (run)
                               (and (member (alist-get 'status run) '("preparing" "starting" "running" "waiting"))
@@ -341,7 +344,9 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
 (defun t3-shell-flush-render ()
   "Redraw now if this buffer has a redraw pending."
   (when (timerp t3-shell--render-timer)
-    (apply #'t3-shell--run-scheduled-render (timer--args t3-shell--render-timer))))
+    (let ((args (timer--args t3-shell--render-timer)))
+      (cancel-timer t3-shell--render-timer)
+      (apply #'t3-shell--run-scheduled-render args))))
 
 (defun t3-shell--refresh ()
   "Redraw this shell and mark it visited when shown."
@@ -1108,6 +1113,8 @@ MODE is nil, \"steer\" or \"queue\"."
   "Move point to the latest pending permission or question.
 QUIET skips the message."
   (interactive)
+  (when (derived-mode-p 't3-shell-viewport-view-mode)
+    (t3-shell-viewport--show-request-page))
   (let ((pos nil) (p (point-min)))
     ;; Visit the start of every run of the property; keep the last pending one.
     (while (< p t3-shell-ui--end)
@@ -1527,14 +1534,19 @@ See `t3-shell-figures-image-source-function'."
   (when-let* ((session (t3-shell--figure-session))
               (env (t3-shell-session-env session))
               (owner-id (t3-shell-session-env-id session))
-              (source (t3-shell-session-thread-id session)))
-    (cons (list 'file owner-id source dest)
-          (lambda (callback)
-            (pcase-let ((`(,workspace ,local-dir) (t3-shell--link-context env owner-id source session)))
-              (if local-dir
-                  (let ((path (car (t3-shell-markdown-file-position dest))))
-                    (funcall callback (and path (list :file (expand-file-name path local-dir)))))
-                (t3-shell-file-image-location dest env owner-id source workspace session callback)))))))
+              (source (or t3-shell-figures--source-thread (t3-shell-session-thread-id session))))
+    (let* ((own (and (equal source (t3-shell-session-thread-id session)) session))
+           (shell (t3-shell-session-buffer session))
+           (directory (if (buffer-live-p shell) (buffer-local-value 'default-directory shell) default-directory)))
+      (cons (list 'file owner-id source dest)
+            (lambda (callback)
+              ;; Deferred jobs can run in an unrelated buffer.
+              (pcase-let* ((default-directory directory)
+                           (`(,workspace ,local-dir) (t3-shell--link-context env owner-id source own)))
+                (if local-dir
+                    (let ((path (car (t3-shell-markdown-file-position dest))))
+                      (funcall callback (and path (list :file (expand-file-name path local-dir)))))
+                  (t3-shell-file-image-location dest env owner-id source workspace own callback))))))))
 
 (defun t3-shell--figure-attachment-source (id)
   "(KEY . FETCHER) for sent attachment ID in this transcript.
@@ -1545,12 +1557,14 @@ See `t3-shell-figures-attachment-source-function'."
               ((t3-shell-string id)))
     (cons (list 'attachment owner-id id)
           (lambda (callback)
-            (t3-shell-request
-             env "attachment-url" `((attachmentId . ,id))
-             (lambda (result failure)
-               (let ((url (and (not failure) (t3-shell-file--same-host-p env owner-id)
-                               (t3-shell-string (alist-get 'url result)))))
-                 (funcall callback (and (t3-shell-file--valid-asset-url-p env url) (list :url url))))))))))
+            (if (not (t3-shell-file--same-host-p env owner-id))
+                (funcall callback nil)
+              (t3-shell-request
+               env "attachment-url" `((attachmentId . ,id))
+               (lambda (result failure)
+                 (let ((url (and (not failure) (t3-shell-file--same-host-p env owner-id)
+                                 (t3-shell-string (alist-get 'url result)))))
+                   (funcall callback (and (t3-shell-file--valid-asset-url-p env url) (list :url url)))))))))))
 
 (setq t3-shell-figures-image-source-function #'t3-shell--figure-image-source
       t3-shell-figures-attachment-source-function #'t3-shell--figure-attachment-source)

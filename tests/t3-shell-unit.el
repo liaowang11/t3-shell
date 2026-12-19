@@ -969,6 +969,70 @@
         (should (equal '((second nil)) calls))
         (should (t3-shell-projects-loaded-p env))))))
 
+(ert-deftest t3-shell-ui-item-count-crosses-pages ()
+  (require 't3-shell-viewport)
+  (with-temp-buffer
+    (t3-shell-viewport-view-mode)
+    (setq-local t3-shell-viewport--session
+                (t3-shell-unit--session
+                 '(((id . "u1") (type . "user_message") (text . "first"))
+                   ((id . "a1") (type . "assistant_message") (text . "one"))
+                   ((id . "u2") (type . "user_message") (text . "second"))
+                   ((id . "a2") (type . "assistant_message") (text . "two")))))
+    (t3-shell-viewport-first-page)
+    (goto-char (point-min))
+    (t3-shell-ui-next-item 3)
+    (should (looking-at-p "two"))
+    (t3-shell-ui-previous-item 3)
+    (should (looking-at-p "first"))
+    ;; A pending history request consumes the rest of the count.
+    (let ((calls 0)
+          (boundary t3-shell-ui-item-boundary-function))
+      (setq-local t3-shell-viewport--pending-earlier '("u1" . "cursor"))
+      (let ((t3-shell-ui-item-boundary-function
+             (lambda (direction) (cl-incf calls) (funcall boundary direction))))
+        (t3-shell-ui-previous-item 4)
+        (should (= calls 1))
+        (should (looking-at-p "first"))))))
+
+(ert-deftest t3-shell-ui-item-navigation-visits-grouped-output ()
+  (with-temp-buffer
+    (let* ((session (t3-shell-unit--session
+                     '(((id . "c1") (type . "command_execution") (input . "ls") (output . "files"))
+                       ((id . "c2") (type . "command_execution") (input . "pwd") (output . "dir")))))
+           (t3-shell-ui-all-open t))
+      (setq-local t3-shell-ui--end (point-min-marker))
+      (t3-shell-ui-update (t3-shell-ui-blocks (t3-shell-session-projection session) nil))
+      (goto-char (point-min))
+      (should (equal "g:c1" (get-text-property (point) 't3-shell-fold)))
+      (dolist (id '("i:c1" "i:c2"))
+        (t3-shell-ui-next-item)
+        (should (equal id (get-text-property (point) 't3-shell-fold)))
+        (t3-shell-ui-next-item)
+        (should (looking-at-p "\\$ "))
+        (should (equal id (get-text-property (point) 't3-shell-fold-body))))
+      (goto-char t3-shell-ui--end)
+      (dolist (id '("i:c2" "i:c1"))
+        (t3-shell-ui-previous-item)
+        (should (looking-at-p "\\$ "))
+        (should (equal id (get-text-property (point) 't3-shell-fold-body)))
+        (t3-shell-ui-previous-item)
+        (should (equal id (get-text-property (point) 't3-shell-fold)))))))
+
+(ert-deftest t3-shell-ui-turn-cache-respects-quote-width ()
+  (require 't3-shell-links)
+  (with-temp-buffer
+    (let* ((session (t3-shell-unit--session
+                     '(((id . "u") (type . "user_message")
+                        (text . "[Assistant quote](t3-citation://v1/e/t/m?text=abcdefghijk)")))))
+           (projection (t3-shell-session-projection session)))
+      (setq-local t3-shell-links-card-width 20)
+      (should (string-search "abcdefghijk" (cdar (t3-shell-ui-blocks projection nil))))
+      (setq-local t3-shell-links-card-width 6)
+      (let ((card (cdar (t3-shell-ui-blocks projection nil))))
+        (should (string-search "abc" card))
+        (should-not (string-search "abcdefghijk" card))))))
+
 (ert-deftest t3-shell-ui-item-navigation-and-request-cards ()
   (let* ((session (t3-shell-unit--session
                    '(((id . "u1") (type . "user_message") (text . "hello") (status . "completed"))
@@ -1505,6 +1569,41 @@ With REQUEST, a permission request is pending."
               (should-not t3-shell--render-timer))))
       (kill-buffer buffer))))
 
+(ert-deftest t3-shell-flushed-redraw-leaves-no-stale-timer ()
+  (let* ((t3-shell--sessions nil)
+         (t3-shell-render-synchronously nil)
+         (t3-shell-render-delay 30)
+         (session (t3-shell-unit--session nil))
+         (buffer (t3-shell--session-buffer session)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (t3-shell-unit--answer session "flushed answer")
+          (let ((timer t3-shell--render-timer))
+            (should (memq timer timer-list))
+            (t3-shell-flush-render)
+            (should (t3-shell-unit--shows buffer "flushed answer"))
+            (should-not (memq timer timer-list))))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-inline-requests-bypass-stream-delay ()
+  (let* ((t3-shell--sessions nil)
+         (t3-shell-render-synchronously nil)
+         (t3-shell-render-delay 30)
+         (session (t3-shell-unit--session nil))
+         (buffer (t3-shell--session-buffer session)))
+    (unwind-protect
+        (dolist (case '(("link_request" linkStatus "Choose machine")
+                        ("secret_request" secretStatus "Save securely")))
+          (dolist (status '("pending" "declined"))
+            (t3-shell--dispatch
+             (t3-shell-session-env session)
+             `((event . "thread") (threadId . "t1")
+               (projection . ((visibleTurnItems . (((item . ((id . "card") (type . ,(car case))
+                                                              (,(cadr case) . ,status))))))))))
+            (should (t3-shell-unit--shows buffer (if (equal status "pending") (nth 2 case) "Declined")))
+            (should-not (buffer-local-value 't3-shell--render-timer buffer))))
+      (kill-buffer buffer))))
+
 (ert-deftest t3-shell-blocked-transition-redraws-once ()
   (let* ((t3-shell--sessions nil)
          (session (t3-shell-unit--session nil))
@@ -1562,7 +1661,9 @@ deadline per open thread it replays."
          (process (make-pipe-process :name "t3-shell-test" :noquery t :filter #'ignore))
          (env (t3-shell-env--make :url "http://t3.example" :process process))
          (t3-shell-request-timeout 60)
-         (t3-shell--sessions (list (t3-shell-session--make :env env) (t3-shell-session--make :env env)))
+         (link (concat file ".link"))
+         (t3-shell--sessions (list (t3-shell-session--make :env env :thread-id "a")
+                                   (t3-shell-session--make :env env :thread-id "b")))
          delays)
     (unwind-protect
         (cl-letf (((symbol-function 'run-at-time) (lambda (delay &rest _) (push delay delays) nil)))
@@ -1575,11 +1676,15 @@ deadline per open thread it replays."
           (t3-shell-request env "send" `((files . [((path . ,file) (mimeType . "text/plain"))])) #'ignore)
           ;; 60 s for the upload's two deadlines and 2 s for 128 KiB at 64 KiB/s.
           (should (equal 122 (car delays)))
+          (make-symbolic-link (file-name-nondirectory file) link)
+          (t3-shell-request env "send" `((files . [((path . ,link))])) #'ignore)
+          (should (equal 122 (car delays)))
           (t3-shell-request env "connect" '((url . "http://t3.example")) #'ignore)
           (should (equal 120 (car delays)))
           ;; An explicit timeout is the caller's own.
           (t3-shell-request env "send" `((files . [((path . ,file))])) #'ignore 5)
           (should (equal 5 (car delays))))
+      (when (file-symlink-p link) (delete-file link))
       (delete-process process)
       (delete-file file))))
 

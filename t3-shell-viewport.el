@@ -154,7 +154,10 @@ and header can have changed, and those it already shows."
   (when (derived-mode-p 't3-shell-viewport-view-mode)
     (let ((shown t3-shell-viewport--shown))
       (if (and shown (eq (cdr shown) t3-shell-ui--blocks)
-               (equal (car shown) (t3-shell-viewport--page-inputs)))
+               (equal (car shown) (t3-shell-viewport--page-inputs))
+               ;; A linked thread can be renamed independently of this projection.
+               (cl-every (lambda (turn) (t3-shell-ui--turn-current-p turn t3-shell-ui--markdown-cache))
+                         (caar shown)))
           (t3-shell-rendered t3-shell-viewport--session)
         (t3-shell-viewport--render))))
   (force-mode-line-update))
@@ -175,10 +178,16 @@ Both are set per shell buffer; its viewport pages follow them."
               (buffer-local-value 't3-shell-ui-revealed-message shell))
       (cons t3-shell-ui-tool-visibility t3-shell-ui-revealed-message))))
 
+(defun t3-shell-viewport--page-style ()
+  "Widths and label functions used by cached page blocks."
+  (list (t3-shell-ui--table-width) (bound-and-true-p t3-shell-links-card-width)
+        t3-shell-ui-prompt-chips-function t3-shell-markdown-link-label-function))
+
 (defun t3-shell-viewport--page-inputs ()
   "Everything the earlier page shown reads from its session, or nil.
-That is its page number and count, its own rows and the rows of the page
-before it (whose last block can space its first), every row and record of
+The first element holds cached turns for checking live link labels.
+The rest includes its number and count, its rows and those of the prior
+page (whose last block can space its first), every row and record of
 their runs, and the projection data and settings their blocks consult.  Nil
 when following the newest page, or when the shown page cannot be found."
   (when-let* ((id t3-shell-viewport--page)
@@ -186,10 +195,16 @@ when following the newest page, or when the shown page cannot be found."
               ((not t3-shell-ui-all-open))
               (session t3-shell-viewport--session)
               (projection (t3-shell-session-projection session)))
-    (let ((ids '()) (page '()) (before '()) (current '()) (found nil))
+    (let* ((view (t3-shell-viewport--shell-view session))
+           (zen (eq (car view) 'zen))
+           ids page before current found last-unassigned)
       ;; Rows before the first prompt join the first page.
       (dolist (row (alist-get 'visibleTurnItems projection))
         (let ((item (alist-get 'item row)))
+          ;; Zen treats all answers without a run as one run.  Only its
+          ;; final id matters here, so streaming its text can still skip.
+          (when (and zen (not (alist-get 'runId item)) (equal (alist-get 'type item) "assistant_message"))
+            (setq last-unassigned (alist-get 'id item)))
           (when (equal (alist-get 'type item) "user_message")
             (when ids
               (cond ((equal (car ids) id) (setq page current found t))
@@ -204,7 +219,12 @@ when following the newest page, or when the shown page cannot be found."
                (runs (delete-dups (delq nil (mapcar (lambda (row) (alist-get 'runId (alist-get 'item row))) rows))))
                (records (seq-filter (lambda (run) (member (alist-get 'id run) runs))
                                     (alist-get 'runs projection))))
-          (list (seq-position ids id) (length ids) page before records
+          ;; Leading rows may form a separate turn before the first prompt.
+          (list (when-let* ((table (cddr t3-shell-ui--turn-cache)))
+                  (cl-loop for row in rows
+                           for turn = (gethash (alist-get 'id (alist-get 'item row)) table)
+                           when turn collect turn))
+                (seq-position ids id) (length ids) page before records last-unassigned
                 ;; Rows of those runs on later pages change their timing and Zen answers.
                 (seq-filter (lambda (row) (member (alist-get 'runId (alist-get 'item row)) runs))
                             (alist-get 'visibleTurnItems projection))
@@ -218,8 +238,8 @@ when following the newest page, or when the shown page cannot be found."
                 (alist-get 'htmlRenders projection) (alist-get 'displayToolFailures projection)
                 (t3-shell-session-history session) (t3-shell-session-status session)
                 (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
-                (gethash session t3-shell--child-approval-keys) (t3-shell-viewport--shell-view session)
-                (t3-shell-ui--fold-settings) (t3-shell-ui--table-width)))))))
+                (gethash session t3-shell--child-approval-keys) view
+                (t3-shell-ui--fold-settings) (t3-shell-viewport--page-style)))))))
 
 (defun t3-shell-viewport--compute-pages (session)
   "Build SESSION's interaction pages as a list of (ID . BLOCKS), oldest first."
@@ -264,6 +284,7 @@ queue and, while the agent works, a working line."
              ;; A child can settle or lose its provider without a new parent projection.
              (children (gethash session t3-shell--child-approval-keys))
              (view (t3-shell-viewport--shell-view session))
+             (style (t3-shell-viewport--page-style))
              (cached-key (car t3-shell-viewport--pages-cache)))
         (if (and t3-shell-viewport--pages-cache
                  (eq (nth 0 cached-key) proj)
@@ -271,11 +292,18 @@ queue and, while the agent works, a working line."
                  (eq (nth 2 cached-key) status)
                  (equal (nth 3 cached-key) folds)
                  (eq (nth 4 cached-key) children)
-                 (equal (nth 5 cached-key) (t3-shell-ui--table-width))
-                 (equal (nth 6 cached-key) view))
+                 (equal (nth 5 cached-key) style)
+                 (equal (nth 6 cached-key) view)
+                 t3-shell-ui--turn-cache
+                 (catch 'stale
+                   (maphash (lambda (_id turn)
+                              (unless (t3-shell-ui--turn-current-p turn t3-shell-ui--markdown-cache)
+                                (throw 'stale nil)))
+                            (cddr t3-shell-ui--turn-cache))
+                   t))
             (cdr t3-shell-viewport--pages-cache)
           (let ((pages (t3-shell-viewport--compute-pages session)))
-            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children t3-shell-ui--render-width view) pages))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view) pages))
             pages)))
     (t3-shell-viewport--compute-pages session)))
 
@@ -522,6 +550,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "q" #'bury-buffer
   "C-c C-c" #'t3-shell-viewport-interrupt
   "C-c C-a" #'t3-shell-jump-to-request
+  "C-c M-f" #'t3-shell-figures-toggle
   "C-c C-o" #'t3-shell-viewport-toggle
   "C-c ." #'t3-shell-actions
   "C-c i" #'t3-shell-details
@@ -564,8 +593,8 @@ no key is left out.  The compose page's submit keys show either way."
   "Columns the header keeps for the title before it drops key hints.")
 
 (defvar-local t3-shell-viewport--hints-cache nil
-  "Recently resolved key hints: a list of (CONTEXT MAPS HINTS), newest first.
-HINTS are (COMMAND KEY LABEL) entries; KEY is checked against MAPS on reuse.")
+  "Recently resolved hints as (CONTEXT MAPS HINTS UNBOUND), newest first.
+HINTS are (COMMAND KEY LABEL) entries.  UNBOUND lists commands without keys.")
 
 (defvar-local t3-shell-viewport--header-cache nil
   "Last header as (INPUTS . STRING), INPUTS compared with `equal'.")
@@ -598,14 +627,17 @@ every key still runs its command, so a rebinding shows at once."
     (if (and cache
              (t3-shell-viewport--maps-eq (nth 1 cache) maps)
              (seq-every-p (lambda (hint) (t3-shell-viewport--key-valid-p maps (nth 1 hint) (nth 0 hint)))
-                          (nth 2 cache)))
+                          (nth 2 cache))
+             (not (seq-some (lambda (command) (where-is-internal command maps t)) (nth 3 cache))))
         (nth 2 cache)
-      (let ((hints (delq nil (mapcar (lambda (spec)
-                                       (when-let* ((key (where-is-internal (car spec) maps t)))
-                                         (list (car spec) key (cdr spec))))
-                                     specs))))
-        (setq t3-shell-viewport--hints-cache
-              (seq-take (cons (list context maps hints) (delq cache t3-shell-viewport--hints-cache)) 8))
+      (let (hints unbound)
+        (dolist (spec specs)
+          (if-let* ((key (where-is-internal (car spec) maps t)))
+              (push (list (car spec) key (cdr spec)) hints)
+            (push (car spec) unbound)))
+        (setq hints (nreverse hints)
+              t3-shell-viewport--hints-cache
+              (seq-take (cons (list context maps hints unbound) (delq cache t3-shell-viewport--hints-cache)) 8))
         hints))))
 
 (defun t3-shell-viewport--hint-string (hint)
@@ -720,7 +752,7 @@ the page's position, which always shows; key hints follow the context."
                        width
                        (concat " " (propertize (if compose "Compose" "View") 'face 'bold) sep)
                        (concat attention (or progress ""))
-                       (string-replace "%" "%%" (or title ""))
+                       (or title "")
                        (concat "  " status
                                (if files
                                    (concat sep "◈ " (mapconcat #'file-name-nondirectory files " "))
@@ -816,13 +848,29 @@ ask T3 for the previous page of history when it has one."
   (let ((pages (t3-shell-viewport-pages t3-shell-viewport--session)))
     (when pages (t3-shell-viewport--go (1- (length pages)) pages))))
 
+(defun t3-shell-viewport--show-request-page ()
+  "Show the page containing the latest pending request, if any."
+  (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
+         (index (cl-position-if
+                 (lambda (page)
+                   (seq-some (lambda (block)
+                               (let ((text (cdr block)))
+                                 (text-property-not-all 0 (length text) 't3-shell-request nil text)))
+                             (cdr page)))
+                 pages :from-end t)))
+    (when index
+      ;; A history reply should not take us away from the request.
+      (setq t3-shell-viewport--pending-earlier nil)
+      (unless (= index (t3-shell-viewport--index pages))
+        (t3-shell-viewport--go index pages)))))
+
 (defun t3-shell-viewport--item-boundary (direction)
   "Continue item motion in DIRECTION (1 or -1) onto the adjacent page.
 Forward lands on the next page's first item, back on the previous page's
-last; back on the first loaded page asks T3 for earlier history."
+last; back on the first loaded page asks T3 for earlier history.
+Return non-nil after moving, nil while waiting for history."
   (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
-         (index (t3-shell-viewport--index pages))
-         (t3-shell-ui-item-boundary-function nil))
+         (index (t3-shell-viewport--index pages)))
     (cond
      ((> direction 0)
       (when (>= index (1- (length pages))) (user-error "No more items"))
@@ -837,8 +885,10 @@ last; back on the first loaded page asks T3 for earlier history."
      ((or t3-shell-viewport--pending-earlier (t3-shell-viewport--more-history-p))
       (t3-shell-viewport-previous-page))
      (t (user-error "No more items")))
-    (dolist (window (get-buffer-window-list nil nil t))
-      (set-window-point window (point)))))
+    (when (or (> direction 0) (> index 0))
+      (dolist (window (get-buffer-window-list nil nil t))
+        (set-window-point window (point)))
+      t)))
 
 (defun t3-shell-viewport-refresh ()
   "Redraw the page shown."
@@ -904,6 +954,7 @@ With mouse EVENT, run the button at the click."
      (t3-shell-viewport-quote-reply . "Compose a reply quoting the region or response")
      (t3-shell-viewport-follow-up . "Follow up from the minibuffer")
      (t3-shell-jump-to-request . "Go to the pending request")
+     (t3-shell-figures-toggle . "Toggle the image or diagram at point")
      (t3-shell-request-accept . "Accept the request at point")
      (t3-shell-request-decline . "Decline the request at point")
      (t3-shell-viewport-interrupt . "Stop the running turn")
@@ -1189,9 +1240,11 @@ it replaces goes to the kill ring."
       (when-let* ((old (plist-get history :draft)) ((not (string-blank-p old))))
         (kill-new (substring-no-properties old))
         (message "Your earlier draft is in the kill ring"))
-      (setq history (list :items (t3-shell-viewport--prompt-history) :index -1
+      ;; Only `t3-shell-viewport--history-show' commits a new cycle.
+      (setq t3-shell-viewport--history nil
+            history (list :items (t3-shell-viewport--prompt-history) :index -1
                           :draft (buffer-string))))
-    (setq t3-shell-viewport--history history)))
+    history))
 
 (defun t3-shell-viewport--history-show (history index)
   "Show prompt INDEX of HISTORY, or its draft when INDEX is -1."
@@ -1210,7 +1263,6 @@ newest prompt brings it back."
   (let* ((history (t3-shell-viewport--history-start))
          (index (+ (plist-get history :index) n)))
     (cond ((>= index (length (plist-get history :items)))
-           (when (< (plist-get history :index) 0) (setq t3-shell-viewport--history nil))
            (user-error "No earlier prompt"))
           ((< index -1)
            (user-error "No later prompt"))
@@ -1255,16 +1307,26 @@ The unsent draft is kept, as with \[t3-shell-viewport-compose-previous-input]."
                 :files (plist-get t3-shell-viewport--compose-snapshot :files)
                 :point (1+ (+ (length text) (if (t3-shell-string old) (+ 2 (length old)) 0)))))))
 
-(defun t3-shell-viewport--follow-up-prompt (shell)
-  "The minibuffer prompt naming what a follow-up from SHELL's viewport does."
+(defun t3-shell-viewport--follow-up-target (shell)
+  "Return SHELL's follow-up action, thread ID and targeted request IDs."
   (with-current-buffer shell
-    (let ((session t3-shell--session))
-      (cond ((t3-shell--pending-question session) "Answer the pending question: ")
-            ((and (t3-shell-session-thread-id session) (t3-shell--pending-approvals session))
-             "Reply to the pending approval (declines it): ")
-            ((t3-shell--busy-key-actions)
-             (if (t3-shell--key-queues-p nil) "Queue a follow-up: " "Steer the running turn: "))
-            (t "Follow up: ")))))
+    (let* ((session t3-shell--session)
+           (thread (t3-shell-session-thread-id session))
+           (question (and thread (t3-shell--pending-question session)))
+           (approvals (and thread (not question) (t3-shell--pending-approvals session))))
+      (cond (question (list 'answer thread (alist-get 'requestId question)
+                            (alist-get 'id (car (alist-get 'questions question)))))
+            (approvals (cons 'decline (cons thread (mapcar (lambda (r) (alist-get 'id r)) approvals))))
+            (t (list (or (car (t3-shell--busy-key-actions)) 'send) thread))))))
+
+(defun t3-shell-viewport--follow-up-prompt (action)
+  "The minibuffer prompt naming the follow-up ACTION."
+  (pcase action
+    ('answer "Answer the pending question: ")
+    ('decline "Reply to the pending approval (declines it): ")
+    ('queue "Queue a follow-up: ")
+    ('steer "Steer the running turn: ")
+    ('send "Follow up: ")))
 
 (defun t3-shell-viewport--check-follow-up (shell)
   "Signal when a follow-up would collide with a draft of SHELL or its viewport."
@@ -1276,29 +1338,31 @@ The unsent draft is kept, as with \[t3-shell-viewport-compose-previous-input]."
               t3-shell-compose--editing t3-shell-compose--opening-edit)
       (user-error "The shell has an unsent prompt or edit; send or clear it first"))))
 
-(defun t3-shell-viewport-follow-up (text)
+(defun t3-shell-viewport-follow-up (&optional text)
   "Send a short follow-up TEXT, read in the minibuffer, keeping this page in view.
 It goes through the shell like the compose page's submit key: while the
 agent works it steers or queues as the busy-key profile says, and with a
 pending question or approval it answers it.  Refuse while a compose or
 shell draft exists; a send that is refused keeps TEXT as the compose draft."
-  (interactive
-   (progn
-     (t3-shell-viewport--ensure-view)
-     (let ((shell (t3-shell-viewport--live-shell)))
-       (t3-shell-viewport--check-follow-up shell)
-       (let ((t3-shell-viewport--follow-up-history (t3-shell-viewport--prompt-history)))
-         (list (read-string (t3-shell-viewport--follow-up-prompt shell) nil
-                            't3-shell-viewport--follow-up-history))))))
+  (interactive)
   (t3-shell-viewport--ensure-view)
-  (when (string-blank-p text) (user-error "Type a follow-up first"))
-  (let ((shell (t3-shell-viewport--live-shell))
-        (viewport (current-buffer)))
+  (let* ((shell (t3-shell-viewport--live-shell))
+         (viewport (current-buffer))
+         (target (t3-shell-viewport--follow-up-target shell)))
+    (unless text
+      (t3-shell-viewport--check-follow-up shell)
+      (let ((t3-shell-viewport--follow-up-history (t3-shell-viewport--prompt-history)))
+        (setq text (read-string (t3-shell-viewport--follow-up-prompt (car target)) nil
+                                't3-shell-viewport--follow-up-history))))
+    (when (string-blank-p text) (user-error "Type a follow-up first"))
     (condition-case err
         (progn
+          (t3-shell-viewport--ensure-view)
+          (unless (and (eq shell (t3-shell-viewport--live-shell))
+                       (equal target (t3-shell-viewport--follow-up-target shell)))
+            (user-error "The follow-up action or destination changed while you were typing"))
           (t3-shell-viewport--check-follow-up shell)
-          (t3-shell-viewport--dispatch
-           shell text nil (and (with-current-buffer shell (t3-shell--key-queues-p nil)) "queue")))
+          (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue")))
       (quit (with-current-buffer viewport (t3-shell-viewport--park-text text))
             (signal (car err) (cdr err)))
       (error
@@ -1371,9 +1435,15 @@ A compose page is left alone."
   (when (buffer-live-p viewport)
     (with-current-buffer viewport
       (when (and (derived-mode-p 't3-shell-viewport-view-mode) (buffer-live-p t3-shell-viewport--shell))
-        (let ((location (with-current-buffer t3-shell-viewport--shell
-                          (t3-shell-viewport--block-key-at (point)))))
-          (when location (t3-shell-viewport--show-location location)))))))
+        (let (parent location)
+          (with-current-buffer t3-shell-viewport--shell
+            (setq parent (get-text-property (point) 't3-shell-work-parent)
+                  location (t3-shell-viewport--block-key-at (point))))
+          (when location
+            ;; Search revealed this work in the shell.  The viewport keeps
+            ;; its own folds, which determine which blocks its pages contain.
+            (when parent (puthash parent 'open t3-shell-ui--folds))
+            (t3-shell-viewport--show-location location)))))))
 
 ;;;###autoload
 (defun t3-shell-viewport-view (&optional location)

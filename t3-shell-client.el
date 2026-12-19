@@ -1257,8 +1257,7 @@ or expand."
       (push (substring string start) parts)
       (apply #'concat (nreverse parts)))))
 
-(defvar t3-shell--sessions)
-(declare-function t3-shell-session-env "t3-shell-session")
+(declare-function t3-shell--replay-count "t3-shell-session" (env))
 
 (defun t3-shell--request-seconds (env method params)
   "Seconds to wait for METHOD with PARAMS on ENV.
@@ -1268,10 +1267,13 @@ connect replays.  A shorter wait reports a timeout for work that then runs."
   (+ t3-shell-request-timeout
      (cl-loop for file across (let ((files (and (listp params) (alist-get 'files params))))
                                 (if (vectorp files) files []))
-              for size = (file-attribute-size (file-attributes (or (alist-get 'path file) "")))
+              for path = (alist-get 'path file)
+              for size = (and path (condition-case nil
+                                       (file-attribute-size (file-attributes (file-truename path)))
+                                     (file-error nil)))
               sum (+ 60 (ceiling (or size 0) 65536)))
-     (if (and (equal method "connect") (boundp 't3-shell--sessions) (listp t3-shell--sessions))
-         (* 30 (seq-count (lambda (session) (eq env (t3-shell-session-env session))) t3-shell--sessions))
+     (if (and (equal method "connect") (fboundp 't3-shell--replay-count))
+         (* 30 (t3-shell--replay-count env))
        0)))
 
 (defun t3-shell-request (env method params &optional callback timeout)

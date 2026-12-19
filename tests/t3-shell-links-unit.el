@@ -384,18 +384,20 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
 
 (ert-deftest t3-shell-links-unload-restores-sends-and-links ()
   (t3-shell-links-unit--with-envs
-    (let ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))))
-      (unwind-protect
-          (progn
-            (t3-shell-links-unload-function)
-            (should-not (memq #'t3-shell-links--references-params t3-shell-compose-params-functions))
-            (should-not (memq #'t3-shell-links--install-follow t3-shell-mode-hook))
-            (should-not (advice-member-p #'t3-shell-links--context-chips 't3-shell-ui--context-chips))
-            (with-current-buffer buffer
-              (should (eq t3-shell-markdown-link-function #'t3-shell--follow-link))))
-        (add-hook 't3-shell-compose-params-functions #'t3-shell-links--references-params)
-        (add-hook 't3-shell-mode-hook #'t3-shell-links--install-follow)
-        (advice-add 't3-shell-ui--context-chips :around #'t3-shell-links--context-chips)))))
+    (let ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+          (t3-shell-compose-params-functions t3-shell-compose-params-functions)
+          (t3-shell-mode-hook t3-shell-mode-hook)
+          (t3-shell-ui-prompt-chips-function t3-shell-ui-prompt-chips-function)
+          (t3-shell-markdown-link-label-function t3-shell-markdown-link-label-function)
+          (selection-converter-alist selection-converter-alist))
+      (cl-progv '(org-link-parameters) (list (and (boundp 'org-link-parameters)
+                                                  (copy-sequence org-link-parameters)))
+        (t3-shell-links-unload-function))
+      (should-not (memq #'t3-shell-links--references-params t3-shell-compose-params-functions))
+      (should-not (memq #'t3-shell-links--install-follow t3-shell-mode-hook))
+      (should (eq t3-shell-ui-prompt-chips-function #'t3-shell-ui--context-chips))
+      (with-current-buffer buffer
+        (should (eq t3-shell-markdown-link-function #'t3-shell--follow-link))))))
 
 (ert-deftest t3-shell-links-refuses-unfinished-responses-and-ambiguous-quotes ()
   (t3-shell-links-unit--with-envs
@@ -808,6 +810,39 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
               (should (equal (current-kill 0 t) text))))
         (when (buffer-live-p viewport) (kill-buffer viewport))
         (when (buffer-live-p reader) (kill-buffer reader))))))
+
+(ert-deftest t3-shell-inline-images-use-source-and-owning-directory ()
+  (t3-shell-links-unit--with-envs
+    (setf (t3-shell-env-url env) "http://127.0.0.1:3773")
+    (let* ((shell (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+           (dir (make-temp-file "t3-source-" t))
+           (parent (expand-file-name "parent" dir))
+           own inherited result)
+      (unwind-protect
+          (progn
+            (puthash "parent" `((id . "parent") (worktreePath . ,parent)) (t3-shell-rows env))
+            (with-current-buffer shell
+              (setq default-directory (file-name-as-directory dir))
+              (setq own (t3-shell--figure-image-source "shot.png"))
+              (let ((t3-shell-figures--source-thread "parent"))
+                (setq inherited (t3-shell--figure-image-source "shot.png"))))
+            (should-not (equal (car own) (car inherited)))
+            (with-temp-buffer
+              (funcall (cdr own) (lambda (location) (setq result location)))
+              (should (equal result (list :file (expand-file-name "shot.png" dir))))
+              (funcall (cdr inherited) (lambda (location) (setq result location)))
+              (should (equal result (list :file (expand-file-name "shot.png" parent))))))
+        (delete-directory dir)))))
+
+(ert-deftest t3-shell-inline-attachment-checks-owner-before-deferred-fetch ()
+  (t3-shell-links-unit--with-envs
+    (let* ((shell (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+           (source (with-current-buffer shell (t3-shell--figure-attachment-source "private")))
+           (result 'waiting))
+      (setf (t3-shell-env-id env) "replacement")
+      (funcall (cdr source) (lambda (location) (setq result location)))
+      (should-not result)
+      (should-not (t3-shell-links-unit--request requests "attachment-url")))))
 
 (ert-deftest t3-shell-unmapped-inherited-row-never-uses-viewing-checkout ()
   (require 't3-shell-viewport)

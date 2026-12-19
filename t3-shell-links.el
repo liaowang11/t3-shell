@@ -901,12 +901,11 @@ context records; other references are left as they are."
     (while (< pos n)
       (let* ((chip (or (get-text-property pos 't3-shell-links-record text)
                        (get-text-property pos 't3-shell-links-citation text)
-                       (get-text-property pos 't3-shell-link text)))
-             (next (next-single-property-change
-                    pos 't3-shell-links-record text
-                    (min (or (next-single-property-change pos 't3-shell-links-citation text) n)
-                         (or (next-single-property-change pos 't3-shell-link text) n)))))
-        (setq next (or next n))
+                       (get-text-property pos 't3-shell-link text)
+                       (eq (get-text-property pos 'face text) 't3-shell-mention)))
+             ;; A context chip can have a label but no live link.  Preserve
+             ;; its face and help text when parsing the surrounding prose.
+             (next (next-property-change pos text n)))
         (push (if chip (substring text pos next)
                 (let ((face (get-text-property pos 'face text)))
                   (t3-shell-markdown-inline (substring-no-properties text pos next) face 'links-only)))

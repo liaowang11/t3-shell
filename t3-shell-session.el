@@ -40,7 +40,9 @@
   ;; The environment id the session was opened on; a draft never launches on another.
   env-id
   ;; Connect generation of the most recent automatic reopen attempt.
-  reopen-generation)
+  reopen-generation
+  ;; Pending secret and link cards have no runtime request entry.
+  pending-cards)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 
@@ -676,6 +678,18 @@ With NO-FOCUS non-nil, do not change the helper's focused thread."
        (unless failure (t3-shell--emit "session-restored" session))
        (when callback (funcall callback session failure))))))
 
+(defun t3-shell--replay-count (env)
+  "Count distinct threads the helper may replay when reconnecting ENV.
+A close queued while offline reaches the helper only after replay."
+  (let ((threads (make-hash-table :test #'equal)))
+    (dolist (id (gethash env t3-shell--closes-after-reconnect))
+      (puthash id t threads))
+    (dolist (session t3-shell--sessions)
+      (when (eq env (t3-shell-session-env session))
+        (when-let* ((id (t3-shell-session-thread-id session)))
+          (puthash id t threads))))
+    (hash-table-count threads)))
+
 (defun t3-shell-close-session (session)
   "Forget SESSION and drop its thread subscription."
   (setq t3-shell--sessions (delq session t3-shell--sessions))
@@ -717,7 +731,7 @@ a message."
   '("command_execution" "file_change" "file_search" "web_search" "dynamic_tool" "subagent"))
 
 (defun t3-shell--projection-events (session projection)
-  (let ((seen (t3-shell-session-seen session)))
+  (let ((seen (t3-shell-session-seen session)) cards)
     (dolist (row (alist-get 'visibleTurnItems projection))
       (let* ((item (alist-get 'item row))
              (id (alist-get 'id item))
@@ -725,6 +739,9 @@ a message."
              (key (list (alist-get 'status item)
                         (length (or (alist-get 'text item) ""))
                         (length (or (alist-get 'output item) "")))))
+        (when (or (and (equal type "secret_request") (equal (alist-get 'secretStatus item) "pending"))
+                  (and (equal type "link_request") (equal (alist-get 'linkStatus item) "pending")))
+          (push (list id type (alist-get 'visibility row)) cards))
         (unless (equal (gethash id seen) key)
           (let ((first (null (gethash id seen))))
             (puthash id key seen)
@@ -732,7 +749,8 @@ a message."
              ((equal type "assistant_message")
               (t3-shell--emit "agent-message-chunk" session (list :item item :first first)))
              ((member type t3-shell--tool-types)
-              (t3-shell--emit "tool-call-update" session (list :item item :first first))))))))))
+              (t3-shell--emit "tool-call-update" session (list :item item :first first))))))))
+    (setf (t3-shell-session-pending-cards session) cards)))
 
 (defun t3-shell--on-event (env frame)
   (pcase (alist-get 'event frame)

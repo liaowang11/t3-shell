@@ -26,12 +26,16 @@
 
 (defvar t3-shell-output--counter 0)
 
-(defvar-local t3-shell-output--key nil "The thread and item a command output buffer follows.")
+(defvar-local t3-shell-output--env nil)
+(defvar-local t3-shell-output--key nil "The original environment id, thread and item.")
+(defvar-local t3-shell-output--subscription nil)
+(defvar-local t3-shell-output--state nil "Nil while watching, else disconnected, failed or finished.")
 
 (defun t3-shell-output--update (subscription frame)
   "Show FRAME (running, text, truncated, error) in SUBSCRIPTION's buffer."
   (when-let* ((buffer (gethash subscription t3-shell-output--views))
-              ((buffer-live-p buffer)))
+              ((buffer-live-p buffer))
+              ((not (eq (buffer-local-value 't3-shell-output--state buffer) 'disconnected))))
     (with-current-buffer buffer
       (let ((inhibit-read-only t)
             (follow (= (point) (point-max)))
@@ -42,7 +46,10 @@
                                      (= (window-point window) (point-max))))
                              (get-buffer-window-list buffer nil t)))
             (text (alist-get 'text frame)))
-        (setq header-line-format
+        (setq t3-shell-output--state
+              (cond ((alist-get 'error frame) 'failed)
+                    ((eq (alist-get 'running frame) :false) 'finished))
+              header-line-format
               (or (alist-get 'error frame)
                   (concat (if (eq (alist-get 'running frame) t) "Command running" "Command finished")
                           (if (eq (alist-get 'truncated frame) t) " · older output omitted" ""))))
@@ -60,7 +67,45 @@
   (when (equal (alist-get 'event frame) "command-output")
     (t3-shell-output--update (alist-get 'subscriptionId frame) frame)))
 
+(defun t3-shell-output--unwatch ()
+  "Retire the current buffer's subscription."
+  (remhash t3-shell-output--subscription t3-shell-output--views)
+  (when (and (not (eq t3-shell-output--state 'disconnected))
+             (t3-shell-env-ready-p t3-shell-output--env)
+             (equal (car t3-shell-output--key) (t3-shell-env-id t3-shell-output--env)))
+    (t3-shell-request t3-shell-output--env "unwatch-command-output"
+                      `((subscriptionId . ,t3-shell-output--subscription)) #'ignore)))
+
+(defun t3-shell-output--sync ()
+  "Follow the current buffer's command only on its original environment."
+  (pcase-let ((env t3-shell-output--env)
+              (`(,original ,thread ,id) t3-shell-output--key))
+    (cond
+     ((eq t3-shell-output--state 'finished))
+     ((or (not (t3-shell-env-ready-p env)) (not (equal original (t3-shell-env-id env))))
+      (setq t3-shell-output--state 'disconnected
+            header-line-format "Command output disconnected"))
+     ((or (null t3-shell-output--subscription) t3-shell-output--state)
+      ;; A fresh id keeps late replies and frames from the old watch out.
+      (when t3-shell-output--subscription (t3-shell-output--unwatch))
+      (let ((subscription (format "output-%d" (cl-incf t3-shell-output--counter))))
+        (setq t3-shell-output--subscription subscription
+              t3-shell-output--state nil
+              header-line-format "Waiting for T3 command output…")
+        (puthash subscription (current-buffer) t3-shell-output--views)
+        (t3-shell-request env "watch-command-output"
+                          `((subscriptionId . ,subscription) (threadId . ,thread) (itemId . ,id))
+                          (lambda (_ failure)
+                            (when failure (t3-shell-output--update subscription `((error . ,failure)))))))))))
+
+(defun t3-shell-output--on-state (env)
+  "Restore watches after ENV finishes its handshake."
+  (dolist (buffer (hash-table-values t3-shell-output--views))
+    (when (and (buffer-live-p buffer) (eq env (buffer-local-value 't3-shell-output--env buffer)))
+      (with-current-buffer buffer (t3-shell-output--sync)))))
+
 (add-hook 't3-shell-client-event-functions #'t3-shell-output--on-event)
+(add-hook 't3-shell-client-state-functions #'t3-shell-output--on-state)
 
 (defun t3-shell-output--fold-id ()
   "The item id of the tool fragment whose body or header line holds point.
@@ -96,31 +141,22 @@ This is stock's output panel."
       (user-error "Point is not on a command"))
     (let* ((env (t3-shell-session-env session))
            (thread (or (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session)))
-           (key (list (t3-shell-env-url env) thread id))
-           (existing (seq-find (lambda (buffer) (and (buffer-live-p buffer)
-                                                     (equal key (buffer-local-value 't3-shell-output--key buffer))))
-                               (hash-table-values t3-shell-output--views))))
-      (if existing (pop-to-buffer existing)
-        (let* ((subscription (format "output-%d" (cl-incf t3-shell-output--counter)))
-               (command (or (t3-shell-string (alist-get 'input item)) "command"))
-               (buffer (generate-new-buffer (format "*T3 Output: %s*" (truncate-string-to-width command 40 nil nil "…")))))
-          (with-current-buffer buffer
-            (special-mode)
-            (setq-local t3-shell-output--key key)
-            (setq header-line-format "Waiting for T3 command output…")
-            (add-hook 'kill-buffer-hook
-                      (lambda ()
-                        (remhash subscription t3-shell-output--views)
-                        (when (eq (t3-shell-env-state env) 'connected)
-                          (t3-shell-request env "unwatch-command-output" `((subscriptionId . ,subscription)))))
-                      nil t))
-          (puthash subscription buffer t3-shell-output--views)
-          (t3-shell-request env "watch-command-output"
-                            `((subscriptionId . ,subscription) (threadId . ,thread) (itemId . ,id))
-                            (lambda (_ failure)
-                              (when failure (t3-shell-output--update subscription `((error . ,failure))))))
-          (pop-to-buffer buffer)
-          buffer)))))
+           (key (list (or (t3-shell-session-env-id session) (t3-shell-env-id env)) thread id))
+           (buffer (seq-find (lambda (view) (and (buffer-live-p view)
+                                                  (eq env (buffer-local-value 't3-shell-output--env view))
+                                                  (equal key (buffer-local-value 't3-shell-output--key view))))
+                             (hash-table-values t3-shell-output--views))))
+      (unless buffer
+        (unless (and (t3-shell-env-ready-p env) (equal (car key) (t3-shell-env-id env)))
+          (user-error "Command output disconnected"))
+        (let ((command (or (t3-shell-string (alist-get 'input item)) "command")))
+          (setq buffer (generate-new-buffer (format "*T3 Output: %s*" (truncate-string-to-width command 40 nil nil "…")))))
+        (with-current-buffer buffer
+          (special-mode)
+          (setq t3-shell-output--env env t3-shell-output--key key)
+          (add-hook 'kill-buffer-hook #'t3-shell-output--unwatch nil t)))
+      (with-current-buffer buffer (t3-shell-output--sync))
+      (pop-to-buffer buffer))))
 
 (provide 't3-shell-output)
 ;;; t3-shell-output.el ends here
