@@ -590,6 +590,36 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
           (when (buffer-live-p out1) (kill-buffer out1))
           (when (buffer-live-p out2) (kill-buffer out2)))))))
 
+;; Each frame carries the whole output.  A window scrolled back to read stays where it is;
+;; a window at the end follows the new output.
+(ert-deftest t3-shell-output-refresh-keeps-each-window-position ()
+  (require 't3-shell-output)
+  (let ((buffer (generate-new-buffer "*T3 Output test*"))
+        (lines (lambda (n) (mapconcat (lambda (i) (format "line %d" i)) (number-sequence 1 n) "\n"))))
+    (unwind-protect
+        (save-window-excursion
+          (delete-other-windows)
+          (puthash "output-test" buffer t3-shell-output--views)
+          (t3-shell-output--on-event nil `((event . "command-output") (subscriptionId . "output-test")
+                                           (running . t) (text . ,(funcall lines 50))))
+          (let* ((reading (selected-window))
+                 (following (split-window reading)))
+            (set-window-buffer reading buffer)
+            (set-window-buffer following buffer)
+            (let ((middle (with-current-buffer buffer
+                            (goto-char (point-min)) (forward-line 20) (point))))
+              (set-window-point reading middle)
+              (set-window-point following (with-current-buffer buffer (point-max)))
+              ;; The reader is not the selected window.
+              (select-window (split-window following))
+              (switch-to-buffer (get-buffer-create "*scratch*"))
+              (t3-shell-output--on-event nil `((event . "command-output") (subscriptionId . "output-test")
+                                               (running . t) (text . ,(funcall lines 60))))
+              (should (= middle (window-point reading)))
+              (should (= (with-current-buffer buffer (point-max)) (window-point following))))))
+      (remhash "output-test" t3-shell-output--views)
+      (kill-buffer buffer))))
+
 ;;; t3-shell-recall-unit.el ends here
 
 (ert-deftest t3-shell-recall-reader-toggle-leaves-the-title-alone ()

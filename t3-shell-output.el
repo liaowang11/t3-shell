@@ -36,6 +36,11 @@
       (let ((inhibit-read-only t)
             (follow (= (point) (point-max)))
             (offset (point))
+            ;; Erasing moves every window to the top: put each back, or at the end if it was there.
+            (windows (mapcar (lambda (window)
+                               (list window (window-point window) (window-start window)
+                                     (= (window-point window) (point-max))))
+                             (get-buffer-window-list buffer nil t)))
             (text (alist-get 'text frame)))
         (setq header-line-format
               (or (alist-get 'error frame)
@@ -44,9 +49,12 @@
         (when (stringp text)
           (erase-buffer)
           (insert (ansi-color-apply text))
-          (goto-char (if follow (point-max) (min offset (point-max)))))
-        (dolist (window (get-buffer-window-list buffer nil t))
-          (when follow (set-window-point window (point-max))))))))
+          (goto-char (if follow (point-max) (min offset (point-max))))
+          (pcase-dolist (`(,window ,point ,start ,at-end) windows)
+            (if at-end
+                (set-window-point window (point-max))
+              (set-window-start window (min start (point-max)) t)
+              (set-window-point window (min point (point-max))))))))))
 
 (defun t3-shell-output--on-event (_env frame)
   (when (equal (alist-get 'event frame) "command-output")
