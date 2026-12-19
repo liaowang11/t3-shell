@@ -1242,6 +1242,22 @@ flight, enqueue ON-READY to run with (PROCESS ERROR) and return `updating'."
       (when (and notify (> restarted 0))
         (message "T3 Shell: restarted %d helper(s) with updated helper" restarted)))))
 
+(defvar t3-shell--sessions)
+(declare-function t3-shell-session-env "t3-shell-session")
+
+(defun t3-shell--request-seconds (env method params)
+  "Seconds to wait for METHOD with PARAMS on ENV.
+`t3-shell-request-timeout', plus what the helper may take on top: 60 s and
+the bytes at 64 KiB/s for each attached file, and 30 s for each open thread a
+connect replays.  A shorter wait reports a timeout for work that then runs."
+  (+ t3-shell-request-timeout
+     (cl-loop for file across (let ((files (alist-get 'files params))) (if (vectorp files) files []))
+              for size = (file-attribute-size (file-attributes (or (alist-get 'path file) "")))
+              sum (+ 60 (ceiling (or size 0) 65536)))
+     (if (and (equal method "connect") (boundp 't3-shell--sessions))
+         (* 30 (seq-count (lambda (session) (eq env (t3-shell-session-env session))) t3-shell--sessions))
+       0)))
+
 (defun t3-shell-request (env method params &optional callback timeout)
   "Send METHOD with PARAMS to ENV's helper; call CALLBACK with (RESULT ERROR).
 PARAMS is an alist (or nil).  Returns the request id."
@@ -1251,7 +1267,7 @@ PARAMS is an alist (or nil).  Returns the request id."
       (if callback (funcall callback nil "The T3 helper is not running")
         (user-error "T3 environment %s is not connected" (t3-shell-env-label env))))
     (when (process-live-p process)
-      (let ((timer (run-at-time (or timeout t3-shell-request-timeout) nil
+      (let ((timer (run-at-time (or timeout (t3-shell--request-seconds env method params)) nil
                                 (lambda ()
                                   (when-let* ((entry (gethash id (t3-shell-env-pending env))))
                                     (remhash id (t3-shell-env-pending env))
@@ -1270,7 +1286,7 @@ PARAMS is an alist (or nil).  Returns the request id."
   "Call METHOD on ENV and wait for its result; signal an error on failure."
   (let (done result failure)
     (t3-shell-request env method params (lambda (value err) (setq result value failure err done t)) timeout)
-    (let ((deadline (+ (float-time) (or timeout t3-shell-request-timeout))))
+    (let ((deadline (+ (float-time) (or timeout (t3-shell--request-seconds env method params)))))
       (while (and (not done) (< (float-time) deadline))
         (accept-process-output nil 0.05)))
     (cond ((not done) (error "T3 did not answer %s" method))

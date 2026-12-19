@@ -1553,3 +1553,29 @@ With REQUEST, a permission request is pending."
           (t3-shell--projection-events session (funcall projection "Hi there" "out"))
           (should (equal '(("tool-call-update" "c" nil)) events)))
       (t3-shell-unsubscribe token))))
+
+(ert-deftest t3-shell-request-waits-longer-for-uploads-and-replays ()
+  "A request waits as long as the helper may take.
+The helper gives each attachment its own deadline, and a connect one more
+deadline per open thread it replays."
+  (let* ((file (make-temp-file "t3-shell-upload"))
+         (process (make-pipe-process :name "t3-shell-test" :noquery t :filter #'ignore))
+         (env (t3-shell-env--make :url "http://t3.example" :process process))
+         (t3-shell-request-timeout 60)
+         (t3-shell--sessions (list (t3-shell-session--make :env env) (t3-shell-session--make :env env)))
+         delays)
+    (unwind-protect
+        (cl-letf (((symbol-function 'run-at-time) (lambda (delay &rest _) (push delay delays) nil)))
+          (with-temp-file file (set-buffer-multibyte nil) (insert (make-string (* 128 1024) ?x)))
+          (t3-shell-request env "send" '((text . "plain")) #'ignore)
+          (should (equal 60 (car delays)))
+          (t3-shell-request env "send" `((files . [((path . ,file) (mimeType . "text/plain"))])) #'ignore)
+          ;; 60 s for the upload's two deadlines and 2 s for 128 KiB at 64 KiB/s.
+          (should (equal 122 (car delays)))
+          (t3-shell-request env "connect" '((url . "http://t3.example")) #'ignore)
+          (should (equal 120 (car delays)))
+          ;; An explicit timeout is the caller's own.
+          (t3-shell-request env "send" `((files . [((path . ,file))])) #'ignore 5)
+          (should (equal 5 (car delays))))
+      (delete-process process)
+      (delete-file file))))
