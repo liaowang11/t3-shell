@@ -59,6 +59,8 @@
          (princ "A follow-up in the first shell streamed while the second stayed open.\n")
          ;; Fragments: the Bash call folds; RET on its header expands it to show the command.
          (with-current-buffer a
+           ;; A finished turn folds its work under "Worked for".
+           (t3-shell-test-open-folds a "t:")
            (goto-char (point-min))
            ;; Several tool calls fold under one activity header; expand it to reach each call.
            (when-let* ((group (text-property-search-forward 't3-shell-fold nil (lambda (_ v) (and v (string-prefix-p "g:" v))))))

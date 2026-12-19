@@ -64,10 +64,8 @@ sent while the previous run is still active and the turns merge."
        (t3-stock-snap "02-zen-revealed")
        ;; Show all restores what is already loaded, without another request.
        (t3-shell-test-visibility shell "Show all")
-       (with-current-buffer shell
-         (goto-char (point-min))
-         (while (text-property-search-forward 't3-shell-fold nil (lambda (_ v) (and v (string-prefix-p "g:" v))))
-           (save-excursion (backward-char) (t3-shell-ui-toggle))))
+       (t3-shell-test-open-folds shell "t:")
+       (t3-shell-test-open-folds shell "g:")
        (unless (and (funcall shown "COMMENTARY:") (funcall shown "printf older-ok") (funcall shown "echo older-failed"))
          (error "Show all did not restore the loaded history"))
        (t3-stock-snap "03-show-all" :path (t3-shell-test-web-path shell) :waitText "RECENT-FAILED-DONE"))

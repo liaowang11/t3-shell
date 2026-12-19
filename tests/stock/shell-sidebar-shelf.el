@@ -44,8 +44,8 @@
        ;; The run ends: Slow comes back to the top of the active threads.
        (t3-sidebar-test-wait-section sidebar "Slow" 'idle 90)
        (unless (funcall before "Slow" "Quick") (error "The returned thread is not first"))
-       (unless (string-match-p "Slow +Done$" (funcall line "Slow")) (error "Slow's row after its run: %S" (funcall line "Slow")))
-       (princ "When its run ended, Slow returned above Quick, labelled Done.\n")
+       (unless (string-match-p "✓ Slow +now$" (funcall line "Slow")) (error "Slow's row after its run: %S" (funcall line "Slow")))
+       (princ "When its run ended, Slow returned above Quick, already read (its shell is the selected window).\n")
        ;; Snooze presets: z offers T3's presets in order, then Custom…; the 1-hour one sets that deadline.
        (let* ((presets (append (t3-shell-request-sync env "thread-snooze-presets" nil 10) nil))
               (labels (mapcar (lambda (p) (format "%s — %s" (alist-get 'label p) (or (alist-get 'whenLabel p) ""))) presets))

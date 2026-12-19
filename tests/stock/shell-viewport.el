@@ -39,7 +39,10 @@
           (shell (t3-shell-new env project '(:runtime-mode "full-access") t)))
      (t3-viewport-test-turn shell "VIEWPORT run the listing" "VIEWPORT-ONE-DONE")
      (t3-viewport-test-turn shell "VIEWPORT explain pages" "VIEWPORT-TWO-DONE")
-     ;; The command's fragment is folded in the shell: its second line is not in the buffer.
+     ;; The finished turn folds its work; opened, the command's own fragment is
+     ;; still folded: its second line is not in the buffer.
+     (t3-viewport-test-expect shell "echo viewport-tool-out" nil)
+     (t3-shell-test-open-folds shell "t:")
      (t3-viewport-test-expect shell "echo viewport-tool-out" t "folded-second-line" nil)
      (setq t3-viewport-test-requests nil)
 

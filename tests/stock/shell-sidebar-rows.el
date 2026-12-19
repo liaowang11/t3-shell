@@ -58,7 +58,8 @@
        (t3-sidebar-test-in sidebar "Target" (lambda () (t3-shell-test-key sidebar "F")))
        (t3-shell-test-wait "the group filter" (lambda () (and (funcall listed "Target") (funcall listed "Sibling") (not (funcall listed "Other")))) 20)
        (with-current-buffer sidebar
-         (unless (string-match-p "in octocat/Spoon-Knife" (t3-shell-sidebar--header-line)) (error "Header: %S" (t3-shell-sidebar--header-line))))
+         (let ((header header-line-format))
+           (unless (string-match-p "in octocat/Spoon-Knife" header) (error "Header: %S" header))))
        ;; Snoozed rows of both checkouts follow their wake times, whichever is first.
        (dolist (order (list (list target sibling) (list sibling target)))
          (funcall organize (car order) "snooze" `(snoozedUntil . ,(funcall hour 1)))

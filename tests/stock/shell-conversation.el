@@ -65,7 +65,7 @@
      ;; Steer: RET while working sends a steer into the running turn.
      (t3-shell-test-type shell "Run the slow step")
      (t3-shell-test-wait "working again" (lambda () (eq (t3-shell-test-status shell) 'working)) 60)
-     (t3-shell-test-wait "the second slow command" (lambda () (>= (t3-shell-test-count shell "sleep 8") 2)) 60)
+     (t3-shell-test-wait "the second slow command" (lambda () (t3-shell-test-text shell "sleep 8")) 60)
      (t3-shell-test-type shell "STEER-NOTE keep going")
      ;; Stock marks a steer the agent has not read yet (its item still pending) as waiting.
      (condition-case err

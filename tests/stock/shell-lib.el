@@ -16,7 +16,14 @@ In a terminal Emacs, PASS/FAIL output goes to stderr instead of the echo area."
       (handler-bind ((error (lambda (_) (when (getenv "T3_TEST_BACKTRACE")
                                           (let ((standard-output #'external-debugging-output)) (backtrace))))))
         (funcall fn) (kill-emacs 0))
-    (error (princ (concat "FAIL: " (error-message-string err) "\n")) (kill-emacs 1))))
+    (error
+     ;; T3_TEST_DUMP=1 prints every T3 buffer's text before the FAIL line.
+     (when (getenv "T3_TEST_DUMP")
+       (dolist (buffer (buffer-list))
+         (when (string-prefix-p "t3-shell" (symbol-name (buffer-local-value 'major-mode buffer)))
+           (princ (format "--- %s (%s)\n%s\n" (buffer-name buffer) (buffer-local-value 'major-mode buffer)
+                          (with-current-buffer buffer (buffer-substring-no-properties (point-min) (point-max))))))))
+     (princ (concat "FAIL: " (error-message-string err) "\n")) (kill-emacs 1))))
 
 (defun t3-shell-test-token ()
   (with-temp-buffer (insert-file-contents (getenv "T3_TEST_TOKEN_FILE")) (string-trim (buffer-string))))
@@ -73,6 +80,26 @@ client marks it visited, as the desktop does; take such shots after any unread a
   "How many times BUFFER shows TEXT."
   (with-current-buffer buffer
     (save-excursion (goto-char (point-min)) (let ((n 0)) (while (search-forward text nil t) (cl-incf n)) n))))
+
+(defun t3-shell-test-open-folds (buffer prefix)
+  "Toggle open every closed fold of BUFFER whose key starts with PREFIX.
+\"t:\" is a finished turn's \"Worked for\" row, \"g:\" a group of tool calls."
+  (with-current-buffer buffer
+    (let (found)
+      (while (progn
+               (goto-char (point-min))
+               (setq found nil)
+               (while (and (not found)
+                           (setq found (text-property-search-forward
+                                        't3-shell-fold nil
+                                        (lambda (_ v) (and v (string-prefix-p prefix v))))))
+                 (goto-char (prop-match-beginning found))
+                 (unless (t3-shell-ui--folded-p (get-text-property (point) 't3-shell-fold)
+                                                (get-text-property (point) 't3-shell-fold-default))
+                   (goto-char (prop-match-end found))
+                   (setq found nil)))
+               found)
+        (t3-shell-ui-toggle)))))
 
 (defun t3-shell-test-type (buffer text &optional command)
   "Type TEXT at BUFFER's prompt and run COMMAND (default `t3-shell-return')."

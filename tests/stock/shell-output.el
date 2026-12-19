@@ -22,6 +22,13 @@
                                            (not (t3-shell-test-text output "out-after"))
                                            (setq partial (buffer-string)))))
                          30)
+     ;; C-c C-u again shows the same buffer. Asked while the command runs: once
+     ;; the turn ends its row folds into "Worked for".
+     (with-current-buffer shell
+       (goto-char (point-min))
+       (search-forward "out-step%s")
+       (unless (eq output (save-window-excursion (call-interactively (key-binding (kbd "C-c C-u")))))
+         (error "A second C-c C-u opened another buffer")))
      (with-current-buffer output (goto-char (point-max)))
      (display-buffer output)
      (t3-stock-snap "01-running")
@@ -33,10 +40,7 @@
      (princ (format "C-c C-u followed the command: %d line(s) while running, then all output and \"Command finished\".\n"
                     (length (split-string partial "\n" t))))
      (t3-stock-snap "02-finished")
-     ;; C-c C-u again shows the same buffer; killing it ends the subscription.
-     (with-current-buffer shell
-       (unless (eq output (save-window-excursion (call-interactively (key-binding (kbd "C-c C-u")))))
-         (error "A second C-c C-u opened another buffer")))
+     ;; Killing the buffer ends the subscription.
      (kill-buffer output)
      (when (> (hash-table-count t3-shell-output--views) 0) (error "The subscription outlived its buffer"))
      (t3-shell-test-wait "OUTPUT-DONE" (lambda () (t3-shell-test-text shell "OUTPUT-DONE")) 60)

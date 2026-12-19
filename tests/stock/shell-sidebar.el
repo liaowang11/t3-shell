@@ -90,7 +90,7 @@
                                                    (search-forward "Beta" (line-end-position) t)
                                                    (eq 't3-shell-sidebar-unread (get-text-property (match-beginning 0) 'face))))
                              10)
-         (unless (string-match-p "[0-9]+ unread" (with-current-buffer sidebar (buffer-string))) (error "No unread count in the section header")))
+         (unless (string-match-p "· • [0-9]+" (with-current-buffer sidebar (buffer-string))) (error "No unread count in the section header")))
        (princ "RET on Beta read it; u marked it unread, shown bold and counted in its section header.\n")
        ;; Snooze Beta with T3's first preset, then wake it.
        (cl-letf (((symbol-function 'completing-read) (lambda (_prompt choices &rest _) (car choices))))

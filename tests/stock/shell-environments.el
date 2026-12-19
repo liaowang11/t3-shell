@@ -63,7 +63,7 @@
                            30))
      (let ((a (seq-find (lambda (b) (eq first (t3-shell-session-env (t3-shell-test-session b)))) (t3-shell-buffers)))
            (b (seq-find (lambda (b) (eq second (t3-shell-session-env (t3-shell-test-session b)))) (t3-shell-buffers))))
-       (unless (string-match-p "@ second" (with-current-buffer b (t3-shell--header-line))) (error "The header does not name the server"))
+       (unless (string-match-p "To: second ·" (with-current-buffer b (t3-shell--header-line))) (error "The header does not name the server"))
        ;; Both run at once; each reply comes from its own server's provider.
        (t3-shell-test-type a "hello first")
        (t3-shell-test-type b "hello second")
