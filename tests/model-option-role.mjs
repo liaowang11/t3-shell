@@ -285,6 +285,7 @@ let configStreamSocket;
 let configStreamRequestId;
 const sockets = new Set();
 let descriptorStatus = 200;
+let replayDelayMs = 0;
 let permissions = ["settings:write", "providers:manage"];
 const settingWrites = [];
 
@@ -357,6 +358,10 @@ server.on("upgrade", (req, socket) => {
     if (frame.tag === "orchestration.dispatchCommand" && frame.payload.type === "thread.group.set") {
       groupCommand = frame.payload;
       wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: { sequence: 5 } } });
+      return;
+    }
+    if (replayDelayMs && frame.tag === "orchestration.subscribeThread") {
+      setTimeout(() => rewind.respond(frame, (value) => wsSend(socket, value)), replayDelayMs);
       return;
     }
     if (rewind.respond(frame, (value) => wsSend(socket, value))) return;
@@ -822,6 +827,15 @@ try {
   assert.match(statusError, /Provider status updates stopped/);
   assert.equal((await request("projects")).result?.[0]?.id, PROJECT_ID,
     "A failed provider status stream must leave configuration requests available");
+
+  // Each replayed thread has its own deadline; together they may outlast the connect deadline.
+  for (const threadId of ["thread-rewind", "thread-queue-edit"]) {
+    assert.equal((await request("open", { threadId, keep: true })).error, undefined);
+  }
+  replayDelayMs = 16_000;
+  const replayed = await request("connect", { url: origin, token: TOKEN }, 50_000);
+  replayDelayMs = 0;
+  assert.equal(replayed.error, undefined, replayed.error);
   console.log("Configuration and provider RPCs accept newer fields, reject malformed roles, and report stream failure.");
 } finally {
   helper.stdin.end();

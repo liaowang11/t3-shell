@@ -1263,6 +1263,8 @@ async function connect(origin: string, auth: SessionAuth) {
 
   try {
     await session.shellReady.promise;
+    // Each replayed thread below has its own deadline.
+    clearTimeout(timeout);
     const environmentId = session.environmentId!;
     const peerPairingAddress = isLocalLoopbackHost(new URL(origin).hostname) ? null : origin;
     if (active !== session) throw new HelperError("The connection attempt was cancelled.");
