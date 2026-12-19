@@ -41,10 +41,10 @@
 Only graphic frames show them; the `🖼 label' link stays underneath."
   :type 'boolean)
 
-(defcustom t3-shell-figures-web-images t
+(defcustom t3-shell-figures-web-images nil
   "Non-nil to fetch http(s) Markdown images from the web.
 Agent output is untrusted: fetching its URLs tells their hosts that and
-when you read it, so set this to nil to fetch none.  Workspace files and
+when you read it, so this is off by default.  Workspace files and
 attachments do not need it.  SVG is never accepted from the web."
   :type 'boolean)
 

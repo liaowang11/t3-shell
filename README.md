@@ -276,8 +276,8 @@ copy its unwrapped contents as Markdown, or add `C-u` for CSV.
 Images and closed ```` ```mermaid ```` fences show inline in graphic frames;
 the `🖼 label` link or the source stays underneath, and a tty shows that text.
 Images come from workspace files (local, mapped, or through T3's asset URLs on
-a remote server), sent image attachments and the web; set
-`t3-shell-figures-web-images` to nil to fetch no web images. Mermaid uses `pele-native` for SVG when it
+a remote server) and sent image attachments. Web images are fetched only with
+`t3-shell-figures-web-images`. Mermaid uses `pele-native` for SVG when it
 loads, else `t3-shell-figures-mermaid-program` (`omp figure mermaid`) for text
 art, else the source. `C-c M-f` (`t3-shell-figures-toggle`) switches a figure
 to its source and back; `t3-shell-copy-block` still copies Mermaid source.
