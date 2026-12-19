@@ -1569,6 +1569,9 @@ deadline per open thread it replays."
           (with-temp-file file (set-buffer-multibyte nil) (insert (make-string (* 128 1024) ?x)))
           (t3-shell-request env "send" '((text . "plain")) #'ignore)
           (should (equal 60 (car delays)))
+          ;; Params need not be an alist.
+          (t3-shell-request env "threads" t3-shell--empty-object #'ignore)
+          (should (equal 60 (car delays)))
           (t3-shell-request env "send" `((files . [((path . ,file) (mimeType . "text/plain"))])) #'ignore)
           ;; 60 s for the upload's two deadlines and 2 s for 128 KiB at 64 KiB/s.
           (should (equal 122 (car delays)))

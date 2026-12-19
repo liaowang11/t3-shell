@@ -1251,10 +1251,11 @@ flight, enqueue ON-READY to run with (PROCESS ERROR) and return `updating'."
 the bytes at 64 KiB/s for each attached file, and 30 s for each open thread a
 connect replays.  A shorter wait reports a timeout for work that then runs."
   (+ t3-shell-request-timeout
-     (cl-loop for file across (let ((files (alist-get 'files params))) (if (vectorp files) files []))
+     (cl-loop for file across (let ((files (and (listp params) (alist-get 'files params))))
+                                (if (vectorp files) files []))
               for size = (file-attribute-size (file-attributes (or (alist-get 'path file) "")))
               sum (+ 60 (ceiling (or size 0) 65536)))
-     (if (and (equal method "connect") (boundp 't3-shell--sessions))
+     (if (and (equal method "connect") (boundp 't3-shell--sessions) (listp t3-shell--sessions))
          (* 30 (seq-count (lambda (session) (eq env (t3-shell-session-env session))) t3-shell--sessions))
        0)))
 
