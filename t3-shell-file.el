@@ -262,7 +262,9 @@ ON-BINARY overrides the default binary_file handler."
              (if (equal (t3-shell-env-last-error-code env) "binary_file")
                  (if on-binary
                      (funcall on-binary failure)
-                   (t3-shell-file--handle-binary
+                   ;; Prompts must not run inside the helper's process filter.
+                   (run-at-time
+                    0 nil #'t3-shell-file--handle-binary
                     env owner-id source workspace path display-path inside-workspace suffix))
                (message "T3: %s" failure))
            (let ((ctx (list :env env

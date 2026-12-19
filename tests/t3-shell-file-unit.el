@@ -301,9 +301,37 @@
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (&rest _) "Preview in browser")))
           (t3-shell-file-follow-remote "/tmp/a.bin" env "remote-1" "th-1" "/remote/ws")
+          ;; The prompt waits until the reply's callback has returned.
+          (let ((deadline (+ (float-time) 2)))
+            (while (and (equal (caar calls) "file-read") (< (float-time) deadline))
+              (accept-process-output nil 0.02)))
           (should (equal (caar calls) "file-asset-url"))
           (should (equal (car browsed)
                          "https://remote.invalid:3773/api/assets/tok/a.bin")))))))
+
+;; Helper replies run inside its process filter, where a minibuffer prompt is unsafe: the
+;; binary-file choice must wait until the reply's callback has returned.
+(defvar t3-shell-file-unit--in-reply nil "Non-nil while a stubbed helper reply runs.")
+(ert-deftest t3-shell-file-binary-prompt-runs-outside-the-reply ()
+  (t3-shell-file-unit--with-env env
+    (let ((t3-shell-remote-file-name-function nil)
+          prompted browsed)
+      (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (push url browsed)))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (setq prompted (if t3-shell-file-unit--in-reply 'inside 'outside)) "Preview in browser"))
+                ((symbol-function 't3-shell-request)
+                 (lambda (target method _params &optional cb _timeout)
+                   (let ((t3-shell-file-unit--in-reply t))
+                     (if (equal method "file-asset-url")
+                         (funcall cb '((url . "https://remote.invalid:3773/api/assets/tok/a.bin")) nil)
+                       (setf (t3-shell-env-last-error-code target) "binary_file")
+                       (funcall cb nil "This file contains binary data."))))))
+        (t3-shell-file-follow-remote "/tmp/a.bin" env "remote-1" "th-1" "/remote/ws")
+        (let ((deadline (+ (float-time) 2)))
+          (while (and (not browsed) (< (float-time) deadline))
+            (accept-process-output nil 0.02)))
+        (should (eq prompted 'outside))
+        (should (equal browsed '("https://remote.invalid:3773/api/assets/tok/a.bin")))))))
 
 (ert-deftest t3-shell-file-security-and-stale-owner-rejections ()
   "Reject unsafe remote targets, stale owner-id sync links, and stale async replies."
