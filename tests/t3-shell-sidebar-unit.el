@@ -479,6 +479,43 @@
       (t3-shell-sidebar-mode-line-mode -1))
     (should-not (member 't3-shell-sidebar--mode-line-format global-mode-string))))
 
+;; Like agent-shell-vertico's jump: waiting threads first, then unread ones,
+;; skipping the thread already in the selected window; C-u chooses instead.
+(ert-deftest t3-shell-sidebar-jump-to-attention-reaches-unread-and-skips-this-thread ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "u" "Finished, unread" 'unread t)
+            (t3-shell-sidebar-unit--row "w" "Waits" 'attention "approval")
+            (t3-shell-sidebar-unit--row "q" "Parked unread" 'shelf "settled" 'unread t)
+            (t3-shell-sidebar-unit--row "r" "Read"))
+    (let ((sidebar (current-buffer)) opened switched)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+                 (lambda (entry &rest _) (push (alist-get 'id (cdr entry)) opened)))
+                ((symbol-function 't3-shell-switch) (lambda (&rest _) (interactive) (setq switched t))))
+        (t3-shell-sidebar-jump-to-attention)
+        (should (equal '("w") opened))
+        (with-temp-buffer
+          (setq-local t3-shell--session (t3-shell-session--make :env env :thread-id "w"))
+          (set-window-buffer (selected-window) (current-buffer))
+          (t3-shell-sidebar-jump-to-attention)
+          (should (equal '("u" "w") opened))
+          (setq-local t3-shell--session (t3-shell-session--make :env env :thread-id "u"))
+          (t3-shell-sidebar-jump-to-attention)
+          (should (equal '("w" "u" "w") opened)))
+        (with-current-buffer sidebar
+          (t3-shell-sidebar-jump-to-attention '(4))
+          (should switched)
+          (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "u" "Seen") ))
+          (should-error (t3-shell-sidebar-jump-to-attention) :type 'user-error))
+        ;; Only the thread in view asks: say so instead of a jump that does not move.
+        (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "w" "Waits" 'attention "approval")))
+        (with-temp-buffer
+          (setq-local t3-shell--session (t3-shell-session--make :env env :thread-id "w"))
+          (set-window-buffer (selected-window) (current-buffer))
+          (setq opened nil)
+          (should (equal "No other thread needs you"
+                         (cadr (should-error (t3-shell-sidebar-jump-to-attention) :type 'user-error))))
+          (should-not opened))))))
+
 (ert-deftest t3-shell-sidebar-jumps-by-index-and-key ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")

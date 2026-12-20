@@ -235,6 +235,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model, `r` changes the date range. A plus sign marks partial pricing. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. |
 | `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
+| `M-x t3-shell-sidebar-jump-to-attention` | Open the thread that most needs you: waiting on an answer first, then an unread finished turn. Skips the thread you are in, so repeating it moves on; `C-u` chooses any thread. |
 | `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials. |
 | `M-x t3-shell-connections` | Check each host, connect, retry, pair or inspect diagnostics. |

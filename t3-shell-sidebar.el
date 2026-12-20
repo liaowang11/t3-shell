@@ -804,6 +804,7 @@ sets it off, and a folded header ends in \" ⋯\"."
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
+(autoload 't3-shell-switch "t3-shell-switch" nil t)
 
 (defvar-keymap t3-shell-sidebar-mode-map
   :doc "Keymap for `t3-shell-sidebar-mode'."
@@ -2016,12 +2017,32 @@ This works whether or not the sidebar is open."
   (force-mode-line-update t))
 
 ;;;###autoload
-(defun t3-shell-sidebar-jump-to-attention ()
-  "Show the first thread that needs you, in the sidebar's order."
-  (interactive)
-  (let ((entry (seq-find (lambda (e) (t3-shell-sidebar-needs-you-p (cdr e))) (t3-shell-sidebar--display-order))))
-    (unless entry (user-error "No thread needs you"))
-    (t3-shell-sidebar--open-entry entry)))
+(defun t3-shell-sidebar-jump-to-attention (&optional read)
+  "Show the thread that most needs you.
+Threads waiting on an answer come first, then threads with a finished turn
+you have not read (outside Snoozed and Settled), each in the sidebar's order.
+The thread in the selected window is skipped, so repeating the command moves on.
+With prefix argument READ, choose any thread with `t3-shell-switch' instead."
+  (interactive "P")
+  (if read
+      (call-interactively #'t3-shell-switch)
+    (let* ((order (t3-shell-sidebar--display-order))
+           (unread (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
+                                    (t3-shell-truthy (alist-get 'unread (cdr e))))))
+           (candidates (append (seq-filter (lambda (e) (t3-shell-sidebar-needs-you-p (cdr e))) order)
+                               (seq-filter (lambda (e) (and (not (t3-shell-sidebar-needs-you-p (cdr e)))
+                                                            (funcall unread e)))
+                                           order)))
+           (here (with-current-buffer (window-buffer (selected-window))
+                   (ignore-errors (t3-shell-current-session))))
+           (target (seq-find (lambda (e) (not (and here
+                                                   (eq (car e) (t3-shell-session-env here))
+                                                   (equal (alist-get 'id (cdr e))
+                                                          (t3-shell-session-thread-id here)))))
+                             candidates)))
+      (cond (target (t3-shell-sidebar--open-entry target))
+            (candidates (user-error "No other thread needs you"))
+            (t (user-error "No thread needs you"))))))
 
 (provide 't3-shell-sidebar)
 ;;; t3-shell-sidebar.el ends here
