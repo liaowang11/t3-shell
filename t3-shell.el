@@ -188,7 +188,7 @@ Neither preset changes an idle submission, request answer or explicit command."
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
   (setq-local line-move-visual t)
-  (setq-local header-line-format '((:eval (t3-shell-mode-line-escape (t3-shell--header-line)))))
+  (setq-local header-line-format '((:eval (t3-shell--header-line-format))))
   (setq-local mode-line-process '((:eval (t3-shell--mode-line-status)) "  C-c . Actions"))
   (setq-local t3-shell-markdown-link-function #'t3-shell--follow-link)
   (setq-local font-lock-defaults '(nil t))
@@ -406,6 +406,15 @@ Interactively, first forget the rendering it caches."
               (propertize (format " in %s on %s\n" (t3-shell-project-name env (t3-shell-session-project-id session))
                                   (t3-shell-env-label env))
                           'face 't3-shell-dim)
+              (when-let* ((dir (plist-get (t3-shell-session-draft session) :directory-unmatched)))
+                (propertize
+                 (format "  No T3 project holds %s; %s.  Change it with %s.\n"
+                         (abbreviate-file-name (directory-file-name dir))
+                         (if (t3-shell-session-project-id session)
+                             (format "using %s" (t3-shell-project-name env (t3-shell-session-project-id session)))
+                           "this draft has no project")
+                         (substitute-command-keys "\\[t3-shell-set-destination]"))
+                 'face 'warning))
               (propertize "  Type a prompt and press RET to start it.\n\n" 'face 't3-shell-dim))))))
 
 (defun t3-shell--provider-instance-id (session)
@@ -621,23 +630,34 @@ A thread's model is the one stock's composer shows for it."
      ((t3-shell-string (alist-get 'branch thread))
       (concat (if (alist-get 'worktreePath thread) "⑂ " "") (alist-get 'branch thread))))))
 
+(defun t3-shell--destination-place (session &optional detail)
+  "SESSION's server, project and checkout as (SERVER PROJECT CHECKOUT).
+With DETAIL, the server includes its origin."
+  (let* ((env (t3-shell-session-env session))
+         (id (t3-shell-session-project-id session))
+         (project (t3-shell-project env id)))
+    (mapcar #'t3-shell--one-line
+            (list (t3-shell-env-display-label env detail)
+                  (if project (t3-shell-project-name env id)
+                    (or id (if (t3-shell-session-thread-id session) "project unknown" "scratch")))
+                  (or (t3-shell--workspace-label session) (t3-shell--context-workspace session)
+                      "checkout unknown")))))
+
 (defun t3-shell--destination-label (session &optional detail pr-label)
   "Describe SESSION's destination without consulting the editor directory.
 With DETAIL, include the server origin and full known checkout path.
 PR-LABEL, when present, is the linked pull request next to its branch."
-  (let* ((env (t3-shell-session-env session))
-         (id (t3-shell-session-project-id session))
-         (project (t3-shell-project env id))
-         (name (if project (t3-shell-project-name env id)
-                 (or id (if (t3-shell-session-thread-id session) "project unknown" "scratch"))))
-         (path (t3-shell--context-workspace session))
-         (where (t3-shell--workspace-label session)))
-    (concat (mapconcat #'t3-shell--one-line
-                       (list (t3-shell-env-display-label env detail)
-                             name (or where path "checkout unknown")) " · ")
+  (let ((path (t3-shell--context-workspace session))
+        (where (t3-shell--workspace-label session)))
+    (concat (string-join (t3-shell--destination-place session detail) " · ")
             (if pr-label (concat " ➤ " pr-label " ➤ ") " · ")
             (t3-shell--one-line (t3-shell-session-title session))
             (when (and detail where path) (concat " · " (t3-shell--one-line path))))))
+
+(defun t3-shell--movable-draft-p (session)
+  "Non-nil when SESSION is an unsent draft whose destination may still change."
+  (and (null (t3-shell-session-thread-id session))
+       (null (plist-get (t3-shell-session-draft session) :side-parent))))
 
 (defun t3-shell--progress-label (session)
   "Compact progress for SESSION, using only the current projection."
@@ -655,28 +675,194 @@ PR-LABEL, when present, is the linked pull request next to its branch."
                      (used (format "%d tokens  " used))))
        #'t3-shell-details "Show thread details (C-c i)"))))
 
-(defun t3-shell--header-line ()
+(defcustom t3-shell-header-segments '(provider model interaction access progress)
+  "Optional parts of the shell and viewport header lines.
+The send settings show in the order listed: `provider', `model' (with its
+reasoning level), `interaction' (Default or Plan) and `access'.
+`progress' is the task and context counts; it closes the line and is the
+first part a narrow window drops.  The destination, a waiting child and
+the status always show.  The viewport leaves the provider out."
+  :type '(repeat (choice (const provider) (const model) (const interaction) (const access) (const progress)))
+  :group 't3-shell)
+
+(defvar t3-shell--header-fit-width nil
+  "Columns `t3-shell--header-line' fits its line to; nil means the whole line.")
+
+(defvar t3-shell--header-drawing nil
+  "Non-nil while a header line is drawn for a window that shows its buffer.
+Only then may a viewport's header fetch the model names.")
+
+(defun t3-shell--header-settings (session)
+  "SESSION's send settings as an alist of header buttons, in display order.
+The keys are the settings `t3-shell-header-segments' lists.  The labels
+are read in SESSION's shell buffer, which holds the model names, so a
+viewport shows the names its shell has loaded."
+  (let* ((buffer (t3-shell-session-buffer session))
+         (elsewhere (not (eq buffer (current-buffer))))
+         (labels
+          (lambda ()
+            (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
+                         (all `((provider . ,(propertize (t3-shell--provider-label model) 'face 'bold))
+                                (model . ,(t3-shell--header-segment (t3-shell--model-label model) #'t3-shell-set-model
+                                                                    "Change model (C-c C-v)"))
+                                (interaction . ,(t3-shell--header-segment
+                                                 (if (equal interaction "plan") "Plan" "Default")
+                                                 #'t3-shell-cycle-interaction-mode "Interaction mode (C-c C-m)"))
+                                (access . ,(t3-shell--header-segment (t3-shell--runtime-mode-label runtime)
+                                                                     #'t3-shell-set-runtime-mode
+                                                                     "Runtime mode (C-c C-r)")))))
+              (delq nil (mapcar (lambda (key) (assq key all)) t3-shell-header-segments))))))
+    (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
+      (if (and elsewhere (not t3-shell--header-drawing))
+          ;; Reading in a viewport sends nothing: a direct call from one shows the
+          ;; ids until its shell, or a window showing it, has loaded the names.
+          (let ((t3-shell--options-requested t)) (funcall labels))
+        (funcall labels)))))
+
+(defun t3-shell--header-progress (session)
+  "SESSION's task and context counts for a header, or nil.
+Nil too when `t3-shell-header-segments' leaves `progress' out."
+  (when-let* (((memq 'progress t3-shell-header-segments))
+              (progress (t3-shell--progress-label session)))
+    (string-trim-right progress)))
+
+(defun t3-shell--header-parts (session)
+  "What every header shows for SESSION, as a plist for `t3-shell--header-layout'.
+A caller adds its own :head, :hints, :files and :position."
+  (let ((pr (t3-shell--pull-request session)))
+    (list :attention (concat (t3-shell--header-child-inputs session) (t3-shell--header-delegator session))
+          :to "To: "
+          :place (t3-shell--destination-place session)
+          :movable (t3-shell--movable-draft-p session)
+          :pr (when pr (t3-shell--header-segment (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request
+                                                 (format "Open %s" (alist-get 'url pr))))
+          :title (t3-shell--one-line (t3-shell-session-title session))
+          :settings (t3-shell--header-settings session)
+          :plan (equal "plan" (nth 2 (t3-shell--settings session)))
+          :status (concat (if (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))
+                              (propertize "  archived" 'face 't3-shell-dim)
+                            "")
+                          "  " (t3-shell--header-status session))
+          :progress (t3-shell--header-progress session))))
+
+(defconst t3-shell--header-steps
+  '(progress title hints provider interaction no-title checkout no-checkout pr files
+    short-place short-attention access model place attention)
+  "What a header gives up, in turn, until it fits its window.
+`progress', `hints' (one at a time, from the last), `provider', a Default
+`interaction', `pr', `access' and `model' leave the line.  `title' is cut to
+the room left, no less than 12 columns, and `no-title' removes it.
+`checkout' is cut to 16 columns and `no-checkout' removes it; `no-place'
+removes the whole destination.  `files' become a count.  `short-place'
+cuts the destination to 28 columns and `short-attention' a waiting child's
+notice to 40; last, `place' and then `attention' are cut to the room left.
+The status always shows.")
+
+(defun t3-shell--header-layout (width parts &optional steps)
+  "Join header PARTS, fitted to WIDTH columns when non-nil.
+PARTS is a plist: :head (the page name), :attention (a waiting child, a
+delegator), :to (the destination's prefix), :place (SERVER PROJECT
+CHECKOUT), :movable (the destination is a button that changes it), :pr,
+:title, :settings (an alist as `t3-shell--header-settings' returns), :plan
+\(the interaction mode is not the default), :status, :progress, :files (a
+list of names), :hints (a list) and :position, which ends the line.
+STEPS, by default `t3-shell--header-steps', is the order of giving way."
+  (pcase-let* ((sep (propertize " ➤ " 'face 't3-shell-dim))
+               (dot (propertize " · " 'face 't3-shell-dim))
+               (`(,server ,project ,checkout) (plist-get parts :place))
+               (hints (plist-get parts :hints))
+               (files (plist-get parts :files))
+               (cut (lambda (text limit)
+                      (cond ((null limit) text)
+                            ((< limit 2) "")
+                            (t (truncate-string-to-width text limit nil nil "…")))))
+               ;; TITLE, PLACE and ATTENTION are column limits; nil shows the part whole.
+               (build
+                (lambda (drop title place attention)
+                  (let* ((where (and (not (memq 'no-place drop))
+                                     (funcall cut
+                                              (concat (plist-get parts :to)
+                                                      (string-join
+                                                       (append (list server project)
+                                                               (unless (memq 'no-checkout drop)
+                                                                 (list (funcall cut checkout (and (memq 'checkout drop) 16)))))
+                                                       " · "))
+                                              place)))
+                         (where (and where (not (string-empty-p where))
+                                     (propertize (if (plist-get parts :movable)
+                                                     (t3-shell--header-segment
+                                                      where #'t3-shell-set-destination
+                                                      "Change where this draft goes: server, project, checkout")
+                                                   where)
+                                                 'face 'bold)))
+                         (pr (and (not (memq 'pr drop)) (plist-get parts :pr)))
+                         (name (and (not (eql title 0)) (funcall cut (plist-get parts :title) title)))
+                         (name (and name (not (string-empty-p name)) name))
+                         (destination (concat where
+                                              (propertize (concat (cond (pr (concat (if where " ➤ " "") pr (if name " ➤ " "")))
+                                                                        ((and where name) " · ")
+                                                                        (t ""))
+                                                                  (or name ""))
+                                                          'face 'bold)))
+                         (settings (seq-remove (lambda (cell)
+                                                 (pcase (car cell)
+                                                   ('interaction (and (not (plist-get parts :plan)) (memq 'interaction drop)))
+                                                   (key (memq key drop))))
+                                               (plist-get parts :settings)))
+                         (shown (butlast hints (seq-count (lambda (step) (eq step 'hint)) drop))))
+                    (concat (plist-get parts :head)
+                            (funcall cut (plist-get parts :attention) attention)
+                            (string-join (seq-remove #'string-empty-p (cons destination (mapcar #'cdr settings))) sep)
+                            (plist-get parts :status)
+                            (if (and (plist-get parts :progress) (not (memq 'progress drop)))
+                                (concat "  " (plist-get parts :progress))
+                              "")
+                            (cond ((null files) "")
+                                  ((memq 'files drop) (format "%s◈ %d" sep (length files)))
+                                  (t (concat sep "◈ " (string-join files " "))))
+                            (if shown (concat sep (string-join shown dot)) "")
+                            (if (plist-get parts :position) (concat sep (plist-get parts :position)) "")))))
+               (room (lambda (line) (- width (string-width line))))
+               (render
+                (lambda (drop)
+                  (let* ((title (cond ((memq 'no-title drop) 0)
+                                      ((memq 'title drop)
+                                       ;; Three columns join the title to what precedes it.
+                                       (max 12 (- (funcall room (funcall build drop 0 nil nil)) 3)))))
+                         (attention (and (memq 'short-attention drop) 40))
+                         (place (cond ((memq 'attention drop) 8)
+                                      ((memq 'place drop)
+                                       (max 8 (funcall room (funcall build drop title 0 attention))))
+                                      ((memq 'short-place drop) 28)))
+                         (attention (if (memq 'attention drop)
+                                        (max 0 (funcall room (funcall build drop title place 0)))
+                                      attention)))
+                    (funcall build drop title place attention))))
+               (steps (mapcan (lambda (step) (if (eq step 'hints) (make-list (length hints) 'hint) (list step)))
+                              (copy-sequence (or steps t3-shell--header-steps))))
+               (drop nil))
+    (while (and width steps (> (string-width (funcall render drop)) width))
+      (push (pop steps) drop))
+    (funcall render drop)))
+
+(defun t3-shell--header-line (&optional width)
+  "This shell's header line, fitted to WIDTH columns when non-nil.
+WIDTH defaults to `t3-shell--header-fit-width'; without either the whole
+line is returned.  `t3-shell--header-steps' says what gives way."
   (when-let* ((session t3-shell--session))
-    (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
-                 (pr (t3-shell--pull-request session))
-                 (pr-label (when pr (t3-shell--header-segment (t3-shell-pull-request-label pr)
-                                                              #'t3-shell-open-pull-request
-                                                              (format "Open %s" (alist-get 'url pr)))))
-                 (sep (propertize " ➤ " 'face 't3-shell-dim)))
-      (concat " "
-              ;; First, so a narrow window still shows that a child waits.
-              (t3-shell--header-child-inputs session)
-              (t3-shell--header-delegator session)
-              (t3-shell--progress-label session)
-              (propertize (concat "To: " (t3-shell--destination-label session nil pr-label)) 'face 'bold)
-              sep (propertize (t3-shell--provider-label model) 'face 'bold)
-              sep (t3-shell--header-segment (t3-shell--model-label model) #'t3-shell-set-model "Change model (C-c C-v)")
-              sep (t3-shell--header-segment (if (equal interaction "plan") "Plan" "Default") #'t3-shell-cycle-interaction-mode "Interaction mode (C-c C-m)")
-              sep (t3-shell--header-segment (t3-shell--runtime-mode-label runtime) #'t3-shell-set-runtime-mode "Runtime mode (C-c C-r)")
-              (if (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))
-                  (propertize "  archived" 'face 't3-shell-dim)
-                "")
-              "  " (t3-shell--header-status session)))))
+    (t3-shell--header-layout (or width t3-shell--header-fit-width)
+                             (append (list :head " ") (t3-shell--header-parts session)))))
+
+(defun t3-shell--header-window-width ()
+  "Columns of the window being drawn when it shows this buffer, else nil."
+  (let ((window (selected-window)))
+    (and (eq (window-buffer window) (current-buffer)) (window-width window))))
+
+(defun t3-shell--header-line-format ()
+  "The header line of the window being drawn, fitted to its width."
+  (let* ((t3-shell--header-fit-width (t3-shell--header-window-width))
+         (t3-shell--header-drawing (and t3-shell--header-fit-width t)))
+    (t3-shell-mode-line-escape (t3-shell--header-line))))
 
 (defun t3-shell--timestamp (string)
   (or (and (stringp string) (ignore-errors (float-time (date-to-time string)))) 0))
@@ -889,6 +1075,13 @@ prompt, this saves the edit."
       (when (and (not builtin) bound now (not (equal bound now)))
         (user-error "This draft belongs to a different T3 environment than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
+    (when (and (not builtin) t3-shell--destination-loading (null (t3-shell-session-thread-id session)))
+      (when (eq t3-shell--destination-loading 'failed)
+        (setq t3-shell--destination-loading t)
+        (t3-shell--load-draft-defaults session t))
+      (pcase t3-shell--destination-loading
+        ('failed (user-error "Could not load the models of this draft's new destination; message not sent"))
+        ('t (user-error "Still loading the models of this draft's new destination; send again in a moment"))))
     ;; The draft has no thread id until launch replies.  Do not consume a
     ;; second composition (or its attachments) and launch a different thread.
     (when (and (null (t3-shell-session-thread-id session))
@@ -1318,22 +1511,45 @@ in a sandbox)."
 
 ;;;; Pickers
 
+(defun t3-shell--destination-p (session env project-id)
+  "Non-nil while SESSION still goes to PROJECT-ID on ENV.
+A reply requested for an earlier destination of a draft fails this."
+  (and (eq env (t3-shell-session-env session))
+       (equal project-id (t3-shell-session-project-id session))))
+
 (defun t3-shell--options (callback)
   "Fetch launch options for this session's project; call CALLBACK with them."
-  (let ((session t3-shell--session) (buffer (current-buffer)))
+  (let* ((session t3-shell--session) (buffer (current-buffer))
+         (env (t3-shell-session-env session))
+         (project (t3-shell-session-project-id session)))
     (if t3-shell--launch-options
         (funcall callback t3-shell--launch-options)
-      (t3-shell-request (t3-shell-session-env session) "launch-options"
-                        (when-let* ((p (t3-shell-session-project-id session))) `((projectId . ,p)))
+      (t3-shell-request env "launch-options" (and project `((projectId . ,project)))
                         (lambda (result failure)
                           ;; A shell closed while the request was in flight has nothing to update.
                           (cond (failure (message "T3: %s" failure))
-                                ((buffer-live-p buffer)
+                                ((not (buffer-live-p buffer)))
+                                ;; The draft moved meanwhile: these are another project's models.
+                                ((not (t3-shell--destination-p session env project))
+                                 ;; Not from this handler: CALLBACK may read from the minibuffer.
+                                 (run-at-time 0 nil (lambda ()
+                                                      (when (buffer-live-p buffer)
+                                                        (with-current-buffer buffer (t3-shell--options callback))))))
+                                (t
                                  (with-current-buffer buffer
                                    (setq t3-shell--launch-options result)
                                    (run-at-time 0 nil (lambda ()
                                                         (when (buffer-live-p buffer)
                                                           (with-current-buffer buffer (funcall callback result)))))))))))))
+
+(defmacro t3-shell--in-session-shell (&rest body)
+  "Run BODY in the shell buffer of the thread or draft here.
+The model, mode and access pickers use it: a viewport shows a thread whose
+session and launch options live in its shell."
+  (declare (indent 0))
+  `(let ((shell (t3-shell-session-buffer (t3-shell-current-session))))
+     (unless (buffer-live-p shell) (user-error "This thread's shell is closed"))
+     (with-current-buffer shell ,@body)))
 
 (defun t3-shell--apply-setting (key value method params)
   "Store draft KEY as VALUE, or send METHOD with PARAMS for a live thread."
@@ -1343,19 +1559,21 @@ in a sandbox)."
                                (lambda (_r failure) (when failure (message "T3: %s" failure))))
       (setf (t3-shell-session-draft session) (plist-put (t3-shell-session-draft session) key value))
       (when (eq key :model-selection) (t3-shell-rerender))
-      (force-mode-line-update))))
+      ;; The shell's header and its viewport's both show the setting.
+      (t3-shell--refresh-headers))))
 
 (defun t3-shell-set-model ()
   "Choose this thread's model."
   (interactive)
-  (t3-shell--options
-   (lambda (options)
-     (let* ((models (alist-get 'models options))
-            (choices (mapcar (lambda (m) (cons (alist-get 'label m) m)) models))
-            (model (cdr (assoc (completing-read "Model: " choices nil t) choices)))
-            (selection `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model)))))
-       (t3-shell--apply-setting :model-selection selection "set-model-selection"
-                                `((modelSelection . ,selection)))))))
+  (t3-shell--in-session-shell
+    (t3-shell--options
+     (lambda (options)
+       (let* ((models (alist-get 'models options))
+              (choices (mapcar (lambda (m) (cons (alist-get 'label m) m)) models))
+              (model (cdr (assoc (completing-read "Model: " choices nil t) choices)))
+              (selection `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model)))))
+         (t3-shell--apply-setting :model-selection selection "set-model-selection"
+                                  `((modelSelection . ,selection))))))))
 
 (defun t3-shell--descriptors (options)
   (pcase-let* ((`(,selection ,_ ,_) (t3-shell--settings t3-shell--session))
@@ -1393,33 +1611,37 @@ Plan agent stays hidden unless SELECTION already uses it."
 (defun t3-shell-set-effort ()
   "Choose the model's reasoning effort."
   (interactive)
-  (t3-shell--options
-   (lambda (options)
-     (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
-       (let ((descriptor (seq-find #'t3-shell--reasoning-descriptor-p descriptors)))
-         (unless descriptor (user-error "This model has no reasoning setting"))
-         (t3-shell--choose-option descriptor selection))))))
+  (t3-shell--in-session-shell
+    (t3-shell--options
+     (lambda (options)
+       (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
+         (let ((descriptor (seq-find #'t3-shell--reasoning-descriptor-p descriptors)))
+           (unless descriptor (user-error "This model has no reasoning setting"))
+           (t3-shell--choose-option descriptor selection)))))))
 
 (defun t3-shell-set-option ()
   "Set any other option the model offers."
   (interactive)
-  (t3-shell--options
-   (lambda (options)
-     (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
-       (unless descriptors (user-error "This model has no options"))
-       (let* ((choices (mapcar (lambda (d) (cons (alist-get 'label d) d)) descriptors))
-              (descriptor (cdr (assoc (completing-read "Option: " choices nil t) choices))))
-         (t3-shell--choose-option descriptor selection))))))
+  (t3-shell--in-session-shell
+    (t3-shell--options
+     (lambda (options)
+       (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
+         (unless descriptors (user-error "This model has no options"))
+         (let* ((choices (mapcar (lambda (d) (cons (alist-get 'label d) d)) descriptors))
+                (descriptor (cdr (assoc (completing-read "Option: " choices nil t) choices))))
+           (t3-shell--choose-option descriptor selection)))))))
 
 (defun t3-shell-set-interaction-mode (mode)
   "Set the interaction MODE (default or plan)."
   (interactive (list (completing-read "Interaction mode: " '("default" "plan") nil t)))
-  (t3-shell--apply-setting :interaction-mode mode "set-interaction-mode" `((interactionMode . ,mode))))
+  (t3-shell--in-session-shell
+    (t3-shell--apply-setting :interaction-mode mode "set-interaction-mode" `((interactionMode . ,mode)))))
 
 (defun t3-shell-cycle-interaction-mode ()
   "Switch between default and plan mode."
   (interactive)
-  (t3-shell-set-interaction-mode (if (equal (nth 2 (t3-shell--settings t3-shell--session)) "plan") "default" "plan")))
+  (t3-shell-set-interaction-mode
+   (if (equal (nth 2 (t3-shell--settings (t3-shell-current-session))) "plan") "default" "plan")))
 
 (defun t3-shell-open-attachment (id)
   "Open sent attachment ID in a browser, through a download link T3 mints for it."
@@ -1467,7 +1689,8 @@ MODE is all, failures only, none, or Zen (final answers)."
   "Set the runtime (permission) MODE."
   (interactive (list (let ((choice (completing-read "Permission mode: " (mapcar #'cdr t3-shell--runtime-mode-labels) nil t)))
                        (car (rassoc choice t3-shell--runtime-mode-labels)))))
-  (t3-shell--apply-setting :runtime-mode mode "set-runtime-mode" `((runtimeMode . ,mode))))
+  (t3-shell--in-session-shell
+    (t3-shell--apply-setting :runtime-mode mode "set-runtime-mode" `((runtimeMode . ,mode)))))
 
 ;;;; Links
 
@@ -1648,48 +1871,134 @@ The thread is created on the first prompt.  DISPLAY pops to it."
   (let* ((session (t3-shell-make-session env nil (append (list :project-id project-id) draft)))
          (buffer (t3-shell--session-buffer session)))
     ;; Fill unset draft settings from T3's launch defaults, so the header shows the real model.
-    (when (eq (t3-shell-env-state env) 'connected)
-      (t3-shell-request env "launch-options" (and project-id `((projectId . ,project-id)))
-                        (lambda (options failure)
-                          (unless failure
-                            (when (buffer-live-p buffer)
-                              (with-current-buffer buffer (setq t3-shell--launch-options options)))
-                            (let ((defaults (alist-get 'defaults options))
-                                  (current (copy-sequence (t3-shell-session-draft session))))
-                              (dolist (pair `((:model-selection . ,(alist-get 'modelSelection defaults))
-                                              (:runtime-mode . ,(alist-get 'runtimeMode defaults))
-                                              (:interaction-mode . ,(alist-get 'interactionMode defaults))))
-                                (when (and (cdr pair) (not (plist-get current (car pair))))
-                                  (setq current (plist-put current (car pair) (cdr pair)))))
-                              (setf (t3-shell-session-draft session) current)
-                              (when (buffer-live-p buffer) (with-current-buffer buffer (force-mode-line-update))))))))
+    (t3-shell--load-draft-defaults session)
     (when display (t3-shell--display-buffer buffer))
     buffer))
 
-(defun t3-shell--pick (env project-id)
-  "Pick a thread of ENV's PROJECT-ID, or an action, and act on it."
+(defvar-local t3-shell--destination-loading nil
+  "Non-nil until a moved draft knows its new destination's models.
+A send then would launch with the previous destination's model.  The value
+is `failed' once the request failed; the next send asks again.")
+
+(defun t3-shell--load-draft-defaults (session &optional reconcile)
+  "Fetch launch options for draft SESSION and fill its unset settings from them.
+With RECONCILE, also give up a model its project does not offer.  A reply
+that arrives after the draft moved elsewhere is dropped."
+  (let ((env (t3-shell-session-env session))
+        (project-id (t3-shell-session-project-id session))
+        (buffer (t3-shell-session-buffer session)))
+    (when (eq (t3-shell-env-state env) 'connected)
+      (t3-shell-request
+       env "launch-options" (and project-id `((projectId . ,project-id)))
+       (lambda (options failure)
+         (cond
+          ((not (t3-shell--destination-p session env project-id)))
+          (failure
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (when t3-shell--destination-loading (setq t3-shell--destination-loading 'failed))))
+           (when reconcile (message "T3: could not load models for the new destination: %s" failure)))
+          (t
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (setq t3-shell--launch-options options t3-shell--destination-loading nil)))
+           (let* ((defaults (alist-get 'defaults options))
+                  (current (copy-sequence (t3-shell-session-draft session)))
+                  (model (plist-get current :model-selection))
+                  (models (append (alist-get 'models options) nil)))
+             ;; As stock's composer: a model its instance lists (or discovers at
+             ;; runtime) stays; without that instance the project's default applies.
+             (when (and reconcile model)
+               (setq current
+                     (plist-put current :model-selection
+                                (and (seq-find (lambda (m) (equal (alist-get 'instanceId m) (alist-get 'instanceId model)))
+                                               models)
+                                     (t3-shell-effective-model-selection model models)))))
+             (dolist (pair `((:model-selection . ,(alist-get 'modelSelection defaults))
+                             (:runtime-mode . ,(alist-get 'runtimeMode defaults))
+                             (:interaction-mode . ,(alist-get 'interactionMode defaults))))
+               (when (and (cdr pair) (not (plist-get current (car pair))))
+                 (setq current (plist-put current (car pair) (cdr pair)))))
+             (setf (t3-shell-session-draft session) current)
+             (t3-shell--refresh-headers)))))))))
+
+(defun t3-shell-retarget-draft (session env project-id &optional strategy)
+  "Send unsent draft SESSION to PROJECT-ID on ENV, in workspace STRATEGY.
+The shell buffer stays, with its typed prompt, text properties and staged
+files.  A change of server or project drops what named the old one (pull
+request, group), reloads the models and keeps the chosen model only when
+the new project offers it.  Nothing is sent or checked out."
+  (unless (t3-shell--movable-draft-p session)
+    (user-error (if (t3-shell-session-thread-id session)
+                    "This thread has started; its destination is fixed"
+                  "A side chat runs in its parent's checkout")))
+  (t3-shell--check-opening-host env)
+  (let* ((draft (copy-sequence (t3-shell-session-draft session)))
+         (moved (not (t3-shell--destination-p session env project-id)))
+         (elsewhere (or moved (not (equal strategy (plist-get draft :workspace-strategy)))))
+         (buffer (t3-shell-session-buffer session)))
+    (dolist (pair `((:project-id . ,project-id) (:workspace-strategy . ,strategy) (:directory-unmatched . nil)
+                    ;; A pull request belongs to one checkout, a group to one project.
+                    ,@(and elsewhere '((:pull-request-url . nil)))
+                    ,@(and moved '((:group . nil)))))
+      (setq draft (plist-put draft (car pair) (cdr pair))))
+    ;; Server and bound id move together: a send checks one against the other.
+    (setf (t3-shell-session-env session) env
+          (t3-shell-session-env-id session) (t3-shell-env-id env)
+          (t3-shell-session-draft session) draft)
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        ;; Completion caches are keyed by a scope that does not name the server.
+        (setq t3-shell-compose--file-cache nil t3-shell-compose--commands nil
+              t3-shell-compose--cache-checkout nil
+              default-directory (t3-shell--directory session))
+        (when moved
+          (setq t3-shell--launch-options nil t3-shell--options-requested nil
+                ;; Until the new models arrive, a send would carry the old one.
+                t3-shell--destination-loading (if (eq (t3-shell-env-state env) 'connected) t 'failed)))
+        ;; First, because the viewport is named after its shell.
+        (t3-shell--rename)))
+    ;; The shell redraws itself and its viewport takes its new name.
+    (t3-shell--emit "title-changed" session (list :title (t3-shell-session-title session)))
+    (if moved (t3-shell--load-draft-defaults session t) (t3-shell--refresh-headers))
+    session))
+
+(defun t3-shell--pick (env project-id &optional draft)
+  "Pick a thread of ENV's PROJECT-ID, or an action, and act on it.
+DRAFT holds the settings of a new thread; the prompt names the destination
+and says when DRAFT's directory is in no project."
   (let ((choice (t3-shell-resume-read
                  env project-id
                  (list (cons "New thread" :new)
                        (cons "New thread in a new worktree…" :new-worktree)
                        (cons "New thread in another project…" :new-other)
                        (cons "New scratch thread (no project)" :new-scratch)
-                       (cons "Switch to a shell buffer…" :switch)))))
+                       (cons "Switch to a shell buffer…" :switch))
+                 (format "T3 Shell — %s · %s%s: " (t3-shell-env-label env)
+                         (if project-id (t3-shell-project-name env project-id) "no project")
+                         (if-let* ((dir (plist-get draft :directory-unmatched)))
+                             (format " (no project holds %s)" (abbreviate-file-name (directory-file-name dir)))
+                           "")))))
     (pcase choice
-      (:new (t3-shell-new env project-id nil t))
+      (:new (t3-shell-new env project-id draft t))
       (:new-other (t3-shell-new env (alist-get 'id (t3-shell-read-project env)) nil t))
       (:new-worktree (t3-shell-new-worktree env project-id))
       (:new-scratch (t3-shell-new-scratch env))
       (:switch (t3-shell-other-buffer))
       (row (t3-shell-open-thread env (alist-get 'id row) t)))))
 
-(defun t3-shell-read-project (env)
-  "Read one of ENV's projects."
-  (let ((choices (mapcar (lambda (p) (cons (format "%s  %s" (t3-shell-project-name env (alist-get 'id p))
+(defun t3-shell-read-project (env &optional default)
+  "Read one of ENV's projects; DEFAULT is the id of the one offered first."
+  (let* ((choices (mapcar (lambda (p) (cons (format "%s  %s" (t3-shell-project-name env (alist-get 'id p))
                                                    (propertize (or (alist-get 'workspaceRoot p) "") 'face 't3-shell-dim))
                                            p))
-                         (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env)))))
-    (cdr (assoc (completing-read "Project: " choices nil t) choices))))
+                         (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env))))
+         (preset (car (seq-find (lambda (choice) (equal default (alist-get 'id (cdr choice)))) choices))))
+    (unless choices (user-error "%s has no project" (t3-shell-env-label env)))
+    (cdr (assoc (completing-read (if preset (format "Project (default %s): " (t3-shell-project-name env default))
+                                   "Project: ")
+                                 choices nil t nil nil preset)
+                choices))))
 
 (defun t3-shell--ensure-connected (callback &optional directory)
   "Call CALLBACK with environments whose project lists are ready, or nil.
@@ -1753,21 +2062,31 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
              (message "T3 Shell: no connected server; run M-x t3-shell-connect-configured or M-x t3-shell-connect"))
          (let* ((env (t3-shell--environment-for-directory
                       directory envs (seq-difference candidates envs #'eq)))
-                (project (or (cdr (t3-shell-project-for-directory directory env))
+                (matched (cdr (t3-shell-project-for-directory directory env)))
+                (project (or matched
                              (and t3-shell-default-project-function
                                   (funcall t3-shell-default-project-function env))))
                 (project-id (alist-get 'id project))
+                ;; The directory autofills the destination; a draft remembers when it matched nothing.
+                (draft (append (list :origin-directory directory)
+                               (unless matched (list :directory-unmatched directory))))
+                (report (lambda ()
+                          (unless matched
+                            (message "T3 Shell: no project holds %s; showing %s on %s"
+                                     (abbreviate-file-name (directory-file-name directory))
+                                     (if project-id (t3-shell-project-name env project-id) "threads without a project")
+                                     (t3-shell-env-label env)))))
                 (live (seq-find (lambda (b) (let ((s (buffer-local-value 't3-shell--session b)))
                                               (and s (eq (t3-shell-session-env s) env)
                                                    (equal (t3-shell-session-project-id s) project-id))))
                                 (t3-shell-buffers))))
            (pcase strategy
-             ('new (t3-shell-new env project-id nil t))
-             ('latest (if live (t3-shell--display-buffer live)
+             ('new (t3-shell-new env project-id draft t))
+             ('latest (if live (progn (t3-shell--display-buffer live) (funcall report))
                         (if-let* ((row (car (t3-shell--recent-rows env project-id))))
-                            (t3-shell-open-thread env (alist-get 'id row) t)
-                          (t3-shell-new env project-id nil t))))
-             (_ (t3-shell--pick env project-id))))))
+                            (progn (t3-shell-open-thread env (alist-get 'id row) t) (funcall report))
+                          (t3-shell-new env project-id draft t))))
+             (_ (t3-shell--pick env project-id draft))))))
      directory)))
 
 ;;;###autoload

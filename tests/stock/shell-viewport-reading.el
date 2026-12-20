@@ -56,7 +56,10 @@
            (unless (equal "  " (get-text-property para 'wrap-prefix)) (error "Paragraph wrap %S" (get-text-property para 'wrap-prefix)))
            (unless (> (length (get-text-property item 'wrap-prefix)) 2) (error "List item wrap %S" (get-text-property item 'wrap-prefix)))
            (unless (= para (save-excursion (goto-char para) (line-beginning-position))) (error "The paragraph has literal indentation"))))
-       (let ((header (with-current-buffer viewport (substring-no-properties (t3-shell-viewport--header-line)))))
+       ;; Key hints are off by default; this checks them switched on.
+       (let ((header (with-current-buffer viewport
+                       (let ((t3-shell-viewport-key-hints t))
+                         (substring-no-properties (t3-shell-viewport--header-line))))))
          (unless (string-match-p "1/2" header) (error "Header lacks the position: %S" header))
          (unless (string-match-p "\\bf\\b" header) (error "Header lacks the next-page key: %S" header))
          (princ (format "Header: %S\n" header)))

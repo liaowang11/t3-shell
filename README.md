@@ -223,8 +223,8 @@ Optional integrations (opt-in):
 
 | Command | Action |
 | --- | --- |
-| `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. |
-| `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. |
+| `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. The picker's prompt names the server and project. When no project holds the directory, the prompt and the new draft say so; `C-c C-x t` changes the destination. |
+| `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
 | `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]`. Open details with `RET`. Confirm comments with `c` or state changes with `s`. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |
 | `M-x t3-shell-scheduled-tasks` | List tasks and server time zone. `n` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r` or delete with `d`. |
@@ -238,7 +238,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials. |
 | `M-x t3-shell-connections` | Check each host, connect, retry, pair or inspect diagnostics. |
-| `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`). |
+| `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`), grouped as This turn, This thread, Destination and model, Workspace, Copy and link, and Go elsewhere. Each entry shows the key it is bound to here. |
 | `M-x t3-shell-git` | Review Git status on the thread’s server. `d` shows the diff, `m` marks files, `a` chooses an action. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |
 | `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. |
@@ -263,11 +263,14 @@ use the dim `t3-shell-activity-settled` face; failures keep their emphasis.
 Viewport pages indent the prompt and response two columns with display
 properties, so copied text has no added spaces. The sent prompt uses the
 `t3-shell-viewport-prompt` face. The viewport's header line shows the page
-kind, the thread's title and status, and the page position (such as `27/27`),
-which stays visible when the window is narrow: the title is cut first. Key
-hints follow the page (reading, composing, a pending request, a running turn)
-and show the keys as your bindings and Evil leave them; set
-`t3-shell-viewport-key-hints` to nil to hide them.
+kind, where the thread runs (as `To:` on the compose page), its title, the
+model and access mode, the status, and the page position (such as `27/27`).
+The status and position stay visible when the window is narrow: the title is
+cut first, and a view page gives up the destination before its settings. Set
+`t3-shell-viewport-key-hints` to t to add key hints that follow the page
+(reading, composing, a pending request, a running turn) and show the keys as
+your bindings and Evil leave them; they are off by default, and `?` lists the
+keys. The compose page names its submit key while there is room.
 
 Tables fit the narrowest window showing the buffer. Very narrow windows show
 each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to
@@ -324,7 +327,7 @@ In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 | `RET` | Send the prompt. While a run is busy, steer it. On a fold, approval or button, act on it. |
 | `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue (steer, edit, start, remove). |
 | `C-c C-c` | Stop the run. |
-| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. |
+| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
 | `C-c C-f`, `C-c C-y`, `C-c C-d` | Attach a file, paste an image, remove an attachment. `@` completes workspace files; `/` completes commands and skills. |
 | `C-c m` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c m` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next sent prompt; search them. |
@@ -337,7 +340,29 @@ In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. |
 | `C-c i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its host, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), checkpoint patch (`c`), export plan (`e`). |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), draft destination (`t`), checkpoint patch (`c`), export plan (`e`). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+
+An unsent draft can still change where it goes. `C-c C-x t`
+(`t3-shell-set-destination`), a click on the header's `To:` segment, or the
+entry in `C-c .` asks for the server (when several are connected), the
+project, and the checkout: the project checkout, a chosen branch, or a new
+worktree from a base branch. The draft's own values are the defaults; on
+another server the project defaults to the one that holds the directory the
+draft was opened from. The typed prompt, its `@` mentions and staged
+attachments stay in place, and the models are reloaded for a new server or
+project: the chosen model is kept when the new project offers it, otherwise
+the project's default is used. A started thread, a side chat and a draft
+that is being sent cannot move.
+
+The shell and both viewport pages share one header line, fitted to the
+window. The status always shows. Short of room, these give way in turn: the
+task and context counts, the title, the provider, a Default interaction mode,
+the checkout, a linked pull request, then the access mode and the model; a
+very long project name or waiting-child notice is cut to make room for them.
+`t3-shell-header-segments` lists the optional parts (`provider`, `model`,
+`interaction`, `access`, `progress`) and their order. A draft cannot be sent
+while it loads the models of a destination it just moved to; if that load
+failed, the next send asks for them again.
 
 The shell prompt and the viewport compose page use the same attachment controls:
 `C-c C-f` attaches a local file, `C-c C-y` pastes a clipboard image, and

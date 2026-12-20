@@ -31,6 +31,9 @@
 (declare-function t3-shell-sidebar--open-entry "t3-shell-sidebar")
 (declare-function t3-shell-sidebar--entry-at-point "t3-shell-sidebar")
 (declare-function t3-shell-projects--members "t3-shell-projects")
+(declare-function t3-shell-viewport--in-shell "t3-shell-viewport")
+(declare-function t3-shell-viewport--live-shell "t3-shell-viewport")
+(declare-function t3-shell-stash-entries "t3-shell-stash")
 (defvar t3-shell-viewport--shell)
 (defvar t3-shell-sidebar--scope)
 
@@ -101,6 +104,141 @@
             (when (t3-shell--queued-entries (t3-shell-session-projection session))
               '(("Inspect queued prompts" t3-shell-viewport-queue))))))
 
+(defconst t3-shell-actions--shell-commands
+  '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-rename
+    t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-delete t3-shell-links-copy-thread-link
+    t3-shell-new-on-branch t3-shell-choose-branch t3-shell-create-branch)
+  "Thread commands that read the shell's session; a viewport runs them there.")
+
+(defun t3-shell-actions--settings-choices (s)
+  "The model, effort, option, access and mode pickers for S.
+Effort and options are checked only against launch options already cached."
+  (let* ((shell (t3-shell-session-buffer s))
+         (descriptors (and (buffer-live-p shell)
+                           (with-current-buffer shell
+                             (and t3-shell--launch-options
+                                  (list (cdr (t3-shell--descriptors t3-shell--launch-options))))))))
+    (append '(("Change model" t3-shell-set-model))
+            (when (or (null descriptors) (seq-find #'t3-shell--reasoning-descriptor-p (car descriptors)))
+              '(("Change reasoning effort" t3-shell-set-effort)))
+            (when (or (null descriptors) (car descriptors))
+              '(("Set a model option" t3-shell-set-option)))
+            '(("Change access (permission mode)" t3-shell-set-runtime-mode)
+              ("Switch interaction mode: default or plan" t3-shell-set-interaction-mode)))))
+
+(defun t3-shell-actions--thread-choices (s)
+  "Thread commands of `t3-shell-thread-map' whose own guards S passes here.
+Commands at point are offered only in the shell, where point is on a row."
+  (let* ((shell-p (derived-mode-p 't3-shell-mode))
+         (thread (t3-shell-session-thread s))
+         (lineage (alist-get 'lineage thread))
+         (rows (append (alist-get 'visibleTurnItems (t3-shell-session-projection s)) nil))
+         (row (and shell-p (t3-shell-row-at-point)))
+         (item (alist-get 'item row))
+         (draft (t3-shell-session-draft s)))
+    (if (t3-shell-session-thread-id s)
+        (append
+         (when (seq-find #'t3-shell-lifecycle--completed-response-p rows)
+           '(("Fork from the latest response" t3-shell-fork)))
+         (when (and row (t3-shell-lifecycle--completed-response-p row))
+           '(("Fork from the response at point" t3-shell-fork-at-point)))
+         (unless (t3-shell-lifecycle-side-refusal s) '(("Ask a side question in a side chat" t3-shell-side-chat)))
+         '(("Open one of this thread's side chats" t3-shell-side-chats))
+         (when (or (t3-shell-string (alist-get 'parentThreadId lineage))
+                   (car (t3-shell-row-delegator (t3-shell-session-env s) thread)))
+           '(("Open the parent thread" t3-shell-parent)))
+         (when (equal "fork" (alist-get 'relationshipToParent lineage))
+           '(("Merge this fork back into its source" t3-shell-merge-back)))
+         '(("Rename this thread" t3-shell-rename)
+           ("Regenerate this thread's title" t3-shell-regenerate-title))
+         (if (t3-shell-string (alist-get 'archivedAt thread))
+             '(("Restore this archived thread" t3-shell-unarchive))
+           '(("Archive this thread" t3-shell-archive)))
+         '(("Delete this thread" t3-shell-delete))
+         (when (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id s))
+                    (equal "user_message" (alist-get 'type item)))
+           '(("Rewind to before the prompt at point" t3-shell-rewind-at-point)))
+         (when (t3-shell-string (alist-get 'runId item))
+           '(("Show recorded changes for the run at point" t3-shell-checkpoint-patch)))
+         (when (equal "proposed_plan" (alist-get 'type item))
+           '(("Copy, download or save the plan at point" t3-shell-export-plan)))
+         (when-let* ((id (alist-get 'id item))
+                     (full (alist-get 'item (seq-find (lambda (r) (equal id (alist-get 'id (alist-get 'item r)))) rows)))
+                     ((member (alist-get 'type full) '("fork" "thread_created")))
+                     ((t3-shell-lifecycle-row-target full (t3-shell-session-thread-id s))))
+           '(("Open the thread this row names" t3-shell-open-row-thread)))
+         (when (t3-shell-lifecycle-thread-strategy thread)
+           '(("New draft on this thread's branch" t3-shell-new-on-branch)))
+         '(("Copy this thread's link" t3-shell-links-copy-thread-link)))
+      (when (and (not (plist-get draft :side-parent)) (plist-get draft :project-id))
+        (append '(("Choose this draft's branch" t3-shell-choose-branch))
+                (unless (equal "worktree" (alist-get 'type (plist-get draft :workspace-strategy)))
+                  '(("Create a branch for this draft" t3-shell-create-branch))))))))
+
+(defun t3-shell-actions--shell-only-choices (s)
+  "Shell commands for S that act on the shell's own text or view."
+  (append '(("Copy, quote or open a link at point" t3-shell-links-menu))
+          (when (or t3-shell-compose--files (not (string-blank-p (t3-shell--input)))
+                    (progn (require 't3-shell-stash) (t3-shell-stash-entries)))
+            '(("Stash the prompt or restore a stashed one" t3-shell-stash)))
+          (when s '(("Show or hide tool calls" t3-shell-set-tool-visibility)))))
+
+(defconst t3-shell-actions--groups
+  '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
+     t3-shell-jump-to-request t3-shell-actions--inspect-in-shell t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
+     t3-shell-queue t3-shell-viewport-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
+    ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
+     t3-shell-viewport-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
+     t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-rename t3-shell-regenerate-title
+     t3-shell-archive t3-shell-unarchive t3-shell-delete t3-shell-rewind-at-point t3-shell-checkpoint-patch
+     t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
+    ("Destination and model" t3-shell-set-destination t3-shell-choose-branch t3-shell-create-branch t3-shell-set-model
+     t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
+    ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
+     t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-actions--new-here
+     t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
+    ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-export-plan)
+    ("Go elsewhere" t3-shell-actions--start t3-shell-switch t3-shell-recall t3-shell-recall-read
+     t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect))
+  "Menu headings in display order, each with the commands it holds.")
+
+(defun t3-shell-actions--group (choice)
+  "The heading CHOICE is listed under, or nil."
+  (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))
+
+(defun t3-shell-actions--group-index (choice)
+  (or (seq-position t3-shell-actions--groups (t3-shell-actions--group choice)
+                    (lambda (group heading) (equal (car group) heading)))
+      (length t3-shell-actions--groups)))
+
+(defun t3-shell-actions--key (command)
+  "COMMAND's key in this buffer's keymaps, or nil.
+A viewport reaches thread commands through its own thread-map prefix."
+  (or (where-is-internal command nil t)
+      (when-let* (((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
+                  (prefix (where-is-internal 't3-shell-viewport-thread-commands nil t))
+                  (key (where-is-internal command t3-shell-thread-map t)))
+        (vconcat prefix key))))
+
+(defun t3-shell-actions--command (command)
+  "COMMAND, or in a viewport one that runs it in the shell, whose session it reads."
+  (if (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+           (memq command t3-shell-actions--shell-commands))
+      (t3-shell-viewport--in-shell command (t3-shell-viewport--live-shell))
+    command))
+
+(defun t3-shell-actions--table (choices annotate)
+  "Complete CHOICES' labels in order, under their headings, annotated by ANNOTATE."
+  (let ((labels (mapcar #'car choices))
+        (group (lambda (label transform)
+                 (if transform label (t3-shell-actions--group (assoc label choices))))))
+    (lambda (string predicate action)
+      (if (eq action 'metadata)
+          `(metadata (category . t3-shell-action) (annotation-function . ,annotate) (group-function . ,group)
+                     (display-sort-function . identity) (cycle-sort-function . identity))
+        (complete-with-action action labels string predicate)))))
+
 (defun t3-shell-actions--start ()
   "Open the project picker, regardless of the automatic session strategy."
   (interactive)
@@ -162,77 +300,86 @@
       (t3-shell-open-thread (car entry) (alist-get 'id (cdr entry)) t))))
 
 (defun t3-shell-actions--choices ()
-  "List (LABEL COMMAND [SHORTCUT-COMMAND]) choices, with safe navigation first."
-  (let ((s (t3-shell-actions--session)))
-    (append
-     (when (bound-and-true-p t3-shell-terminal--state)
-       '(("Clear terminal" t3-shell-terminal-clear)
-         ("Restart terminal" t3-shell-terminal-restart)
-         ("Close server terminal" t3-shell-terminal-close)))
-     (when s '(("Toggle live thread details" t3-shell-details)
-               ("Inspect subagents and child threads" t3-shell-subagents)
-               ("Run or edit project scripts" t3-shell-project-scripts)
-               ("Open terminal in checkout" t3-shell-terminal)
-               ("Preview in system browser" t3-shell-browser)))
-     (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
-       '(("Git status and actions" t3-shell-git)))
-     (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
-       '(("Dictate into draft" t3-shell-dictate)))
-     (when (t3-shell-actions--waiting-children)
-       '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
-     (when (and s (t3-shell-actions--waiting-p s)
-                (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
-       '(("Inspect pending request in owning shell" t3-shell-actions--inspect-in-shell)))
-     (cond
-      ((and s (derived-mode-p 't3-shell-mode))
-       (append
-        (when (t3-shell-actions--waiting-p s) '(("Inspect pending request in this thread" t3-shell-jump-to-request)))
-        '(("Go to this thread's prompt" t3-shell-goto-prompt))
-        (t3-shell-actions--submission s)
-        (when (t3-shell-session-thread-id s)
-          (append '(("Read this transcript without editing" t3-shell-recall-reader)
-                    ("Find a message in this thread" t3-shell-find))
-                  (when (fboundp 't3-shell-review-work) '(("Review work in this thread" t3-shell-review-work)))
-                  (when (t3-shell--queued-entries (t3-shell-session-projection s))
-                    '(("Inspect queued prompts" t3-shell-queue)))))))
-      ((and s (derived-mode-p 't3-shell-viewport-view-mode))
-       (append '(("Compose a reply to this thread" t3-shell-viewport-reply)
-                 ("Follow up from the minibuffer" t3-shell-viewport-follow-up)
-                 ("Return to this thread's shell" t3-shell-viewport-toggle))
-               (when (t3-shell-session-thread-id s)
-                 '(("Find a message in this thread" t3-shell-find)))
-               (t3-shell-actions--viewport-shell-choices s)))
-      ((and s (derived-mode-p 't3-shell-viewport-compose-mode))
-       (append '(("Return to this thread's shell" t3-shell-viewport-toggle))
-               (t3-shell-actions--submission s)
-               (t3-shell-actions--viewport-shell-choices s)))
-      ((t3-shell-actions--project-row-p)
-       '(("Browse threads in this project" t3-shell-projects-open)
-         ("New draft in this project" t3-shell-projects-new-thread)
-         ("Search messages and titles in this project" t3-shell-projects-search)))
-      ((derived-mode-p 't3-shell-sidebar-mode)
-       (append (when (t3-shell-sidebar--entry-at-point)
-                 '(("Open this thread" t3-shell-sidebar-activate)
-                   ("Preview this thread" t3-shell-sidebar-peek)))
-               (when t3-shell-sidebar--scope
-                 '(("New draft in this sidebar's project scope" t3-shell-sidebar-new)
-                   ("Search messages and titles in this sidebar" t3-shell-sidebar-search))))))
-     (unless s '(("Choose a project thread or start a new draft" t3-shell-actions--start)))
-     (when (and s (t3-shell-session-project-id s)
-                (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))
-       '(("New draft in this project (root checkout)" t3-shell-actions--new-here)))
-     '(("Switch or resume by thread title" t3-shell-switch)
-       ("Search messages and open a live thread" t3-shell-recall)
-       ("Search messages and read a transcript" t3-shell-recall-read)
-       ("Needs input: open a waiting thread" t3-shell-sidebar-jump-to-attention)
-       ("Browse projects and checkouts" t3-shell-projects-index)
-       ("Browse pull requests" t3-shell-pull-requests)
-       ("Browse issues" t3-shell-issues)
-       ("Manage scheduled tasks" t3-shell-scheduled-tasks)
-       ("Inspect usage and account limits" t3-shell-usage)
-       ("Manage providers and server settings" t3-shell-settings))
-     (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
-     '(("Connect to a server" t3-shell-connect)))))
+  "(LABEL COMMAND [SHORTCUT-COMMAND]) choices, grouped by `t3-shell-actions--groups'."
+  ;; `sort' is stable: each group keeps its entries' order, safe navigation first.
+  (sort (copy-sequence (t3-shell-actions--raw-choices (t3-shell-actions--session)))
+        (lambda (a b) (< (t3-shell-actions--group-index a) (t3-shell-actions--group-index b)))))
+
+(defun t3-shell-actions--raw-choices (s)
+  "The choices for session S, or for no session, before grouping."
+  (append
+   (when (bound-and-true-p t3-shell-terminal--state)
+     '(("Clear terminal" t3-shell-terminal-clear)
+       ("Restart terminal" t3-shell-terminal-restart)
+       ("Close server terminal" t3-shell-terminal-close)))
+   (when s '(("Toggle live thread details" t3-shell-details)
+             ("Inspect subagents and child threads" t3-shell-subagents)
+             ("Run or edit project scripts" t3-shell-project-scripts)
+             ("Open terminal in checkout" t3-shell-terminal)
+             ("Preview in system browser" t3-shell-browser)))
+   (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
+     '(("Git status and actions" t3-shell-git)))
+   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+     '(("Dictate into draft" t3-shell-dictate)))
+   (when (and s (t3-shell--movable-draft-p s))
+     '(("Change this draft's destination: server, project, checkout" t3-shell-set-destination)))
+   (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
+   (when (t3-shell-actions--waiting-children)
+     '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
+   (when (and s (t3-shell-actions--waiting-p s)
+              (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
+     '(("Inspect pending request in owning shell" t3-shell-actions--inspect-in-shell)))
+   (cond
+    ((and s (derived-mode-p 't3-shell-mode))
+     (append
+      (when (t3-shell-actions--waiting-p s) '(("Inspect pending request in this thread" t3-shell-jump-to-request)))
+      '(("Go to this thread's prompt" t3-shell-goto-prompt))
+      (t3-shell-actions--submission s)
+      (t3-shell-actions--shell-only-choices s)
+      (when (t3-shell-session-thread-id s)
+        (append '(("Read this transcript without editing" t3-shell-recall-reader)
+                  ("Find a message in this thread" t3-shell-find))
+                (when (fboundp 't3-shell-review-work) '(("Review work in this thread" t3-shell-review-work)))
+                (when (t3-shell--queued-entries (t3-shell-session-projection s))
+                  '(("Inspect queued prompts" t3-shell-queue)))))))
+    ((and s (derived-mode-p 't3-shell-viewport-view-mode))
+     (append '(("Compose a reply to this thread" t3-shell-viewport-reply)
+               ("Follow up from the minibuffer" t3-shell-viewport-follow-up)
+               ("Return to this thread's shell" t3-shell-viewport-toggle))
+             (when (t3-shell-session-thread-id s)
+               '(("Find a message in this thread" t3-shell-find)))
+             (t3-shell-actions--viewport-shell-choices s)))
+    ((and s (derived-mode-p 't3-shell-viewport-compose-mode))
+     (append '(("Return to this thread's shell" t3-shell-viewport-toggle))
+             (t3-shell-actions--submission s)
+             (t3-shell-actions--viewport-shell-choices s)))
+    ((t3-shell-actions--project-row-p)
+     '(("Browse threads in this project" t3-shell-projects-open)
+       ("New draft in this project" t3-shell-projects-new-thread)
+       ("Search messages and titles in this project" t3-shell-projects-search)))
+    ((derived-mode-p 't3-shell-sidebar-mode)
+     (append (when (t3-shell-sidebar--entry-at-point)
+               '(("Open this thread" t3-shell-sidebar-activate)
+                 ("Preview this thread" t3-shell-sidebar-peek)))
+             (when t3-shell-sidebar--scope
+               '(("New draft in this sidebar's project scope" t3-shell-sidebar-new)
+                 ("Search messages and titles in this sidebar" t3-shell-sidebar-search))))))
+   (unless s '(("Choose a project thread or start a new draft" t3-shell-actions--start)))
+   (when (and s (t3-shell-session-project-id s)
+              (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))
+     '(("New draft in this project (root checkout)" t3-shell-actions--new-here)))
+   '(("Switch or resume by thread title" t3-shell-switch)
+     ("Search messages and open a live thread" t3-shell-recall)
+     ("Search messages and read a transcript" t3-shell-recall-read)
+     ("Needs input: open a waiting thread" t3-shell-sidebar-jump-to-attention)
+     ("Browse projects and checkouts" t3-shell-projects-index)
+     ("Browse pull requests" t3-shell-pull-requests)
+     ("Browse issues" t3-shell-issues)
+     ("Manage scheduled tasks" t3-shell-scheduled-tasks)
+     ("Inspect usage and account limits" t3-shell-usage)
+     ("Manage providers and server settings" t3-shell-settings))
+   (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
+   '(("Connect to a server" t3-shell-connect))))
 
 ;;;###autoload
 (defun t3-shell-actions ()
@@ -247,12 +394,12 @@
                   (cons (buffer-substring t3-shell--input-start (point-max))
                         (copy-tree t3-shell-compose--files))))
          (prompt (if session (format "T3 Actions (%s): " (t3-shell--destination-label session t)) "T3 Actions: "))
-         (table (t3-shell--completion-table
-                 (mapcar #'car choices) 't3-shell-action
+         (table (t3-shell-actions--table
+                 choices
                  (lambda (item)
                    (let* ((action (assoc item choices))
                           (key (and action (buffer-live-p buffer) (with-current-buffer buffer
-                                             (where-is-internal (or (nth 2 action) (cadr action)) nil t)))))
+                                             (t3-shell-actions--key (or (nth 2 action) (cadr action)))))))
                      (if key (concat "  " (key-description key)) "")))))
          (selected (assoc (completing-read prompt table nil t) choices)))
     (when selected
@@ -262,7 +409,7 @@
                        (and (equal-including-properties (car draft) (buffer-substring t3-shell--input-start (point-max)))
                             (equal (cdr draft) t3-shell-compose--files))))
         (user-error "T3 context changed; reopen Actions before continuing"))
-      (let ((current-prefix-arg nil)) (call-interactively (cadr selected))))))
+      (let ((current-prefix-arg nil)) (call-interactively (t3-shell-actions--command (cadr selected)))))))
 
 (provide 't3-shell-actions)
 ;;; t3-shell-actions.el ends here

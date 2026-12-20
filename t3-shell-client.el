@@ -1945,9 +1945,10 @@ Stock's \"Retry now\" on its reconnecting banner."
                                     (when-let* ((fn (plist-get configured :token))) (list :token fn))
                                     (when-let* ((as (plist-get configured :auth-source))) (list :auth-source as)))))))))
 
-(defun t3-shell-read-environment (prompt &optional connected-only environments)
+(defun t3-shell-read-environment (prompt &optional connected-only environments default)
   "Read an environment with PROMPT; return it.
-A single candidate is returned directly.  Use ENVIRONMENTS if supplied."
+A single candidate is returned directly.  Use ENVIRONMENTS if supplied.
+DEFAULT is the environment offered first."
   (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
          (labels (mapcar (lambda (env) (format "%s (%s)" (t3-shell-env-label env) (t3-shell-env-state env)))
                          envs))
@@ -1960,7 +1961,7 @@ A single candidate is returned directly.  Use ENVIRONMENTS if supplied."
                              envs labels)))
     (cond ((null choices) (user-error "No T3 environment; run `t3-shell-connect' or set `t3-shell-servers'"))
           ((null (cdr choices)) (cdar choices))
-          (t (cdr (assoc (completing-read prompt choices nil t) choices))))))
+          (t (cdr (assoc (completing-read prompt choices nil t nil nil (car (rassq default choices))) choices))))))
 
 (provide 't3-shell-client)
 ;;; t3-shell-client.el ends here

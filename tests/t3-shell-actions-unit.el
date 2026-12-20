@@ -264,5 +264,191 @@
         (should (equal '(1 . 2) (t3-shell-viewport-position)))
         (should (looking-at-p "needle"))))))
 
+;;;; Groups, thread and model commands, live keys
+
+(defun t3-actions-test--table ()
+  "The completion table `t3-shell-actions' offers here; nothing is chosen."
+  (let (table)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt tbl &rest _) (setq table tbl) (signal 'quit nil))))
+      (condition-case nil (t3-shell-actions) (quit nil)))
+    table))
+
+(defun t3-actions-test--meta (table prop)
+  (completion-metadata-get (completion-metadata "" table nil) prop))
+
+(defun t3-actions-test--key (label)
+  "The key annotation `t3-shell-actions' shows for LABEL here."
+  (let ((table (t3-actions-test--table)))
+    (should (member label (all-completions "" table)))
+    (string-trim (funcall (t3-actions-test--meta table 'annotation-function) label))))
+
+(defun t3-actions-test--labels () (mapcar #'car (t3-shell-actions--choices)))
+
+(defconst t3-actions-test--thread-labels
+  '("Fork from the latest response" "Ask a side question in a side chat" "Open one of this thread's side chats"
+    "Rename this thread" "Regenerate this thread's title" "Archive this thread" "Delete this thread"
+    "Copy this thread's link" "New draft on this thread's branch"))
+
+(defconst t3-actions-test--model-labels
+  '("Change model" "Change reasoning effort" "Set a model option" "Change access (permission mode)"
+    "Switch interaction mode: default or plan"))
+
+(defun t3-actions-test--completed-response (session)
+  (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session))
+        '(((sourceThreadId . "t1") (sourceItemId . "s1")
+           (item . ((id . "a1") (type . "assistant_message") (status . "completed") (runId . "r1")))))))
+
+(ert-deftest t3-shell-actions-menu-is-grouped-in-a-fixed-order ()
+  (t3-actions-test--with-shell
+    (t3-actions-test--completed-response session)
+    (let* ((table (t3-actions-test--table))
+           (group (t3-actions-test--meta table 'group-function))
+           (labels (all-completions "" table))
+           (groups (mapcar (lambda (label) (funcall group label nil)) labels)))
+      (should group)
+      (should (equal labels (t3-actions-test--labels)))
+      (should (equal "Rename this thread" (funcall group "Rename this thread" t)))
+      (should-not (memq nil groups))
+      ;; Each heading once, contiguous, in this order.
+      (should (equal '("This turn" "This thread" "Destination and model" "Workspace" "Copy and link" "Go elsewhere")
+                     (seq-uniq groups)))
+      (should (equal (length (seq-uniq groups))
+                     (1+ (seq-count #'null (cl-mapcar #'equal groups (cdr groups))))))
+      (dolist (case '(("Go to this thread's prompt" . "This turn") ("Rename this thread" . "This thread")
+                      ("Change model" . "Destination and model") ("Open terminal in checkout" . "Workspace")
+                      ("Copy this thread's link" . "Copy and link") ("Connect to a server" . "Go elsewhere")))
+        (should (equal (cdr case) (funcall group (car case) nil)))))))
+
+(ert-deftest t3-shell-actions-launched-thread-reaches-thread-and-model-commands ()
+  (t3-actions-test--with-shell
+    (let ((labels (t3-actions-test--labels)))
+      (dolist (label (append (remove "Fork from the latest response" t3-actions-test--thread-labels)
+                             t3-actions-test--model-labels
+                             '("Copy, quote or open a link at point" "Show or hide tool calls")))
+        (should (member label labels)))
+      ;; Each of these would only signal a user error here.
+      (dolist (label '("Fork from the latest response" "Fork from the response at point" "Restore this archived thread"
+                       "Rewind to before the prompt at point" "Open the parent thread" "Merge this fork back into its source"
+                       "Choose this draft's branch" "Create a branch for this draft"))
+        (should-not (member label labels)))
+      (should-not (rassoc '(t3-shell-set-destination) (t3-shell-actions--choices))))
+    (t3-actions-test--completed-response session)
+    ;; The fixture's projection is a literal; change a copy.
+    (setf (t3-shell-session-projection session) (copy-tree (t3-shell-session-projection session)))
+    (setf (alist-get 'archivedAt (alist-get 'thread (t3-shell-session-projection session))) "2026-12-01T00:00:00Z"
+          (alist-get 'lineage (alist-get 'thread (t3-shell-session-projection session)))
+          '((parentThreadId . "t0") (relationshipToParent . "fork") (sideChat . t)))
+    (let ((labels (t3-actions-test--labels)))
+      (dolist (label '("Fork from the latest response" "Restore this archived thread" "Open the parent thread"
+                       "Merge this fork back into its source"))
+        (should (member label labels)))
+      (should-not (member "Archive this thread" labels))
+      (should-not (member "Ask a side question in a side chat" labels)))
+    ;; Point on that response.
+    (let ((inhibit-read-only t))
+      (save-excursion
+        (goto-char (point-min))
+        (insert (propertize "answer\n" 't3-shell-row
+                            (car (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))))
+    (goto-char (point-min))
+    (should (member "Fork from the response at point" (t3-actions-test--labels)))
+    (should (member "Show recorded changes for the run at point" (t3-actions-test--labels)))
+    ;; Effort and options are offered only when cached launch options allow them.
+    (setq-local t3-shell--launch-options '((models . [])))
+    (cl-letf (((symbol-function 't3-shell--descriptors) (lambda (_options) '(nil))))
+      (should-not (member "Change reasoning effort" (t3-actions-test--labels)))
+      (should-not (member "Set a model option" (t3-actions-test--labels))))
+    (cl-letf (((symbol-function 't3-shell--descriptors)
+               (lambda (_options) '(nil ((id . "effort") (type . "select"))))))
+      (should (member "Change reasoning effort" (t3-actions-test--labels)))
+      (should (member "Set a model option" (t3-actions-test--labels))))
+    (should-not calls)))
+
+(ert-deftest t3-shell-actions-draft-offers-destination-and-branches-only ()
+  (t3-actions-test--with-shell
+    (let* ((draft (t3-shell-make-session env nil (list :project-id "p1")))
+           (side (t3-shell-make-session env nil (list :project-id "p1" :side-parent "t1")))
+           (buffers (list (t3-shell--session-buffer draft) (t3-shell--session-buffer side))))
+      (unwind-protect
+          (progn
+            (with-current-buffer (car buffers)
+              (let ((labels (t3-actions-test--labels)))
+                (dolist (label (append '("Change this draft's destination: server, project, checkout"
+                                         "Choose this draft's branch" "Create a branch for this draft")
+                                       t3-actions-test--model-labels))
+                  (should (member label labels)))
+                (dolist (label t3-actions-test--thread-labels) (should-not (member label labels))))
+              (setf (t3-shell-session-draft draft)
+                    (plist-put (t3-shell-session-draft draft) :workspace-strategy '((type . "worktree") (baseRef . "main"))))
+              (should (member "Choose this draft's branch" (t3-actions-test--labels)))
+              (should-not (member "Create a branch for this draft" (t3-actions-test--labels))))
+            (with-current-buffer (cadr buffers)
+              (let ((labels (t3-actions-test--labels)))
+                (should (member "Change model" labels))
+                (dolist (label (append '("Change this draft's destination: server, project, checkout"
+                                         "Choose this draft's branch" "Create a branch for this draft")
+                                       t3-actions-test--thread-labels))
+                  (should-not (member label labels))))))
+        (mapc #'kill-buffer buffers)))
+    (should-not calls)))
+
+(ert-deftest t3-shell-actions-keys-come-from-the-live-keymaps ()
+  (t3-actions-test--with-shell
+    (should (equal "C-c C-x r" (t3-actions-test--key "Rename this thread")))
+    (should (equal "C-c C-v" (t3-actions-test--key "Change model")))
+    (should (equal "C-c C-w" (t3-actions-test--key "Copy, quote or open a link at point")))
+    ;; A rebound prefix shows as rebound.
+    (let ((map (make-sparse-keymap)))
+      (set-keymap-parent map t3-shell-mode-map)
+      (define-key map (kbd "C-c C-x") #'undefined)
+      (define-key map (kbd "C-c x") t3-shell-thread-map)
+      (use-local-map map)
+      (should (equal "C-c x r" (t3-actions-test--key "Rename this thread")))
+      (use-local-map t3-shell-mode-map))
+    (with-current-buffer (t3-shell-viewport-view)
+      (should (equal "C-c C-x r" (t3-actions-test--key "Rename this thread")))
+      (should (equal "C-c C-v" (t3-actions-test--key "Change model"))))
+    (should-not calls)))
+
+(ert-deftest t3-shell-actions-viewport-runs-thread-commands-in-its-shell ()
+  (t3-actions-test--with-shell
+    (t3-actions-test--completed-response session)
+    (with-current-buffer (t3-shell-viewport-view)
+      (let ((labels (t3-actions-test--labels)))
+        (dolist (label (append t3-actions-test--thread-labels t3-actions-test--model-labels))
+          (should (member label labels)))
+        ;; Point-based and shell-only commands stay in the shell.
+        (dolist (label '("Fork from the response at point" "Rewind to before the prompt at point"
+                         "Copy, quote or open a link at point" "Show or hide tool calls"
+                         "Stash the prompt or restore a stashed one"))
+          (should-not (member label labels))))
+      (should-not calls)
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Renamed")))
+        (t3-actions-test--select "Rename this thread")))
+    (pcase-let ((`(,e ,method ,params) (car calls)))
+      (should (eq env e))
+      (should (equal "thread-organize" method))
+      (should (equal "t1" (alist-get 'threadId params)))
+      (should (equal "rename" (alist-get 'action params)))
+      (should (equal "Renamed" (alist-get 'title params))))))
+
+(ert-deftest t3-shell-actions-sidebar-and-projects-get-no-thread-commands ()
+  (let ((excluded (append t3-actions-test--thread-labels t3-actions-test--model-labels
+                          '("Copy, quote or open a link at point" "Show or hide tool calls"))))
+    (with-temp-buffer
+      (t3-shell-sidebar-mode)
+      (let ((inhibit-read-only t))
+        (insert (propertize "A thread" 't3-shell-sidebar-row
+                            (cons (t3-shell-env--make :url "https://one.invalid" :name "host") '((id . "t1"))))))
+      (goto-char (point-min))
+      (let ((labels (t3-actions-test--labels)))
+        (should (member "Open this thread" labels))
+        (dolist (label excluded) (should-not (member label labels)))))
+    (with-temp-buffer
+      (t3-shell-projects-mode)
+      (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil)))
+        (dolist (label excluded) (should-not (member label (t3-actions-test--labels))))))))
+
 (provide 't3-shell-actions-unit)
 ;;; t3-shell-actions-unit.el ends here

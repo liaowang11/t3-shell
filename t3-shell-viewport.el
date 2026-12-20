@@ -138,7 +138,9 @@ the buffer.")
     ("clean-up" (let ((kill-buffer-query-functions nil)) (kill-buffer (current-buffer))))
     ("title-changed"
      (when (buffer-live-p t3-shell-viewport--shell)
-       (rename-buffer (concat (buffer-name t3-shell-viewport--shell) t3-shell-viewport--suffix) t))
+       (rename-buffer (concat (buffer-name t3-shell-viewport--shell) t3-shell-viewport--suffix) t)
+       ;; A draft sent elsewhere runs in another checkout.
+       (setq default-directory (buffer-local-value 'default-directory t3-shell-viewport--shell)))
      (force-mode-line-update))
     ("projection"
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
@@ -328,6 +330,37 @@ queue and, while the agent works, a working line."
     (interactive)
     (with-current-buffer shell
       (save-excursion (call-interactively command)))))
+
+(defconst t3-shell-viewport--row-commands
+  '(t3-shell-fork-at-point t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-export-plan
+    t3-shell-open-row-thread)
+  "Thread commands that act on the message at point.")
+
+(defun t3-shell-viewport--thread-map ()
+  "`t3-shell-thread-map' with each command run in this viewport's shell.
+A command that acts on the message at point gets this page's message."
+  (let ((shell (t3-shell-viewport--live-shell))
+        (map (make-sparse-keymap)))
+    (map-keymap
+     (lambda (event command)
+       (when (commandp command)
+         (define-key map (vector event)
+                     (lambda ()
+                       (interactive)
+                       ;; The shell's point is elsewhere: hand over the row point is on here.
+                       (let ((t3-shell-row-override (t3-shell-row-at-point)))
+                         (when (and (memq command t3-shell-viewport--row-commands) (not t3-shell-row-override))
+                           (user-error "Put point on a message of a view page first"))
+                         (with-current-buffer shell
+                           (save-excursion (call-interactively command))))))))
+     t3-shell-thread-map)
+    map))
+
+(defun t3-shell-viewport-thread-commands ()
+  "Read the next key of `t3-shell-thread-map' and run its command on this thread.
+The command runs in the thread's shell, as \\`C-c C-x' does there."
+  (interactive)
+  (set-transient-map (t3-shell-viewport--thread-map)))
 
 (defun t3-shell-viewport--shell-map (map shell)
   "A copy of MAP whose commands run in SHELL.
@@ -552,6 +585,13 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "C-c C-a" #'t3-shell-jump-to-request
   "C-c M-f" #'t3-shell-figures-toggle
   "C-c C-o" #'t3-shell-viewport-toggle
+  "C-c C-v" #'t3-shell-set-model
+  "C-c C-t" #'t3-shell-set-effort
+  "C-c C-s" #'t3-shell-set-option
+  "C-c C-r" #'t3-shell-set-runtime-mode
+  "C-c C-m" #'t3-shell-set-interaction-mode
+  "C-<tab>" #'t3-shell-cycle-interaction-mode
+  "C-c C-x" #'t3-shell-viewport-thread-commands
   "C-c ." #'t3-shell-actions
   "C-c i" #'t3-shell-details
   "?" #'t3-shell-viewport-help)
@@ -572,25 +612,23 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   (setq-local font-lock-defaults '(nil t))
   (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format
-              '((:eval (t3-shell-mode-line-escape
-                        (t3-shell-viewport--header-line (t3-shell-viewport--header-width))))))
+              '((:eval (t3-shell-viewport--header-line-format))))
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (setq-local t3-shell-ui-item-boundary-function #'t3-shell-viewport--item-boundary)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 ;;;; Header
 
-(defcustom t3-shell-viewport-key-hints t
+(defcustom t3-shell-viewport-key-hints nil
   "Whether the viewport's header line shows key hints.
 The hints follow what the page offers: reading, composing, a pending
 request or a running turn.  They show the keys that run each command in
 the viewport, as Evil and your own bindings leave them; a command with
-no key is left out.  The compose page's submit keys show either way."
+no key is left out.  They are off by default, which leaves the header to
+the destination, status and send settings; the help command lists the
+keys.  The compose page's submit keys show either way."
   :type 'boolean
   :group 't3-shell-viewport)
-
-(defconst t3-shell-viewport--title-min 12
-  "Columns the header keeps for the title before it drops key hints.")
 
 (defvar-local t3-shell-viewport--hints-cache nil
   "Recently resolved hints as (CONTEXT MAPS HINTS UNBOUND), newest first.
@@ -685,84 +723,68 @@ every key still runs its command, so a rebinding shows at once."
        '((t3-shell-viewport-reply . "reply")
          (t3-shell-viewport-help . "help"))))))
 
-(defun t3-shell-viewport--fit (string width)
-  "STRING cut to WIDTH columns with an ellipsis; empty when WIDTH is tiny."
-  (cond ((<= (string-width string) width) string)
-        ((< width 2) "")
-        (t (truncate-string-to-width string width nil nil "…"))))
-
-(defun t3-shell-viewport--header-layout (width head attention title tail hints position)
-  "Lay out header parts in WIDTH columns, or without limit when WIDTH is nil.
-HEAD, TAIL and POSITION always show; POSITION ends the line.  When space is
-short, TITLE shrinks first (to `t3-shell-viewport--title-min'), then HINTS
-drop from the end, then ATTENTION shrinks, then TITLE gives way entirely."
-  (let* ((sep (propertize " ➤ " 'face 't3-shell-dim))
-         (join (lambda (attention title hints)
-                 (concat head attention title tail
-                         (if hints (concat sep (mapconcat #'identity hints (propertize " · " 'face 't3-shell-dim))) "")
-                         (if position (concat sep position) ""))))
-         (fits (lambda (attention title hints) (<= (string-width (funcall join attention title hints)) width))))
-    (if (or (null width) (funcall fits attention title hints))
-        (funcall join attention title hints)
-      (let* ((room (lambda (attention hints)
-                     (- width (string-width (funcall join attention "" hints)))))
-             (short (t3-shell-viewport--fit title (max (min (string-width title) t3-shell-viewport--title-min)
-                                                       (funcall room attention hints)))))
-        (while (and hints (not (funcall fits attention short hints)))
-          (setq hints (butlast hints)))
-        (unless (funcall fits attention short hints)
-          (setq attention (t3-shell-viewport--fit attention (max 0 (- (funcall room "" hints) (string-width short))))))
-        (unless (funcall fits attention short hints)
-          (setq short (t3-shell-viewport--fit title (max 0 (funcall room attention hints)))))
-        (funcall join attention short hints)))))
-
 (defun t3-shell-viewport--header-width ()
   "Columns for the header of the window showing it, or nil."
   (let ((window (selected-window)))
     (and (eq (window-buffer window) (current-buffer)) (window-width window))))
 
+(defconst t3-shell-viewport--view-steps
+  '(progress title checkout no-checkout pr no-place hints no-title short-attention access model attention)
+  "What a view page's header gives up, in turn.
+A reader keeps the status, the settings and any hints it asked for longer
+than where the thread runs; see `t3-shell--header-steps'.")
+
 (defun t3-shell-viewport--header-line (&optional width)
   "The viewport's header line, fitted to WIDTH columns when non-nil.
-It names the page, the thread's title and status and, on a view page,
-the page's position, which always shows; key hints follow the context."
+It names the page, where the thread runs, its title, send settings and
+status and, on a view page, the page's position, which always shows.
+The parts and their order are the shell header's.  Key hints follow the
+context when `t3-shell-viewport-key-hints' is set."
   (when-let* ((session t3-shell-viewport--session))
     (let* ((compose (derived-mode-p 't3-shell-viewport-compose-mode))
            (sep (propertize " ➤ " 'face 't3-shell-dim))
            (context (and t3-shell-viewport-key-hints (t3-shell-viewport--hint-context)))
-           (hints (append (and compose (t3-shell-viewport--submit-hints))
-                          (and context
-                               (mapcar #'t3-shell-viewport--hint-string
-                                       (t3-shell-viewport--resolve-hints
-                                        context (t3-shell-viewport--hint-specs context))))))
-           (inputs (list width compose hints
-                         (t3-shell--header-child-inputs session)
-                         (t3-shell--progress-label session)
-                         (if compose (concat "To: " (t3-shell--destination-label session))
-                           (t3-shell-session-title session))
-                         (t3-shell--status-icon (t3-shell-session-status session))
-                         (and compose (mapcar (lambda (f) (plist-get f :path)) t3-shell-compose--files))
-                         (and (not compose) t3-shell-viewport--pending-earlier t)
-                         (and (not compose) t3-shell-viewport--position)
-                         (and (not compose) t3-shell-viewport--position (t3-shell-viewport--more-history-p)))))
+           (pos t3-shell-viewport--position)
+           (base (t3-shell--header-parts session))
+           (parts
+            (append
+             (list :head (concat " " (propertize (if compose "Compose" "View") 'face 'bold) sep)
+                   ;; A reader's line starts with the place; a composer's says where it sends.
+                   :to (if compose "To: " "")
+                   ;; The provider and a Default mode need no room here.
+                   :settings (seq-remove (lambda (cell)
+                                           (pcase (car cell)
+                                             ('provider t)
+                                             ('interaction (not (plist-get base :plan)))))
+                                         (plist-get base :settings))
+                   :hints (append (and compose (t3-shell-viewport--submit-hints))
+                                  (and context
+                                       (mapcar #'t3-shell-viewport--hint-string
+                                               (t3-shell-viewport--resolve-hints
+                                                context (t3-shell-viewport--hint-specs context)))))
+                   :files (and compose (mapcar (lambda (f) (file-name-nondirectory (plist-get f :path)))
+                                               t3-shell-compose--files))
+                   :position (and (not compose)
+                                  (concat (if t3-shell-viewport--pending-earlier
+                                              (propertize "loading earlier… " 'face 't3-shell-dim)
+                                            "")
+                                          (if pos (format "%d/%d%s" (car pos) (cdr pos)
+                                                          (if (t3-shell-viewport--more-history-p) "+" ""))
+                                            "0/0"))))
+             base))
+           ;; `equal' ignores text properties; every button's state is also a value here.
+           (inputs (list width compose parts)))
       (if (equal inputs (car t3-shell-viewport--header-cache))
           (cdr t3-shell-viewport--header-cache)
-        (pcase-let* ((`(,_ ,_ ,_ ,attention ,progress ,title ,status ,files ,loading ,pos ,more) inputs)
-                     (header
-                      (t3-shell-viewport--header-layout
-                       width
-                       (concat " " (propertize (if compose "Compose" "View") 'face 'bold) sep)
-                       (concat attention (or progress ""))
-                       (or title "")
-                       (concat "  " status
-                               (if files
-                                   (concat sep "◈ " (mapconcat #'file-name-nondirectory files " "))
-                                 ""))
-                       hints
-                       (and (not compose)
-                            (concat (if loading (propertize "loading earlier… " 'face 't3-shell-dim) "")
-                                    (if pos (format "%d/%d%s" (car pos) (cdr pos) (if more "+" "")) "0/0"))))))
+        (let ((header (t3-shell--header-layout width parts (and (not compose) t3-shell-viewport--view-steps))))
           (setq t3-shell-viewport--header-cache (cons inputs header))
           header)))))
+
+(defun t3-shell-viewport--header-line-format ()
+  "The header line of the window being drawn, fitted to its width."
+  (let* ((width (t3-shell-viewport--header-width))
+         (t3-shell--header-drawing (and width t)))
+    (t3-shell-mode-line-escape (t3-shell-viewport--header-line width))))
 
 (defun t3-shell-viewport--remember-point ()
   (when (and (derived-mode-p 't3-shell-viewport-view-mode) t3-shell-viewport--position)
@@ -959,6 +981,12 @@ With mouse EVENT, run the button at the click."
      (t3-shell-request-decline . "Decline the request at point")
      (t3-shell-viewport-interrupt . "Stop the running turn")
      (t3-shell-viewport-refresh . "Redraw the page")
+     (t3-shell-set-model . "Model")
+     (t3-shell-set-effort . "Reasoning effort")
+     (t3-shell-set-option . "Another model option")
+     (t3-shell-set-runtime-mode . "Access (runtime mode)")
+     (t3-shell-set-interaction-mode . "Interaction mode: default or plan")
+     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, branches, destination…")
      (t3-shell-viewport-toggle . "Switch to the shell")
      (t3-shell-actions . "Actions")
      (t3-shell-details . "Thread details"))
@@ -975,6 +1003,12 @@ With mouse EVENT, run the button at the click."
      (t3-shell-paste-image . "Paste an image")
      (t3-shell-detach . "Remove an attachment")
      (t3-shell-dictate . "Dictate into the draft")
+     (t3-shell-set-model . "Model")
+     (t3-shell-set-effort . "Reasoning effort")
+     (t3-shell-set-option . "Another model option")
+     (t3-shell-set-runtime-mode . "Access (runtime mode)")
+     (t3-shell-set-interaction-mode . "Interaction mode: default or plan")
+     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, branches, destination…")
      (t3-shell-viewport-toggle . "Switch to the shell")
      (t3-shell-actions . "Actions")
      (t3-shell-details . "Thread details")))
@@ -1039,6 +1073,13 @@ While the agent works, name what each submit key does: steer or queue."
     (define-key map (kbd "M-n") #'t3-shell-viewport-compose-next-input)
     (define-key map (kbd "M-r") #'t3-shell-viewport-compose-recall)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
+    (define-key map (kbd "C-c C-v") #'t3-shell-set-model)
+    (define-key map (kbd "C-c C-t") #'t3-shell-set-effort)
+    (define-key map (kbd "C-c C-s") #'t3-shell-set-option)
+    (define-key map (kbd "C-c C-r") #'t3-shell-set-runtime-mode)
+    (define-key map (kbd "C-c C-m") #'t3-shell-set-interaction-mode)
+    (define-key map (kbd "C-<tab>") #'t3-shell-cycle-interaction-mode)
+    (define-key map (kbd "C-c C-x") #'t3-shell-viewport-thread-commands)
     (t3-shell-compose-bind-attachment-keys map)
     (define-key map (kbd "C-c .") #'t3-shell-actions)
     (define-key map (kbd "C-c i") #'t3-shell-details)
@@ -1057,8 +1098,7 @@ While the agent works, name what each submit key does: steer or queue."
   (setq-local t3-shell-compose--clipboard-owner t3-shell-viewport--shell)
   (setq-local mode-line-process "  C-c . Actions")
   (setq-local header-line-format
-              '((:eval (t3-shell-mode-line-escape
-                        (t3-shell-viewport--header-line (t3-shell-viewport--header-width))))))
+              '((:eval (t3-shell-viewport--header-line-format))))
   (t3-shell-compose-setup-attachments)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
