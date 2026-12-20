@@ -14,7 +14,8 @@
                            "Daily")
              (alist-get 'timeOfDay schedule)))
     ("once" (concat "Once at " (alist-get 'runAt schedule)))
-    ("webhook" "Webhook")))
+    ("webhook" "Webhook")
+    (type (format "%s" (or type "unknown schedule")))))
 
 (defun t3-shell-scheduled--task ()
   (or (get-text-property (point) 't3-shell-task) (user-error "Select a scheduled task")))
@@ -31,7 +32,7 @@
                 (propertize (t3-shell--one-line (alist-get 'title task)) 'face 'bold)
                 "  ·  " (t3-shell-scheduled--schedule (alist-get 'schedule task)) "\n     "
                 (t3-shell-project-name t3-shell-dashboard--env (alist-get 'projectId task))
-                "  ·  " (alist-get 'lastRunStatus task))
+                "  ·  " (or (alist-get 'lastRunStatus task) "never"))
         (when-let* ((next (alist-get 'nextRunAt task))) (insert "  ·  Next " next))
         (insert "\n")
         (when-let* ((problem (or (alist-get 'blockedByPolicy task) (alist-get 'lastRunError task))))
