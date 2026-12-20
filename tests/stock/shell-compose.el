@@ -152,13 +152,20 @@
                          120)
      (t3-shell-test-type shell "Run the slow step")
      (t3-shell-test-wait "working" (lambda () (eq (t3-shell-test-status shell) 'working)) 60)
+     ;; The thread reads as working while its new run may still be queued; /clear must meet a running one.
+     (t3-shell-test-wait "the slow run to start"
+                         (lambda () (not (seq-find (lambda (r) (equal (alist-get 'status r) "queued"))
+                                                   (alist-get 'runs (t3-shell-session-projection (t3-shell-test-session shell))))))
+                         60)
      (t3-shell-test-type shell "/clear")
      (unless (t3-shell-test-text shell "Your next message starts a fresh session") (error "/clear did not arm while working"))
      (t3-shell-test-type shell "FRESH-QUEUED next")
      (t3-shell-test-wait "the fresh prompt to queue" (lambda () (t3-shell-test-text shell "Queued (1)")) 30)
-     (let ((run (seq-find (lambda (r) (equal (alist-get 'status r) "queued"))
-                          (alist-get 'runs (t3-shell-session-projection (t3-shell-test-session shell))))))
-       (unless (and run (t3-shell-truthy (alist-get 'freshContext run))) (error "The queued run is not fresh: %S" run)))
+     (let* ((message (seq-find (lambda (m) (equal "FRESH-QUEUED next" (alist-get 'text m))) (t3-shell-test-messages shell)))
+            (run (seq-find (lambda (r) (equal (alist-get 'userMessageId r) (alist-get 'id message)))
+                           (alist-get 'runs (t3-shell-session-projection (t3-shell-test-session shell))))))
+       (unless (and run (equal (alist-get 'status run) "queued")) (error "The fresh prompt did not queue: %S" run))
+       (unless (t3-shell-truthy (alist-get 'freshContext run)) (error "The queued run is not fresh: %S" run)))
      (t3-shell-test-wait "the fresh queued prompt at the provider"
                          (lambda () (seq-find (lambda (r) (string-match-p "FRESH-QUEUED next\\'" (or (alist-get 'lastUserText r) "")))
                                               (t3-shell-test-fake-requests)))
