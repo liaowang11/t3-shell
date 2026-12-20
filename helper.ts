@@ -144,7 +144,7 @@ import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3-shell/provider-skills";
-import { secretRequestLink, secretRequestSources, secretRequestReference } from "@t3tools/client-runtime/secret-request";
+import { configuredSecretSources, secretRequestLink, secretRequestReference } from "@t3tools/client-runtime/secret-request";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { presentThreadShell, type PendingSubagentRequest } from "@t3tools/client-runtime/state/models";
 import { createInboxReturnTracker, sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/threadInbox";
@@ -1861,12 +1861,27 @@ function mapAssetUrlError(error: unknown): HelperError {
   }
 }
 
-// The title seed only needs each attachment's kind and name; uploads are validated later.
+// The title seed only needs each attachment's kind, name, MIME type, and size; uploads are validated later.
 function attachmentSeed(file: unknown) {
   const path = file && typeof file === "object" && "path" in file && typeof file.path === "string" ? file.path : "";
-  const mimeType = file && typeof file === "object" && "mimeType" in file ? file.mimeType : undefined;
-  return { name: basename(path),
-    type: PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.some((mime) => mime === mimeType) ? "image" as const : "file" as const };
+  const mimeType = file && typeof file === "object" && "mimeType" in file && typeof file.mimeType === "string"
+    ? file.mimeType
+    : "application/octet-stream";
+  const sizeBytes = file && typeof file === "object" && "sizeBytes" in file && typeof file.sizeBytes === "number"
+    ? file.sizeBytes
+    : 0;
+  return {
+    name: basename(path),
+    type: PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES.some((mime) => mime === mimeType) ? "image" as const : "file" as const,
+    mimeType,
+    sizeBytes,
+  };
+}
+
+function secretRequestSources(config: Awaited<ReturnType<typeof readServerConfig>>) {
+  return config.secretRequestReferences === true
+    ? configuredSecretSources(config.settings.secretProviders ?? {})
+    : [];
 }
 
 // Stock sends `fastMode: false` when a model has a Fast toggle and the user made no choice.
@@ -4155,7 +4170,7 @@ async function handle(method: unknown, params: Params) {
           throw new HelperError("This T3 secret request is no longer pending.");
         }
         const config = await readServerConfig(session);
-        return { link: secretRequestLink(item), sources: secretRequestSources(config, config.settings.secretProviders ?? {})
+        return { link: secretRequestLink(item), sources: secretRequestSources(config)
           .map(({ id, label, referencePlaceholder }) => ({ id, label, referencePlaceholder })) };
       }
       const action = params.action;
@@ -4164,7 +4179,7 @@ async function handle(method: unknown, params: Params) {
       else if (action === "save") answer = { type: "save", secret: stringParam(params, "secret").trim() } as const;
       else if (action === "reference") {
         const config = await readServerConfig(session);
-        const source = secretRequestSources(config, config.settings.secretProviders ?? {}).find(({ id }) => id === params.source);
+        const source = secretRequestSources(config).find(({ id }) => id === params.source);
         const reference = source && secretRequestReference(source, stringParam(params, "reference"));
         if (!reference) throw new HelperError("That reference is not valid for the chosen T3 secret provider.");
         answer = { type: "reference", reference } as const;

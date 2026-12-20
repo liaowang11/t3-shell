@@ -64,6 +64,7 @@ if (effectDir) {
   }
 }
 
+const markdownMath = path.join(upstream, 'packages/shared/src/markdownMath.ts');
 const tsconfigPath = path.join(here, 'tsconfig.generated.json');
 const tsconfig = {
   compilerOptions: {
@@ -81,7 +82,12 @@ const tsconfig = {
       path.join(upstream, 'node_modules/@types'),
     ],
   },
-  files: ['helper.ts', 'dpop-auth.ts', 'thread-history.ts'],
+  files: [
+    'helper.ts',
+    'dpop-auth.ts',
+    'thread-history.ts',
+    ...(existsSync(markdownMath) ? [markdownMath] : []),
+  ],
 };
 
 writeFileSync(tsconfigPath, `${JSON.stringify(tsconfig, null, 2)}\n`);
