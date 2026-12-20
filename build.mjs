@@ -115,7 +115,7 @@ export async function runBuild(argv = process.argv.slice(2)) {
     target: 'node24',
     format: 'esm',
     bundle: true,
-    nodePaths: [path.join(runtime, 'node_modules'), path.join(upstream, 'node_modules')],
+    nodePaths: [path.join(runtime, 'node_modules'), path.join(upstream, 'packages/shared/node_modules'), path.join(upstream, 'node_modules')],
     alias: runtimeAliases(here, upstream),
     define: {
       __T3_SHELL_VERSION__: JSON.stringify(pkg.version),

@@ -64,6 +64,10 @@ if (effectDir) {
   }
 }
 
+// gt-i18n is a dependency of @t3tools/shared, not of the client runtime.
+const gtI18n = path.join(upstream, 'packages/shared/node_modules/gt-i18n/dist/index.d.mts');
+if (existsSync(gtI18n)) paths['gt-i18n'] = [gtI18n];
+
 const markdownMath = path.join(upstream, 'packages/shared/src/markdownMath.ts');
 const tsconfigPath = path.join(here, 'tsconfig.generated.json');
 const tsconfig = {

@@ -9,6 +9,7 @@ import { createWriteStream, openAsBlob } from "node:fs";
 import { mkdir, stat } from "node:fs/promises";
 import { basename, isAbsolute, join, posix, win32 } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { initializeGT } from "gt-i18n";
 import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -4900,6 +4901,10 @@ async function handle(method: unknown, params: Params) {
       throw new HelperError("Unknown helper method.");
   }
 }
+
+// T3 Code v0.1.17 copy helpers (thread titles, links, snooze presets) read gt-i18n's
+// config and throw until it is initialized; the web and mobile clients do this at startup.
+await initializeGT({ defaultLocale: "en" });
 
 const input = createInterface({ input: stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
