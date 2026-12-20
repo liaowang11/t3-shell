@@ -1369,3 +1369,109 @@
       (t3-shell-sidebar-next-row 2)
       (t3-shell-sidebar-toggle-group)
       (should (string-search "Done b" (buffer-string))))))
+
+;;;; Hosts that are not Ready while another server is connected
+
+(defmacro t3-shell-sidebar-unit--with-offline-peer (&rest body)
+  "Run BODY with `main' connected (one thread that needs you) and `peer' reconnecting."
+  (declare (indent 0))
+  `(let* ((t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--row-order (make-hash-table :test #'equal))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (t3-shell--sessions nil) (t3-shell-servers nil)
+          (t3-shell-rows-changed-hook nil) (t3-shell-client-state-functions nil)
+          (t3-shell-sidebar--mode-line-cache nil)
+          (main (t3-shell-env--make :url "https://main.example" :name "Main" :id "m" :state 'connected))
+          (peer (t3-shell-env--make :url "https://peer.example" :name "Peer" :id "q" :state 'connected)))
+     (puthash "https://main.example" main t3-shell--environments)
+     (puthash "https://peer.example" peer t3-shell--environments)
+     (t3-shell--apply-rows main (list (t3-shell-sidebar-unit--row "a" "Main asks" 'attention "approval")))
+     (t3-shell--apply-rows peer (list (t3-shell-sidebar-unit--row "b" "Peer asks" 'attention "approval")))
+     (setf (t3-shell-env-state peer) 'disconnected (t3-shell-env-wanted peer) t)
+     ,@body))
+
+(ert-deftest t3-shell-sidebar-lists-a-host-that-is-not-ready-while-another-is-connected ()
+  (t3-shell-sidebar-unit--with-offline-peer
+    (with-temp-buffer
+      (t3-shell-sidebar-mode)
+      (t3-shell-sidebar-render)
+      (let ((lines (t3-shell-sidebar-unit--lines)))
+        (should (string-match-p "Peer · Retrying" (car lines)))
+        (should-not (seq-some (lambda (line) (string-search "Main ·" line)) lines)))
+      (should (string-search "Main asks" (buffer-string)))
+      (should (string-search "1 need you" header-line-format))
+      (should (string-search "1 offline" header-line-format))
+      ;; RET on the host row offers the same actions as the no-server view.
+      (let (offered reconnected)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices &rest _) (setq offered choices) "Retry"))
+                  ((symbol-function 't3-shell-reconnect-now) (lambda (env) (setq reconnected env))))
+          (goto-char (point-min))
+          (call-interactively (key-binding (kbd "RET"))))
+        (should (member "Retry" offered))
+        (should (eq reconnected peer)))
+      ;; A scope on Main alone does not list Peer.
+      (setq t3-shell-sidebar--scope '(("https://main.example" . "p1")))
+      (t3-shell-sidebar-render)
+      (should-not (string-search "Peer" (buffer-string)))
+      (should-not (string-search "offline" header-line-format))
+      ;; Every host Ready: no host rows, no offline segment.
+      (setq t3-shell-sidebar--scope nil)
+      (setf (t3-shell-env-state peer) 'connected)
+      (t3-shell-sidebar-render)
+      (should-not (string-search "Retrying" (buffer-string)))
+      (should-not (string-search "· Ready" (buffer-string)))
+      (should (string-search "Peer asks" (buffer-string)))
+      (should-not (string-search "offline" header-line-format))
+      (should (string-search "2 need you" header-line-format))
+      ;; No server connected: the existing view, unchanged.
+      (setf (t3-shell-env-state peer) 'disconnected (t3-shell-env-state main) 'disconnected)
+      (t3-shell-sidebar-render)
+      (should (string-search "No connected server" (buffer-string)))
+      (should (string-search "Connect or pair" (buffer-string))))))
+
+(ert-deftest t3-shell-sidebar-mode-line-says-when-servers-are-offline ()
+  (t3-shell-sidebar-unit--with-offline-peer
+    (should (equal " T3: 1 need you · 1 offline" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
+    (t3-shell--apply-rows main (list (t3-shell-sidebar-unit--row "a" "Done")))
+    (should (equal " T3: 1 offline" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
+    (unwind-protect
+        (progn
+          (t3-shell-sidebar-mode-line-mode 1)
+          ;; Peer comes back without its rows changing: the count follows the state.
+          (setf (t3-shell-env-state peer) 'connected)
+          (run-hook-with-args 't3-shell-client-state-functions peer)
+          (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text)))))
+      (t3-shell-sidebar-mode-line-mode -1))))
+
+;; A server left disconnected on purpose is listed in the sidebar, but the
+;; global lighter does not nag about it.
+(ert-deftest t3-shell-sidebar-mode-line-ignores-a-server-left-offline ()
+  (t3-shell-sidebar-unit--with-offline-peer
+    (setf (t3-shell-env-wanted peer) nil)
+    (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
+    (with-temp-buffer
+      (t3-shell-sidebar-mode)
+      (t3-shell-sidebar-render)
+      (should (string-search "Peer · Offline" (buffer-string)))
+      (should (string-search "1 offline" header-line-format)))))
+
+(ert-deftest t3-shell-sidebar-redraws-when-a-host-state-changes ()
+  (t3-shell-sidebar-unit--with-offline-peer
+    (let ((t3-shell-sidebar--buffer-name "*T3 fixture offline sidebar*") sidebar)
+      (unwind-protect
+          (save-window-excursion
+            (setf (t3-shell-env-state peer) 'connected (t3-shell-env-handshake-in-flight peer) t)
+            (t3-shell-sidebar)
+            (setq sidebar (get-buffer t3-shell-sidebar--buffer-name))
+            (with-current-buffer sidebar
+              (should (string-search "Peer · Loading" (buffer-string)))
+              (should (string-search "1 offline" header-line-format)))
+            ;; The handshake finishes; no rows change, only the state hook runs.
+            (setf (t3-shell-env-handshake-in-flight peer) nil)
+            (run-hook-with-args 't3-shell-client-state-functions peer)
+            (with-current-buffer sidebar
+              (should-not (string-search "Loading" (buffer-string)))
+              (should-not (string-search "offline" header-line-format))))
+        (when (buffer-live-p sidebar) (kill-buffer sidebar))))))

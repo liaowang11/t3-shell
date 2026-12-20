@@ -66,13 +66,15 @@ Never expose an invalid configured URL (it might contain a pairing secret)."
          (if server (t3-shell--connect-configured-server server)
            (t3-shell-reconnect-now env)))))))
 
-(defun t3-shell-connections--insert (&optional urls)
-  "Insert keyboard-accessible host rows for URLS (or all hosts)."
+(defun t3-shell-connections--insert (&optional urls hosts-only)
+  "Insert keyboard-accessible host rows for URLS (or all hosts).
+Unless HOSTS-ONLY, end with a row that connects or pairs a server."
   (dolist (url (or urls (t3-shell-connections--urls)))
     (insert (propertize (format "  %s · %s  [RET actions]\n" (t3-shell-connections--name url)
                                 (t3-shell-connections--state url))
                         't3-shell-connection-row (list url) 'mouse-face 'highlight)))
-  (insert (propertize "  Connect or pair…  [RET]\n" 't3-shell-connection-row '(nil) 'mouse-face 'highlight)))
+  (unless hosts-only
+    (insert (propertize "  Connect or pair…  [RET]\n" 't3-shell-connection-row '(nil) 'mouse-face 'highlight))))
 
 (defun t3-shell-connections--activate ()
   "Use the connection action on the current line."

@@ -603,7 +603,16 @@ sets it off, and a folded header ends in \" ⋯\"."
                             nil text)
     (propertize text 't3-shell-sidebar-group key)))
 
-(defun t3-shell-sidebar--header-line (entries)
+(defun t3-shell-sidebar--offline-urls ()
+  "Hosts in view that are not Ready while another server is connected."
+  (when (t3-shell-connected-environments)
+    (let ((scope (mapcar #'car t3-shell-sidebar--scope)))
+      (seq-filter (lambda (url) (and (or (null scope) (member url scope))
+                                     (not (equal (t3-shell-connections--state url) "Ready"))))
+                  (t3-shell-connections--urls)))))
+
+(defun t3-shell-sidebar--header-line (entries &optional offline)
+  "Header line counting ENTRIES that need you or work, and OFFLINE hosts."
   (let* ((need (seq-count #'t3-shell-sidebar--counts-p entries))
          (working (seq-count (lambda (e) (and (eq 'working (t3-shell-sidebar-section (cdr e)))
                                               (not (t3-shell-sidebar--listed-parent-p e))))
@@ -611,6 +620,7 @@ sets it off, and a folded header ends in \" ⋯\"."
     (concat " T3  C-c . Actions"
             (if (> need 0) (propertize (format "  %d need you" need) 'face 'warning) "")
             (if (> working 0) (propertize (format "  %d working" working) 'face 't3-shell-running) "")
+            (if offline (propertize (format "  %d offline" (length offline)) 'face 'warning) "")
             (if t3-shell-sidebar--marks (format "  %d marked" (length t3-shell-sidebar--marks)) "")
             (if t3-shell-sidebar--project-filter
                 (propertize (format "  in %s" t3-shell-sidebar--project-filter) 'face 't3-shell-dim) "")
@@ -729,6 +739,7 @@ sets it off, and a folded header ends in \" ⋯\"."
          (line (count-lines (point-min) (line-beginning-position)))
          (width (t3-shell-sidebar--width))
          (entries (t3-shell-sidebar--entries))
+         (offline (t3-shell-sidebar--offline-urls))
          (fetch nil)
          (live (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) entries)))
     ;; Marks on rows that went away (deleted, archived, filtered out) no longer apply.
@@ -740,13 +751,16 @@ sets it off, and a folded header ends in \" ⋯\"."
                               'face 't3-shell-dim 't3-shell-connection-row '(nil)))
           (t3-shell-connections--insert (and t3-shell-sidebar--scope
                                              (delete-dups (mapcar #'car t3-shell-sidebar--scope)))))
+      (when offline
+        (t3-shell-connections--insert offline t)
+        (insert "\n"))
       (when (and (null entries) (zerop (t3-shell-sidebar--unloaded)))
         (insert (propertize (if t3-shell-sidebar--filter "  No thread matches the filter.\n" "  No threads yet.\n")
                             'face 't3-shell-dim)))
       (setq t3-shell-sidebar--more (> (t3-shell-sidebar--unloaded) 0))
       (dolist (group (t3-shell-sidebar--groups entries))
         (when (t3-shell-sidebar--insert-group group width) (setq fetch t))))
-    (setq header-line-format (t3-shell-mode-line-escape (t3-shell-sidebar--header-line entries)))
+    (setq header-line-format (t3-shell-mode-line-escape (t3-shell-sidebar--header-line entries offline)))
     (goto-char (point-min))
     (let ((row (and at-key (text-property-search-forward
                             't3-shell-sidebar-row at-key
@@ -867,6 +881,10 @@ sets it off, and a folded header ends in \" ⋯\"."
             (setq t3-shell-sidebar--settled-limit limit))))))
   (t3-shell-sidebar--refresh-buffer))
 
+(defun t3-shell-sidebar--on-state (_env)
+  "Redraw so a host's state shows even when its rows did not change."
+  (t3-shell-sidebar--refresh-buffer))
+
 ;;;###autoload
 (defun t3-shell-sidebar ()
   "Show the T3 sidebar in a side window and select it; hide it when it is selected."
@@ -877,6 +895,7 @@ sets it off, and a folded header ends in \" ⋯\"."
       (with-current-buffer buffer
         (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
+      (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--on-state t)
       (let ((window (display-buffer-in-side-window
                      buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
                               (preserve-size . (t . nil))
@@ -1229,6 +1248,7 @@ SCOPE is ((URL . PROJECT-ID) ...)."
       (setq t3-shell-sidebar--scope scope)
       (t3-shell-sidebar--reset-pages)
       (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
+      (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--on-state t)
       (t3-shell-sidebar-render))
     buffer))
 
@@ -1957,8 +1977,14 @@ RET there opens it."
            (eql (car t3-shell-sidebar--mode-line-cache) t3-shell--rows-version))
       (cdr t3-shell-sidebar--mode-line-cache)
     (let* ((count (t3-shell-sidebar-need-you-count))
-           (text (if (zerop count) ""
-                   (propertize (format " T3: %d need you" count) 'face 'warning
+           ;; A server left disconnected on purpose is not news everywhere in Emacs.
+           (offline (seq-count (lambda (url) (not (equal (t3-shell-connections--state url) "Offline")))
+                               (let ((t3-shell-sidebar--scope nil)) (t3-shell-sidebar--offline-urls))))
+           (text (if (and (zerop count) (zerop offline)) ""
+                   (propertize (concat " T3:" (if (> count 0) (format " %d need you" count) "")
+                                       (if (and (> count 0) (> offline 0)) " ·" "")
+                                       (if (> offline 0) (format " %d offline" offline) ""))
+                               'face 'warning
                                'help-echo "mouse-1: jump to the first thread that needs you"
                                'mouse-face 'mode-line-highlight
                                'local-map (let ((map (make-sparse-keymap)))
@@ -1970,7 +1996,7 @@ RET there opens it."
 (defconst t3-shell-sidebar--mode-line-format '(:eval (t3-shell-sidebar--mode-line-text))
   "The entry `t3-shell-sidebar-mode-line-mode' adds to `global-mode-string'.")
 
-(defun t3-shell-sidebar--update-mode-line ()
+(defun t3-shell-sidebar--update-mode-line (&rest _)
   (setq t3-shell-sidebar--mode-line-cache nil)
   (force-mode-line-update t))
 
@@ -1982,9 +2008,11 @@ This works whether or not the sidebar is open."
   (if t3-shell-sidebar-mode-line-mode
       (progn (unless global-mode-string (setq global-mode-string '("")))
              (add-to-list 'global-mode-string 't3-shell-sidebar--mode-line-format t)
-             (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--update-mode-line))
+             (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--update-mode-line)
+             (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--update-mode-line))
     (setq global-mode-string (delete 't3-shell-sidebar--mode-line-format global-mode-string))
-    (remove-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--update-mode-line))
+    (remove-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--update-mode-line)
+    (remove-hook 't3-shell-client-state-functions #'t3-shell-sidebar--update-mode-line))
   (force-mode-line-update t))
 
 ;;;###autoload
