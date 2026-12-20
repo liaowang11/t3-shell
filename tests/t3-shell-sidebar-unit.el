@@ -1512,3 +1512,29 @@
               (should-not (string-search "Loading" (buffer-string)))
               (should-not (string-search "offline" header-line-format))))
         (when (buffer-live-p sidebar) (kill-buffer sidebar))))))
+
+(ert-deftest t3-shell-sidebar-jump-to-attention-skips-by-server-and-thread ()
+  ;; The same thread id on another server is another thread: skipping the one in view keeps it.
+  (t3-shell-sidebar-unit--with-two
+      (list (t3-shell-sidebar-unit--row "w" "Waits here" 'attention "approval"))
+      (list (t3-shell-sidebar-unit--row "w" "Waits there" 'attention "approval"))
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+                 (lambda (entry &rest _) (push (car entry) opened))))
+        (with-temp-buffer
+          (set-window-buffer (selected-window) (current-buffer))
+          (setq-local t3-shell--session (t3-shell-session--make :env main :thread-id "w"))
+          (t3-shell-sidebar-jump-to-attention)
+          (setq-local t3-shell--session (t3-shell-session--make :env peer :thread-id "w"))
+          (t3-shell-sidebar-jump-to-attention)
+          (should (equal (list main peer) opened)))))))
+
+(ert-deftest t3-shell-sidebar-jump-to-attention-passes-over-parked-unread ()
+  ;; Unread threads on the Snoozed or Settled shelf are parked, not waiting.
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "s" "Snoozed unread" 'shelf "snoozed" 'unread t)
+            (t3-shell-sidebar-unit--row "q" "Settled unread" 'shelf "settled" 'unread t)
+            (t3-shell-sidebar-unit--row "r" "Read"))
+    (cl-letf (((symbol-function 't3-shell-sidebar--open-entry) (lambda (&rest _) (ert-fail "Opened a parked thread"))))
+      (should (equal "No thread needs you"
+                     (cadr (should-error (t3-shell-sidebar-jump-to-attention) :type 'user-error)))))))

@@ -441,3 +441,29 @@ Shell buffers made in BODY are killed afterwards."
       (kill-buffer shell)
       (funcall reply '((models)) nil)
       (should-not called))))
+
+(ert-deftest t3-shell-switch-thread-actions-refuse-drafts-and-blank-titles ()
+  (t3-shell-switch-unit--with-rows (list (t3-shell-switch-unit--row "a" "Alpha"))
+    (let ((candidate (t3-shell-switch--candidate '("unit" . "a")))
+          (draft (t3-shell-switch--candidate
+                  (t3-shell--session-buffer (t3-shell-make-session env nil '(:project-id "p1")))))
+          calls)
+      (cl-letf (((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id _method params _callback) (push (cons id params) calls))))
+        ;; An active thread settles (the settled direction is in `t3-shell-switch-thread-actions-call-t3').
+        (t3-shell-switch-settle-thread candidate)
+        (should (equal '(("a" (action . "settle"))) calls))
+        (should-error (t3-shell-switch-rename-thread candidate "  ") :type 'user-error)
+        (should (equal "This shell has no thread yet"
+                       (cadr (should-error (t3-shell-switch-archive-thread draft) :type 'user-error))))
+        (should (= 1 (length calls)))))))
+
+(ert-deftest t3-shell-switch-jump-history-keeps-the-newest-entries ()
+  (t3-shell-switch-unit--with-rows
+      (list (t3-shell-switch-unit--row "a" "A") (t3-shell-switch-unit--row "b" "B") (t3-shell-switch-unit--row "c" "C"))
+    (let ((t3-shell-jump-history-size 2)
+          (a (t3-shell-switch-unit--shell env "a"))
+          (b (t3-shell-switch-unit--shell env "b"))
+          (c (t3-shell-switch-unit--shell env "c")))
+      (dolist (buffer (list a b c a)) (switch-to-buffer buffer) (t3-shell-switch--jump-track))
+      (should (equal (list c b) t3-shell-switch--jump-history)))))

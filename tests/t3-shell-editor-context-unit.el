@@ -184,4 +184,26 @@
         (should (string-suffix-p "\npublic\n```" (alist-get 'text params)))
         (should-not (string-match-p "private" (alist-get 'text params))))
       (should (string-empty-p (with-current-buffer b (t3-shell--input)))))))
+;; A region sent explicitly must never answer a pending approval, and a shell left from an
+;; earlier server at the same URL must not take new context; staging still works for the first.
+(ert-deftest t3-shell-context-send-refuses-pending-approval-and-stale-environment ()
+  (t3-shell-context-test--with-buffers
+    (let* ((b (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory))
+           (session (buffer-local-value 't3-shell--session b)))
+      (with-temp-buffer
+        (insert "selection")
+        (setf (alist-get 'runtimeRequests (t3-shell-session-projection session))
+              '(((id . "r1") (status . "pending") (kind . "command")
+                 (responseCapability . ((type . "live"))))))
+        (should-error (t3-shell-send-region 1 10 "Explain" b) :type 'user-error)
+        (should (equal "" (with-current-buffer b (t3-shell--input))))
+        (t3-shell-stage-region 1 10 b)
+        (should (string-suffix-p "\nselection\n```" (with-current-buffer b (t3-shell--input))))
+        (with-current-buffer b (t3-shell--set-input ""))
+        (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) nil)
+        (setf (t3-shell-session-env-id session) "old-server"
+              (t3-shell-env-id (t3-shell-session-env session)) "new-server")
+        (should-error (t3-shell-stage-region 1 10 b) :type 'user-error)
+        (should-error (t3-shell-send-region 1 10 nil b) :type 'user-error)
+        (should (equal "" (with-current-buffer b (t3-shell--input))))))))
 ;;; t3-shell-editor-context-unit.el ends here

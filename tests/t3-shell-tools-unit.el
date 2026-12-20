@@ -75,3 +75,30 @@
             (should (equal (buffer-string) (format "%s|%s|%s" tree root tree)))))
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-directory root t))))
+
+;; In the project root itself a script gets no worktree path, even one Emacs inherited; and a
+;; declined confirmation runs nothing.
+(ert-deftest t3-shell-project-script-in-root-clears-worktree-and-honours-no ()
+  (let* ((root (make-temp-file "t3-tool-root" t))
+         (env (t3-shell-env--make :url "http://localhost:5544" :id "local" :state 'connected))
+         (session (t3-shell-session--make :env env :env-id "local" :thread-id "th"
+                                          :projection `((thread (worktreePath . ,root) (projectId . "p")))))
+         (t3-shell--projects (make-hash-table :test #'equal))
+         (process-environment (cons "T3CODE_WORKTREE_PATH=/stale/inherited" process-environment))
+         (script '((name . "where") (command . "printf '%s|%s' \"$T3CODE_PROJECT_ROOT\" \"${T3CODE_WORKTREE_PATH-unset}\" > paths")))
+         buffer)
+    (unwind-protect
+        (save-window-excursion
+          (puthash (t3-shell-env-url env) `(((id . "p") (workspaceRoot . ,root))) t3-shell--projects)
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil))
+                    ((symbol-function 'compilation-start) (lambda (&rest _) (ert-fail "Ran a declined script"))))
+            (should-error (t3-shell-tools--run-script session script) :type 'user-error))
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
+            (setq buffer (t3-shell-tools--run-script session script)))
+          (let ((process (get-buffer-process buffer)))
+            (while (and process (process-live-p process)) (accept-process-output process 0.05)))
+          (with-temp-buffer
+            (insert-file-contents (expand-file-name "paths" root))
+            (should (equal (buffer-string) (format "%s|unset" root)))))
+      (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory root t))))

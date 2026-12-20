@@ -79,6 +79,18 @@
       (t3-shell-markdown-follow-link)
       (should (looking-at-p "\\[1\\]: The note")))))
 
+;; Stock's fragment click: GitHub's `user-content-' prefix is dropped, the id is
+;; percent-decoded, and a heading only another message has is still found.
+(ert-deftest t3-shell-markdown-fragment-decodes-and-falls-back-to-other-messages ()
+  (with-temp-buffer
+    (insert (t3-shell-markdown-render "## Café Setup\n\nolder message"))
+    (insert (t3-shell-markdown-render "See [here](#user-content-caf%C3%A9-setup)."))
+    (goto-char (point-max))
+    (search-backward "here")
+    (t3-shell-markdown-follow-link)
+    (should (= (point) (point-min)))
+    (should (looking-at-p "Café Setup"))))
+
 (ert-deftest t3-shell-markdown-file-links-follow-stock-rules ()
   (let ((out (t3-shell-markdown-render
               (concat "FILE-LINKS edit `src/x.txt:2` and read /w/project/notes.md:3. Not `origin/main`,"
@@ -187,6 +199,12 @@
                 (should (= column (current-column)))
                 (kill-buffer)))))
       (delete-directory dir t))))
+
+;; CommonMark character references in a destination: hex and decimal decode, an invalid
+;; code point becomes U+FFFD, an unknown name stays literal.
+(ert-deftest t3-shell-markdown-destination-decodes-character-references ()
+  (let ((out (t3-shell-markdown-render "[go](https://e.org/?q=&#x41;&#66;&lt;&#xD800;&#0;&bogus;)")))
+    (should (equal "https://e.org/?q=AB<\uFFFD\uFFFD&bogus;" (t3-shell-markdown-unit--link out "go")))))
 
 (ert-deftest t3-shell-markdown-links-only-keeps-other-markup ()
   (let ((out (t3-shell-markdown-inline "Read [Open](notes.md:2), **bold** and `https://x.y/z`" nil 'links-only)))

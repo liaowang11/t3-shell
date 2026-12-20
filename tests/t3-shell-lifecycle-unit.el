@@ -150,4 +150,61 @@
               (should (string-search "cannot start side chats" (cadr err))))))
       (kill-buffer buffer))))
 
+;; Fork the newest finished answer, never one still streaming, and open the fork on the same server.
+(ert-deftest t3-shell-lifecycle-fork-takes-the-latest-completed-response ()
+  (let* ((env (t3-shell-env--make :url "unit" :state 'connected))
+         (session (t3-shell-make-session env "t1"))
+         (buffer (t3-shell--session-buffer session))
+         (row (lambda (item status) `((sourceThreadId . "t1") (sourceItemId . ,item)
+                                      (item (type . "assistant_message") (status . ,status) (runId . "r")))))
+         calls opened)
+    (setf (t3-shell-session-projection session)
+          `((thread (id . "t1"))
+            (visibleTurnItems . ,(vector (funcall row "old" "completed") (funcall row "new" "completed")
+                                         (funcall row "live" "in_progress")))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (cl-letf (((symbol-function 't3-shell-session-call)
+                     (lambda (_session method params callback) (push (cons method params) calls)
+                       (funcall callback '((threadId . "fork")) nil)))
+                    ((symbol-function 't3-shell-open-thread) (lambda (e id &rest _) (push (cons e id) opened))))
+            (t3-shell-fork)
+            (should (equal '(("fork-response" (sourceThreadId . "t1") (sourceItemId . "new"))) calls))
+            (should (equal (list (cons env "fork")) opened))
+            ;; At point: only a completed response forks.
+            (let ((t3-shell-row-override (funcall row "live" "in_progress")))
+              (should-error (t3-shell-fork-at-point) :type 'user-error))
+            (should (= 1 (length calls)))
+            (setf (t3-shell-session-projection session)
+                  `((thread (id . "t1")) (visibleTurnItems . ,(vector (funcall row "live" "in_progress")))))
+            (should-error (t3-shell-fork) :type 'user-error)))
+      (kill-buffer buffer))))
+
+;; Delete asks first, then closes the shell without sending close for a thread the server dropped.
+(ert-deftest t3-shell-lifecycle-delete-confirms-and-offers-the-worktree ()
+  (let* ((env (t3-shell-env--make :url "unit" :state 'connected))
+         (session (t3-shell-make-session env "t1"))
+         (buffer (t3-shell--session-buffer session))
+         (answers nil) calls)
+    (setf (t3-shell-session-projection session) '((thread (id . "t1") (title . "Doomed") (worktreePath . "/wt"))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (pop answers)))
+                  ((symbol-function 'message) #'ignore)
+                  ((symbol-function 'run-at-time) (lambda (_time _repeat fn) (funcall fn)))
+                  ((symbol-function 't3-shell-session-call)
+                   (lambda (_session method params callback)
+                     (push (cons method params) calls)
+                     (funcall callback (if (equal method "thread-delete-worktree") "/wt" nil) nil))))
+          (with-current-buffer buffer
+            (setq answers '(nil))
+            (should-error (t3-shell-delete) :type 'user-error)
+            (should-not calls)
+            ;; Delete the thread, keep the worktree.
+            (setq answers '(t nil))
+            (t3-shell-delete))
+          (should (equal '(("thread-organize" (action . "delete")) ("thread-delete-worktree")) calls))
+          (should-not (buffer-live-p buffer))
+          (should-not (t3-shell-session-thread-id session)))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
 ;;; t3-shell-lifecycle-unit.el ends here

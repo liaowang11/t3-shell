@@ -38,6 +38,46 @@
          (should (equal "exact bytes\n" (with-temp-buffer (insert-file-contents path) (buffer-string)))))
        (should-not (t3-shell-stash-entries))))))
 
+;; Restoring never overwrites a draft or drops an entry whose files are gone; delete removes
+;; the entry and its copies; a blank prompt is not stashed.
+(ert-deftest t3-shell-stash-restore-and-delete-guard-the-entry ()
+  (t3-shell-stash-unit--with-shell
+   (let ((file (make-temp-file "t3-stash-guard-" nil ".txt" "bytes\n")))
+     (unwind-protect
+         (cl-letf (((symbol-function 't3-shell--input) (lambda () (buffer-substring t3-shell--input-start (point-max))))
+                   ((symbol-function 't3-shell--set-input) (lambda (s) (let ((inhibit-read-only t)) (delete-region t3-shell--input-start (point-max)) (insert s)))))
+           (insert "   \n")
+           (should-error (t3-shell-stash-prompt) :type 'user-error)
+           (should-not (t3-shell-stash-entries))
+           (t3-shell--set-input "first")
+           (setq t3-shell-compose--files (list (list :path file :mime "text/plain")))
+           (t3-shell-stash-prompt)
+           (t3-shell--set-input "second")
+           (t3-shell-stash-prompt)
+           (pcase-let ((`(,second ,first) (t3-shell-stash-entries)))
+             (should (equal "second" (plist-get second :string)))
+             ;; A draft in the prompt is never replaced or appended to.
+             (t3-shell--set-input "draft")
+             (should-error (t3-shell-stash-restore first) :type 'user-error)
+             (should (equal "draft" (t3-shell--input)))
+             (should (= 2 (length (t3-shell-stash-entries))))
+             ;; Missing copies: refuse and keep the entry, so nothing is half restored.
+             (t3-shell--set-input "")
+             (let* ((copy (plist-get (car (plist-get first :files)) :file))
+                    (moved (concat copy ".away")))
+               (rename-file copy moved)
+               (should-error (t3-shell-stash-restore first) :type 'user-error)
+               (should (equal "" (t3-shell--input)))
+               (should-not t3-shell-compose--files)
+               (should (= 2 (length (t3-shell-stash-entries))))
+               (rename-file moved copy))
+             (let ((dir (t3-shell-stash--entry-dir (plist-get first :id))))
+               (should (file-directory-p dir))
+               (t3-shell-stash-delete first)
+               (should-not (file-exists-p dir))
+               (should (equal '("second") (mapcar (lambda (e) (plist-get e :string)) (t3-shell-stash-entries)))))))
+       (delete-file file)))))
+
 (ert-deftest t3-shell-stash-keeps-twenty ()
   (t3-shell-stash-unit--with-shell
    (cl-letf (((symbol-function 't3-shell--set-input) (lambda (_s) (let ((inhibit-read-only t)) (delete-region t3-shell--input-start (point-max))))))

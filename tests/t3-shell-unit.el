@@ -14,11 +14,6 @@
     (should (equal "https://x.y" (get-text-property (string-search "link" out) 't3-shell-link out)))
     (should (eq 't3-shell-markdown-code (t3-shell-unit--face-at out "code")))))
 
-(ert-deftest t3-shell-markdown-keeps-snake-case-and-urls ()
-  (let ((out (t3-shell-markdown-render "use snake_case_name at https://a.b/c.")))
-    (should (string-match-p "snake_case_name" out))
-    (should (equal "https://a.b/c" (get-text-property (string-search "https" out) 't3-shell-link out)))))
-
 (ert-deftest t3-shell-markdown-table-and-alignment ()
   (let ((out (t3-shell-markdown-render "| a | n |\n|---|--:|\n| x | 7 |\n| yy | 10 |")))
     (should (string-match-p "┌────┬────┐" out))
@@ -366,14 +361,6 @@
     (should (equal '("manual") (mapcar (lambda (entry) (alist-get 'id (car entry))) entries)))))
 
 (provide 't3-shell-unit)
-
-(ert-deftest t3-shell-markdown-file-references-link ()
-  (let ((out (t3-shell-markdown-render "See `src/app.ts:12` and `make test` and `README.md`.")))
-    ;; Stock labels a found file with its name and line, and links inline code only with a
-    ;; slash or a :LINE (inlineCodeFilePathCandidate).
-    (should (equal "src/app.ts:12" (get-text-property (string-search "app.ts · L12" out) 't3-shell-link out)))
-    (should-not (get-text-property (string-search "README" out) 't3-shell-link out))
-    (should-not (get-text-property (string-search "make test" out) 't3-shell-link out))))
 
 (ert-deftest t3-shell-ui-workspace-preparation-is-a-notice ()
   ;; Stock hides the step unless it deferred work.
@@ -1717,3 +1704,37 @@ deadline per open thread it replays."
       (cl-letf (((symbol-function 't3-shell-ui--table-width) (lambda () width)))
         (should (= (+ 5 (string-width (car lines)))
                    (string-width (car (split-string (t3-shell-ui--box "T" lines) "\n")))))))))
+
+(ert-deftest t3-shell-ui-adjacent-repeated-notice-shows-once ()
+  ;; An interrupt request and its result carry the same message: show it once. A notice
+  ;; that comes back after other content is new and shows again.
+  (let* ((t3-shell-ui--folds (make-hash-table :test #'equal))
+         (items '(((id . "i1") (type . "run_interrupt_request") (message . "Interrupt requested"))
+                  ((id . "i2") (type . "run_interrupt_result") (message . "Interrupt requested"))
+                  ((id . "i3") (type . "run_interrupt_result") (message . "Run stopped"))
+                  ((id . "m") (type . "assistant_message") (text . "hi") (status . "completed"))
+                  ((id . "i4") (type . "run_interrupt_result") (message . "Interrupt requested"))))
+         (text (mapconcat #'cdr (t3-shell-ui-blocks
+                                 `((visibleTurnItems
+                                    . ,(cl-loop for item in items for n from 0
+                                                collect `((sourceItemId . ,(format "s%d" n)) (item . ,item)))))
+                                 nil)
+                          "")))
+    (should (equal '("Interrupt requested" "Run stopped" "hi" "Interrupt requested")
+                   (cl-loop for line in (split-string (substring-no-properties text) "\n" t)
+                            collect (string-trim (string-remove-prefix "  ⏹" line)))))))
+
+(ert-deftest t3-shell-ui-activity-summary-names-each-kind-in-order ()
+  ;; agent-shell's summary: kinds in a fixed order, singular for one, a count for more.
+  (should (equal "Ran a command, edited 2 files, read a file, updated the plan, used 2 tools"
+                 (t3-shell-ui-activity-summary
+                  '(((type . "file_change")) ((type . "command_execution")) ((type . "file_change"))
+                    ((type . "dynamic_tool_call") (toolName . "Read"))
+                    ((type . "mcp_tool_call") (title . "TodoWrite"))
+                    ((type . "mcp_tool_call") (toolName . "grep"))
+                    ((type . "dynamic_tool_call"))))))
+  (should (equal "Searched 2 times, searched the web once, ran an agent, thought once"
+                 (t3-shell-ui-activity-summary
+                  '(((type . "reasoning")) ((type . "subagent")) ((type . "web_search"))
+                    ((type . "file_search")) ((type . "file_search"))))))
+  (should (equal "Worked" (t3-shell-ui-activity-summary nil))))

@@ -271,5 +271,42 @@
             (should (equal "term-3" (alist-get 'terminalId (nth 2 close))))
             (should t3-terminal-test--ended)))))))
 
+;; New ids fill the lowest free number, as stock does.  When the server's list could not be
+;; read, an id also gets a random suffix so it cannot reattach a terminal the list would show.
+(ert-deftest t3-shell-terminal-new-id-fills-gaps-and-is-unique-without-a-server-list ()
+  (should (equal "term-2" (t3-shell-terminal--allocate-id '("term-1" "terminal-3-ab12" "custom") t)))
+  (should (equal "term-1" (t3-shell-terminal--allocate-id '("term-x" "term-2") t)))
+  (should (string-match-p "\\`term-4-[[:xdigit:]]\\{6\\}\\'"
+                          (t3-shell-terminal--allocate-id '("term-1" "term-2" "term-3-ff") nil)))
+  (pcase-let ((`(,env . ,_session) (t3-terminal-test--session "th-1")))
+    (cl-letf (((symbol-function 't3-shell-request-sync)
+               (lambda (&rest _) (error "Helper unreachable"))))
+      (should (string-match-p "\\`term-1-[[:xdigit:]]\\{6\\}\\'"
+                              (t3-shell-terminal--pick-id env "th-1" nil t)))))
+  ;; Sizes sent to the server stay inside the protocol's bounds.
+  (should (equal '(1000 . 1) (t3-shell-terminal--clamp-size '(5000 . 0))))
+  (should (equal '(80 . 24) (t3-shell-terminal--clamp-size nil))))
+
+;; Keys typed into an ended terminal, or while the server is away, must not reach the PTY;
+;; a live one gets them as UTF-8 bytes.
+(ert-deftest t3-shell-terminal-keys-reach-only-a-live-connected-terminal ()
+  (pcase-let* ((`(,env . ,_session) (t3-terminal-test--session "th-1"))
+               (state (t3-shell-terminal--make-state :env env :thread-id "th-1" :terminal-id "term-1"))
+               (writes nil))
+    (cl-letf (((symbol-function 't3-shell-request)
+               (lambda (_env method params &rest _) (push (cons method params) writes))))
+      (t3-shell-terminal--send-bytes state "é")
+      (should (equal "terminal-write" (caar writes)))
+      (should (equal "term-1" (alist-get 'terminalId (cdar writes))))
+      (should (equal (encode-coding-string "é" 'utf-8)
+                     (base64-decode-string (alist-get 'dataBase64 (cdar writes)))))
+      (setq writes nil)
+      (setf (t3-shell-env-state env) 'disconnected)
+      (t3-shell-terminal--send-bytes state "ls\n")
+      (setf (t3-shell-env-state env) 'connected
+            (t3-shell-terminal--state-ended state) t)
+      (t3-shell-terminal--send-bytes state "ls\n")
+      (should-not writes))))
+
 (provide 't3-shell-terminal-unit)
 ;;; t3-shell-terminal-unit.el ends here
