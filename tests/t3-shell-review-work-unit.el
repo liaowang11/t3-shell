@@ -178,7 +178,7 @@
                 (should-error (t3-shell-git-action) :type 'user-error)
                 (goto-char (point-min)) (search-forward "a, b.txt")
                 (call-interactively (key-binding (kbd "m")))
-                (should-error (t3-shell-git-action) :type 'user-error)
+                (should-not (t3-shell-git-action)) ; answered no
                 (should-not writes)
                 (setq confirm t)
                 (t3-shell-git-action)
@@ -189,10 +189,65 @@
                 (should-not (assq 'filePaths (car writes)))
                 (should (equal "feature/review" (alist-get 'expectedBranch (car writes))))
                 (setq choice "create_pr" confirm nil)
-                (should-error (t3-shell-git-action) :type 'user-error)
+                ;; Answering no returns quietly and sends nothing.
+                (should-not (t3-shell-git-action))
+                (should (= 2 (length writes)))
                 (setf (t3-shell-env-id env) "replacement")
                 (should-error (t3-shell-git-action) :type 'user-error)
                 (should (= 2 (length writes))))
             (when (and (buffer-live-p view) (not (eq view buffer))) (kill-buffer view))))))))
+
+(ert-deftest t3-shell-git-marks-work-like-dired ()
+  (require 't3-shell-git)
+  (t3-shell-review-test--shell
+    (save-window-excursion
+      (let ((status '((refName . "feature/review") (isDefaultRef . :false) (aheadCount . 0) (behindCount . 0)
+                      (hasUpstream . t) (hasWorkingTreeChanges . t) (revision . "r1")
+                      (workingTree (files . (((path . "one") (insertions . 1) (deletions . 0))
+                                             ((path . "two") (insertions . 1) (deletions . 0))
+                                             ((path . "three") (insertions . 1) (deletions . 0)))))
+                      (actions . ("commit" "push"))))
+            offered view)
+        (cl-letf (((symbol-function 't3-shell-request)
+                   (lambda (_e method _params callback &rest _)
+                     (pcase method ("git-status" (funcall callback status nil)) (_ (ert-fail method)))))
+                  ((symbol-function 'completing-read)
+                   (lambda (_ choices &rest _)
+                     (if (rassq 'git choices) (car (rassq 'git choices))
+                       (setq offered (mapcar (lambda (c) (if (consp c) (car c) c)) choices))
+                       (signal 'quit nil)))))
+          (unwind-protect
+              (progn
+                (t3-shell-review-test--invoke)
+                (setq view (current-buffer))
+                (cl-flet ((press (key) (call-interactively (key-binding (kbd key))))
+                          (marked () (sort (copy-sequence t3-shell-git--marked) #'string<)))
+                  (goto-char (point-min)) (search-forward "one") (beginning-of-line)
+                  (press "m") (press "m")             ; marks one and two, never toggles
+                  (should (equal '("one" "two") (marked)))
+                  (goto-char (point-min)) (search-forward "one") (beginning-of-line)
+                  (press "m")
+                  (should (equal '("one" "two") (marked)))
+                  (goto-char (point-min)) (search-forward "two") (beginning-of-line)
+                  (press "u")
+                  (should (equal '("one") (marked)))
+                  (press "t")
+                  (should (equal '("three" "two") (marked)))
+                  (press "U")
+                  (should-not (marked))
+                  (should (eq 'revert-buffer (key-binding (kbd "g"))))
+                  (should (string-search (substitute-command-keys "\\<t3-shell-git-mode-map>\\[t3-shell-git-unmark-all]")
+                                         (buffer-string)))
+                  ;; No pseudo-choice: C-g cancels.
+                  (press "m")
+                  (condition-case nil (t3-shell-git-action) (quit nil))
+                  (should-not (member "Cancel" offered))
+                  (should (member "Commit marked files" offered))))
+            (when (and (buffer-live-p view) (not (eq view buffer))) (kill-buffer view)))
+          ;; Outside a Git buffer the commands refuse before doing anything.
+          (with-temp-buffer
+            (dolist (command '(t3-shell-git-mark t3-shell-git-unmark t3-shell-git-unmark-all
+                               t3-shell-git-toggle-marks t3-shell-git-diff t3-shell-git-action t3-shell-git-open-pr))
+              (should-error (call-interactively command) :type 'user-error))))))))
 
 (provide 't3-shell-review-work-unit)

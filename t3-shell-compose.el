@@ -32,6 +32,7 @@
 (declare-function t3-shell--set-input "t3-shell")
 (declare-function t3-shell--in-input-p "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
+(declare-function t3-shell--require-shell "t3-shell")
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
@@ -392,8 +393,8 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 ;;;; Attachments
 
 (defun t3-shell-compose-bind-attachment-keys (map)
-  "Add the common attachment commands to composer keymap MAP."
-  (define-key map (kbd "C-c m") #'t3-shell-dictate)
+  "Add the common attachment commands to composer keymap MAP.
+Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
   (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
   (define-key map (kbd "C-c C-y") #'t3-shell-paste-image)
   (define-key map (kbd "C-c C-d") #'t3-shell-detach))
@@ -416,9 +417,16 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (force-mode-line-update)
     (message "Attached %s" (file-name-nondirectory path))))
 
+(defun t3-shell-compose--require-composer ()
+  "Signal a `user-error' unless this buffer is a T3 shell or viewport composer."
+  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+    (user-error "Open a T3 shell or viewport composer first")))
+
 (defun t3-shell-attach-file (file)
   "Attach local FILE to the next prompt."
-  (interactive (list (read-file-name "Attach file: " nil nil t)))
+  (interactive (progn (t3-shell-compose--require-composer)
+                      (list (read-file-name "Attach file: " nil nil t)))
+               t3-shell-mode t3-shell-viewport-compose-mode)
   (t3-shell-compose--stage file))
 
 (defun t3-shell-compose--temp-file (suffix)
@@ -444,7 +452,8 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 
 (defun t3-shell-paste-image ()
   "Attach the image on the clipboard."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
+  (t3-shell-compose--require-composer)
   (if-let* ((pngpaste (and (eq system-type 'darwin) (executable-find "pngpaste"))))
       (let ((file (t3-shell-compose--temp-file ".png")))
         (unless (eq 0 (call-process pngpaste nil nil nil file))
@@ -500,22 +509,33 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                      f)))))
 
 (defun t3-shell-detach ()
-  "Remove a staged attachment, or a stored one while editing a queued prompt."
-  (interactive)
+  "Remove a staged attachment, or a stored one while editing a queued prompt.
+A lone attachment goes without asking; with several, one choice removes all."
+  (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
+  (t3-shell-compose--require-composer)
   (let* ((staged (t3-shell-compose--staged-choices t3-shell-compose--files))
          (stored (mapcar (lambda (a) (cons (format "%s (stored)" (alist-get 'name a)) a))
                          (plist-get t3-shell-compose--editing :stored)))
+         (all (append staged stored))
          ;; The selected string must identify one item even when names match.
-         (choices (cl-loop for (label . item) in (append staged stored) for n from 1
+         (choices (cl-loop for (label . item) in all for n from 1
                            collect (cons (format "%d. %s" n label) item))))
     (unless choices (user-error "No attachments"))
-    (let ((choice (cdr (assoc (completing-read "Remove attachment: " choices nil t) choices))))
-      (if (memq choice (mapcar #'cdr staged))
-          (progn (setq t3-shell-compose--files (delq choice t3-shell-compose--files))
-                 (t3-shell-compose--cleanup-temp-file choice t3-shell-compose--files))
-        (plist-put t3-shell-compose--editing :stored (delq choice (plist-get t3-shell-compose--editing :stored))))
+    (let ((chosen (cond ((null (cdr all)) (list (cdar all)))
+                        (t (let ((choice (completing-read
+                                          "Remove attachment: "
+                                          (append choices (list (cons (format "All attachments (%d)" (length all)) 'all)))
+                                          nil t)))
+                             (if (assoc choice choices) (list (cdr (assoc choice choices))) (mapcar #'cdr all)))))))
+      (dolist (item chosen)
+        (if (memq item (mapcar #'cdr staged))
+            (progn (setq t3-shell-compose--files (delq item t3-shell-compose--files))
+                   (t3-shell-compose--cleanup-temp-file item t3-shell-compose--files))
+          (plist-put t3-shell-compose--editing :stored (delq item (plist-get t3-shell-compose--editing :stored)))))
       (t3-shell-rerender)
-      (force-mode-line-update))))
+      (force-mode-line-update)
+      (message (if (cdr chosen) "Removed %d attachments" "Removed %s")
+               (if (cdr chosen) (length chosen) (car (rassq (car chosen) all)))))))
 
 (defun t3-shell-compose-block ()
   "A transcript block listing staged attachments and an edit in progress, or nil."
@@ -728,7 +748,8 @@ draft in EDITING for cancel to restore if writing the stash failed."
 (defun t3-shell-cancel-edit ()
   "Stop editing the queued prompt and restore the prompt that was there before.
 Otherwise drop a fresh session armed by /clear and keep the current one."
-  (interactive)
+  (interactive nil t3-shell-mode)
+  (t3-shell--require-shell)
   (cond (t3-shell-compose--opening-edit
          (setq t3-shell-compose--opening-edit nil)
          (message "Canceled opening the queued edit"))

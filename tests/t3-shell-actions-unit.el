@@ -450,5 +450,27 @@
       (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil)))
         (dolist (label excluded) (should-not (member label (t3-actions-test--labels))))))))
 
+(ert-deftest t3-shell-actions-pass-the-prefix-argument-through ()
+  (t3-actions-test--with-shell
+    (let (got)
+      (cl-letf (((symbol-function 't3-shell-terminal) (lambda (fresh) (interactive "P") (setq got (list fresh)))))
+        (let ((current-prefix-arg '(4)))
+          (t3-actions-test--select "Open terminal in checkout")))
+      (should (equal '((4)) got)))))
+
+(ert-deftest t3-shell-actions-offer-disconnect-and-only-public-commands ()
+  (t3-actions-test--with-shell
+    (let ((choices (t3-shell-actions--choices)))
+      (should (eq 't3-shell-disconnect (cadr (assoc "Disconnect a server" choices))))
+      (should (equal "Go elsewhere" (t3-shell-actions--group (assoc "Disconnect a server" choices))))
+      (dolist (choice choices)
+        (should-not (string-search "--" (symbol-name (cadr choice)))))))
+  (with-temp-buffer
+    (dolist (choice (t3-shell-actions--choices))
+      (should-not (string-search "--" (symbol-name (cadr choice)))))
+    ;; The menu's session commands refuse to run without a session.
+    (should-error (call-interactively #'t3-shell-new-in-project) :type 'user-error)
+    (should-error (call-interactively #'t3-shell-inspect-request-in-shell) :type 'user-error)))
+
 (provide 't3-shell-actions-unit)
 ;;; t3-shell-actions-unit.el ends here

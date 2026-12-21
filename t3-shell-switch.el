@@ -333,8 +333,8 @@ choice."
     (lambda (action candidate)
       (funcall preview action (if (eq action 'preview) (t3-shell-switch--preview-buffer candidate) candidate)))))
 
-(defun t3-shell-switch--read-candidate (prompt table)
-  "Read a candidate from TABLE with PROMPT.
+(defun t3-shell-switch--read-candidate (prompt table &optional default)
+  "Read a candidate from TABLE with PROMPT, offering DEFAULT.
 Under Consult, offer narrowing keys and previews."
   (if (and (featurep 'consult) (fboundp 'consult--read))
       (let ((context (t3-shell-switch--context)))
@@ -347,18 +347,37 @@ Under Consult, offer narrowing keys and previews."
                        :narrow (list :predicate (lambda (candidate)
                                                   (t3-shell-switch--narrow-p consult--narrow candidate context))
                                      :keys t3-shell-switch-narrow-keys)
+                       :default default
                        :history 't3-shell-switch-history))
-    (completing-read prompt table nil t nil 't3-shell-switch-history)))
+    (completing-read prompt table nil t nil 't3-shell-switch-history default)))
 
-(defun t3-shell-switch--read (prompt &optional scope)
+(defun t3-shell-switch--origin-candidate ()
+  "The candidate for the current shell's or viewport's thread, or nil."
+  (when-let* ((session (ignore-errors (t3-shell-current-session)))
+              (id (t3-shell-session-thread-id session)))
+    (t3-shell-switch--candidate (cons (t3-shell-env-url (t3-shell-session-env session)) id))))
+
+(defun t3-shell-switch--read (prompt &optional scope default)
   "Read a thread with PROMPT; SCOPE is as for `t3-shell-switch--targets'.
+DEFAULT, a candidate, is offered and shown in the prompt.
 Returns the chosen candidate string."
   (unless (or (t3-shell-buffers) (t3-shell-connected-environments))
     (user-error "No T3 Shell buffers and no connected T3 server"))
   (let ((origin (t3-shell-switch--origin)))
     (unless (t3-shell-switch--targets scope origin)
       (user-error (if scope "No T3 threads in this project" "No T3 threads")))
-    (t3-shell-switch--read-candidate prompt (t3-shell-switch--table (lambda () (t3-shell-switch--targets scope origin))))))
+    (t3-shell-switch--read-candidate
+     (if default
+         (format-prompt (string-trim-right prompt "[: ]+")
+                        (substring-no-properties
+                         (t3-shell-switch--title (t3-shell-switch--info (t3-shell-switch--resolve default)))))
+       prompt)
+     (t3-shell-switch--table (lambda () (t3-shell-switch--targets scope origin)))
+     default)))
+
+(defun t3-shell-switch--read-thread (prompt)
+  "Read a thread with PROMPT, offering the current shell's thread as the default."
+  (t3-shell-switch--read prompt nil (t3-shell-switch--origin-candidate)))
 
 (defun t3-shell-switch--resolve (candidate)
   "The target CANDIDATE names; signal a `user-error' when it names none."
@@ -394,7 +413,10 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
   (t3-shell-switch--jump-track)
   buffer)
 
-(defun t3-shell-switch--interactive (command prompt &optional project-only)
+(defun t3-shell-switch--interactive (command prompt &optional project-only other-window)
+  "Read a thread with PROMPT and call COMMAND with it, connecting first if needed.
+With PROJECT-ONLY, offer the current project's threads.  OTHER-WINDOW
+makes Consult previews use another window."
   (let* ((origin (current-buffer))
          (read-and-switch
           (lambda (_envs)
@@ -404,7 +426,7 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
                          (let ((scope (when project-only
                                         (or (t3-shell-switch--current-project)
                                             (user-error "Not in a T3 project")))))
-                           (if (eq command #'t3-shell-switch-other-window)
+                           (if other-window
                                (let ((consult--buffer-display #'switch-to-buffer-other-window))
                                  (t3-shell-switch--read prompt scope))
                              (t3-shell-switch--read prompt scope)))))))))
@@ -413,12 +435,14 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
       (t3-shell--ensure-connected read-and-switch))))
 
 ;;;###autoload
-(defun t3-shell-switch (&optional candidate)
-  "Switch to a T3 thread CANDIDATE, opening it when no shell shows it."
-  (interactive)
-  (if candidate
-      (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)))
-    (t3-shell-switch--interactive #'t3-shell-switch "T3 thread: ")))
+(defun t3-shell-switch (&optional candidate other-window)
+  "Switch to a T3 thread CANDIDATE, opening it when no shell shows it.
+With a prefix argument (OTHER-WINDOW), display it in another window."
+  (interactive (list nil (and current-prefix-arg t)))
+  (cond (candidate
+         (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)) other-window))
+        (other-window (t3-shell-switch-other-window))
+        (t (t3-shell-switch--interactive #'t3-shell-switch "T3 thread: "))))
 
 ;;;###autoload
 (defun t3-shell-switch-other-window (&optional candidate)
@@ -426,15 +450,18 @@ That is its shell's, or `t3-shell-project-for-directory' of its directory."
   (interactive)
   (if candidate
       (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)) t)
-    (t3-shell-switch--interactive #'t3-shell-switch-other-window "T3 thread (other window): ")))
+    (t3-shell-switch--interactive #'t3-shell-switch-other-window "T3 thread (other window): " nil t)))
 
 ;;;###autoload
-(defun t3-shell-switch-project (&optional candidate)
-  "Switch to a T3 thread CANDIDATE of the current buffer's project."
-  (interactive)
+(defun t3-shell-switch-project (&optional candidate other-window)
+  "Switch to a T3 thread CANDIDATE of the current buffer's project.
+With a prefix argument (OTHER-WINDOW), display it in another window."
+  (interactive (list nil (and current-prefix-arg t)))
   (if candidate
-      (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)))
-    (t3-shell-switch--interactive #'t3-shell-switch-project "T3 project thread: " t)))
+      (t3-shell-switch--display (t3-shell-switch--open (t3-shell-switch--resolve candidate)) other-window)
+    (t3-shell-switch--interactive (lambda (candidate) (t3-shell-switch-project candidate other-window))
+                                  (if other-window "T3 project thread (other window): " "T3 project thread: ")
+                                  t other-window)))
 
 ;;;; Jump history
 ;;
@@ -508,7 +535,7 @@ The history is not rewritten; the position moves to it."
   "Display the shell before this one in the jump history, as vim's C-o.
 The shell being left is recorded first, so `t3-shell-jump-forward' can
 return.  From a buffer that is no shell, go to the shell last left.
-With OTHER-WINDOW, display it in another window."
+With a prefix argument (OTHER-WINDOW), display it in another window."
   (interactive "P")
   (t3-shell-switch--jump-track)
   (let ((target (if (t3-shell-switch--jump-pin-current)
@@ -521,7 +548,7 @@ With OTHER-WINDOW, display it in another window."
 (defun t3-shell-jump-forward (&optional other-window)
   "Display the shell after this one in the jump history, as vim's C-i.
 Only meaningful while retracing; otherwise signal a `user-error'.
-With OTHER-WINDOW, display it in another window."
+With a prefix argument (OTHER-WINDOW), display it in another window."
   (interactive "P")
   (let ((target (t3-shell-switch--jump-neighbour -1)))
     (unless target (user-error "No later shell in the jump history"))
@@ -531,7 +558,8 @@ With OTHER-WINDOW, display it in another window."
 (defun t3-shell-jump-history (&optional other-window)
   "Read a shell from the jump history, most recently left first, and display it.
 Selecting one steps the history to it, as vim's :jumps.  The shell being
-read from is left out.  With OTHER-WINDOW, display it in another window."
+read from is left out.  With a prefix argument (OTHER-WINDOW), display it
+in another window."
   (interactive "P")
   (t3-shell-switch--jump-track)
   (t3-shell-switch--jump-pin-current)
@@ -572,21 +600,24 @@ read from is left out.  With OTHER-WINDOW, display it in another window."
                             (message "T3: %s" (or failure verb))))))
 
 (defun t3-shell-switch-archive-thread (candidate)
-  "Archive the thread CANDIDATE names."
-  (interactive (list (t3-shell-switch--read "Archive T3 thread: ")))
+  "Archive the thread CANDIDATE names.
+Interactively, offer the current shell's thread as the default."
+  (interactive (list (t3-shell-switch--read-thread "Archive T3 thread: ")))
   (t3-shell-switch--organize candidate "archive" "Archived"))
 
 (defun t3-shell-switch-settle-thread (candidate)
-  "Settle the thread CANDIDATE names, or unsettle it when it is settled."
-  (interactive (list (t3-shell-switch--read "Settle T3 thread: ")))
+  "Settle the thread CANDIDATE names, or unsettle it when it is settled.
+Interactively, offer the current shell's thread as the default."
+  (interactive (list (t3-shell-switch--read-thread "Settle T3 thread: ")))
   (pcase-let* ((`(,env . ,id) (t3-shell-switch--thread candidate))
                (settled (equal "settled" (alist-get 'shelf (t3-shell-row env id)))))
     (t3-shell-switch--organize candidate (if settled "unsettle" "settle") (if settled "Unsettled" "Settled"))))
 
 (defun t3-shell-switch-rename-thread (candidate title)
-  "Rename the thread CANDIDATE names to TITLE."
+  "Rename the thread CANDIDATE names to TITLE.
+Interactively, offer the current shell's thread as the default."
   (interactive
-   (let ((candidate (t3-shell-switch--read "Rename T3 thread: ")))
+   (let ((candidate (t3-shell-switch--read-thread "Rename T3 thread: ")))
      (list candidate (read-string "Title: " (t3-shell-switch--title
                                              (t3-shell-switch--info (t3-shell-switch--resolve candidate)))))))
   (when (string-blank-p title) (user-error "A title cannot be empty"))

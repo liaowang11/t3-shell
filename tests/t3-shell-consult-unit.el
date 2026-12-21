@@ -122,5 +122,17 @@
               (should (seq-set-equal-p buffers (buffer-list)))))
         (kill-buffer other)))))
 
+(ert-deftest t3-shell-consult-buffer-prefix-uses-other-window ()
+  (t3-viewport-unit--with-shell (session shell t3-consult-unit--items)
+    (let (shown)
+      (cl-letf (((symbol-function 't3-shell-consult--available-p) #'ignore)
+                ((symbol-function 'completing-read) (lambda (&rest _) (buffer-name shell)))
+                ((symbol-function 'switch-to-buffer) (lambda (b &rest _) (push (cons 'same b) shown)))
+                ((symbol-function 'switch-to-buffer-other-window) (lambda (b &rest _) (push (cons 'other b) shown))))
+        (let ((current-prefix-arg '(4))) (call-interactively #'t3-shell-consult-buffer))
+        (call-interactively #'t3-shell-consult-buffer))
+      (should (equal (list (cons 'same shell) (cons 'other shell)) shown))
+      (ignore session))))
+
 (provide 't3-shell-consult-unit)
 ;;; t3-shell-consult-unit.el ends here

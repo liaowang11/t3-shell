@@ -127,6 +127,16 @@ Neither preset changes an idle submission, request answer or explicit command."
       (bound-and-true-p t3-shell--session)
       (user-error "Open a T3 shell or viewport first")))
 
+(defun t3-shell--require-shell ()
+  "Return this shell's session; signal a `user-error' outside a T3 shell."
+  (or (and (derived-mode-p 't3-shell-mode) (bound-and-true-p t3-shell--session))
+      (user-error "Open a T3 shell first")))
+
+(defun t3-shell--context-env ()
+  "The server of this buffer's thread or draft.
+This is the shell's `t3-shell-context-environment-function'."
+  (when-let* ((session (bound-and-true-p t3-shell--session))) (t3-shell-session-env session)))
+
 (defvar-local t3-shell--session nil "This buffer's session.")
 (defvar-local t3-shell--input-start nil "Marker at the start of the input text.")
 (defvar-local t3-shell--input-ring nil "Previously sent prompts.")
@@ -134,8 +144,26 @@ Neither preset changes an idle submission, request answer or explicit command."
 (defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
 (defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
 (defvar-local t3-shell--base-buffer-name nil "Last un-uniquified buffer name requested for this shell.")
+(defvar t3-shell--destination-loading) ; Defined with the draft destination code below.
 
 ;;;; Mode
+
+;; Dictation sits with the thread commands; `C-c LETTER' is left to the user.
+(keymap-set t3-shell-thread-map "V" #'t3-shell-dictate)
+
+(defvar-keymap t3-shell-item-repeat-map
+  :doc "Repeat \\`C-c C-n' and \\`C-c C-p' with \\`n' and \\`p'."
+  :repeat t
+  "n" #'t3-shell-ui-next-item
+  "p" #'t3-shell-ui-previous-item
+  "C-n" #'t3-shell-ui-next-item
+  "C-p" #'t3-shell-ui-previous-item)
+
+(defvar-keymap t3-shell-find-repeat-map
+  :doc "After \\`C-c /', move between the matches with \\`n' and \\`p'."
+  :repeat (:enter (t3-shell-find))
+  "n" #'t3-shell-find-next
+  "p" #'t3-shell-find-previous)
 
 (defvar t3-shell-mode-map
   (let ((map (make-sparse-keymap)))
@@ -160,7 +188,7 @@ Neither preset changes an idle submission, request answer or explicit command."
     (define-key map (kbd "C-c M-y") #'t3-shell-links-yank)
     (define-key map (kbd "C-c C-l") #'t3-shell-rerender)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
-    (define-key map (kbd "C-c i") #'t3-shell-details)
+    (define-key map (kbd "C-c C-i") #'t3-shell-details)
     (define-key map (kbd "C-c M-v") #'t3-shell-set-tool-visibility)
     (define-key map (kbd "C-c M-s") #'t3-shell-stash)
     (define-key map (kbd "C-c C-u") #'t3-shell-command-output)
@@ -189,7 +217,10 @@ Neither preset changes an idle submission, request answer or explicit command."
   (setq-local word-wrap t)
   (setq-local line-move-visual t)
   (setq-local header-line-format '((:eval (t3-shell--header-line-format))))
-  (setq-local mode-line-process '((:eval (t3-shell--mode-line-status)) "  C-c . Actions"))
+  (setq-local mode-line-process
+              `((:eval (t3-shell--mode-line-status))
+                ,(substitute-command-keys "  \\<t3-shell-mode-map>\\[t3-shell-actions] Actions")))
+  (setq-local t3-shell-context-environment-function #'t3-shell--context-env)
   (setq-local t3-shell-markdown-link-function #'t3-shell--follow-link)
   (setq-local font-lock-defaults '(nil t))
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
@@ -377,12 +408,14 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
         (setq t3-shell--base-buffer-name name)
         (rename-buffer name t)))))
 
-(defun t3-shell-rerender ()
+(defun t3-shell-rerender (&optional interactive)
   "Redraw this buffer's transcript from its session.
-Interactively, first forget the rendering it caches."
-  (interactive)
+Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
+  (interactive (list t) t3-shell-mode)
+  (when interactive
+    (t3-shell--require-shell)
+    (t3-shell-ui-invalidate-cache))
   (when-let* ((session t3-shell--session))
-    (when (called-interactively-p 'interactive) (t3-shell-ui-invalidate-cache))
     (t3-shell-rendered session)
     (let ((projection (t3-shell-session-projection session)))
       (t3-shell-ui-update
@@ -615,7 +648,11 @@ A thread's model is the one stock's composer shows for it."
           (or (alist-get 'interactionMode thread) (plist-get draft :interaction-mode) "default"))))
 
 (defun t3-shell--header-segment (text command help)
-  (propertize text 'mouse-face 'mode-line-highlight 'help-echo help
+  "TEXT as a header button running COMMAND.
+HELP is its tooltip; key references in it, such as \\=\\[t3-shell-details],
+are substituted when the tooltip shows."
+  (propertize text 'mouse-face 'mode-line-highlight
+              'help-echo (lambda (&rest _) (substitute-command-keys help))
               'local-map (let ((map (make-sparse-keymap)))
                            (define-key map [header-line mouse-1] command) map)))
 
@@ -673,7 +710,7 @@ PR-LABEL, when present, is the linked pull request next to its branch."
                                    (length steps)))
                (cond (percent (format "Context %d%%  " (round percent)))
                      (used (format "%d tokens  " used))))
-       #'t3-shell-details "Show thread details (C-c i)"))))
+       #'t3-shell-details "Show thread details (\\<t3-shell-mode-map>\\[t3-shell-details])"))))
 
 (defcustom t3-shell-header-segments '(provider model interaction access progress)
   "Optional parts of the shell and viewport header lines.
@@ -704,13 +741,13 @@ viewport shows the names its shell has loaded."
             (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
                          (all `((provider . ,(propertize (t3-shell--provider-label model) 'face 'bold))
                                 (model . ,(t3-shell--header-segment (t3-shell--model-label model) #'t3-shell-set-model
-                                                                    "Change model (C-c C-v)"))
+                                                                    "Change model (\\<t3-shell-mode-map>\\[t3-shell-set-model])"))
                                 (interaction . ,(t3-shell--header-segment
                                                  (if (equal interaction "plan") "Plan" "Default")
-                                                 #'t3-shell-cycle-interaction-mode "Interaction mode (C-c C-m)"))
+                                                 #'t3-shell-cycle-interaction-mode "Interaction mode (\\<t3-shell-mode-map>\\[t3-shell-set-interaction-mode])"))
                                 (access . ,(t3-shell--header-segment (t3-shell--runtime-mode-label runtime)
                                                                      #'t3-shell-set-runtime-mode
-                                                                     "Runtime mode (C-c C-r)")))))
+                                                                     "Runtime mode (\\<t3-shell-mode-map>\\[t3-shell-set-runtime-mode])")))))
               (delq nil (mapcar (lambda (key) (assq key all)) t3-shell-header-segments))))))
     (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
       (if (and elsewhere (not t3-shell--header-drawing))
@@ -909,8 +946,8 @@ The state is Open, Draft, Merged or Closed."
 
 (defun t3-shell-open-pull-request ()
   "Open the pull request this thread is linked to in the browser."
-  (interactive)
-  (let ((pr (and t3-shell--session (t3-shell--pull-request t3-shell--session))))
+  (interactive nil t3-shell-mode)
+  (let ((pr (t3-shell--pull-request (t3-shell--require-shell))))
     (unless pr (user-error "This thread has no linked pull request"))
     (browse-url (alist-get 'url pr))))
 
@@ -922,7 +959,7 @@ It names the thread on another server that delegated SESSION's."
      (concat (t3-shell--header-segment
               (concat "⇠ Delegated from " (or title "a thread")
                       (if env (concat " @ " (t3-shell-env-label env)) ""))
-              #'t3-shell-parent (if env "Open the delegating thread (C-c C-x p)" "Its server is not connected here"))
+              #'t3-shell-parent (if env "Open the delegating thread (\\<t3-shell-mode-map>\\[t3-shell-parent])" "Its server is not connected here"))
              (propertize " ➤ " 'face 't3-shell-dim)))
     (_ "")))
 
@@ -936,7 +973,9 @@ It names the thread on another server that delegated SESSION's."
                                   (if (cdr children) (mapconcat #'t3-shell-child-attention-label children "; ")
                                     (t3-shell-request-owner-label (caar children) (cdar children))))
                           'face 'warning
-                          'help-echo "C-c . → Open waiting child. A question is answered in its own thread.")
+                          'help-echo (lambda (&rest _)
+                                       (substitute-command-keys
+                                        "\\<t3-shell-mode-map>\\[t3-shell-actions] → Open waiting child. A question is answered in its own thread.")))
               (propertize " ➤ " 'face 't3-shell-dim))
     ""))
 
@@ -1041,12 +1080,14 @@ Avoid copying the draft on redisplay."
 
 (defun t3-shell-alternate-return ()
   "Use the alternate submit action; see `t3-shell-busy-key-profile'."
-  (interactive)
+  (interactive nil t3-shell-mode)
+  (t3-shell--require-shell)
   (if (t3-shell--in-input-p) (t3-shell--submit-key t) (t3-shell-queue-input)))
 
 (defun t3-shell-return ()
   "Send the input, or act on the item at point in the transcript."
-  (interactive)
+  (interactive nil t3-shell-mode)
+  (t3-shell--require-shell)
   (cond
    ((t3-shell--in-input-p) (t3-shell--submit-key nil))
    ((get-text-property (point) 't3-shell-action) (t3-shell-ui-press))
@@ -1058,7 +1099,8 @@ Avoid copying the draft on redisplay."
   "Send the prompt.  While the agent works, steer it (or queue with MODE `queue').
 A lone built-in command such as /model runs here instead; while editing a queued
 prompt, this saves the edit."
-  (interactive)
+  (interactive nil t3-shell-mode)
+  (t3-shell--require-shell)
   (t3-shell-lifecycle-check-rewind)
   (let* ((session t3-shell--session)
          (buffer (current-buffer))
@@ -1230,13 +1272,14 @@ MODE is nil, \"steer\" or \"queue\"."
 
 (defun t3-shell-queue-input ()
   "Queue the input to run after the current turn."
-  (interactive)
-  (unless (t3-shell-session-thread-id t3-shell--session) (user-error "Start the thread first"))
+  (interactive nil t3-shell-mode)
+  (unless (t3-shell-session-thread-id (t3-shell--require-shell)) (user-error "Start the thread first"))
   (t3-shell-send-input "queue"))
 
 (defun t3-shell-previous-input (n)
   "Replace the input with the Nth previous prompt."
-  (interactive "p")
+  (interactive "p" t3-shell-mode)
+  (t3-shell--require-shell)
   (when (ring-empty-p t3-shell--input-ring) (user-error "No earlier input"))
   (setq t3-shell--input-ring-index
         (mod (+ (or t3-shell--input-ring-index -1) n) (ring-length t3-shell--input-ring)))
@@ -1244,7 +1287,7 @@ MODE is nil, \"steer\" or \"queue\"."
 
 (defun t3-shell-next-input (n)
   "Replace the input with the Nth next prompt."
-  (interactive "p")
+  (interactive "p" t3-shell-mode)
   (t3-shell-previous-input (- n)))
 
 ;;;; Launching a draft
@@ -1305,7 +1348,9 @@ MODE is nil, \"steer\" or \"queue\"."
 (defun t3-shell-jump-to-request (&optional quiet)
   "Move point to the latest pending permission or question.
 QUIET skips the message."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
+  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
+    (user-error "Open a T3 shell or viewport page first"))
   (when (derived-mode-p 't3-shell-viewport-view-mode)
     (t3-shell-viewport--show-request-page))
   (let ((pos nil) (p (point-min)))
@@ -1455,8 +1500,8 @@ in a sandbox)."
 
 (defun t3-shell-interrupt ()
   "Stop the running turn, or reject the permission at point."
-  (interactive)
-  (let ((session t3-shell--session))
+  (interactive nil t3-shell-mode)
+  (let ((session (t3-shell--require-shell)))
     (cond
      ((and (not (t3-shell--in-input-p)) (eq (get-text-property (point) 't3-shell-request-kind) 'permission))
       (t3-shell-respond (get-text-property (point) 't3-shell-request) "decline"))
@@ -1468,8 +1513,8 @@ in a sandbox)."
 
 (defun t3-shell-load-earlier ()
   "Load the previous page of this thread's history."
-  (interactive)
-  (t3-shell-session-call t3-shell--session "history" nil
+  (interactive nil t3-shell-mode)
+  (t3-shell-session-call (t3-shell--require-shell) "history" nil
                          (lambda (_r failure) (when failure (message "T3: %s" failure)))))
 
 (defun t3-shell-queue-action (action run-id)
@@ -1486,28 +1531,6 @@ in a sandbox)."
                                      (if (not entry) (message "T3: that prompt cannot steer now")
                                        (t3-shell-session-call session method `((runId . ,run-id) (targetRunId . ,(alist-get 'targetRunId entry)))))))))
       (t3-shell-session-call session method (and run-id `((runId . ,run-id)))))))
-
-(defun t3-shell-queue-menu ()
-  "Act on a queued prompt."
-  (interactive)
-  (let ((session t3-shell--session))
-    (t3-shell-session-call
-     session "queued-prompts" nil
-     (lambda (result failure)
-       (cond (failure (message "T3: %s" failure))
-             ((null result) (message "No queued prompts"))
-             (t (run-at-time
-                 0 nil
-                 (lambda ()
-                   (with-current-buffer (t3-shell-session-buffer session)
-                     (let* ((choices (cl-loop for e in result for n from 1
-                                              collect (cons (format "%d. %s" n (alist-get 'preview e))
-                                                            (alist-get 'runId e))))
-                            (choice (completing-read "Queued prompt: " choices nil t))
-                            (action (completing-read "Action: " '("edit" "promote" "cancel" "start") nil t)))
-                       (if (equal action "edit")
-                           (t3-shell-queue-edit (cdr (assoc choice choices)))
-                         (t3-shell-queue-action action (cdr (assoc choice choices))))))))))))))
 
 ;;;; Pickers
 
@@ -1562,15 +1585,27 @@ session and launch options live in its shell."
       ;; The shell's header and its viewport's both show the setting.
       (t3-shell--refresh-headers))))
 
+(defun t3-shell--read-choice (prompt choices default)
+  "Read a label of CHOICES with PROMPT and return its value.
+CHOICES is an alist (LABEL . VALUE).  DEFAULT, a value or nil, is offered
+through its label."
+  (let ((label (car (rassoc default choices))))
+    (cdr (assoc (completing-read (format-prompt prompt label) choices nil t nil nil label) choices))))
+
 (defun t3-shell-set-model ()
   "Choose this thread's model."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell--in-session-shell
     (t3-shell--options
      (lambda (options)
        (let* ((models (alist-get 'models options))
+              (current (car (t3-shell--settings t3-shell--session)))
               (choices (mapcar (lambda (m) (cons (alist-get 'label m) m)) models))
-              (model (cdr (assoc (completing-read "Model: " choices nil t) choices)))
+              (model (t3-shell--read-choice
+                      "Model" choices
+                      (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model current))
+                                                 (equal (alist-get 'instanceId m) (alist-get 'instanceId current))))
+                                models)))
               (selection `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model)))))
          (t3-shell--apply-setting :model-selection selection "set-model-selection"
                                   `((modelSelection . ,selection))))))))
@@ -1600,9 +1635,13 @@ Plan agent stays hidden unless SELECTION already uses it."
   (let* ((id (alist-get 'id descriptor))
          (value (if (equal (alist-get 'type descriptor) "boolean")
                     (if (y-or-n-p (format "%s? " (alist-get 'label descriptor))) t :false)
-                  (let ((choices (mapcar (lambda (o) (cons (alist-get 'label o) (alist-get 'id o)))
-                                            (t3-shell--option-choices descriptor selection))))
-                    (cdr (assoc (completing-read (format "%s: " (alist-get 'label descriptor)) choices nil t) choices)))))
+                  (t3-shell--read-choice
+                   (alist-get 'label descriptor)
+                   (mapcar (lambda (o) (cons (alist-get 'label o) (alist-get 'id o)))
+                           (t3-shell--option-choices descriptor selection))
+                   (or (t3-shell--option-value selection id) (alist-get 'currentValue descriptor)
+                       (alist-get 'id (seq-find (lambda (o) (t3-shell-truthy (alist-get 'isDefault o)))
+                                                (append (alist-get 'options descriptor) nil)))))))
          (others (seq-remove (lambda (o) (equal (alist-get 'id o) id)) (append (alist-get 'options selection) nil)))
          (new (append (seq-remove (lambda (cell) (eq (car cell) 'options)) selection)
                       `((options . ,(vconcat others (list `((id . ,id) (value . ,value)))))))))
@@ -1610,7 +1649,7 @@ Plan agent stays hidden unless SELECTION already uses it."
 
 (defun t3-shell-set-effort ()
   "Choose the model's reasoning effort."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell--in-session-shell
     (t3-shell--options
      (lambda (options)
@@ -1621,7 +1660,7 @@ Plan agent stays hidden unless SELECTION already uses it."
 
 (defun t3-shell-set-option ()
   "Set any other option the model offers."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell--in-session-shell
     (t3-shell--options
      (lambda (options)
@@ -1632,14 +1671,18 @@ Plan agent stays hidden unless SELECTION already uses it."
            (t3-shell--choose-option descriptor selection)))))))
 
 (defun t3-shell-set-interaction-mode (mode)
-  "Set the interaction MODE (default or plan)."
-  (interactive (list (completing-read "Interaction mode: " '("default" "plan") nil t)))
+  "Set the interaction MODE (default or plan).
+Interactively, the mode not in use is the default."
+  (interactive
+   (let ((other (if (equal (nth 2 (t3-shell--settings (t3-shell-current-session))) "plan") "default" "plan")))
+     (list (completing-read (format-prompt "Interaction mode" other) '("default" "plan") nil t nil nil other)))
+   t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell--in-session-shell
     (t3-shell--apply-setting :interaction-mode mode "set-interaction-mode" `((interactionMode . ,mode)))))
 
 (defun t3-shell-cycle-interaction-mode ()
   "Switch between default and plan mode."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell-set-interaction-mode
    (if (equal (nth 2 (t3-shell--settings (t3-shell-current-session))) "plan") "default" "plan")))
 
@@ -1679,16 +1722,25 @@ calls this before it looks for the row, as stock reveals a cited message."
 (defun t3-shell-set-tool-visibility (mode)
   "Show tool calls in this shell per MODE.
 MODE is all, failures only, none, or Zen (final answers)."
-  (interactive (list (cdr (assoc (completing-read "Tool calls in chat: " t3-shell--tool-visibility-choices nil t)
-                                 t3-shell--tool-visibility-choices))))
+  (interactive (progn (t3-shell--require-shell)
+                      (list (t3-shell--read-choice "Tool calls in chat" t3-shell--tool-visibility-choices
+                                                   t3-shell-ui-tool-visibility)))
+               t3-shell-mode)
   (setq t3-shell-ui-tool-visibility mode)
   (t3-shell-rerender)
   (message "Tool calls: %s" (car (rassq mode t3-shell--tool-visibility-choices))))
 
 (defun t3-shell-set-runtime-mode (mode)
-  "Set the runtime (permission) MODE."
-  (interactive (list (let ((choice (completing-read "Permission mode: " (mapcar #'cdr t3-shell--runtime-mode-labels) nil t)))
-                       (car (rassoc choice t3-shell--runtime-mode-labels)))))
+  "Set the runtime (permission) MODE.
+Interactively, the mode in use is the default."
+  (interactive
+   (list (car (rassoc (t3-shell--read-choice
+                       "Permission mode"
+                       (mapcar (lambda (entry) (cons (cdr entry) (cdr entry))) t3-shell--runtime-mode-labels)
+                       (cdr (assoc (nth 1 (t3-shell--settings (t3-shell-current-session)))
+                                   t3-shell--runtime-mode-labels)))
+                      t3-shell--runtime-mode-labels)))
+   t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell--in-session-shell
     (t3-shell--apply-setting :runtime-mode mode "set-runtime-mode" `((runtimeMode . ,mode)))))
 
@@ -2102,7 +2154,8 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
 
 (defun t3-shell-goto-prompt ()
   "Move point to the shell input prompt."
-  (interactive)
+  (interactive nil t3-shell-mode)
+  (t3-shell--require-shell)
   (goto-char (point-max)))
 
 (defun t3-shell--sync-evil-buffer ()
@@ -2355,7 +2408,6 @@ reviewable draft, use `t3-shell-stage-region' instead."
     [["Compose & Send"
       ("RET" "Submit (primary action)" t3-shell-return)
       ("M-RET" "Submit (alternate action)" t3-shell-alternate-return)
-      ("C-c m" "Dictate into draft" t3-shell-dictate)
       ("C-c C-f" "Attach file" t3-shell-attach-file)
       ("C-c C-y" "Paste image" t3-shell-paste-image)
       ("C-c C-d" "Detach" t3-shell-detach)
@@ -2365,14 +2417,15 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
       ("C-c C-a" "Jump to request" t3-shell-jump-to-request)
       ("C-c C-o" "Toggle viewport" t3-shell-viewport-toggle)
-      ("C-c i" "Thread details" t3-shell-details)
+      ("C-c C-i" "Thread details" t3-shell-details)
       ("C-c /" "Find in thread" t3-shell-find)
       ("C-c C-e" "Load earlier" t3-shell-load-earlier)]
      ["Model, Requests & Tools"
       ("C-c C-v" "Model" t3-shell-set-model)
       ("C-c C-m" "Interaction mode" t3-shell-set-interaction-mode)
       ("C-c C-r" "Runtime mode" t3-shell-set-runtime-mode)
-      ("C-c C-t" "Effort / option" t3-shell-set-effort)
+      ("C-c C-t" "Reasoning effort" t3-shell-set-effort)
+      ("C-c C-s" "Model option" t3-shell-set-option)
       ("C-c C-q" "Manage queue" t3-shell-queue)
       ("C-c C-c" "Interrupt / reject" t3-shell-interrupt)]
      ["Links & Workspace"
@@ -2381,12 +2434,14 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c M-s" "Stash menu" t3-shell-stash)
       ("C-c C-u" "Command output" t3-shell-command-output)
       ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
-      ("C-c C-x" "Thread commands" t3-shell-thread-commands)
+      ("C-c C-x" "Thread commands (V dictates)" t3-shell-thread-commands)
       ("C-c C-l" "Rerender" t3-shell-rerender)]])
 
 (defun t3-shell-help (&optional raw)
-  "Show T3 Shell's Transient menu, or full keymap with prefix RAW."
-  (interactive "P")
+  "Show T3 Shell's key menu.
+With a prefix argument, describe the whole shell keymap instead."
+  (interactive "P" t3-shell-mode)
+  (t3-shell--require-shell)
   (if raw (describe-keymap 't3-shell-mode-map)
     (call-interactively #'t3-shell-help-menu)))
 

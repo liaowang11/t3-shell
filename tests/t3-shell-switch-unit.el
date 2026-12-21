@@ -467,3 +467,46 @@ Shell buffers made in BODY are killed afterwards."
           (c (t3-shell-switch-unit--shell env "c")))
       (dolist (buffer (list a b c a)) (switch-to-buffer buffer) (t3-shell-switch--jump-track))
       (should (equal (list c b) t3-shell-switch--jump-history)))))
+
+;; From a shell, the thread commands offer its own thread as the default.
+(ert-deftest t3-shell-switch-thread-actions-default-to-the-current-shell ()
+  (t3-shell-switch-unit--with-rows
+      (list (t3-shell-switch-unit--row "a" "Alpha") (t3-shell-switch-unit--row "b" "Beta"))
+    (let (calls prompts)
+      (cl-letf (((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id _method params _callback) (push (cons id params) calls)))
+                ((symbol-function 'completing-read)
+                 (lambda (prompt _table _pred _req _init _hist def) (push prompt prompts) def))
+                ((symbol-function 'read-string) (lambda (&rest _) "Renamed")))
+        (with-current-buffer (t3-shell-switch-unit--shell env "a")
+          (call-interactively #'t3-shell-switch-archive-thread)
+          (call-interactively #'t3-shell-switch-settle-thread)
+          (call-interactively #'t3-shell-switch-rename-thread))
+        (should (equal '(("a" (action . "rename") (title . "Renamed"))
+                         ("a" (action . "settle"))
+                         ("a" (action . "archive")))
+                       calls))
+        (should (member "Archive T3 thread (default Alpha): " prompts))
+        ;; Outside a shell there is no default.
+        (setq prompts nil)
+        (with-temp-buffer
+          (should-error (call-interactively #'t3-shell-switch-archive-thread)))
+        (should (equal '("Archive T3 thread: ") prompts))))))
+
+;; C-u on the switch commands displays the thread in another window.
+(ert-deftest t3-shell-switch-prefix-means-other-window ()
+  (t3-shell-switch-unit--with-rows
+      (list (t3-shell-switch-unit--row "a" "Alpha") (t3-shell-switch-unit--row "b" "Beta"))
+    (let ((alpha (t3-shell-switch-unit--shell env "a")) shown)
+      (t3-shell-switch-unit--shell env "b")
+      (switch-to-buffer alpha)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt table &rest _) (t3-shell-switch-unit--candidate table "Beta")))
+                ((symbol-function 't3-shell--display-buffer)
+                 (lambda (buffer &optional other-window) (push (cons (buffer-name buffer) other-window) shown))))
+        (let ((current-prefix-arg '(4)))
+          (call-interactively #'t3-shell-switch)
+          (call-interactively #'t3-shell-switch-project))
+        (call-interactively #'t3-shell-switch)
+        (should (equal '(nil t t) (mapcar #'cdr shown)))))))
+

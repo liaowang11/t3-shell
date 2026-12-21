@@ -119,13 +119,13 @@ ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
 
 (defun t3-shell-remote-file-refresh ()
   "Reload the current remote T3 file buffer from its server."
-  (interactive)
+  (interactive nil t3-shell-remote-file-mode)
   (let ((ctx t3-shell-file--remote-context))
     (unless ctx (user-error "Not in a remote T3 file buffer"))
     (let ((env (plist-get ctx :env))
           (owner-id (plist-get ctx :owner-id)))
       (unless (t3-shell-file--same-host-p env owner-id)
-        (user-error "This T3 environment is no longer connected to the source host"))
+        (user-error "This T3 server is no longer connected to the source host"))
       (t3-shell-file--view-remote
        env owner-id (plist-get ctx :source) (plist-get ctx :workspace)
        (plist-get ctx :path) (plist-get ctx :display-path)
@@ -134,20 +134,20 @@ ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
 
 (defun t3-shell-remote-file-preview ()
   "Open the current remote T3 file via a signed asset URL in the browser."
-  (interactive)
+  (interactive nil t3-shell-remote-file-mode)
   (let ((ctx t3-shell-file--remote-context))
     (unless ctx (user-error "Not in a remote T3 file buffer"))
     (let ((env (plist-get ctx :env))
           (owner-id (plist-get ctx :owner-id)))
       (unless (t3-shell-file--same-host-p env owner-id)
-        (user-error "This T3 environment is no longer connected to the source host"))
+        (user-error "This T3 server is no longer connected to the source host"))
       (t3-shell-file--preview-in-browser
        env owner-id (plist-get ctx :source) (plist-get ctx :workspace)
        (plist-get ctx :path) (plist-get ctx :inside-workspace)))))
 
 (defun t3-shell-remote-file-copy-location ()
   "Copy the host, workspace, thread and path of the current remote file."
-  (interactive)
+  (interactive nil t3-shell-remote-file-mode)
   (let ((ctx t3-shell-file--remote-context))
     (unless ctx (user-error "Not in a remote T3 file buffer"))
     (t3-shell-file--copy-location

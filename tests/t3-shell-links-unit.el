@@ -296,7 +296,10 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
            '(("prepare-prompt-link" . (((prompt (text . "Review this\nsecond line") (hiddenCharacters . 1))
                                          (project) (options (defaults (modelSelection (instanceId . "claudeAgent")))))))))
           result)
-      (t3-shell-links-open "t3code://new?prompt=Review+%E2%80%8Bthis%0D%0Asecond+line" (lambda (b f) (setq result (or b f))))
+      ;; Two servers are connected: the current buffer's server is the one asked.
+      (with-temp-buffer
+        (setq-local t3-shell-context-environment-function (lambda () env))
+        (t3-shell-links-open "t3code://new?prompt=Review+%E2%80%8Bthis%0D%0Asecond+line" (lambda (b f) (setq result (or b f)))))
       (should (t3-shell-links-unit--spin (lambda () result)))
       (should (bufferp result))
       (let ((session (t3-shell-buffer-session result)))
@@ -424,18 +427,25 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
                                              '(((prompt (text . "Review this repository")) (project) (options)))
                                            '(((missingRepository . "example/fixture") (cloneDestination . "/x")))))))))
       (let (offered result)
-        (cl-letf (((symbol-function 'completing-read) (lambda (_p choices &rest _) (setq offered choices) "Use without a project")))
-          (t3-shell-links-open "https://app.t3.codes/new?prompt=Review+this+repository&repo=example%2Ffixture"
-                               (lambda (b f) (setq result (or b f))))
+        ;; Two servers and no shell: the context server (here, `env') answers.
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (setq offered prompt) t)))
+          (with-temp-buffer
+            (setq-local t3-shell-context-environment-function (lambda () env))
+            (t3-shell-links-open "https://app.t3.codes/new?prompt=Review+this+repository&repo=example%2Ffixture"
+                                 (lambda (b f) (setq result (or b f)))))
           (should (t3-shell-links-unit--spin (lambda () result))))
-        (should (member "Use without a project" offered))
+        ;; The question names the repository and the server.
+        (should (string-search "example/fixture" offered))
+        (should (string-search (t3-shell-env-display-label env t) offered))
         (should (bufferp result))
         (should (equal "Review this repository" (t3-shell-links-unit--input result)))
         (should-not (t3-shell-session-project-id (t3-shell-buffer-session result))))
       ;; Cancelling opens nothing.
       (let (result)
-        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Cancel")))
-          (t3-shell-links-open "https://app.t3.codes/new?prompt=x&repo=example%2Ffixture" (lambda (b f) (setq result (or b f))))
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil)))
+          (with-temp-buffer
+            (setq-local t3-shell-context-environment-function (lambda () env))
+            (t3-shell-links-open "https://app.t3.codes/new?prompt=x&repo=example%2Ffixture" (lambda (b f) (setq result (or b f)))))
           (should (t3-shell-links-unit--spin (lambda () result))))
         (should (stringp result))
         (should (= 1 (length (t3-shell-buffers))))))))
@@ -906,7 +916,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
                 (should (equal (list file file) opened)))))
         (delete-directory dir t)))))
 
-;;; t3-shell-links-unit.el ends here
+
 
 ;;;; From a viewport's view page
 
@@ -969,3 +979,74 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
               (should (equal (list record) (t3-shell-links-records (buffer-string))))
               (should (equal "" (t3-shell-links-unit--input shell)))))
         (kill-buffer viewport)))))
+
+;;;; Ergonomics
+
+(ert-deftest t3-shell-links-prompt-link-asks-which-server-outside-a-shell ()
+  "With several servers and no shell or other context, the prompt link's server is read, not guessed."
+  (t3-shell-links-unit--with-envs
+    (let ((t3-shell-links-unit--answers '(("prepare-prompt-link" . (nil . "stop here"))))
+          asked result)
+      (cl-letf (((symbol-function 't3-shell-read-environment)
+                 (lambda (prompt &rest _) (setq asked prompt) env2)))
+        (with-temp-buffer
+          (t3-shell-links-open-prompt-link "https://app.t3.codes/new?prompt=x" (lambda (_ f) (setq result f))))
+        (should (t3-shell-links-unit--spin (lambda () result))))
+      (should asked)
+      (should (eq env2 (car (seq-find (lambda (r) (equal "prepare-prompt-link" (cadr r))) requests)))))))
+
+(ert-deftest t3-shell-links-open-commands-offer-the-link-at-point-or-copied ()
+  (t3-shell-links-unit--with-envs
+    (let (asked)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (prompt &optional _init _hist default &rest _) (push (cons prompt default) asked) default)))
+        (with-temp-buffer
+          (kill-new "https://app.t3.codes/new?prompt=x")
+          ;; A copied prompt link is offered to the prompt-link and generic commands, not the thread one.
+          (should (equal '("https://app.t3.codes/new?prompt=x")
+                         (eval (cadr (interactive-form 't3-shell-links-open-prompt-link)) t)))
+          (should (equal '("https://app.t3.codes/new?prompt=x")
+                         (eval (cadr (interactive-form 't3-shell-links-open)) t)))
+          (eval (cadr (interactive-form 't3-shell-links-open-thread-link)) t)
+          (should (equal '("T3 thread link: ") (mapcar #'car (seq-take asked 1))))
+          (should-not (cdar asked))
+          ;; A link at point wins over the kill ring.
+          (insert "see t3code://threads/e1/t9 here")
+          (goto-char 8)
+          (should (equal '("t3code://threads/e1/t9")
+                         (eval (cadr (interactive-form 't3-shell-links-open-thread-link)) t)))
+          (should (string-search "(default t3code://threads/e1/t9)" (caar asked))))))))
+
+(ert-deftest t3-shell-links-menu-and-copy-messages-name-their-object ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("a1" "assistant_message" (messageId . "m1") (text . "First line of the answer\nmore")))))
+          shown prompt)
+      (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (setq shown (apply #'format fmt args)))))
+        (with-current-buffer buffer
+          (let ((current-prefix-arg '(4))) (call-interactively #'t3-shell-links-copy-thread-link))
+          (should (string-search "t1" shown))
+          (t3-shell-links-unit--goto buffer "First line")
+          (t3-shell-links-copy-message)
+          (should (string-search "First line of the answer" shown))
+          (should-not (string-search "more" shown))
+          (cl-letf (((symbol-function 'completing-read) (lambda (p &rest _) (setq prompt p) (throw 'done nil))))
+            (catch 'done (t3-shell-links-menu)))
+          (should (equal "Link action: " prompt)))))))
+
+(ert-deftest t3-shell-links-commands-refuse-other-buffers-before-asking ()
+  (with-temp-buffer
+    (insert "some text")
+    (transient-mark-mode 1)
+    (set-mark (point-min)) (goto-char (point-max)) (activate-mark)
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Prompted"))))
+      (dolist (command '(t3-shell-links-menu t3-shell-links-quote t3-shell-links-reply t3-shell-links-yank
+                         t3-shell-links-copy-message t3-shell-links-copy-thread-link
+                         t3-shell-links-copy-transcript t3-shell-links-copy-prompt-link))
+        (should (command-modes command))
+        (let ((current-prefix-arg '(4)))
+          (should-error (call-interactively command) :type 'user-error))))))
+
+;;; t3-shell-links-unit.el ends here

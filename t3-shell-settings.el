@@ -17,7 +17,9 @@
          (key (or (alist-get 'instanceId current) (alist-get 'key current))) section selected)
     (erase-buffer)
     (setq t3-shell-settings--providers (alist-get 'providers result))
-    (insert (propertize "RET change   r refresh provider   C customize Emacs\n\n" 'face 'shadow)
+    (insert (propertize (substitute-command-keys
+                         "\\<t3-shell-settings-mode-map>\\[t3-shell-settings-edit] change   \\[t3-shell-settings-refresh-provider] refresh provider   \\[t3-shell-settings-customize] customize Emacs\n\n")
+                        'face 'shadow)
             (propertize "Providers\n" 'face 'bold))
     (dolist (provider t3-shell-settings--providers)
       (let ((id (alist-get 'instanceId provider)) (start (point)))
@@ -44,7 +46,8 @@
   (t3-shell-dashboard-read "preferences" nil #'t3-shell-settings--render))
 
 (defun t3-shell-settings--read (row)
-  (let ((prompt (concat (alist-get 'label row) ": ")) (value (alist-get 'value row)))
+  "Read a new value for setting ROW, offering its current value as the default."
+  (let ((label (alist-get 'label row)) (value (alist-get 'value row)))
     (pcase (alist-get 'kind row)
       ("model"
        (let ((choices (cons '("Unset" . :null)
@@ -55,14 +58,20 @@
                                                      for slug = (alist-get 'model model)
                                                      collect (cons (format "%s / %s [%s]" id (alist-get 'name model) slug)
                                                                    `((instanceId . ,id) (model . ,slug))))))))
-         (cdr (assoc (completing-read prompt choices nil t) choices))))
+         (let ((current (car (seq-find (lambda (choice) (equal (t3-shell-settings--value (cdr choice))
+                                                               (t3-shell-settings--value value)))
+                                       choices))))
+           (cdr (assoc (completing-read (format-prompt label current) choices nil t nil nil current) choices)))))
       ("days"
        (let ((days (read-number "Auto-settle after days (1–90, 0 disables): " (or value 0))))
          (cond ((zerop days) :null) ((<= 1 days 90) days) (t (user-error "Enter 1–90 days or 0")))))
       ((or "choice" "nullable")
        (let* ((options (alist-get 'choices row))
-              (choice (completing-read prompt (if (equal (alist-get 'kind row) "nullable")
-                                                  (cons "Unset" options) options) nil t)))
+              (current (if (memq value '(nil :null)) (and (equal (alist-get 'kind row) "nullable") "Unset")
+                         (format "%s" value)))
+              (choice (completing-read (format-prompt label current)
+                                       (if (equal (alist-get 'kind row) "nullable") (cons "Unset" options) options)
+                                       nil t nil nil current)))
          (if (equal choice "Unset") :null choice)))
       ("toggle" (if (t3-shell-truthy value) :false t)))))
 
@@ -87,7 +96,8 @@
 
 (defun t3-shell-settings-edit ()
   "Change one preference or toggle the selected provider after confirmation."
-  (interactive)
+  (interactive nil t3-shell-settings-mode)
+  (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
   (let* ((env (t3-shell-dashboard-host))
          (row (or (get-text-property (point) 't3-shell-setting) (user-error "Select a provider or preference")))
          (id (alist-get 'instanceId row)) (revision (alist-get 'revision row))
@@ -95,7 +105,7 @@
     (when t3-shell-settings--saving (user-error "Wait for the previous change"))
     (let ((new (if id (if (t3-shell-truthy old) :false t) (t3-shell-settings--read row))))
       (when (equal (t3-shell-settings--value old) (t3-shell-settings--value new)) (user-error "No change"))
-      (unless (yes-or-no-p (format "Change %s on %s from %s to %s for all clients? "
+      (unless (y-or-n-p (format "Change %s on %s from %s to %s for all clients? "
                                    (if id (format "provider %s" id) (alist-get 'label row))
                                    (t3-shell-env-display-label env t)
                                    (t3-shell-settings--value old) (t3-shell-settings--value new)))
@@ -109,7 +119,8 @@
 
 (defun t3-shell-settings-refresh-provider ()
   "Ask the server to refresh the selected provider's status and models."
-  (interactive)
+  (interactive nil t3-shell-settings-mode)
+  (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
   (when t3-shell-settings--saving (user-error "Wait for the previous change"))
   (let ((id (or (alist-get 'instanceId (get-text-property (point) 't3-shell-setting)) (user-error "Select a provider"))))
     (t3-shell-settings--request (t3-shell-dashboard-host) "refresh-provider-status" `((instanceId . ,id)))))
@@ -119,16 +130,22 @@
   (interactive) (customize-group 't3-shell))
 
 (defvar-keymap t3-shell-settings-mode-map
+  :parent special-mode-map
   "RET" #'t3-shell-settings-edit "r" #'t3-shell-settings-refresh-provider
-  "g" #'t3-shell-dashboard-refresh "C" #'t3-shell-settings-customize)
+  "C" #'t3-shell-settings-customize
+  "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
 (define-derived-mode t3-shell-settings-mode special-mode "T3 Settings"
-  "Inspect providers and edit defaults on a single T3 server.")
+  "Inspect providers and edit defaults on a single T3 server.
+
+\\{t3-shell-settings-mode-map}"
+  (setq-local t3-shell-dashboard-row-property 't3-shell-setting))
 (t3-shell--evil-panel-keys t3-shell-settings-mode-map "RET" "C" "r")
 
 ;;;###autoload
 (defun t3-shell-settings (env)
-  "Inspect providers and preferences on ENV."
-  (interactive (list (t3-shell-read-environment "Settings on: " t)))
+  "Inspect providers and preferences on ENV, the current buffer's server.
+With a prefix argument, choose the server."
+  (interactive (list (t3-shell-read-context-environment "Settings on: " current-prefix-arg t)))
   (t3-shell-dashboard-open env "Settings" #'t3-shell-settings-mode #'t3-shell-settings--refresh)
   (t3-shell-settings--refresh))
 

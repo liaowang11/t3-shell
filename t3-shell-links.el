@@ -60,6 +60,13 @@
   "This buffer's session, or a user error."
   (or (t3-shell-links--buffer-session (current-buffer)) (user-error "Not in a T3 Shell buffer")))
 
+(defun t3-shell-links--ensure (&optional with-compose)
+  "Signal a user error unless this is a shell or a viewport's view page.
+WITH-COMPOSE also accepts a viewport's compose page.  Return nil."
+  (unless (apply #'derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode
+                 (and with-compose '(t3-shell-viewport-compose-mode)))
+    (user-error "Not in a T3 Shell or viewport")))
+
 (defun t3-shell-links--live-session ()
   (let ((session (t3-shell-links--session)))
     (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
@@ -86,6 +93,23 @@ That is this shell's when connected, else the first connected one."
              (t3-shell-session-env session))
         (car (t3-shell-connected-environments))
         (user-error "No T3 environment is connected"))))
+
+(defun t3-shell-links--prompt-env ()
+  "The server to open a prompt link on.
+That is this shell's when connected, else the current buffer's server, else
+one read from the connected servers."
+  (let ((session (t3-shell-buffer-session (current-buffer))))
+    (or (and session (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
+             (t3-shell-session-env session))
+        (t3-shell-read-context-environment "Open the prompt link on: " nil t))))
+
+(defun t3-shell-links--read-link (prompt &rest kinds)
+  "Read a T3 link with PROMPT, offering the link at point or the last kill.
+Either is offered only when its `t3-shell-links-link-kind' is one of KINDS."
+  (let* ((kill (ignore-errors (substring-no-properties (current-kill 0 t))))
+         (default (seq-find (lambda (link) (memq (t3-shell-links-link-kind link) kinds))
+                            (list (t3-shell-links--link-at-point) (and kill (string-trim kill))))))
+    (read-string (format-prompt prompt default) nil nil default)))
 
 (defun t3-shell-links--deferred (function)
   "FUNCTION wrapped to run its arguments after the current helper callback returns.
@@ -193,18 +217,22 @@ CALLBACK, when given, receives (LINK FAILURE)."
                               (when callback (funcall callback link nil)))))))
 
 (defun t3-shell-links-copy-thread-link (&optional id-only)
-  "Copy this thread's link and reference; with prefix ID-ONLY copy its id."
-  (interactive "P")
+  "Copy this thread's link and reference.
+With a prefix argument (ID-ONLY), copy the thread's id instead."
+  (interactive (list (progn (t3-shell-links--ensure t) current-prefix-arg))
+               t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((session (t3-shell-links--live-session)))
     (if id-only
-        (progn (kill-new (t3-shell-session-thread-id session)) (message "Copied the thread id"))
+        (let ((id (t3-shell-session-thread-id session)))
+          (kill-new id)
+          (message "Copied thread id %s" id))
       (t3-shell-links-copy-thread-link-of (t3-shell-session-env session) (t3-shell-session-thread-id session)))))
 
 (defun t3-shell-links-copy-transcript (&optional callback)
   "Copy this thread's full server transcript as JSON Lines.
 Older history is included.  The view and point do not change.  CALLBACK
 receives (TEXT FAILURE)."
-  (interactive)
+  (interactive (t3-shell-links--ensure t) t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (t3-shell-session-call (t3-shell-links--live-session) "thread-transcript" nil
                          (lambda (text failure)
                            (if failure
@@ -218,14 +246,14 @@ receives (TEXT FAILURE)."
 A user message keeps its T3 context (mentions, references) in the HTML
 clipboard flavor; a response is copied as its full Markdown text.
 CALLBACK receives (TEXT FAILURE)."
-  (interactive)
+  (interactive (t3-shell-links--ensure) t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((session (t3-shell-links--live-session))
          (row (t3-shell-links--row-at-point))
          (done (lambda (text html failure)
                  (if failure
                      (if callback (funcall callback nil failure) (t3-shell-links--report failure))
                    (t3-shell-links--kill text html)
-                   (message "Copied the message")
+                   (message "Copied the message: %s" (t3-shell-links--flat (car (split-string (string-trim text) "\n")) 60))
                    (when callback (funcall callback text nil))))))
     (pcase (alist-get 'type (alist-get 'item row))
       ("user_message"
@@ -240,9 +268,9 @@ CALLBACK receives (TEXT FAILURE)."
 
 (defun t3-shell-links-copy-prompt-link (&optional with-context callback)
   "Copy a stock new-thread link that opens the prompt at point in a draft.
-With prefix WITH-CONTEXT, the link also names this thread's repository and
-model.  CALLBACK receives (LINK FAILURE)."
-  (interactive "P")
+With a prefix argument (WITH-CONTEXT), the link also names this thread's
+repository and model.  CALLBACK receives (LINK FAILURE)."
+  (interactive (list (progn (t3-shell-links--ensure) current-prefix-arg)) t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((session (t3-shell-links--live-session))
          (row (t3-shell-links--row-at-point))
          (fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure)))))
@@ -349,7 +377,7 @@ A reference RECORDS resolve reads @TITLE; any other is stock's dashed
   "Paste the last kill into the prompt, keeping T3 thread references.
 Copied T3 thread links and references become context references that
 the next send carries; nothing is sent.  CALLBACK receives (TEXT FAILURE)."
-  (interactive)
+  (interactive (t3-shell-links--ensure t) t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-links--session))
          (env (t3-shell-session-env session))
          (kill (current-kill 0))
@@ -378,7 +406,7 @@ the next send carries; nothing is sent.  CALLBACK receives (TEXT FAILURE)."
   "Reply to the response at point: put a reference to it at the head of the prompt.
 T3 stores the reply with a structured response record.  CALLBACK receives
 \(RECORD FAILURE)."
-  (interactive)
+  (interactive (t3-shell-links--ensure) t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-links--check-input)
   (let* ((session (t3-shell-links--live-session))
          (row (t3-shell-links--response-row))
@@ -412,9 +440,11 @@ With a prefix argument, read a COMMENT to attach.  The selection must lie
 in one response and not cross Markdown markup.  CALLBACK receives
 \(CITATION FAILURE)."
   (interactive
-   (progn (unless (use-region-p) (user-error "Select text in a response"))
+   (progn (t3-shell-links--ensure)
+          (unless (use-region-p) (user-error "Select text in a response"))
           (list (region-beginning) (region-end)
-                (and current-prefix-arg (read-string "Comment on this quote: ")))))
+                (and current-prefix-arg (read-string "Comment on this quote: "))))
+   t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-links--check-input)
   (let* ((session (t3-shell-links--live-session))
          (row (save-excursion (goto-char start) (t3-shell-links--response-row)))
@@ -586,8 +616,9 @@ Return non-nil when the input now holds TEXT because of this call."
   "Open T3 thread LINK on the connected server it names.
 A prompt in the link goes into the shell's input, unsent.  CALLBACK
 receives (BUFFER FAILURE).  ENV is the server to ask first; TRIED lists
-servers already asked."
-  (interactive (list (read-string "T3 thread link: ")))
+servers already asked.  Interactively, the thread link at point or the last
+kill is the default."
+  (interactive (list (t3-shell-links--read-link "T3 thread link" 'thread)))
   (let ((env (or env (t3-shell-links--home-env)))
         (fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure)))))
     (t3-shell-request
@@ -608,9 +639,11 @@ servers already asked."
   "Open T3 new-thread prompt LINK as an unsent draft shell.
 Nothing is created or sent.  The linked repository's project is used when this
 server has it.  CALLBACK receives (BUFFER FAILURE).  PARAMS are extra request
-params (answers to earlier questions) and ENV the server they were asked on."
-  (interactive (list (read-string "T3 prompt link: ")))
-  (let ((env (or env (t3-shell-links--home-env)))
+params (answers to earlier questions) and ENV the server they were asked on.
+Without ENV, use the shell's server, else the current buffer's, else read one.
+Interactively, the prompt link at point or the last kill is the default."
+  (interactive (list (t3-shell-links--read-link "T3 prompt link" 'prompt)))
+  (let ((env (or env (t3-shell-links--prompt-env)))
         (fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure)))))
     (t3-shell-request
      env "prepare-prompt-link" `((link . ,link) ,@params)
@@ -619,9 +652,8 @@ params (answers to earlier questions) and ENV the server they were asked on."
         (cond
          (failure (funcall fail failure))
          ((alist-get 'missingRepository result)
-          (if (equal "Use without a project"
-                     (completing-read (format "%s is not a project on this T3 server: " (alist-get 'missingRepository result))
-                                      '("Use without a project" "Cancel") nil t))
+          (if (y-or-n-p (format "%s is not a project on %s.  Use the prompt without a project? "
+                                (alist-get 'missingRepository result) (t3-shell-env-display-label env t)))
               (t3-shell-links-open-prompt-link link callback (cons '(withoutProject . t) params) env)
             (funcall fail "Opening the prompt link was cancelled (clone the repository in T3 to use it)")))
          ((alist-get 'threadId result)
@@ -686,8 +718,9 @@ CALLBACK receives (POSITION FAILURE)."
 ;;;###autoload
 (defun t3-shell-links-open (link &optional callback)
   "Open T3 LINK: a thread link, a new-thread prompt link or an assistant quote.
-CALLBACK receives (RESULT FAILURE)."
-  (interactive (list (read-string "T3 link: ")))
+CALLBACK receives (RESULT FAILURE).  Interactively, the T3 link at point or
+the last kill is the default."
+  (interactive (list (t3-shell-links--read-link "T3 link" 'thread 'prompt 'citation)))
   (pcase (t3-shell-links-link-kind link)
     ('citation (t3-shell-links-open-citation link callback))
     ('prompt (t3-shell-links-open-prompt-link link callback))
@@ -1061,8 +1094,8 @@ Return the shell buffer."
 
 (defun t3-shell-links-menu ()
   "Choose a copy, quote, paste or open action for point."
-  (interactive)
-  (let ((choice (completing-read "T3: " (mapcar #'car t3-shell-links--menu) nil t)))
+  (interactive (t3-shell-links--ensure t) t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let ((choice (completing-read "Link action: " (mapcar #'car t3-shell-links--menu) nil t)))
     (call-interactively (alist-get choice t3-shell-links--menu nil nil #'equal))))
 
 (defvar-keymap t3-shell-links-map

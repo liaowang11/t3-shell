@@ -116,10 +116,16 @@ Returns the saved entries count."
       (t3-shell-stash--save (seq-take entries t3-shell-stash-max-entries))
       (length (seq-take entries t3-shell-stash-max-entries)))))
 
+(defun t3-shell-stash--require-prompt ()
+  "Signal a `user-error' unless this buffer has a T3 Shell prompt."
+  (unless (bound-and-true-p t3-shell--input-start)
+    (user-error "Open a T3 shell first")))
+
 (defun t3-shell-stash-prompt ()
   "Set the prompt, its mentions, references and attachments aside.
 This is stock's composer stash."
-  (interactive)
+  (interactive nil t3-shell-mode)
+  (t3-shell-stash--require-prompt)
   (let* ((string (buffer-substring t3-shell--input-start (point-max)))
          (files t3-shell-compose--files)
          (count (t3-shell-stash-save-composition (list :string string :files files))))
@@ -128,7 +134,7 @@ This is stock's composer stash."
     (t3-shell--set-input "")
     (t3-shell-rerender)
     (message "Stashed the prompt (%d in the stash; %s restores)" count
-             (substitute-command-keys "\\[t3-shell-stash-restore]"))))
+             (substitute-command-keys "\\[t3-shell-stash]"))))
 
 (defun t3-shell-stash--label (entry)
   (let ((text (string-trim (substring-no-properties (plist-get entry :string))))
@@ -163,11 +169,17 @@ This is stock's composer stash."
     (when-let* ((records (t3-shell-links-records (buffer-substring start end))))
       (t3-shell-links--input-chips start end records))))
 
+(defun t3-shell-stash--require-empty-prompt ()
+  "Signal a `user-error' unless this is a T3 shell with an empty prompt."
+  (t3-shell-stash--require-prompt)
+  (unless (string-blank-p (t3-shell--input)) (user-error "Clear or stash the prompt first")))
+
 (defun t3-shell-stash-restore (entry)
   "Restore stashed ENTRY into the prompt and take it out of the stash."
-  (interactive (list (t3-shell-stash--read "Restore stashed prompt: ")))
-  (unless t3-shell--input-start (user-error "Not in a T3 Shell buffer"))
-  (unless (string-blank-p (t3-shell--input)) (user-error "Clear or stash the prompt first"))
+  (interactive (progn (t3-shell-stash--require-empty-prompt)
+                      (list (t3-shell-stash--read "Restore stashed prompt: ")))
+               t3-shell-mode)
+  (t3-shell-stash--require-empty-prompt)
   (let ((missing (seq-remove (lambda (f) (file-readable-p (plist-get f :file))) (plist-get entry :files))))
     (when missing (user-error "Stashed files are gone: %s" (mapconcat (lambda (f) (plist-get f :name)) missing ", "))))
   (let ((inhibit-read-only t)
@@ -199,9 +211,10 @@ This is stock's composer stash."
   (message "Deleted the stashed prompt"))
 
 (defun t3-shell-stash (&optional restore)
-  "Stash the prompt, or restore one.
-Restore with an empty prompt or RESTORE (prefix argument)."
-  (interactive "P")
+  "Stash the prompt, or restore a stashed one when the prompt is empty.
+With a prefix argument, restore even while files are attached."
+  (interactive "P" t3-shell-mode)
+  (t3-shell-stash--require-prompt)
   (if (or restore (and (string-blank-p (t3-shell--input)) (null t3-shell-compose--files)))
       (call-interactively #'t3-shell-stash-restore)
     (t3-shell-stash-prompt)))

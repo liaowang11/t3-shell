@@ -2,6 +2,7 @@
 
 ;;; Code:
 (require 't3-shell-dashboard)
+(require 'string-edit)                  ; its keymap names the comment keys
 
 (defvar-local t3-shell-forge--kind 'pr)
 (defvar-local t3-shell-forge--rows nil)
@@ -42,7 +43,11 @@
     (erase-buffer)
     (insert (format "%d results  ·  %s  ·  %s  %s\n" (length t3-shell-forge--rows)
                     t3-shell-forge--state t3-shell-forge--involvement (or t3-shell-forge--query ""))
-            (propertize "RET details   / search   f filters   b browser   ] more\n\n" 'face 'shadow))
+            (propertize (substitute-command-keys
+                         (concat "\\<t3-shell-forge-mode-map>\\[t3-shell-forge-detail] details   "
+                                 "\\[t3-shell-forge-search] search   \\[t3-shell-forge-filter] filters   "
+                                 "\\[t3-shell-forge-browse] browser   \\[t3-shell-forge-next-page] more\n\n"))
+                        'face 'shadow))
     (dolist (problem (alist-get 'errors result))
       (insert (propertize (format "%s  %s\n" (alist-get 'projectTitle problem) (alist-get 'message problem)) 'face 'warning)))
     (dolist (provider (or (alist-get 'providers result) (alist-get 'trackers result)))
@@ -76,22 +81,28 @@
 
 (defun t3-shell-forge-next-page ()
   "Read another page of matching items."
-  (interactive)
+  (interactive nil t3-shell-forge-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue list" 't3-shell-forge-mode)
   (t3-shell-forge--fetch t))
 
 (defun t3-shell-forge-search (query)
   "Search the host for QUERY. Empty text clears the search."
-  (interactive (list (read-string "Search: " t3-shell-forge--query)))
+  (interactive (progn (t3-shell-dashboard-ensure "a T3 pull request or issue list" 't3-shell-forge-mode)
+                      (list (read-string "Search: " t3-shell-forge--query)))
+               t3-shell-forge-mode)
   (setq t3-shell-forge--query (t3-shell-string (string-trim query)) t3-shell-forge--cursors nil)
   (t3-shell-forge--fetch))
 
 (defun t3-shell-forge-filter ()
-  "Filter by state and involvement."
-  (interactive)
+  "Filter by state and involvement; the current filters are the defaults."
+  (interactive nil t3-shell-forge-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue list" 't3-shell-forge-mode)
   (let* ((pr (eq t3-shell-forge--kind 'pr))
-         (state (completing-read "State: " (if pr '("open" "closed" "merged" "all") '("open" "closed" "all"))
+         (state (completing-read (format-prompt "State" t3-shell-forge--state)
+                                 (if pr '("open" "closed" "merged" "all") '("open" "closed" "all"))
                                  nil t nil nil t3-shell-forge--state))
-         (who (completing-read "Involvement: " (if pr '("all" "reviewing" "authored") '("all" "assigned" "authored" "mentioned"))
+         (who (completing-read (format-prompt "Involvement" t3-shell-forge--involvement)
+                               (if pr '("all" "reviewing" "authored") '("all" "assigned" "authored" "mentioned"))
                                nil t nil nil t3-shell-forge--involvement)))
     (setq t3-shell-forge--state state t3-shell-forge--involvement who t3-shell-forge--cursors nil)
     (t3-shell-forge--fetch)))
@@ -101,7 +112,8 @@
 
 (defun t3-shell-forge-browse ()
   "Open the selected page in the configured browser."
-  (interactive)
+  (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue view" 't3-shell-forge-mode 't3-shell-forge-detail-mode)
   (let ((url (alist-get 'url (t3-shell-forge--row))))
     (unless (and url (string-match-p "\\`https?://" url)) (user-error "No web URL"))
     (browse-url url)))
@@ -117,7 +129,11 @@
     (erase-buffer)
     (insert (propertize (t3-shell--one-line (alist-get 'title detail)) 'face 'bold) "\n"
             (t3-shell-forge--state-label detail) " · " (alist-get 'url detail) "\n"
-            (propertize "c comment   s change state   b browser   q back\n" 'face 'shadow))
+            (propertize (substitute-command-keys
+                         (concat "\\<t3-shell-forge-detail-mode-map>\\[t3-shell-forge-comment] comment   "
+                                 "\\[t3-shell-forge-change-state] change state   \\[t3-shell-forge-browse] browser   "
+                                 "\\[quit-window] back\n"))
+                        'face 'shadow))
     (if (eq t3-shell-forge--kind 'pr)
         (insert (format "%s → %s   +%d −%d   %s\n" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
                         (alist-get 'additions detail) (alist-get 'deletions detail) (alist-get 'mergeability detail)))
@@ -139,7 +155,8 @@
 
 (defun t3-shell-forge-more-comments ()
   "Read the next page of older issue comments."
-  (interactive)
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue view" 't3-shell-forge-detail-mode)
   (let* ((detail t3-shell-forge--detail) (cursor (alist-get 'commentsCursor detail)))
     (unless cursor (user-error "No more comments"))
     (t3-shell-dashboard-read
@@ -154,7 +171,8 @@
 
 (defun t3-shell-forge-detail ()
   "Open details and conversation for the item at point."
-  (interactive)
+  (interactive nil t3-shell-forge-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue list" 't3-shell-forge-mode)
   (let* ((row (t3-shell-forge--row)) (ref (t3-shell-forge--reference row))
          (kind t3-shell-forge--kind) (source (current-buffer))
          (title (format "%s · %s" (alist-get 'host row) (t3-shell-forge--label row))))
@@ -187,16 +205,22 @@
                           (message "T3: Change accepted"))) 60)))
 
 (defun t3-shell-forge-comment ()
-  "Compose and confirm a comment on this item."
-  (interactive)
+  "Compose a comment on this item in a buffer, then confirm posting it."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue view" 't3-shell-forge-detail-mode)
   (let ((detail t3-shell-forge--detail))
     (unless (and (or (eq t3-shell-forge--kind 'pr) (t3-shell-truthy (alist-get 'writable detail)))
                  (t3-shell-truthy (t3-shell-get detail 'capabilities 'comment))
                  (t3-shell-truthy (t3-shell-get detail 'viewerPermissions 'comment)))
       (user-error "Comments unavailable for this account"))
-    (let ((audience (and (t3-shell-truthy (alist-get 'commentAudiences detail))
-                         (completing-read "Audience: " '("internal" "public") nil t nil nil "internal")))
-          (body (read-string "Comment: ")))
+    (let* ((audience (and (t3-shell-truthy (alist-get 'commentAudiences detail))
+                          (completing-read (format-prompt "Audience" "internal") '("internal" "public")
+                                           nil t nil nil "internal")))
+           (body (read-string-from-buffer
+                  (substitute-command-keys
+                   (format "Comment on %s.  \\<string-edit-minor-mode-map>\\[string-edit-done] to finish, \\[string-edit-abort] to cancel."
+                           (t3-shell--one-line (or (alist-get 'title detail) "this item"))))
+                  "")))
       (when (string-blank-p body) (user-error "Empty comment"))
       (unless (eq detail t3-shell-forge--detail) (user-error "Review the updated item first"))
       (t3-shell-forge--write (format "%s-comment" t3-shell-forge--kind)
@@ -205,7 +229,8 @@
 
 (defun t3-shell-forge-change-state ()
   "Choose a permitted state change. Merges require a reviewed head commit."
-  (interactive)
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-dashboard-ensure "a T3 pull request or issue view" 't3-shell-forge-detail-mode)
   (if (eq t3-shell-forge--kind 'pr) (t3-shell-forge--pr-state)
     (let* ((detail t3-shell-forge--detail)
            (states (remove (t3-shell-get detail 'state 'name)
@@ -238,15 +263,21 @@
                              (if merge (format "Merge %s using %s" head merge) (capitalize action))))))
 
 (defvar-keymap t3-shell-forge-mode-map
-  "g" #'t3-shell-dashboard-refresh "f" #'t3-shell-forge-filter "/" #'t3-shell-forge-search
-  "RET" #'t3-shell-forge-detail "b" #'t3-shell-forge-browse "]" #'t3-shell-forge-next-page)
+  :parent special-mode-map
+  "f" #'t3-shell-forge-filter "/" #'t3-shell-forge-search
+  "RET" #'t3-shell-forge-detail "b" #'t3-shell-forge-browse "]" #'t3-shell-forge-next-page
+  "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
 (define-derived-mode t3-shell-forge-mode special-mode "T3 Tracker"
-  "Search and browse a server's project trackers.")
+  "Search and browse a server's project trackers.
+
+\\{t3-shell-forge-mode-map}"
+  (setq-local t3-shell-dashboard-row-property 't3-shell-forge-row))
 (t3-shell--evil-panel-keys t3-shell-forge-mode-map "RET" "/" "f" "b" "]")
 
 (defvar-keymap t3-shell-forge-detail-mode-map
+  :parent special-mode-map
   "]" #'t3-shell-forge-more-comments
-  "g" #'t3-shell-dashboard-refresh "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
+  "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
   "b" #'t3-shell-forge-browse)
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
   "Review an item, post comments and change its state with confirmation."
@@ -255,15 +286,17 @@
 
 ;;;###autoload
 (defun t3-shell-pull-requests (env)
-  "List pull requests from ENV's projects."
-  (interactive (list (t3-shell-read-environment "Pull requests on: " t)))
+  "List pull requests from the projects of ENV, the current buffer's server.
+With a prefix argument, choose the server."
+  (interactive (list (t3-shell-read-context-environment "Pull requests on: " current-prefix-arg t)))
   (t3-shell-dashboard-open env "Pull requests" #'t3-shell-forge-mode #'t3-shell-forge--fetch)
   (t3-shell-forge--fetch))
 
 ;;;###autoload
 (defun t3-shell-issues (env)
-  "List issues from the trackers configured on ENV."
-  (interactive (list (t3-shell-read-environment "Issues on: " t)))
+  "List issues from the trackers configured on ENV, the current buffer's server.
+With a prefix argument, choose the server."
+  (interactive (list (t3-shell-read-context-environment "Issues on: " current-prefix-arg t)))
   (t3-shell-dashboard-open env "Issues" #'t3-shell-forge-mode #'t3-shell-forge--fetch)
   (setq t3-shell-forge--kind 'issue)
   (t3-shell-forge--fetch))

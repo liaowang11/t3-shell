@@ -43,9 +43,13 @@
        (error "The queue is still held after [Resume queue]"))
      (princ "[Resume queue] started QUEUE one; the two behind it are no longer held.\n")
      ;; [Remove all] while QUEUE one runs: the rest never start.
-     (with-current-buffer shell
-       (cl-letf (((symbol-function 'completing-read) (t3-recall-test-answer "[Remove all]")))
-         (t3-shell-queue)))
+     (let (asked)
+       (with-current-buffer shell
+         (cl-letf (((symbol-function 'completing-read) (t3-recall-test-answer "[Remove all]"))
+                   ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) t)))
+           (t3-shell-queue)))
+       (unless (and asked (string-match-p "Remove all 2 queued prompts" asked))
+         (error "Remove all confirmation: %S" asked)))
      (unless (equal '("1. QUEUE two" "2. QUEUE three" "[Remove all]") (mapcar #'car t3-recall-test-offered))
        (error "Running queue candidates: %S" t3-recall-test-offered))
      (t3-shell-test-wait "an empty queue" (lambda () (null (t3-recall-test-runs shell "queued"))) 30)

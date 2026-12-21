@@ -135,7 +135,8 @@ With NO-PROJECTS, a server without projects is fine."
                             (lookup-key (get-text-property (point) 'keymap) (kbd key)))
                        (key-binding (kbd key)))))
       (unless (commandp command) (error "%s is not bound at point" key))
-      (call-interactively command))))
+      (let ((last-command-event (aref (kbd key) (1- (length (kbd key))))))
+        (call-interactively command)))))
 
 (defun t3-shell-test-messages (shell)
   (append (alist-get 'messages (t3-shell-session-projection (t3-shell-test-session shell))) nil))

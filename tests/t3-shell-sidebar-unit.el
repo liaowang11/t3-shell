@@ -280,6 +280,206 @@
                      '("Delete thread \"One\"? This permanently clears conversation history for this thread. "
                        "Delete 2 threads? This permanently clears conversation history for these threads. "))))))
 
+;;;; Keys, context and guards
+
+(defun t3-shell-sidebar-unit--c-c-letter-keys (map)
+  "Keys in MAP that are C-c followed by a plain letter (reserved for users)."
+  (let (found)
+    (map-keymap (lambda (event binding)
+                  (when (and (eq event ?\C-c) (keymapp binding))
+                    (map-keymap (lambda (ev _b) (when (and (characterp ev) (<= ?A (downcase ev) ?z)
+                                                           (string-match-p "[[:alpha:]]" (string ev)))
+                                                  (push (string ev) found)))
+                                binding)))
+                map)
+    found))
+
+(ert-deftest t3-shell-sidebar-keys-follow-emacs-conventions ()
+  (let ((map t3-shell-sidebar-mode-map))
+    (pcase-dolist (`(,key . ,command)
+                   '(("n" . t3-shell-sidebar-next-row) ("p" . t3-shell-sidebar-previous-row)
+                     ("C-o" . t3-shell-sidebar-peek)
+                     ("m" . t3-shell-sidebar-mark) ("u" . t3-shell-sidebar-unmark)
+                     ("U" . t3-shell-sidebar-unmark-all) ("t" . t3-shell-sidebar-toggle-marks)
+                     ("*" . t3-shell-sidebar-mark-unread)
+                     ("c" . t3-shell-sidebar-new) ("r" . t3-shell-sidebar-rename) ("C" . t3-shell-sidebar-rename)
+                     ("D" . t3-shell-sidebar-delete) ("k" . t3-shell-sidebar-delete)
+                     ("." . t3-shell-sidebar-menu)
+                     ("C-c C-a" . t3-shell-actions) ("C-c C-u" . t3-shell-usage)
+                     ("C-c C-r" . t3-shell-pull-requests) ("C-c C-e" . t3-shell-issues)
+                     ("<remap> <undo>" . t3-shell-sidebar-undo)))
+      (should (equal (cons key command) (cons key (lookup-key map (kbd key))))))
+    ;; C-c LETTER belongs to the user.
+    (should-not (t3-shell-sidebar-unit--c-c-letter-keys map))))
+
+(ert-deftest t3-shell-sidebar-marks-work-like-dired ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second")
+            (t3-shell-sidebar-unit--row "c" "Third"))
+    (t3-shell-sidebar-render)
+    (let ((first (lambda () (goto-char (point-min)) (t3-shell-sidebar-next-row))))
+      (funcall first)
+      ;; m marks (never unmarks) and moves on.
+      (t3-shell-sidebar-mark)
+      (funcall first)
+      (t3-shell-sidebar-mark)
+      (should (equal '(("unit" . "a")) t3-shell-sidebar--marks))
+      (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+      ;; u unmarks and moves on.
+      (funcall first)
+      (t3-shell-sidebar-unmark)
+      (should-not t3-shell-sidebar--marks)
+      (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+      ;; t toggles every listed thread; U clears them all.
+      (funcall first)
+      (t3-shell-sidebar-mark)
+      (t3-shell-sidebar-toggle-marks)
+      (should (equal '("b" "c") (sort (mapcar #'cdr t3-shell-sidebar--marks) #'string<)))
+      (t3-shell-sidebar-unmark-all)
+      (should-not t3-shell-sidebar--marks))))
+
+(ert-deftest t3-shell-sidebar-context-server-is-the-row-at-point ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First"))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (should (eq env (t3-shell-context-environment)))
+    (goto-char (point-min))
+    (should-not (t3-shell-sidebar--entry-at-point))
+    (should-not (t3-shell-context-environment))))
+
+(defmacro t3-shell-sidebar-unit--no-prompts (&rest body)
+  "Run BODY failing the test if anything prompts."
+  (declare (indent 0))
+  `(cl-letf* ((fail (lambda (&rest args) (ert-fail (list 'prompted args))))
+              ((symbol-function 'read-string) fail) ((symbol-function 'read-number) fail)
+              ((symbol-function 'completing-read) fail) ((symbol-function 'read-key) fail)
+              ((symbol-function 'yes-or-no-p) fail) ((symbol-function 'y-or-n-p) fail)
+              ((symbol-function 'read-from-minibuffer) fail))
+     ,@body))
+
+(defconst t3-shell-sidebar-unit--anywhere
+  '(t3-shell-sidebar t3-shell-sidebar-jump-by-key t3-shell-sidebar-dispatch t3-shell-sidebar-jump-to-index
+    t3-shell-sidebar-jump-to-attention)
+  "Sidebar commands meant to run from any buffer.")
+
+(defun t3-shell-sidebar-unit--commands (map prefix)
+  "Commands bound in MAP whose names start with PREFIX."
+  (let (commands)
+    (cl-labels ((walk (keymap)
+                  (map-keymap (lambda (_event binding)
+                                (cond ((keymapp binding) (walk binding))
+                                      ((and (symbolp binding) (commandp binding)
+                                            (string-prefix-p prefix (symbol-name binding)))
+                                       (push binding commands))))
+                              keymap)))
+      (walk map))
+    (delete-dups commands)))
+
+(ert-deftest t3-shell-sidebar-commands-refuse-other-buffers-before-asking ()
+  (dolist (spec `((,t3-shell-sidebar-mode-map t3-shell-sidebar-mode "t3-shell-sidebar-")
+                  (,t3-shell-sidebar-peek-mode-map t3-shell-sidebar-peek-mode "t3-shell-sidebar-peek-")))
+    (pcase-let ((`(,map ,mode ,prefix) spec))
+      (dolist (command (cl-set-difference (t3-shell-sidebar-unit--commands map prefix) t3-shell-sidebar-unit--anywhere))
+        (should (equal (list command mode) (list command (car (memq mode (command-modes command))))))
+        (with-temp-buffer
+          (t3-shell-sidebar-unit--no-prompts
+            (should (equal (list command 'user-error)
+                           (list command (car (should-error (call-interactively command) :type 'user-error)))))))))))
+
+(ert-deftest t3-shell-sidebar-jump-prefix-means-other-window ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned" 'attention "approval")
+            (t3-shell-sidebar-unit--row "b" "Done"))
+    (t3-shell-sidebar-render)
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+                 (lambda (entry &optional other) (push (list (alist-get 'id (cdr entry)) other) opened)))
+                ((symbol-function 'read-number) (lambda (&rest _) 2))
+                ((symbol-function 't3-shell-switch) (lambda (&rest _) (interactive) (ert-fail "Chose a thread"))))
+        (let ((current-prefix-arg '(4))) (call-interactively #'t3-shell-sidebar-jump-to-attention))
+        (should (equal '("a" t) (pop opened)))
+        ;; C-u alone: other window, and the number is read.
+        (let ((current-prefix-arg '(4))) (call-interactively #'t3-shell-sidebar-jump-to-index))
+        (should (equal '("b" t) (pop opened)))
+        ;; A numeric prefix is the index.
+        (let ((current-prefix-arg 1)) (call-interactively #'t3-shell-sidebar-jump-to-index))
+        (should (equal '("a" nil) (pop opened)))
+        (let ((current-prefix-arg nil)) (call-interactively #'t3-shell-sidebar-jump-to-index))
+        (should (equal '("b" nil) (pop opened)))))))
+
+(ert-deftest t3-shell-sidebar-dispatch-from-a-shell-uses-its-thread ()
+  (let* ((env (t3-shell-env--make :url "http://127.0.0.1:1" :name "local" :state 'connected :id "e1"))
+         (other (t3-shell-env--make :url "http://127.0.0.1:2" :name "other" :state 'connected :id "e2"))
+         defaults calls)
+    (cl-letf (((symbol-function 't3-shell-environments) (lambda () (list env other)))
+              ((symbol-function 't3-shell-connected-environments) (lambda () (list env other)))
+              ((symbol-function 't3-shell-project-name) (lambda (_e id) id))
+              ((symbol-function 't3-shell-request)
+               (lambda (e method params &optional cb _timeout)
+                 (push (list e method params) calls)
+                 (when cb (funcall cb nil nil)))))
+      (with-temp-buffer
+        (setq-local t3-shell--session (t3-shell-session--make :env env :thread-id "t" :draft '(:project-id "proj-7")))
+        (t3-shell-sidebar-unit--no-prompts
+          (t3-shell-sidebar-dispatch "hello"))
+        (should (equal (list env "launch" '((projectId . "proj-7") (text . "hello"))) (pop calls)))
+        ;; With a prefix argument, choose; the shell's server and project are the defaults.
+        (cl-letf (((symbol-function 't3-shell-read-environment)
+                   (lambda (_prompt &optional _c _envs default _all) (push default defaults) other))
+                  ((symbol-function 't3-shell-read-project)
+                   (lambda (_env &optional default) (push default defaults) '((id . "proj-9")))))
+          (let ((current-prefix-arg '(4)))
+            (call-interactively (lambda (choose) (interactive "P") (t3-shell-sidebar-dispatch "again" choose)))))
+        (should (equal (list env nil) (reverse defaults)))
+        (should (equal (list other "launch" '((projectId . "proj-9") (text . "again"))) (pop calls)))))))
+
+(ert-deftest t3-shell-sidebar-custom-snooze-rejects-a-bad-time ()
+  (let ((env (t3-shell-env--make :url "unit" :state 'connected)))
+    (cl-letf (((symbol-function 't3-shell-request-sync) (lambda (&rest _) nil))
+              ((symbol-function 'completing-read) (lambda (&rest _) "Custom…"))
+              ((symbol-function 'read-string) (lambda (&rest _) "next tuesday-ish")))
+      (should (string-match-p "next tuesday-ish"
+                              (cadr (should-error (t3-shell-sidebar--read-wake env) :type 'user-error)))))))
+
+(ert-deftest t3-shell-sidebar-peek-digits-run-one-named-command ()
+  (let ((command (lookup-key t3-shell-sidebar-peek-mode-map (kbd "3"))) answered)
+    (should (eq 't3-shell-sidebar-peek-answer-key command))
+    (dotimes (i 9)
+      (should (eq command (lookup-key t3-shell-sidebar-peek-mode-map (number-to-string (1+ i))))))
+    (cl-letf (((symbol-function 't3-shell-sidebar-peek-answer) (lambda (n) (setq answered n))))
+      (with-temp-buffer
+        (t3-shell-sidebar-peek-mode)
+        (let ((last-command-event ?3)) (call-interactively command))))
+    (should (eql 3 answered))))
+
+(ert-deftest t3-shell-sidebar-group-menu-confirms-only-ungrouping ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'group '((id . "g1") (name . "Batch")))
+            (t3-shell-sidebar-unit--row "b" "Two" 'canGroup t 'group '((id . "g1") (name . "Batch"))))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (let (asked applied)
+      (cl-letf (((symbol-function 't3-shell-sidebar--apply)
+                 (lambda (verb action targets &rest _) (push (list verb action (length targets)) applied)))
+                ((symbol-function 'yes-or-no-p) (lambda (prompt) (push (cons 'yes-or-no prompt) asked) t))
+                ((symbol-function 'y-or-n-p) (lambda (prompt) (push (cons 'y-or-n prompt) asked) t)))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Pin group")))
+          (t3-shell-sidebar-group-menu))
+        (should-not asked)
+        (should (equal '("Pinned" "pin" 2) (pop applied)))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Rename group"))
+                  ((symbol-function 'read-string) (lambda (&rest _) "Renamed")))
+          (t3-shell-sidebar-group-menu))
+        (should-not asked)
+        (should (equal '("Grouped" "group" 2) (pop applied)))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Ungroup threads")))
+          (t3-shell-sidebar-group-menu))
+        (should (equal '(y-or-n) (mapcar #'car asked)))
+        (should (string-search "Batch" (cdar asked)))
+        (should (equal '("Ungrouped" "group" 2) (pop applied)))))))
+
 ;;;; Row actions: auto-settle, project filter, find
 
 (ert-deftest t3-shell-sidebar-marked-paged-rows-are-action-targets ()
@@ -487,10 +687,11 @@
             (t3-shell-sidebar-unit--row "w" "Waits" 'attention "approval")
             (t3-shell-sidebar-unit--row "q" "Parked unread" 'shelf "settled" 'unread t)
             (t3-shell-sidebar-unit--row "r" "Read"))
-    (let ((sidebar (current-buffer)) opened switched)
+    (let ((sidebar (current-buffer)) opened other)
       (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
-                 (lambda (entry &rest _) (push (alist-get 'id (cdr entry)) opened)))
-                ((symbol-function 't3-shell-switch) (lambda (&rest _) (interactive) (setq switched t))))
+                 (lambda (entry &optional other-window)
+                   (push (alist-get 'id (cdr entry)) opened)
+                   (setq other other-window))))
         (t3-shell-sidebar-jump-to-attention)
         (should (equal '("w") opened))
         (with-temp-buffer
@@ -502,8 +703,9 @@
           (t3-shell-sidebar-jump-to-attention)
           (should (equal '("w" "u" "w") opened)))
         (with-current-buffer sidebar
+          ;; A prefix argument shows the thread in another window.
           (t3-shell-sidebar-jump-to-attention '(4))
-          (should switched)
+          (should other)
           (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "u" "Seen") ))
           (should-error (t3-shell-sidebar-jump-to-attention) :type 'user-error))
         ;; Only the thread in view asks: say so instead of a jump that does not move.
@@ -716,7 +918,9 @@
                      (caadr choices)))
                   ((symbol-function 't3-shell-new)
                    (lambda (env project &rest _) (setq launched (cons env project)))))
-          (t3-shell-sidebar-new)
+          (with-temp-buffer
+            (t3-shell-sidebar-mode)
+            (t3-shell-sidebar-new))
           (should (eq (car launched) two))
           (should (equal (cdr launched) "p1")))))))
 

@@ -314,7 +314,7 @@ GUI is non-nil when images can show."
 
 (defun t3-shell-figures-toggle (&optional pos)
   "Toggle the figure at POS (default point) between drawing and text."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((pos (or pos (point)))
          (figure (or (get-text-property pos 't3-shell-figure)
                      (and (> pos (point-min)) (get-text-property (1- pos) 't3-shell-figure)))))

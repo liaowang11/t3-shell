@@ -31,6 +31,14 @@
     (should (eq binding command))
     (call-interactively binding)))
 
+(defun t3-shell-attachment-test--dictate-key ()
+  "Dictate through the thread-command key, as a user does in this composer.
+A viewport composer's \\`C-c C-x' runs the command in its shell."
+  (if (derived-mode-p 't3-shell-viewport-compose-mode)
+      (progn (should (eq 't3-shell-viewport-thread-commands (key-binding (kbd "C-c C-x"))))
+             (call-interactively (lookup-key (t3-shell-viewport--thread-map) "V")))
+    (t3-shell-attachment-test--key "C-c C-x V" 't3-shell-dictate)))
+
 (defun t3-shell-attachment-test--paste ()
   ;; Supply just the OS clipboard and image capability.  Let real `yank-media'
   ;; discover the registered handler and execute it (also on a nox CI runner).
@@ -54,7 +62,7 @@
     (goto-char (point-max))
     (insert "Review ")
     (let ((t3-shell-voice-command '("sh" "-c" "printf 'one line\\n'; printf 'diagnostic' >&2")))
-      (t3-shell-attachment-test--key "C-c m" 't3-shell-dictate)
+      (t3-shell-attachment-test--dictate-key)
       (while t3-shell-voice--process (accept-process-output nil 0.02))
       (should (equal "Review one line" (t3-shell--input)))
       (let ((t3-shell-voice-command '("sh" "-c" "read line; printf 'late result'")))

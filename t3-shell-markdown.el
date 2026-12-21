@@ -955,11 +955,10 @@ Return nil when even a compact grid would be unreadable."
 (defun t3-shell-markdown--csv-field (cell)
   (if (string-match-p "[,\"\n]" cell) (concat "\"" (string-replace "\"" "\"\"" cell) "\"") cell))
 
-;;;###autoload
 (defun t3-shell-copy-block (&optional csv)
   "Copy the code block or table at point, as stock's Copy code and Copy table.
-A table copies as Markdown, or with prefix CSV as comma-separated values."
-  (interactive "P")
+A table copies as Markdown; with a prefix argument, as comma-separated values."
+  (interactive "P" t3-shell-mode t3-shell-viewport-view-mode t3-shell-recall-reader-mode t3-shell-forge-detail-mode)
   (let ((code (get-text-property (point) 't3-shell-code))
         (table (get-text-property (point) 't3-shell-table)))
     (cond

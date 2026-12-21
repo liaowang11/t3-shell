@@ -206,7 +206,7 @@
              (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt questions) t)))
                (t3-shell-test-in shell "C-c C-x d")
                (t3-shell-test-wait "the shell to close" (lambda () (not (buffer-live-p shell))) 60))
-             (unless (and (= 2 (length questions)) (string-match-p "remove worktree" (car questions)))
+             (unless (and (= 2 (length questions)) (string-match-p "Delete the worktree too" (car questions)))
                (error "Delete asked %S" questions)))
            (t3-shell-test-wait "the worktree removal" (lambda () (not (file-directory-p worktree))) 60)
            (t3-shell-test-wait "the row to go" (lambda () (not (gethash thread-id (gethash (t3-shell-env-url env) t3-shell--rows)))) 30)

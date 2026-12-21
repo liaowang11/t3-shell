@@ -308,5 +308,14 @@
       (t3-shell-terminal--send-bytes state "ls\n")
       (should-not writes))))
 
+(ert-deftest t3-shell-terminal-buffer-commands-stay-in-bridged-terminals ()
+  (with-temp-buffer
+    (dolist (command '(t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close))
+      (should-not (funcall (function-get command 'completion-predicate) command (current-buffer)))
+      (should-error (call-interactively command) :type 'user-error))
+    (setq-local t3-shell-terminal--state (t3-shell-terminal--make-state))
+    (dolist (command '(t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close))
+      (should (funcall (function-get command 'completion-predicate) command (current-buffer))))))
+
 (provide 't3-shell-terminal-unit)
 ;;; t3-shell-terminal-unit.el ends here

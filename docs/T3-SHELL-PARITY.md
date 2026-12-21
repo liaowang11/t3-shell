@@ -25,10 +25,10 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 | Workflow | Checks | Behavior and limits |
 | --- | --- | --- |
-| Inbox, named groups and Working | Sidebar ERT, helper fixture | Groups sync when enabled on T3. Group actions can span hosts and require confirmation. Switch to separate Needs input and Completed sections with `C-c v`. |
+| Inbox, named groups and Working | Sidebar ERT, helper fixture | Groups sync when enabled on T3. Group actions can span hosts; Ungroup asks first. Switch to separate Needs input and Completed sections with `V`. |
 | Settled and project counts | Sidebar and projects ERT, `shell-projects` | Counts include unloaded history. Settled combines hosts by settlement time and pages by parent, first ten and then 25 at a time. |
 | Child rows and subagents | Sidebar and child attention ERT, `shell-subagent-attention`, `shell-delegated-attention` | Children start hidden. `TAB` toggles one family. The details panel can inspect children on their own hosts and stop an individual running agent. |
-| Thread details and usage | Shell and usage ERT, helper fixture | `C-c i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
+| Thread details and usage | Shell and usage ERT, helper fixture | `C-c C-i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
 | Pull requests and issues | Forge ERT, helper fixture | Browse, filter, comment and change state. Merges require the reviewed head. Available actions depend on the tracker and server permissions. |
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. |
 | Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |

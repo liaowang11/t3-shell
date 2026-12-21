@@ -120,13 +120,17 @@
 (defun t3-shell-queue-act (buffer run-id action)
   "Apply ACTION to queued RUN-ID of BUFFER's shell.
 ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
-`remove-all' for the whole queue."
+`remove-all' for the whole queue.  Removing all asks first."
   (with-current-buffer buffer
     (pcase run-id
       ('resume (t3-shell-queue-action "resume" nil))
       ('remove-all
-       (dolist (entry (t3-shell-queue--runs (t3-shell-buffer-session buffer)))
-         (t3-shell-queue-action "cancel" (alist-get 'id (car entry)))))
+       (let* ((session (t3-shell-buffer-session buffer))
+              (entries (t3-shell-queue--runs session)))
+         (when (y-or-n-p (format "Remove all %d queued prompt%s of %s? " (length entries)
+                                 (if (cdr entries) "s" "") (t3-shell-session-title session)))
+           (dolist (entry entries)
+             (t3-shell-queue-action "cancel" (alist-get 'id (car entry)))))))
       (_
        (t3-shell-queue--live-run buffer run-id)
        (pcase action

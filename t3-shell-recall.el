@@ -146,8 +146,10 @@ Never treat an unsearched or failed target as an empty result."
       (cons matches coverage))))
 
 (defun t3-shell-recall--current-project ()
-  "(ENV . PROJECT-ID) of the shell in the current buffer, or nil."
-  (when-let* ((session (t3-shell-buffer-session (current-buffer)))
+  "(ENV . PROJECT-ID) of the shell or viewport in the current buffer, or nil."
+  (when-let* ((session (or (t3-shell-buffer-session (current-buffer))
+                           (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+                                (bound-and-true-p t3-shell-viewport--session))))
               (project (t3-shell-session-project-id session)))
     (cons (t3-shell-session-env session) project)))
 
@@ -305,11 +307,14 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
     (funcall open (plist-get hit :env) (plist-get hit :thread)
              (alist-get 'messageId (plist-get hit :match)) query)))
 
+(defvar t3-shell-recall-history nil
+  "Minibuffer history of recall queries.")
+
 (defun t3-shell-recall--read-query ()
   "Interactive arguments of the recall commands: (QUERY SCOPE)."
   (let ((scope (and current-prefix-arg (or (t3-shell-recall--current-project)
                                            (user-error "Not in a T3 Shell with a project")))))
-    (list (read-string (if scope "Recall in this project: " "Recall: ")) scope)))
+    (list (read-string (if scope "Recall in this project: " "Recall: ") nil 't3-shell-recall-history) scope)))
 
 (defun t3-shell-recall--choose (query scope)
   "Search for QUERY (in SCOPE, a (ENV . PROJECT-ID), or everywhere) and read a hit."
@@ -359,6 +364,8 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   :parent special-mode-map
   "n" #'t3-shell-recall-reader-next-user
   "p" #'t3-shell-recall-reader-previous-user
+  "TAB" #'t3-shell-recall-reader-next-message
+  "<backtab>" #'t3-shell-recall-reader-previous-message
   "N" #'t3-shell-recall-reader-next-agent
   "P" #'t3-shell-recall-reader-previous-agent
   "]" #'t3-shell-recall-reader-next-message
@@ -367,7 +374,6 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   "m" #'t3-shell-recall-reader-export
   "RET" #'t3-shell-recall-reader-open-shell
   "o" #'t3-shell-recall-reader-open-shell
-  "g" #'t3-shell-recall-reader-refresh
   "?" #'describe-mode)
 
 (define-derived-mode t3-shell-recall-reader-mode special-mode "T3-Reader"
@@ -379,8 +385,10 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 \\[t3-shell-recall-reader-toggle-clean]  clean view (prompts and answers only) or full view
 \\[t3-shell-recall-reader-export]  Markdown of what the view shows, in a new buffer
 \\[t3-shell-recall-reader-open-shell]  open the thread in a shell at this message
-\\[t3-shell-recall-reader-refresh]  read the transcript again"
+\\[revert-buffer]  read the transcript again"
   (setq truncate-lines nil)
+  (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-recall-reader-refresh)))
+  (setq-local t3-shell-context-environment-function (lambda () (car t3-shell-recall-reader--source)))
   (setq-local t3-shell-markdown-link-function #'t3-shell-recall-reader--follow-link)
   (visual-line-mode 1))
 
@@ -514,6 +522,10 @@ and QUERY (or its first word) is highlighted in it."
       (remove-from-invisibility-spec 't3-shell-recall-activity))
     (t3-shell-recall--highlight start 't3-shell-recall-block query)))
 
+(defun t3-shell-recall-reader--ensure ()
+  "Signal a user error unless this is a reader buffer; return nil."
+  (unless (derived-mode-p 't3-shell-recall-reader-mode) (user-error "Not in a T3 reader buffer")))
+
 (defun t3-shell-recall-reader--move (direction kinds)
   "Move to the next (DIRECTION 1) or previous (-1) visible block start of KINDS."
   (let ((pos (point)) found)
@@ -532,29 +544,35 @@ and QUERY (or its first word) is highlighted in it."
 
 (defun t3-shell-recall-reader-next-user ()
   "Go to the next prompt."
-  (interactive) (t3-shell-recall-reader--move 1 '(user)))
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
+  (t3-shell-recall-reader--move 1 '(user)))
 (defun t3-shell-recall-reader-previous-user ()
   "Go to the previous prompt."
-  (interactive) (t3-shell-recall-reader--move -1 '(user)))
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
+  (t3-shell-recall-reader--move -1 '(user)))
 (defun t3-shell-recall-reader-next-agent ()
   "Go to the next answer."
-  (interactive) (t3-shell-recall-reader--move 1 '(agent)))
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
+  (t3-shell-recall-reader--move 1 '(agent)))
 (defun t3-shell-recall-reader-previous-agent ()
   "Go to the previous answer."
-  (interactive) (t3-shell-recall-reader--move -1 '(agent)))
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
+  (t3-shell-recall-reader--move -1 '(agent)))
 (defun t3-shell-recall-reader-next-message ()
   "Go to the next prompt or answer."
-  (interactive) (t3-shell-recall-reader--move 1 '(user agent)))
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
+  (t3-shell-recall-reader--move 1 '(user agent)))
 (defun t3-shell-recall-reader-previous-message ()
   "Go to the previous prompt or answer."
-  (interactive) (t3-shell-recall-reader--move -1 '(user agent)))
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
+  (t3-shell-recall-reader--move -1 '(user agent)))
 
 (defun t3-shell-recall-reader--clean-p ()
   (and (listp buffer-invisibility-spec) (memq 't3-shell-recall-activity buffer-invisibility-spec) t))
 
 (defun t3-shell-recall-reader-toggle-clean ()
   "Switch between the clean view (prompts and answers) and the full view."
-  (interactive)
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
   (if (t3-shell-recall-reader--clean-p)
       (remove-from-invisibility-spec 't3-shell-recall-activity)
     (add-to-invisibility-spec 't3-shell-recall-activity))
@@ -571,7 +589,7 @@ and QUERY (or its first word) is highlighted in it."
   "Show the reader's thread as Markdown in a new buffer and return that buffer.
 The clean view exports prompts and answers; the full view adds each tool,
 thought and other activity as a quoted line."
-  (interactive)
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
   (pcase-let* ((`(,_env ,_thread ,title ,rows) (or t3-shell-recall-reader--source (user-error "Nothing read yet")))
                (clean (t3-shell-recall-reader--clean-p))
                (buffer (generate-new-buffer (format "*T3 Markdown: %s*" title))))
@@ -591,22 +609,23 @@ thought and other activity as a quoted line."
 
 (defun t3-shell-recall-reader-open-shell ()
   "Open this reader's thread in a T3 Shell at the message at point."
-  (interactive)
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
   (pcase-let ((`(,env ,thread ,_title ,_rows) (or t3-shell-recall-reader--source (user-error "Nothing read yet")))
               (block (get-text-property (point) 't3-shell-recall-block)))
     (t3-shell-recall-open env thread (plist-get block :message))))
 
 (defun t3-shell-recall-reader-refresh ()
   "Read this reader's transcript from T3 again."
-  (interactive)
+  (interactive (t3-shell-recall-reader--ensure) t3-shell-recall-reader-mode)
   (pcase-let ((`(,env ,thread ,_title ,_rows) (or t3-shell-recall-reader--source (user-error "Nothing read yet"))))
     (t3-shell-recall-read-thread env thread)))
 
 ;;;###autoload
 (defun t3-shell-recall-reader ()
-  "Read the current shell's thread in the reader view, at the message at point."
-  (interactive)
-  (let* ((session (or (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell")))
+  "Read the current shell's or viewport's thread in the reader view.
+Point goes to the message at point."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let* ((session (t3-shell-current-session))
          (thread (or (t3-shell-session-thread-id session) (user-error "This shell has no thread yet")))
          (item (alist-get 'item (get-text-property (point) 't3-shell-row))))
     (t3-shell-recall-read-thread (t3-shell-session-env session) thread
@@ -646,7 +665,7 @@ This shell's come first, with no repeats."
 ;;;###autoload
 (defun t3-shell-recall-input ()
   "Replace the prompt with an earlier prompt from this or another open shell."
-  (interactive)
+  (interactive nil t3-shell-mode)
   (unless (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell"))
   (let* ((prompts (t3-shell-recall--prompts (current-buffer)))
          (_ (unless prompts (user-error "No earlier prompts")))
@@ -674,12 +693,23 @@ This shell's come first, with no repeats."
 (defvar-local t3-shell--find-state nil
   "Plist (:query QUERY :index INDEX :total TOTAL) from `t3-shell-find'.")
 
+(defvar t3-shell-find-history nil
+  "Minibuffer history of `t3-shell-find' queries.")
+
+(defun t3-shell-find--ensure ()
+  "Signal a user error unless this is a shell or a viewport's view page."
+  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
+    (user-error "Not in a T3 Shell or viewport")))
+
 ;;;###autoload
 (defun t3-shell-find (query &optional index)
   "Search this thread's full history for QUERY via the helper and jump to INDEX.
 From a viewport's view page, search its shell's thread and show the match's
-page."
-  (interactive (list (read-string "Find in thread: ")))
+page.  The last query is the default."
+  (interactive (progn (t3-shell-find--ensure)
+                      (let ((last (plist-get t3-shell--find-state :query)))
+                        (list (read-string (format-prompt "Find in thread" last) nil 't3-shell-find-history last))))
+               t3-shell-mode t3-shell-viewport-view-mode)
   (when (string-blank-p query) (user-error "Enter text to search"))
   (let* ((buffer (current-buffer))
          (shell (if (and (not (t3-shell-buffer-session buffer))
@@ -712,7 +742,7 @@ page."
 ;;;###autoload
 (defun t3-shell-find-next ()
   "Jump to the next match from the last `t3-shell-find'."
-  (interactive)
+  (interactive (t3-shell-find--ensure) t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((query (or (plist-get t3-shell--find-state :query) (user-error "Run `t3-shell-find' first")))
          (total (or (plist-get t3-shell--find-state :total) 0))
          (index (or (plist-get t3-shell--find-state :index) 0)))
@@ -721,7 +751,7 @@ page."
 ;;;###autoload
 (defun t3-shell-find-previous ()
   "Jump to the previous match from the last `t3-shell-find'."
-  (interactive)
+  (interactive (t3-shell-find--ensure) t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((query (or (plist-get t3-shell--find-state :query) (user-error "Run `t3-shell-find' first")))
          (total (or (plist-get t3-shell--find-state :total) 0))
          (index (or (plist-get t3-shell--find-state :index) 0)))

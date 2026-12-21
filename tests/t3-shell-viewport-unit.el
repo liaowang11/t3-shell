@@ -1220,3 +1220,51 @@
           (should-not (re-search-forward "^f[ ,]" nil t))
           (goto-char (point-min))
           (should (re-search-forward "^n, .*TAB +Next item" nil t)))))))
+
+;;;; Ergonomics
+
+(ert-deftest t3-shell-viewport-reply-elsewhere-leaves-the-buffer-alone ()
+  "Regression: M-x t3-shell-viewport-reply in another buffer turned it into a compose page and erased it."
+  (with-temp-buffer
+    (text-mode)
+    (insert "precious text")
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "Asked about another buffer's text")))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) (ert-fail "Asked about another buffer's text")))
+              ((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Prompted"))))
+      (dolist (command '(t3-shell-viewport-reply t3-shell-viewport-quote-reply t3-shell-viewport-compose-cancel
+                         t3-shell-viewport-previous-page t3-shell-viewport-next-page t3-shell-viewport-first-page
+                         t3-shell-viewport-last-page t3-shell-viewport-refresh t3-shell-viewport-compose-submit
+                         t3-shell-viewport-compose-alternate-submit t3-shell-viewport-compose-queue
+                         t3-shell-viewport-compose-send t3-shell-viewport-compose-previous-input
+                         t3-shell-viewport-compose-next-input t3-shell-viewport-compose-recall
+                         t3-shell-viewport-follow-up t3-shell-viewport-interrupt t3-shell-viewport-thread-commands
+                         t3-shell-viewport-toggle-fold t3-shell-viewport-press t3-shell-viewport-return
+                         t3-shell-viewport-help t3-shell-viewport-queue t3-shell-viewport-review-work
+                         t3-shell-viewport-view t3-shell-viewport-compose t3-shell-viewport-toggle))
+        (should (command-modes command))
+        (should-error (call-interactively command) :type 'user-error)))
+    (should (eq major-mode 'text-mode))
+    (should (equal "precious text" (buffer-string)))))
+
+(ert-deftest t3-shell-viewport-keys-context-and-revert ()
+  "Details is C-c C-i, q quits the window, g reverts through the page refresh; the session's server is the context."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "Ask" "Answer")))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+      (with-current-buffer viewport
+        (should (eq (t3-shell-session-env session) (t3-shell-context-environment)))
+        (should (eq #'t3-shell-details (key-binding (kbd "C-c C-i"))))
+        (should-not (key-binding (kbd "C-c i")))
+        (should (eq #'quit-window (key-binding "q")))
+        (should (eq #'revert-buffer (key-binding "g")))
+        (let (refreshed)
+          (cl-letf (((symbol-function 't3-shell-viewport-refresh) (lambda () (setq refreshed t))))
+            (revert-buffer))
+          (should refreshed))
+        (t3-shell-viewport-reply)
+        (should (derived-mode-p 't3-shell-viewport-compose-mode))
+        (should (eq (t3-shell-session-env session) (t3-shell-context-environment)))
+        (should (eq #'t3-shell-details (key-binding (kbd "C-c C-i"))))
+        (should-not (key-binding (kbd "C-c i")))
+        (should (string-search (key-description (where-is-internal #'t3-shell-actions nil t))
+                               mode-line-process))))))

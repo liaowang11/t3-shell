@@ -54,12 +54,22 @@ Never expose an invalid configured URL (it might contain a pairing secret)."
                             (when (and pairing (equal state "Needs pairing")) '("Pair"))
                             (unless (member state '("Ready" "Loading")) (list (if env "Retry" "Connect")))
                             (when (and pairing (not (member state '("Needs pairing" "Ready" "Loading")))) '("Pair"))
-                            '("Diagnostics")))
+                            '("Diagnostics")
+                            (when (and env (memq env (t3-shell--environments-on))) '("Disconnect"))
+                            (when (and env (eq (t3-shell-env-auth-mode env) 'pairing)
+                                       (not (eq (t3-shell-env-auth-failed env) 'unpaired)))
+                              '("Unpair"))))
            (choice (completing-read (format "%s · %s: " (t3-shell-connections--name url) state)
                                     actions nil t nil nil (car actions))))
       (pcase choice
         ("Retry projects" (funcall retry-projects))
         ("Diagnostics" (t3-shell-connections--diagnose url detail))
+        ("Disconnect" (t3-shell-disconnect env))
+        ("Unpair"
+         ;; Reuse the command's confirmation, aimed at this row's server.
+         (let ((t3-shell-context-environment-function (lambda () env))
+               (current-prefix-arg nil))
+           (call-interactively #'t3-shell-unpair)))
         ("Pair" (t3-shell-pair url (read-passwd (format "One-time pairing code for %s: " (t3-shell-connections--name url)))
                                (plist-get server :name) nil (plist-get server :client-label)))
         ((or "Connect" "Retry")
@@ -76,12 +86,13 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
   (unless hosts-only
     (insert (propertize "  Connect or pair…  [RET]\n" 't3-shell-connection-row '(nil) 'mouse-face 'highlight))))
 
-(defun t3-shell-connections--activate ()
-  "Use the connection action on the current line."
-  (interactive)
+(defun t3-shell-connections-act-at-point ()
+  "Choose an action for the server on the current line."
+  (interactive nil t3-shell-connections-mode)
   (if-let* ((row (get-text-property (line-beginning-position) 't3-shell-connection-row)))
       (t3-shell-connections--act (car row))
-    (user-error "Choose a connection row")))
+    (user-error "No T3 server on this line")))
+
 
 (defun t3-shell-connections--refresh (&rest _)
   (when-let* ((buffer (get-buffer "*T3 Connections*")))
@@ -96,12 +107,16 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
 
 (defvar-keymap t3-shell-connections-mode-map
   :parent special-mode-map
-  "RET" #'t3-shell-connections--activate
-  "g" #'t3-shell-connections--refresh)
+  "RET" #'t3-shell-connections-act-at-point
+  "n" #'next-line
+  "p" #'previous-line)
 
 (define-derived-mode t3-shell-connections-mode special-mode "T3 Connections"
   "Connection state and explicit actions for T3 hosts."
-  (setq-local header-line-format " T3 servers · RET actions · g refresh")
+  (setq-local revert-buffer-function #'t3-shell-connections--refresh)
+  (setq-local header-line-format
+              (substitute-command-keys
+               " T3 servers · \\<t3-shell-connections-mode-map>\\[t3-shell-connections-act-at-point] actions · \\[revert-buffer] refresh"))
   (add-hook 'kill-buffer-hook
             (lambda () (remove-hook 't3-shell-client-state-functions #'t3-shell-connections--refresh)) nil t))
 

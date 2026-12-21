@@ -185,7 +185,7 @@ Commands at point are offered only in the shell, where point is on a row."
 
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
-     t3-shell-jump-to-request t3-shell-actions--inspect-in-shell t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
+     t3-shell-jump-to-request t3-shell-inspect-request-in-shell t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
      t3-shell-queue t3-shell-viewport-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
      t3-shell-viewport-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
@@ -195,12 +195,13 @@ Commands at point are offered only in the shell, where point is on a row."
     ("Destination and model" t3-shell-set-destination t3-shell-choose-branch t3-shell-create-branch t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
-     t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-actions--new-here
+     t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-new-in-project
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-export-plan)
-    ("Go elsewhere" t3-shell-actions--start t3-shell-switch t3-shell-recall t3-shell-recall-read
+    ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
-     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect))
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect
+     t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
 (defun t3-shell-actions--group (choice)
@@ -239,22 +240,28 @@ A viewport reaches thread commands through its own thread-map prefix."
                      (display-sort-function . identity) (cycle-sort-function . identity))
         (complete-with-action action labels string predicate)))))
 
-(defun t3-shell-actions--start ()
-  "Open the project picker, regardless of the automatic session strategy."
+;;;###autoload
+(defun t3-shell-choose-project ()
+  "Choose a project thread or start a draft, regardless of the session strategy.
+This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
   (interactive)
   (t3-shell '(16)))
 
-(defun t3-shell-actions--new-here ()
-  "Start an empty draft in this session's project (not its worktree)."
-  (interactive)
+(defun t3-shell-new-in-project ()
+  "Start an empty draft in this session's project, in its root checkout."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((s (t3-shell-actions--session)))
+    (unless (and s (t3-shell-session-project-id s))
+      (user-error "Not in a T3 shell with a project"))
     (t3-shell-new (t3-shell-session-env s) (t3-shell-session-project-id s) nil t)))
 
-(defun t3-shell-actions--inspect-in-shell ()
+(defun t3-shell-inspect-request-in-shell ()
   "Visit the owning shell's pending request; leave the viewport draft untouched."
-  (interactive)
-  (let ((shell (t3-shell-session-buffer (t3-shell-actions--session))))
-    (pop-to-buffer shell t3-shell-display-action)
+  (interactive nil t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let ((s (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+                (t3-shell-actions--session))))
+    (unless s (user-error "Not in a T3 viewport"))
+    (pop-to-buffer (t3-shell-session-buffer s) t3-shell-display-action)
     (t3-shell-jump-to-request)))
 
 (defun t3-shell-actions--child-parent ()
@@ -328,7 +335,7 @@ A viewport reaches thread commands through its own thread-map prefix."
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
    (when (and s (t3-shell-actions--waiting-p s)
               (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
-     '(("Inspect pending request in owning shell" t3-shell-actions--inspect-in-shell)))
+     '(("Inspect pending request in owning shell" t3-shell-inspect-request-in-shell)))
    (cond
     ((and s (derived-mode-p 't3-shell-mode))
      (append
@@ -364,10 +371,10 @@ A viewport reaches thread commands through its own thread-map prefix."
              (when t3-shell-sidebar--scope
                '(("New draft in this sidebar's project scope" t3-shell-sidebar-new)
                  ("Search messages and titles in this sidebar" t3-shell-sidebar-search))))))
-   (unless s '(("Choose a project thread or start a new draft" t3-shell-actions--start)))
+   (unless s '(("Choose a project thread or start a new draft" t3-shell-choose-project)))
    (when (and s (t3-shell-session-project-id s)
               (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))
-     '(("New draft in this project (root checkout)" t3-shell-actions--new-here)))
+     '(("New draft in this project (root checkout)" t3-shell-new-in-project)))
    '(("Switch or resume by thread title" t3-shell-switch)
      ("Search messages and open a live thread" t3-shell-recall)
      ("Search messages and read a transcript" t3-shell-recall-read)
@@ -379,11 +386,14 @@ A viewport reaches thread commands through its own thread-map prefix."
      ("Inspect usage and account limits" t3-shell-usage)
      ("Manage providers and server settings" t3-shell-settings))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
-   '(("Connect to a server" t3-shell-connect))))
+   '(("Connect to a server" t3-shell-connect))
+   (when (t3-shell--environments-on) '(("Disconnect a server" t3-shell-disconnect)))))
 
 ;;;###autoload
 (defun t3-shell-actions ()
-  "Choose a workflow in this buffer.  Opening or cancelling does not contact T3."
+  "Choose a workflow in this buffer.  Opening or cancelling does not contact T3.
+A prefix argument is passed on to the chosen command; for example,
+\\[universal-argument] then \"Open terminal in checkout\" opens a fresh terminal."
   (interactive)
   (let* ((buffer (current-buffer)) (target (t3-shell-actions--target))
          (choices (t3-shell-actions--choices))
@@ -409,7 +419,7 @@ A viewport reaches thread commands through its own thread-map prefix."
                        (and (equal-including-properties (car draft) (buffer-substring t3-shell--input-start (point-max)))
                             (equal (cdr draft) t3-shell-compose--files))))
         (user-error "T3 context changed; reopen Actions before continuing"))
-      (let ((current-prefix-arg nil)) (call-interactively (t3-shell-actions--command (cadr selected)))))))
+      (call-interactively (t3-shell-actions--command (cadr selected))))))
 
 (provide 't3-shell-actions)
 ;;; t3-shell-actions.el ends here

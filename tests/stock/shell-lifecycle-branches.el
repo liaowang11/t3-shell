@@ -148,7 +148,7 @@ Return (REF FAILURE LABELS)."
          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (q) (push q questions) t)))
            (t3-shell-test-in shared "C-c C-x d")
            (t3-shell-test-wait "the last delete" (lambda () (not (buffer-live-p shared))) 60))
-         (unless (and (= 2 (length questions)) (string-match-p (regexp-quote "remove worktree") (car questions)))
+         (unless (and (= 2 (length questions)) (string-match-p (regexp-quote "Delete the worktree too") (car questions)))
            (error "Deleting the last thread asked %S" questions))
          (t3-shell-test-wait "the worktree removal" (lambda () (not (file-directory-p linked))) 60))
        (princ "Deleting one of two threads in a worktree asked nothing about it; deleting the last asked separately and removed it.\n"))

@@ -26,7 +26,8 @@
     (file-name-as-directory (expand-file-name path))))
 
 (defun t3-shell-tools--run-script (session script)
-  "Run SCRIPT only in the explicitly confirmed checkout of SESSION."
+  "Run SCRIPT only in the explicitly confirmed checkout of SESSION.
+Answering no at the confirmation does nothing and returns nil."
   (let* ((env (t3-shell-tools--host session))
          (project (t3-shell-project env (t3-shell-session-project-id session)))
          (root (or (alist-get 'workspaceRoot project) (user-error "No project root")))
@@ -40,16 +41,15 @@
                 (cons (if (equal project-dir directory) "T3CODE_WORKTREE_PATH"
                         (concat "T3CODE_WORKTREE_PATH=" (file-local-name directory)))
                       compilation-environment))))
-    (unless (yes-or-no-p (format "Run in %s on %s?\n%s\n" directory (t3-shell-env-display-label env) command))
-      (user-error "Script cancelled"))
-    (unless (equal default-directory (t3-shell-tools--directory session)) (user-error "Checkout changed"))
-    (unless (file-directory-p default-directory) (user-error "Checkout does not exist"))
-    (compilation-start command 'compilation-mode (lambda (_) (generate-new-buffer-name name)))))
+    (when (yes-or-no-p (format "Run in %s on %s?\n%s\n" directory (t3-shell-env-display-label env) command))
+      (unless (equal default-directory (t3-shell-tools--directory session)) (user-error "Checkout changed"))
+      (unless (file-directory-p default-directory) (user-error "Checkout does not exist"))
+      (compilation-start command 'compilation-mode (lambda (_) (generate-new-buffer-name name))))))
 
 ;;;###autoload
 (defun t3-shell-project-scripts ()
   "Run, add or edit T3 project scripts for this thread's checkout."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-current-session)) (env (t3-shell-tools--host session))
          (id (or (t3-shell-session-project-id session) (user-error "Choose a project first")))
          (result (t3-shell-request-sync env "project-scripts" `((projectId . ,id)) 15))
@@ -91,10 +91,11 @@ With FRESH, start another shell buffer."
 
 ;;;###autoload
 (defun t3-shell-terminal (&optional fresh)
-  "Open a terminal at this thread's checkout.  With FRESH, start another.
+  "Open a terminal at this thread's checkout.
+With a prefix argument (FRESH), start another terminal instead of reusing one.
 Uses Ghostel bridged to T3 Code's server PTY when available and enabled via
 `t3-shell-terminal-backend'; otherwise falls back to an Emacs `shell'."
-  (interactive "P")
+  (interactive "P" t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-current-session))
          (_ (t3-shell-tools--host session))
          (use-ghostel (and (not (eq t3-shell-terminal-backend 'shell))
@@ -127,8 +128,9 @@ Uses Ghostel bridged to T3 Code's server PTY when available and enabled via
 
 ;;;###autoload
 (defun t3-shell-browser (&optional manual)
-  "Open a project preview in the system browser. With MANUAL, enter a URL."
-  (interactive "P")
+  "Open a project preview in the system browser.
+With a prefix argument (MANUAL), enter a URL instead of choosing a preview."
+  (interactive "P" t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-current-session)) (env (t3-shell-tools--host session))
          (project (t3-shell-session-project-id session))
          (rows (unless manual

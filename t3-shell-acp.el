@@ -17,6 +17,8 @@
 (require 't3-shell)
 (require 't3-shell-projects)
 
+(declare-function t3-shell-recall--current-project "t3-shell-recall")
+
 (defconst t3-shell-acp--more "Load more sessions..." "Completion candidate that fetches the next page.")
 
 (defun t3-shell-acp--usable-instances (instances)
@@ -54,16 +56,19 @@ With DELETABLE, only sessions never imported, which stock lets you delete."
 
 (defun t3-shell-acp--read-target ()
   "Return (ENV . PROJECT) for the target checkout.
-That is the checkout at point in the project index, else read both."
-  (if (derived-mode-p 't3-shell-projects-mode)
-      (t3-shell-projects--read-checkout (t3-shell-projects--members))
-    (let* ((env (t3-shell-read-environment "T3 server: " t))
-           (choices (mapcar (lambda (p) (cons (format "%s  %s" (alist-get 'title p)
-                                                      (abbreviate-file-name (or (alist-get 'workspaceRoot p) "")))
-                                              p))
-                            (t3-shell-projects env))))
-      (unless choices (user-error "This T3 server has no project"))
-      (cons env (cdr (assoc (completing-read "Project: " choices nil t) choices))))))
+That is the checkout at point in the project index, else the project of the
+shell or viewport, else read both, offering the current buffer's server."
+  (require 't3-shell-recall)
+  (cond
+   ((derived-mode-p 't3-shell-projects-mode)
+    (t3-shell-projects--read-checkout (t3-shell-projects--members)))
+   ((when-let* ((current (t3-shell-recall--current-project)))
+      (cons (car current)
+            (or (seq-find (lambda (p) (equal (cdr current) (alist-get 'id p))) (t3-shell-projects (car current)))
+                `((id . ,(cdr current)))))))
+   (t
+    (let ((env (t3-shell-read-environment "ACP sessions on: " t nil (t3-shell-context-environment))))
+      (cons env (t3-shell-read-project env))))))
 
 (defun t3-shell-acp--read-instance (env)
   "Read one of ENV's ACP instances that list sessions; return it."
@@ -100,8 +105,10 @@ DELETABLE restricts the choice as `t3-shell-acp--choices' does."
 ;;;###autoload
 (defun t3-shell-acp-sessions (&optional delete)
   "Import a session an ACP agent keeps for a project as a T3 thread and open it.
-In the project index the project is the checkout at point.  With DELETE (prefix
-argument), permanently delete a native session that was never imported instead."
+In the project index the project is the checkout at point; in a shell or
+viewport, its project.  Elsewhere read the server, offering the current
+buffer's, and the project.  With a prefix argument (DELETE), permanently
+delete a native session that was never imported instead."
   (interactive "P")
   (let* ((target (t3-shell-acp--read-target))
          (env (car target))
@@ -115,11 +122,12 @@ argument), permanently delete a native session that was never imported instead."
          (name (or (t3-shell-string (alist-get 'title session)) id)))
     (cond
      (delete
-      (when (yes-or-no-p (format "Permanently delete native ACP session \"%s\"? " name))
-        (t3-shell-request env "acp-session-delete" `(,@params (sessionId . ,id))
-                          (lambda (_result failure)
-                            (message "T3: %s" (or failure (format "Deleted ACP session %s" name))))
-                          90)))
+      (unless (yes-or-no-p (format "Permanently delete native ACP session \"%s\"? " name))
+        (user-error "Cancelled"))
+      (t3-shell-request env "acp-session-delete" `(,@params (sessionId . ,id))
+                        (lambda (_result failure)
+                          (message "T3: %s" (or failure (format "Deleted ACP session %s" name))))
+                        90))
      ((not (t3-shell-acp--needs-import session))
       (message "T3: ACP session already imported")
       (t3-shell-open-thread env (alist-get 'importedThreadId session) t))

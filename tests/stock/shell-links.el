@@ -328,11 +328,11 @@
              (error "Prompt links opened %S and %S" (t3-links-test-input first) (t3-links-test-input second-draft)))
            ;; A repository this server lacks: offered without a project, still unsent.
            (let* ((offered nil)
-                 (missing (cl-letf (((symbol-function 'completing-read)
-                                     (lambda (_prompt choices &rest _) (setq offered choices) "Use without a project")))
+                 (missing (cl-letf (((symbol-function 'y-or-n-p)
+                                     (lambda (prompt) (setq offered prompt) t)))
                             (t3-links-test-call #'t3-shell-links-open
                                                 "https://app.t3.codes/new?prompt=Review+this+repository&repo=example%2Fprompt-onboarding-fixture"))))
-             (unless (and (member "Use without a project" offered)
+             (unless (and (string-search "example/prompt-onboarding-fixture" (or offered ""))
                           (equal "Review this repository" (t3-links-test-input missing))
                           (null (t3-shell-session-project-id (t3-shell-test-session missing))))
                (error "The missing-repository prompt link opened %S (offered %S, project %S)" (t3-links-test-input missing) offered (t3-shell-session-project-id (t3-shell-test-session missing))))

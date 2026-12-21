@@ -443,3 +443,126 @@
                   (should (string-search "Offline" (buffer-string)))
                   (should (string-search "Alpha" (buffer-string)))))))
         (when (buffer-live-p index) (kill-buffer index))))))
+
+;;;; Keys, context and guards
+
+(ert-deftest t3-shell-projects-keys-follow-emacs-conventions ()
+  (let ((map t3-shell-projects-mode-map))
+    (pcase-dolist (`(,key . ,command)
+                   '(("c" . t3-shell-projects-new-thread) ("r" . t3-shell-projects-rename)
+                     ("D" . t3-shell-projects-remove) ("f" . t3-shell-projects-filter)
+                     ("/" . t3-shell-projects-filter) ("C-c C-a" . t3-shell-actions)
+                     ;; n and p move by line, as in any tabulated list.
+                     ("n" . next-line) ("p" . previous-line)))
+      (should (equal (cons key command) (cons key (lookup-key map (kbd key)))))))
+  ;; The clone list refreshes through `revert-buffer', like any tabulated list.
+  (should (eq 'revert-buffer (lookup-key t3-shell-projects-clones-mode-map (kbd "g"))))
+  (should (eq 't3-shell-projects-settings-cancel (lookup-key t3-shell-projects-settings-mode-map (kbd "C-c C-k")))))
+
+(ert-deftest t3-shell-projects-context-server-is-the-row-at-point ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (let ((one (t3-shell-env-by-url "one")))
+      ;; A group on one server is that server's; a group across servers names none.
+      (t3-shell-projects-unit--goto '(group "repo:other"))
+      (should (eq one (t3-shell-context-environment)))
+      (t3-shell-projects-unit--goto '(group "repo:spoon"))
+      (should-not (t3-shell-context-environment))
+      (t3-shell-projects-toggle-checkouts)
+      (t3-shell-projects-unit--goto '(checkout "two" "b"))
+      (should (eq (t3-shell-env-by-url "two") (t3-shell-context-environment)))
+      (goto-char (point-max))
+      (should-not (t3-shell-context-environment)))))
+
+(ert-deftest t3-shell-projects-commands-read-the-server-of-the-row ()
+  (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+    (t3-shell-projects--render)
+    (t3-shell-projects-toggle-checkouts)
+    (t3-shell-projects-unit--goto '(checkout "two" "b"))
+    (let ((two (t3-shell-env-by-url "two")) created defaults)
+      (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Fresh"))
+                ((symbol-function 't3-shell-request)
+                 (lambda (env method params &rest _) (push (list env method params) created))))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest args) (ert-fail (list 'asked args)))))
+          (call-interactively #'t3-shell-projects-create))
+        (should (equal (list two "project-create" '((title . "Fresh"))) (pop created)))
+        ;; With a prefix argument, choose; the row's server is the default.
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_prompt choices _pred _req _init _hist default)
+                     (push default defaults)
+                     (car (rassq (t3-shell-env-by-url "one") choices)))))
+          (let ((current-prefix-arg '(4))) (call-interactively #'t3-shell-projects-create)))
+        (should (string-prefix-p "two" (car defaults)))
+        (should (eq (t3-shell-env-by-url "one") (car (pop created))))))))
+
+(defconst t3-shell-projects-unit--anywhere
+  '(t3-shell-projects-index t3-shell-projects-add t3-shell-projects-create t3-shell-projects-browse
+    t3-shell-projects-clone t3-shell-projects-clone-hosted t3-shell-projects-clones
+    t3-shell-projects-import-sessions)
+  "Project commands meant to run from any buffer.")
+
+(ert-deftest t3-shell-projects-commands-refuse-other-buffers-before-asking ()
+  (dolist (spec `((,t3-shell-projects-mode-map t3-shell-projects-mode)
+                  (,t3-shell-projects-clones-mode-map t3-shell-projects-clones-mode)
+                  (,t3-shell-projects-settings-mode-map t3-shell-projects-settings-mode)))
+    (pcase-let ((`(,map ,mode) spec)
+                (commands nil))
+      (cl-labels ((walk (keymap)
+                    (map-keymap (lambda (_event binding)
+                                  (cond ((keymapp binding) (walk binding))
+                                        ((and (symbolp binding) (commandp binding)
+                                              (string-prefix-p "t3-shell-projects-" (symbol-name binding))
+                                              (not (memq binding t3-shell-projects-unit--anywhere)))
+                                         (push binding commands))))
+                                keymap)))
+        (walk map))
+      (should commands)
+      (dolist (command commands)
+        (should (equal (list command mode) (list command (car (memq mode (command-modes command))))))
+        (with-temp-buffer
+          (cl-letf* ((fail (lambda (&rest args) (ert-fail (list 'prompted command args))))
+                     ((symbol-function 'read-string) fail) ((symbol-function 'completing-read) fail)
+                     ((symbol-function 'completing-read-multiple) fail)
+                     ((symbol-function 'yes-or-no-p) fail) ((symbol-function 'y-or-n-p) fail))
+            (should (equal (list command 'user-error)
+                           (list command (car (should-error (call-interactively command) :type 'user-error)))))))))))
+
+(ert-deftest t3-shell-projects-clone-cancel-names-the-destination ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((one (t3-shell-env-by-url "one")) asked sent)
+      (unwind-protect
+          (let ((t3-shell-projects--clones (make-hash-table :test #'equal)))
+            (puthash "one" '(((projectId . "p1") (destinationPath . "/w/clone") (phase . "running"))) t3-shell-projects--clones)
+            (with-current-buffer (t3-shell-projects--clones-buffer)
+              (goto-char (point-min))
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt asked) nil))
+                        ((symbol-function 'yes-or-no-p) (lambda (&rest _) (ert-fail "Asked with yes-or-no-p")))
+                        ((symbol-function 't3-shell-request) (lambda (&rest args) (push args sent))))
+                (t3-shell-projects-clone-cancel))
+              (should (string-search "/w/clone" (car asked)))
+              (should-not sent)
+              ;; g asks the servers for the list again.
+              (cl-letf (((symbol-function 't3-shell-connected-environments) (lambda () (list one)))
+                        ((symbol-function 't3-shell-request) (lambda (_env method &rest _) (push method sent))))
+                (revert-buffer))
+              (should (equal '("clone-watch") sent))))
+        (when (get-buffer t3-shell-projects--clones-buffer-name) (kill-buffer t3-shell-projects--clones-buffer-name))))))
+
+(ert-deftest t3-shell-projects-settings-cancel-asks-only-when-changed ()
+  (let (asked)
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (push prompt asked) nil)))
+      (let ((buffer (generate-new-buffer "*T3 Settings: unit*")))
+        (with-current-buffer buffer
+          (t3-shell-projects-settings-mode)
+          (insert "{}")
+          (call-interactively #'t3-shell-projects-settings-cancel))
+        (should (buffer-live-p buffer))
+        (should asked)
+        (setq asked nil)
+        (with-current-buffer buffer
+          (set-buffer-modified-p nil)
+          (call-interactively #'t3-shell-projects-settings-cancel))
+        (should-not asked)
+        (should-not (buffer-live-p buffer))))))
+
+;;; t3-shell-projects-unit.el ends here

@@ -54,10 +54,11 @@
       ('remove nil)
       (group group))))
 
-;;;###autoload
 (defun t3-shell-sidebar-group-threads ()
-  "Assign the marked threads or this thread to a new or existing T3 group."
-  (interactive)
+  "Assign the marked threads or this thread to a new or existing T3 group.
+On a named group heading, choose an operation for the group instead."
+  (interactive nil t3-shell-sidebar-mode)
+  (t3-shell-sidebar--check)
   (if (get-text-property (point) 't3-shell-sidebar-thread-group)
       (t3-shell-sidebar-group-menu)
     (let* ((targets (t3-shell-sidebar--targets))
@@ -74,10 +75,12 @@
     (select-window (t3-shell-sidebar--main-window))
     (t3-shell-new (car checkout) (cdr checkout) (list :group group) t)))
 
-;;;###autoload
 (defun t3-shell-sidebar-group-menu ()
-  "Choose an operation for the named group under point, across connected hosts."
-  (interactive)
+  "Choose an operation for the named group under point, across connected hosts.
+Only ungrouping asks for confirmation; the other operations are undone the
+same way they are done."
+  (interactive nil t3-shell-sidebar-mode)
+  (t3-shell-sidebar--check)
   (let* ((id (or (cdr (get-text-property (point) 't3-shell-sidebar-thread-group))
                  (t3-shell-get (cdr (t3-shell-sidebar--entry-at-point)) 'group 'id)
                  (user-error "Move to a named thread group")))
@@ -105,8 +108,9 @@
                        (_ targets)))
            ;; An explicit group action leaves unrelated marks and their scope alone.
            (t3-shell-sidebar--menu-entry (car targets)))
-      (unless (or (equal choice "New thread in group")
-                  (yes-or-no-p (format "%s “%s” for %d threads across connected servers? " choice name (length affected))))
+      (when (and (equal choice "Ungroup threads")
+                 (not (y-or-n-p (format "Ungroup the %d threads of “%s” across connected servers? "
+                                        (length affected) name))))
         (user-error "Group unchanged"))
       (unless (equal hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
         (user-error "A target server changed. Reopen the group"))

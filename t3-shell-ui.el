@@ -644,27 +644,35 @@ OWNER is the rendering session, if known.  This is stock's ChildThreadApprovals.
 
 (defun t3-shell-request-accept ()
   "Accept the pending approval or answer the question card at point."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-request--invoke-action 'accept "y"))
 
 (defun t3-shell-request-accept-always ()
   "Always allow the pending approval card at point for this session."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-request--invoke-action 'accept-always "!"))
 
 (defun t3-shell-request-decline ()
   "Decline the pending approval or dismiss the question card at point."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-request--invoke-action 'decline "n" "d"))
 
 (defun t3-shell-request-view ()
   "View details or open the child thread for the pending request at point."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-request--invoke-action 'view "v" "o"))
 
 (defun t3-shell-request-answer-digit (n)
-  "Select option N (1-9) on the pending single-choice question card at point."
-  (interactive "nOption (1-9): ")
+  "Select option N (1-9) on the pending single-choice question card at point.
+Interactively, choose the option by its label."
+  (interactive
+   (progn
+     (unless (get-text-property (point) 't3-shell-request)
+       (user-error "Point is not on a pending T3 request"))
+     (let ((labels (alist-get 'options (get-text-property (point) 't3-shell-request-actions))))
+       (unless labels (user-error "This T3 request has no options to choose from"))
+       (list (1+ (seq-position labels (completing-read "Option: " labels nil t))))))
+   t3-shell-mode t3-shell-viewport-view-mode)
   (unless (get-text-property (point) 't3-shell-request)
     (user-error "Point is not on a pending T3 request"))
   (let* ((actions (get-text-property (point) 't3-shell-request-actions))
@@ -743,7 +751,10 @@ The question text and its answer, else \"Input requested\"."
                          (decline . ,(lambda () (t3-shell-dismiss-question request-id)))
                          ,@(when single
                              (let ((count (length (alist-get 'options (car questions)))))
-                               (list (cons 'digit (lambda (n)
+                               (list (cons 'options (seq-take (mapcar (lambda (o) (alist-get 'label o))
+                                                                      (alist-get 'options (car questions)))
+                                                              9))
+                                     (cons 'digit (lambda (n)
                                                     (unless (<= 1 n (min 9 count))
                                                       (user-error "That action is not available on this T3 request"))
                                                     (t3-shell-answer-digit request-id n)))))))))
@@ -903,6 +914,11 @@ a shell prefix, matching `agent-shell' viewports.")
          "")
        "\n"))))
 
+(defun t3-shell-ui--remove-queued (run-id text)
+  "Remove queued RUN-ID, whose prompt is TEXT, after confirmation."
+  (when (y-or-n-p (format "Remove the queued prompt “%s”? " (t3-shell-ui--first-line text 60)))
+    (t3-shell-queue-action "cancel" run-id)))
+
 (defun t3-shell-ui--queue-block (projection)
   (let* ((queued (t3-shell--queued-entries projection))
          (held (seq-some (lambda (entry) (t3-shell-truthy (alist-get 'queueHeld (car entry)))) queued)))
@@ -923,12 +939,14 @@ a shell prefix, matching `agent-shell' viewports.")
                                             (t3-shell-ui--first-line (alist-get 'text message) 70) "  "
                                             (t3-shell-ui-button "Steer (s)" (lambda () (t3-shell-queue-action "promote" run-id))) " "
                                             (t3-shell-ui-button "Edit (e)" (lambda () (t3-shell-queue-edit run-id))) " "
-                                            (t3-shell-ui-button "Remove (d)" (lambda () (t3-shell-queue-action "cancel" run-id)))
+                                            (t3-shell-ui-button "Remove (d)" (lambda () (t3-shell-ui--remove-queued
+                                                                                          run-id (alist-get 'text message))))
                                             "\n")))
                          (set-keymap-parent map t3-shell-ui-button-map)
                          (define-key map (kbd "s") (lambda () (interactive) (t3-shell-queue-action "promote" run-id)))
                          (define-key map (kbd "e") (lambda () (interactive) (t3-shell-queue-edit run-id)))
-                         (define-key map (kbd "d") (lambda () (interactive) (t3-shell-queue-action "cancel" run-id)))
+                         (define-key map (kbd "d") (lambda () (interactive)
+                                                     (t3-shell-ui--remove-queued run-id (alist-get 'text message))))
                          (when held
                            (define-key map (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil))))
                          (add-text-properties 0 (length line) (list 't3-shell-queue run-id 'keymap map) line)
@@ -1630,7 +1648,9 @@ BLOCKS is a list of (KEY . STRING)."
 
 (defun t3-shell-ui-toggle (&optional event)
   "Expand or collapse the fragment at point (or at mouse EVENT)."
-  (interactive (list last-nonmenu-event))
+  (interactive (progn (unless (derived-mode-p 't3-shell-mode) (user-error "Not in a T3 Shell"))
+                      (list last-nonmenu-event))
+               t3-shell-mode)
   (when (mouse-event-p event) (mouse-set-point event))
   (let ((key (or (get-text-property (point) 't3-shell-fold)
                  (get-text-property (point) 't3-shell-fold-body))))
@@ -1695,13 +1715,19 @@ requests.  A request card is one item: nothing inside it stops."
       (when (t3-shell-ui--item-start-p pos) (setq found pos)))
     found))
 
+(defun t3-shell-ui--ensure-transcript ()
+  "Signal a user error unless this is a shell or a viewport's view page."
+  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
+    (user-error "Not in a T3 Shell or viewport")))
+
 (defun t3-shell-ui-next-item (&optional n)
   "Move to the next item: a prompt, response, fragment, link, button or request.
 Code blocks, expanded tool output and figures are items too.  With N,
 move N times (negative goes back).  Where there is no further item,
 `t3-shell-ui-item-boundary-function' decides, as a viewport crossing
 onto the adjacent page does."
-  (interactive "p")
+  (interactive (progn (t3-shell-ui--ensure-transcript) (list (prefix-numeric-value current-prefix-arg)))
+               t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((n (or n 1)) (forward (> n 0)))
     (catch 'done
       (dotimes (_ (abs n))
@@ -1713,7 +1739,8 @@ onto the adjacent page does."
 
 (defun t3-shell-ui-previous-item (&optional n)
   "Move to the previous item N times; see `t3-shell-ui-next-item'."
-  (interactive "p")
+  (interactive (progn (t3-shell-ui--ensure-transcript) (list (prefix-numeric-value current-prefix-arg)))
+               t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-ui-next-item (- (or n 1))))
 
 (declare-function t3-shell-respond "t3-shell")

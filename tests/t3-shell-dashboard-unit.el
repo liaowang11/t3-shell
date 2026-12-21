@@ -120,4 +120,128 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
     (should-not requests)
     (should (buffer-live-p editor))))
 
+;;;; Ergonomics: mode restriction, context server, keys
+
+(require 't3-shell-usage)
+(require 't3-shell-settings)
+(require 't3-shell-scheduled)
+(require 't3-shell-forge)
+
+(defconst t3-shell-dashboard-unit--commands
+  '(t3-shell-dashboard-refresh t3-shell-dashboard-save t3-shell-dashboard-cancel
+    t3-shell-dashboard-next-row t3-shell-dashboard-previous-row
+    t3-shell-usage-refresh t3-shell-usage-range t3-shell-usage-toggle-days
+    t3-shell-settings-edit t3-shell-settings-refresh-provider
+    t3-shell-scheduled-new t3-shell-scheduled-edit t3-shell-scheduled-toggle t3-shell-scheduled-run
+    t3-shell-scheduled-delete t3-shell-scheduled-open
+    t3-shell-forge-search t3-shell-forge-filter t3-shell-forge-next-page t3-shell-forge-browse
+    t3-shell-forge-detail t3-shell-forge-comment t3-shell-forge-change-state t3-shell-forge-more-comments)
+  "Commands that only work in one kind of T3 view.")
+
+(ert-deftest t3-shell-dashboard-commands-refuse-other-buffers-before-asking ()
+  "Each view command names its modes and, run elsewhere, fails with a user error before any prompt."
+  (with-temp-buffer
+    (insert "precious text")
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 'read-number) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 'yes-or-no-p) (lambda (&rest _) (ert-fail "Prompted")))
+              ((symbol-function 't3-shell-request) (lambda (&rest _) (ert-fail "Requested"))))
+      (dolist (command t3-shell-dashboard-unit--commands)
+        (should (command-modes command))
+        (should (eq 'user-error (car (should-error (call-interactively command) :type 'user-error))))))
+    (should (equal "precious text" (buffer-string)))))
+
+(ert-deftest t3-shell-dashboard-host-names-the-server-to-reconnect ()
+  (t3-shell-dashboard-unit--with-view
+    (setf (t3-shell-env-state env) 'disconnected)
+    (should (string-search "One" (cadr (should-error (t3-shell-dashboard-host) :type 'user-error))))))
+
+(ert-deftest t3-shell-dashboard-open-makes-its-server-the-context-and-g-reverts ()
+  (let ((env (t3-shell-env--make :url "https://ctx.invalid" :name "Ctx" :id "ctx" :state 'connected))
+        refreshed buffer)
+    (save-window-excursion
+      (unwind-protect
+          (progn
+            (setq buffer (t3-shell-dashboard-open env "Context test" #'t3-shell-usage-mode
+                                                  (lambda () (setq refreshed t))))
+            (with-current-buffer buffer
+              (should (eq env (t3-shell-context-environment)))
+              ;; g is special-mode's revert-buffer, which reloads through the view.
+              (dolist (mode '(t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode
+                              t3-shell-forge-mode t3-shell-forge-detail-mode))
+                ;; Evil's g r copies the map's own g binding before the mode first runs.
+                (should (eq 'revert-buffer (lookup-key (symbol-value (intern (format "%s-map" mode))) "g")))
+                (with-temp-buffer (funcall mode) (should (eq 'revert-buffer (key-binding "g")))))
+              (should (eq 'revert-buffer (key-binding "g")))
+              (revert-buffer)
+              (should refreshed)))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest t3-shell-dashboard-views-open-on-the-context-server ()
+  "Without a prefix argument a view opens on the current buffer's server; C-u offers it as the default."
+  (let* ((one (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+         (two (t3-shell-env--make :url "https://two.invalid" :name "Two" :id "two" :state 'connected))
+         opened offered)
+    (cl-letf (((symbol-function 't3-shell-connected-environments) (lambda () (list one two)))
+              ((symbol-function 't3-shell-environments) (lambda () (list one two)))
+              ((symbol-function 't3-shell-dashboard-open) (lambda (env &rest _) (push env opened) (throw 'opened nil)))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt choices _pred _req _init _hist default)
+                 (setq offered default) (car (rassq one choices)))))
+      (with-temp-buffer
+        (setq-local t3-shell-context-environment-function (lambda () two))
+        (dolist (command '(t3-shell-usage t3-shell-settings t3-shell-scheduled-tasks
+                                          t3-shell-pull-requests t3-shell-issues))
+          (setq opened nil offered nil)
+          (let ((current-prefix-arg nil)) (catch 'opened (call-interactively command)))
+          (should (equal (list two) opened))
+          (should-not offered)
+          (setq opened nil)
+          (let ((current-prefix-arg '(4))) (catch 'opened (call-interactively command)))
+          (should (equal (list one) opened))
+          (should offered))))))
+
+(ert-deftest t3-shell-dashboard-cancel-asks-only-when-edited ()
+  (t3-shell-dashboard-unit--with-editor "{\"a\":1}"
+    (should (eq 't3-shell-dashboard-cancel (key-binding (kbd "C-c C-k"))))
+    (should (eq t3-shell-dashboard--env (t3-shell-context-environment)))
+    (goto-char (point-max)) (insert " ")
+    (let (asked)
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) nil)))
+        (t3-shell-dashboard-cancel))
+      (should (string-search "Thing" asked))
+      (should (buffer-live-p editor))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+        (t3-shell-dashboard-cancel))
+      (should-not (buffer-live-p editor))))
+  (t3-shell-dashboard-unit--with-editor "{\"a\":1}"
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Asked about an unedited buffer"))))
+      (t3-shell-dashboard-cancel))
+    (should-not (buffer-live-p editor))))
+
+(ert-deftest t3-shell-dashboard-row-motion ()
+  "n and p move between rows of several lines, skipping headings; the ends are user errors."
+  (with-temp-buffer
+    (special-mode)
+    (setq t3-shell-dashboard-row-property 'row)
+    (let ((inhibit-read-only t))
+      (insert "Heading\n\n")
+      (dolist (name '("one" "two" "three"))
+        (insert (propertize (format "%s\n  detail\n" name) 'row (list name))))
+      (insert "\nFooter\n"))
+    (goto-char (point-min))
+    (t3-shell-dashboard-next-row)
+    (should (looking-at "one"))
+    (t3-shell-dashboard-next-row 2)
+    (should (looking-at "three"))
+    (should-error (t3-shell-dashboard-next-row) :type 'user-error)
+    (forward-line 1)                    ; inside "three"
+    (t3-shell-dashboard-previous-row)
+    (should (looking-at "two"))
+    (t3-shell-dashboard-previous-row)
+    (should (looking-at "one"))
+    (should-error (t3-shell-dashboard-previous-row) :type 'user-error)))
+
 ;;; t3-shell-dashboard-unit.el ends here

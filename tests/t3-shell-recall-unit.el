@@ -360,7 +360,8 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         (setq requests nil)
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (_prompt table &rest _)
-                     (seq-find (lambda (c) (equal c "[Remove all]")) (all-completions "" table)))))
+                     (seq-find (lambda (c) (equal c "[Remove all]")) (all-completions "" table))))
+                  ((symbol-function 'y-or-n-p) (lambda (&rest _) t)))
           (t3-shell-queue))
         (should (equal '("r1" "r2" "r3") (reverse (mapcar (lambda (r) (alist-get 'runId (nth 2 r))) requests))))
         (setq requests nil)
@@ -663,3 +664,54 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         (t3-shell-find "absent")
         (should (= 4 (length pages)))
         (should (equal 1 (plist-get t3-shell--find-state :index)))))))
+
+;;;; Ergonomics
+
+(ert-deftest t3-shell-recall-reader-keys-context-and-revert ()
+  "TAB and S-TAB move by message, g reads the transcript again, and the reader's server is the context."
+  (t3-shell-recall-unit--with-reader
+    (cl-flet ((at () (plist-get (get-text-property (point) 't3-shell-recall-block) :id)))
+      (should (eq (car envs) (t3-shell-context-environment)))
+      (goto-char (point-min))
+      (should (eq (key-binding (kbd "TAB")) #'t3-shell-recall-reader-next-message))
+      (call-interactively (key-binding (kbd "TAB"))) (should (equal "i-u1" (at)))
+      (call-interactively (key-binding (kbd "TAB"))) (should (equal "i-a1" (at)))
+      (call-interactively (key-binding (kbd "<backtab>"))) (should (equal "i-u1" (at)))
+      (should (eq (key-binding "g") #'revert-buffer))
+      (setq requests nil)
+      (revert-buffer)
+      (should (equal '("a" "thread-transcript" ((threadId . "t1"))) (car requests))))))
+
+(ert-deftest t3-shell-recall-reader-commands-refuse-other-buffers ()
+  (with-temp-buffer
+    (insert "A title\nbox · clean view · 3 items\n")
+    (dolist (command '(t3-shell-recall-reader-toggle-clean t3-shell-recall-reader-next-message
+                       t3-shell-recall-reader-previous-message t3-shell-recall-reader-next-user
+                       t3-shell-recall-reader-export t3-shell-recall-reader-open-shell
+                       t3-shell-recall-reader-refresh))
+      (should (command-modes command))
+      (should-error (call-interactively command) :type 'user-error))
+    (should (equal "A title\nbox · clean view · 3 items\n" (buffer-string)))))
+
+(ert-deftest t3-shell-find-offers-the-last-query-and-refuses-other-buffers-first ()
+  (with-temp-buffer
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Prompted outside a shell"))))
+      (dolist (command '(t3-shell-find t3-shell-find-next t3-shell-find-previous t3-shell-recall-input
+                                       t3-shell-recall-reader))
+        (should (command-modes command))
+        (should-error (call-interactively command) :type 'user-error))))
+  (with-temp-buffer
+    (t3-shell-mode)
+    (setq t3-shell--find-state '(:query "needle" :index 0 :total 2))
+    (let (asked)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (prompt _init hist default &rest _) (setq asked (list prompt hist default)) default)))
+        ;; The interactive spec alone: the arguments `t3-shell-find' would get.
+        (should (equal '("needle") (eval (cadr (interactive-form 't3-shell-find)) t))))
+      (should (equal '("Find in thread (default needle): " t3-shell-find-history "needle") asked)))))
+
+(ert-deftest t3-shell-recall-query-has-a-history ()
+  (let (hist)
+    (cl-letf (((symbol-function 'read-string) (lambda (_prompt _init history &rest _) (setq hist history) "q")))
+      (should (equal '("q" nil) (t3-shell-recall--read-query))))
+    (should (eq 't3-shell-recall-history hist))))

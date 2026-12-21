@@ -404,7 +404,7 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
              ((and bound-id new-id (not (equal bound-id new-id)))
               (setf (t3-shell-terminal--state-ended state) t
                     (t3-shell-terminal--state-status state) "error"
-                    (t3-shell-terminal--state-error state) "T3 environment changed")
+                    (t3-shell-terminal--state-error state) "T3 server changed")
               (with-current-buffer buf
                 (ghostel-end-terminal)
                 (t3-shell-terminal--update-header-line)))
@@ -423,9 +423,13 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
       (user-error "Not in a bridged T3 terminal buffer"))
     (cons (current-buffer) state)))
 
-;;;###autoload
+(defun t3-shell-terminal--bridged-p (_command buffer)
+  "Non-nil when BUFFER is a bridged T3 terminal; offer its commands in \\[execute-extended-command]."
+  (buffer-local-value 't3-shell-terminal--state buffer))
+
 (defun t3-shell-terminal-clear ()
   "Clear the current bridged T3 server terminal."
+  (declare (completion t3-shell-terminal--bridged-p))
   (interactive)
   (pcase-let* ((`(,_ . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state)))
@@ -435,9 +439,9 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
                       `((threadId . ,(t3-shell-terminal--state-thread-id state))
                         (terminalId . ,(t3-shell-terminal--state-terminal-id state))))))
 
-;;;###autoload
 (defun t3-shell-terminal-restart ()
   "Restart or re-attach the current bridged T3 server terminal."
+  (declare (completion t3-shell-terminal--bridged-p))
   (interactive)
   (pcase-let* ((`(,buf . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state)))
@@ -449,9 +453,9 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
     (t3-shell-terminal--setup-ghostel-buffer buf state)
     (t3-shell-terminal--attach buf state t)))
 
-;;;###autoload
 (defun t3-shell-terminal-close ()
   "Close the server PTY for the current bridged T3 terminal after confirmation."
+  (declare (completion t3-shell-terminal--bridged-p))
   (interactive)
   (pcase-let* ((`(,buf . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state))

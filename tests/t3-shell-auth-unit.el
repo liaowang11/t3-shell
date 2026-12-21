@@ -52,7 +52,7 @@
         connected)
     (cl-letf (((symbol-function 'completing-read)
                (lambda (prompt &rest _)
-                 (if (equal prompt "Connect to T3: ") "Other server…" "bearer")))
+                 (if (string-prefix-p "Connect to T3 server" prompt) "Other server…" "bearer")))
               ((symbol-function 'read-string) (lambda (&rest _) "https://other.example"))
               ((symbol-function 'read-passwd) (lambda (&rest _) "typed-token"))
               ((symbol-function 't3-shell--probe-server) #'ignore)

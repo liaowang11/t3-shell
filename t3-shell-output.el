@@ -128,12 +128,12 @@ The fragment's fold key is \"i:ID\"."
                   (alist-get 'visibleTurnItems (t3-shell-session-projection session))))
       (t3-shell-row-at-point)))
 
-;;;###autoload
 (defun t3-shell-command-output ()
   "Follow the output of the command at point as the server streams it.
 This is stock's output panel."
-  (interactive)
-  (let* ((session (or (t3-shell-buffer-session (current-buffer)) (user-error "Not a T3 Shell buffer")))
+  (interactive nil t3-shell-mode)
+  (let* ((session (or (and (derived-mode-p 't3-shell-mode) (t3-shell-buffer-session (current-buffer)))
+                      (user-error "Open a T3 shell first")))
          (row (t3-shell-output--tool-row session))
          (item (alist-get 'item row))
          (id (alist-get 'id item)))

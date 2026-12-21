@@ -56,12 +56,15 @@
         (let ((percent (alist-get 'usedPercent window)) (reset (t3-shell-time (alist-get 'resetsAt window))))
           (insert (format "  %-20s  %3d%% used%s\n" (alist-get 'label window) (round percent)
                           (if reset (format-time-string "  resets %b %d %H:%M" reset) ""))))))
-    (insert (propertize "\nd day/model   r date range\n" 'face 'shadow))
+    (insert (propertize (substitute-command-keys
+                         "\n\\<t3-shell-usage-mode-map>\\[t3-shell-usage-toggle-days] day/model   \\[t3-shell-usage-range] date range\n")
+                        'face 'shadow))
     (goto-char (point-min)) (forward-line (1- line))))
 
 (defun t3-shell-usage-refresh ()
   "Fetch this server's historical consumption and latest account limits."
-  (interactive)
+  (interactive nil t3-shell-usage-mode)
+  (t3-shell-dashboard-ensure "a T3 usage view" 't3-shell-usage-mode)
   (let* ((today (calendar-current-date))
          (start (calendar-gregorian-from-absolute (- (calendar-absolute-from-gregorian today) (1- t3-shell-usage--days)))))
     (t3-shell-dashboard-read "usage" `((sinceDay . ,(format "%04d-%02d-%02d" (nth 2 start) (car start) (cadr start)))
@@ -69,27 +72,33 @@
 
 (defun t3-shell-usage-range (days)
   "Show the last DAYS calendar days, including today."
-  (interactive (list (read-number "Days including today: " t3-shell-usage--days)))
+  (interactive (progn (t3-shell-dashboard-ensure "a T3 usage view" 't3-shell-usage-mode)
+                      (list (read-number "Days including today: " t3-shell-usage--days)))
+               t3-shell-usage-mode)
   (unless (and (integerp days) (> days 0)) (user-error "Enter a positive number of days"))
   (setq t3-shell-usage--days days)
   (t3-shell-usage-refresh))
 
 (defun t3-shell-usage-toggle-days ()
   "Group the last result by day or by provider and model."
-  (interactive)
+  (interactive nil t3-shell-usage-mode)
+  (t3-shell-dashboard-ensure "a T3 usage view" 't3-shell-usage-mode)
   (setq t3-shell-usage--daily (not t3-shell-usage--daily))
   (when t3-shell-usage--summary (t3-shell-usage--render t3-shell-usage--summary)))
 
 (defvar-keymap t3-shell-usage-mode-map
-  "g" #'t3-shell-usage-refresh "d" #'t3-shell-usage-toggle-days "r" #'t3-shell-usage-range)
+  :parent special-mode-map
+  "d" #'t3-shell-usage-toggle-days "r" #'t3-shell-usage-range)
 (define-derived-mode t3-shell-usage-mode special-mode "T3 Usage"
   "Usage totals and limits for one server.")
 (t3-shell--evil-panel-keys t3-shell-usage-mode-map "d" "r")
 
 ;;;###autoload
 (defun t3-shell-usage (env)
-  "Show usage on ENV. Select a host to avoid double-counting shared sources."
-  (interactive (list (t3-shell-read-environment "Usage on: " t)))
+  "Show usage on ENV, the current buffer's server.
+With a prefix argument, choose the server.  Choose a single host to avoid
+double-counting shared sources."
+  (interactive (list (t3-shell-read-context-environment "Usage on: " current-prefix-arg t)))
   (t3-shell-dashboard-open env "Usage" #'t3-shell-usage-mode #'t3-shell-usage-refresh)
   (t3-shell-usage-refresh))
 

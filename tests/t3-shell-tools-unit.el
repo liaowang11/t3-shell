@@ -92,7 +92,8 @@
           (puthash (t3-shell-env-url env) `(((id . "p") (workspaceRoot . ,root))) t3-shell--projects)
           (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) nil))
                     ((symbol-function 'compilation-start) (lambda (&rest _) (ert-fail "Ran a declined script"))))
-            (should-error (t3-shell-tools--run-script session script) :type 'user-error))
+            ;; Answering no returns quietly.
+            (should-not (t3-shell-tools--run-script session script)))
           (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t)))
             (setq buffer (t3-shell-tools--run-script session script)))
           (let ((process (get-buffer-process buffer)))

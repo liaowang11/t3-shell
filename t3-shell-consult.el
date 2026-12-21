@@ -73,16 +73,21 @@ A preview never creates a viewport."
           (funcall consult--buffer-display buffer))))))
 
 ;;;###autoload
-(defun t3-shell-consult-buffer ()
-  "Switch to a T3 Shell buffer, previewing each one under Consult."
-  (interactive)
-  (let ((names (or (t3-shell-consult--buffer-names) (user-error "No T3 Shell buffers"))))
+(defun t3-shell-consult-buffer (&optional other-window)
+  "Switch to a T3 Shell buffer, previewing each one under Consult.
+With a prefix argument (OTHER-WINDOW), display it in another window.
+Unlike `t3-shell-other-buffer', this offers every shell, the current one
+included, and shows a shell's existing viewport."
+  (interactive "P")
+  (let ((names (or (t3-shell-consult--buffer-names) (user-error "No T3 Shell buffers")))
+        (display (if other-window #'switch-to-buffer-other-window #'switch-to-buffer)))
     (if (t3-shell-consult--available-p)
         ;; The state's `return' does the switch.
-        (consult--read names :prompt "T3 Shell: " :require-match t :sort nil :category 'buffer
-                       :state (t3-shell-consult--buffer-state) :history 't3-shell-consult-buffer-history)
+        (let ((consult--buffer-display display))
+          (consult--read names :prompt "T3 Shell: " :require-match t :sort nil :category 'buffer
+                         :state (t3-shell-consult--buffer-state) :history 't3-shell-consult-buffer-history))
       (let ((choice (completing-read "T3 Shell: " names nil t nil 't3-shell-consult-buffer-history)))
-        (switch-to-buffer (t3-shell-consult--shown-buffer choice))))))
+        (funcall display (t3-shell-consult--shown-buffer choice))))))
 
 (defvar t3-shell-consult-buffer-source
   (list :name "T3 Shell" :narrow ?3 :category 'buffer
@@ -274,7 +279,7 @@ OPEN-OWN and GROUP as elsewhere; HISTORY is the history variable."
   "Go to a line of the loaded transcript, folded text included.
 In a viewport, search the page shown; with ALL-PAGES (\\[universal-argument]),
 every loaded page."
-  (interactive "P")
+  (interactive "P" t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((buffer (t3-shell-consult--target))
          (records (t3-shell-consult--records buffer all-pages)))
     (t3-shell-consult--read "Go to line: " buffer records
@@ -286,7 +291,7 @@ every loaded page."
 (defun t3-shell-consult-imenu (&optional all-pages)
   "Go to a prompt, response or tool fragment, opening the fragment.
 In a viewport, the page shown; with ALL-PAGES (\\[universal-argument]), every loaded page."
-  (interactive "P")
+  (interactive "P" t3-shell-mode t3-shell-viewport-view-mode)
   (let* ((buffer (t3-shell-consult--target))
          (records (seq-filter (lambda (record) (plist-get record :kind))
                               (t3-shell-consult--records buffer all-pages))))

@@ -62,7 +62,7 @@
 (defun t3-shell-review-work ()
   "Review a thread's changes and choose one separate finishing action.
 Nothing is changed when the menu opens. Return on the default closes it."
-  (interactive)
+  (interactive nil t3-shell-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
          (thread (t3-shell-session-thread session))
          (env (t3-shell-session-env session))

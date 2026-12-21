@@ -207,4 +207,139 @@
           (should-not (t3-shell-session-thread-id session)))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+;;;; Prompts, guards and messages
+
+;; The shell and the sidebar word the delete questions the same way.
+(ert-deftest t3-shell-lifecycle-delete-asks-like-the-sidebar ()
+  (let* ((env (t3-shell-env--make :url "unit" :state 'connected))
+         (session (t3-shell-make-session env "t1"))
+         (buffer (t3-shell--session-buffer session))
+         asked)
+    (setf (t3-shell-session-projection session) '((thread (id . "t1") (title . "Doomed") (worktreePath . "/wt"))))
+    (unwind-protect
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) t))
+                  ((symbol-function 'message) #'ignore)
+                  ((symbol-function 'run-at-time) (lambda (_time _repeat fn) (funcall fn)))
+                  ((symbol-function 't3-shell-session-call)
+                   (lambda (_session method _params callback)
+                     (funcall callback (if (equal method "thread-delete-worktree") "/wt" nil) nil))))
+          (with-current-buffer buffer (t3-shell-delete))
+          (should (equal (reverse asked)
+                         '("Delete thread \"Doomed\"? This permanently clears conversation history for this thread. "
+                           "\"Doomed\" is the only thread linked to this worktree: /wt. Delete the worktree too? "))))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))))
+
+(defun t3-lifecycle-unit--own-thread-commands ()
+  "Commands of `t3-shell-thread-map' defined in t3-shell-lifecycle.el."
+  (let (commands)
+    (map-keymap (lambda (_event command)
+                  (when (and (symbolp command) (commandp command)
+                             (equal "t3-shell-lifecycle" (file-name-base (or (symbol-file command 'defun) ""))))
+                    (push command commands)))
+                t3-shell-thread-map)
+    commands))
+
+(ert-deftest t3-shell-lifecycle-thread-commands-refuse-other-buffers-before-asking ()
+  (let ((commands (t3-lifecycle-unit--own-thread-commands)))
+    (should (memq 't3-shell-create-branch commands))
+    (dolist (command commands)
+      (dolist (mode '(t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+        (should (equal (list command mode) (list command (car (memq mode (command-modes command)))))))
+      (with-temp-buffer
+        (cl-letf* ((fail (lambda (&rest args) (ert-fail (list 'prompted command args))))
+                   ((symbol-function 'read-string) fail) ((symbol-function 'completing-read) fail)
+                   ((symbol-function 'yes-or-no-p) fail) ((symbol-function 'y-or-n-p) fail))
+          (should (equal (list command 'user-error)
+                         (list command (car (should-error (call-interactively command) :type 'user-error))))))))))
+
+;; A launched thread has no draft branch: say so before asking for a name.
+(ert-deftest t3-shell-lifecycle-create-branch-checks-before-asking ()
+  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit") "t1"))
+         (buffer (t3-shell--session-buffer session)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Asked for a name"))))
+            (should-error (call-interactively #'t3-shell-create-branch) :type 'user-error)))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-lifecycle-worktree-base-prompt-shows-the-default ()
+  (let ((env (t3-shell-env--make :url "unit")) prompts)
+    (cl-letf (((symbol-function 't3-shell-request-sync)
+               (lambda (&rest _) [((name . "dev")) ((name . "main") (current . t)) ((name . "origin/x") (isRemote . t))]))
+              ((symbol-function 'completing-read)
+               (lambda (prompt _choices _pred _req _init _hist default) (push prompt prompts) default)))
+      (should (equal "main" (alist-get 'baseRef (t3-shell-lifecycle--read-worktree-strategy env "p"))))
+      (should (equal '("Base branch (default main): ") prompts)))
+    (cl-letf (((symbol-function 't3-shell-request-sync) (lambda (&rest _) []))
+              ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Asked with no branches"))))
+      (should-error (t3-shell-lifecycle--read-worktree-strategy env "p") :type 'user-error))))
+
+(ert-deftest t3-shell-lifecycle-choose-branch-offers-the-current-one ()
+  (let* ((session (t3-lifecycle-unit--draft '(:workspace-strategy ((type . "root") (branch . "dev")))))
+         (buffer (t3-shell--session-buffer session))
+         offered)
+    (unwind-protect
+        (with-current-buffer buffer
+          (cl-letf (((symbol-function 't3-shell-request-sync)
+                     (lambda (&rest _) [((name . "main") (current . t)) ((name . "dev"))]))
+                    ((symbol-function 'completing-read)
+                     (lambda (prompt _choices _pred _req _init _hist default) (push (cons prompt default) offered) default))
+                    ((symbol-function 't3-shell-request) #'ignore))
+            (t3-shell-choose-branch)
+            (should (equal '(("Branch (default dev): " . "dev")) offered))
+            ;; With no chosen branch, the checkout's current one.
+            (setq offered nil)
+            (t3-shell-lifecycle--set-strategy session nil)
+            (t3-shell-choose-branch)
+            (should (equal '(("Branch (default main (current)): " . "main (current)")) offered))))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-lifecycle-archive-messages-name-the-thread ()
+  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit") "t1"))
+         (buffer (t3-shell--session-buffer session))
+         said)
+    (setf (t3-shell-session-projection session) '((thread (id . "t1") (title . "Old work"))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (cl-letf (((symbol-function 't3-shell-session-call) (lambda (_s _m _p callback) (funcall callback nil nil)))
+                    ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+            (t3-shell-archive)
+            (t3-shell-unarchive)
+            (should (equal '("Archived “Old work”" "Restored “Old work”") (reverse said)))))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-lifecycle-show-archived-uses-the-buffer-server ()
+  (let* ((one (t3-shell-env--make :url "one" :state 'connected))
+         (two (t3-shell-env--make :url "two" :state 'connected))
+         opened)
+    (cl-letf (((symbol-function 't3-shell-connected-environments) (lambda () (list one two)))
+              ((symbol-function 't3-shell-environments) (lambda () (list one two)))
+              ((symbol-function 't3-shell-lifecycle-archived-rows)
+               (lambda (env &rest _) (list `((id . ,(t3-shell-env-url env)) (title . "Gone")))))
+              ((symbol-function 'completing-read)
+               (lambda (prompt choices &rest _)
+                 (if (string-prefix-p "Archived thread" prompt) (caar choices)
+                   (car (rassq one choices)))))
+              ((symbol-function 't3-shell-open-thread) (lambda (env id &rest _) (push (cons env id) opened))))
+      (with-temp-buffer
+        (setq-local t3-shell-context-environment-function (lambda () two))
+        (call-interactively #'t3-shell-show-archived)
+        (should (equal (cons two "two") (pop opened)))
+        ;; With a prefix argument, choose the server.
+        (let ((current-prefix-arg '(4))) (call-interactively #'t3-shell-show-archived))
+        (should (equal (cons one "one") (pop opened)))))))
+
+(ert-deftest t3-shell-lifecycle-thread-commands-list-their-keys ()
+  (let (shown)
+    (cl-letf (((symbol-function 'set-transient-map)
+               (lambda (map &optional _keep _exit message &rest _) (setq shown (list map message)))))
+      (t3-shell-thread-commands))
+    (should (eq t3-shell-thread-map (car shown)))
+    (should (stringp (cadr shown)))
+    (should (string-search "rename" (cadr shown)))))
+
+(ert-deftest t3-shell-lifecycle-unbound-copy-link-is-gone ()
+  ;; `t3-shell-links-copy-thread-link' copies the link; the old duplicate is gone.
+  (should-not (fboundp 't3-shell-copy-link)))
+
 ;;; t3-shell-lifecycle-unit.el ends here

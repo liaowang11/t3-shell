@@ -1,0 +1,347 @@
+;;; t3-shell-command-ergonomics-unit.el --- Guards, defaults and keys of shell commands -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-command-ergonomics-unit.el -f ert-run-tests-batch-and-exit
+
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-viewport)
+(require 't3-shell-details)
+(require 't3-shell-stash)
+(require 't3-shell-queue)
+(require 't3-shell-voice)
+(require 't3-shell-output)
+
+(defconst t3-ergo-test--options
+  '((models . [((instanceId . "claudeAgent") (model . "claude-opus-5-5") (providerName . "Claude")
+                (label . "Claude · Opus 5.5") (name . "Claude Opus 5.5") (shortName . "Opus 5.5")
+                (capabilities . ((optionDescriptors
+                                  . [((id . "effort") (label . "Reasoning") (type . "select")
+                                      (options . [((id . "medium") (label . "Medium") (isDefault . t))
+                                                  ((id . "high") (label . "High"))]))
+                                     ((id . "agent") (label . "Agent") (type . "select")
+                                      (options . [((id . "build") (label . "Build"))
+                                                  ((id . "review") (label . "Review"))]))]))))
+               ((instanceId . "codex") (model . "gpt-6") (providerName . "Codex")
+                (label . "Codex · GPT-6") (name . "GPT-6") (shortName . "GPT-6"))])))
+
+(defmacro t3-ergo-test--with-shell (&rest body)
+  "Run BODY in a fresh shell on a connected server; `env', `session', `shell' and `calls' are bound."
+  (declare (indent 0))
+  `(let* ((t3-shell--sessions nil)
+          (env (t3-shell-env--make :url "https://ergo.invalid" :id "env1" :name "Ergo" :state 'connected))
+          (session (t3-shell-make-session env "t1"))
+          (shell (progn
+                   (setf (t3-shell-session-projection session)
+                         '((thread . ((id . "t1") (title . "Ergo") (runtimeMode . "full-access")
+                                      (interactionMode . "default")
+                                      (modelSelection . ((instanceId . "claudeAgent") (model . "claude-opus-5-5")
+                                                         (options . [((id . "effort") (value . "high"))
+                                                                     ((id . "agent") (value . "review"))])))))))
+                   (t3-shell--session-buffer session)))
+          calls)
+     (cl-letf (((symbol-function 't3-shell-request)
+                (lambda (e method params &optional callback _timeout)
+                  (push (list e method params) calls) (when callback (funcall callback nil nil))))
+               ((symbol-function 'run-at-time) (lambda (_time _repeat f &rest args) (apply f args))))
+       (unwind-protect
+           (with-current-buffer shell
+             (setq t3-shell--launch-options t3-ergo-test--options)
+             ,@body)
+         (when (get-buffer "*T3 Details*") (kill-buffer "*T3 Details*"))
+         (when-let* ((viewport (and (buffer-live-p shell) (t3-shell-viewport-buffer shell t)))) (kill-buffer viewport))
+         (when (buffer-live-p shell) (kill-buffer shell))))))
+
+(defmacro t3-ergo-test--without-prompts (&rest body)
+  (declare (indent 0))
+  `(cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Prompted before checking the buffer")))
+             ((symbol-function 'read-file-name) (lambda (&rest _) (error "Prompted before checking the buffer")))
+             ((symbol-function 'read-string) (lambda (&rest _) (error "Prompted before checking the buffer")))
+             ((symbol-function 'y-or-n-p) (lambda (&rest _) (error "Prompted before checking the buffer")))
+             ((symbol-function 'yes-or-no-p) (lambda (&rest _) (error "Prompted before checking the buffer"))))
+     ,@body))
+
+;;;; Context server
+
+(ert-deftest t3-shell-ergo-shell-names-its-server-as-context ()
+  (t3-ergo-test--with-shell
+    (should (eq env (t3-shell-context-environment)))
+    (should (eq env (t3-shell-read-context-environment "Server: " nil nil (list env))))))
+
+;;;; Commands refuse other buffers before they prompt
+
+(defconst t3-ergo-test--buffer-commands
+  '(t3-shell-load-earlier t3-shell-queue-input t3-shell-interrupt t3-shell-previous-input t3-shell-next-input
+    t3-shell-jump-to-request t3-shell-rerender t3-shell-return t3-shell-alternate-return t3-shell-send-input
+    t3-shell-set-model t3-shell-set-effort t3-shell-set-option t3-shell-set-interaction-mode
+    t3-shell-cycle-interaction-mode t3-shell-set-runtime-mode t3-shell-set-tool-visibility
+    t3-shell-open-pull-request t3-shell-goto-prompt t3-shell-help
+    t3-shell-attach-file t3-shell-paste-image t3-shell-detach t3-shell-cancel-edit
+    t3-shell-stash t3-shell-stash-prompt t3-shell-stash-restore
+    t3-shell-dictate t3-shell-insert-transcript t3-shell-command-output
+    t3-shell-details t3-shell-subagents t3-shell-details-open-child t3-shell-details-stop-agent
+    t3-shell-figures-toggle t3-shell-copy-block)
+  "Commands that only work in particular T3 buffers.")
+
+(ert-deftest t3-shell-ergo-commands-refuse-other-buffers-before-prompting ()
+  (with-temp-buffer
+    (text-mode)
+    (insert "not a shell")
+    (t3-ergo-test--without-prompts
+      (dolist (command t3-ergo-test--buffer-commands)
+        (ert-info ((symbol-name command))
+          (should (command-modes command))
+          (should-error (call-interactively command) :type 'user-error))))))
+
+(ert-deftest t3-shell-ergo-stash-restore-checks-the-prompt-before-reading ()
+  (let ((t3-shell-stash-directory (make-temp-file "t3-ergo-stash-" t)))
+    (unwind-protect
+        (t3-ergo-test--with-shell
+          (t3-shell-stash-save-composition '(:string "kept"))
+          (t3-shell--set-input "draft")
+          (t3-ergo-test--without-prompts
+            (should-error (call-interactively #'t3-shell-stash-restore) :type 'user-error))
+          (should (= 1 (length (t3-shell-stash-entries))))
+          ;; The stash message names the key that restores.
+          (let (said)
+            (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+              (t3-shell-stash-prompt))
+            (should (string-search (substitute-command-keys "\\<t3-shell-mode-map>\\[t3-shell-stash]") said))))
+      (delete-directory t3-shell-stash-directory t))))
+
+;;;; Pickers offer the current value
+
+(defun t3-ergo-test--picker (log answer)
+  "A `completing-read' that records (PROMPT DEFAULT) in LOG's car and returns ANSWER or the default."
+  (lambda (prompt collection &optional _pred _req _init _hist def &rest _)
+    (push (list prompt def) (car log))
+    (or answer (if (consp def) (car def) def) (car (all-completions "" collection)))))
+
+(ert-deftest t3-shell-ergo-pickers-default-to-the-current-value ()
+  (t3-ergo-test--with-shell
+    (let ((log (list nil)))
+      (cl-letf (((symbol-function 'completing-read) (t3-ergo-test--picker log nil)))
+        (call-interactively #'t3-shell-set-model)
+        (pcase-let ((`(,prompt ,def) (pop (car log))))
+          (should (equal "Claude · Opus 5.5" def))
+          (should (string-search "Claude · Opus 5.5" prompt)))
+        (call-interactively #'t3-shell-set-effort)
+        (pcase-let ((`(,prompt ,def) (pop (car log))))
+          (should (equal "High" def))
+          (should (string-search "High" prompt)))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt collection &optional _pred _req _init _hist def &rest _)
+                     (push (list prompt def) (car log))
+                     (if (string-prefix-p "Option" prompt) "Agent" (or def (car (all-completions "" collection)))))))
+          (call-interactively #'t3-shell-set-option))
+        (pcase-let ((`(,prompt ,def) (pop (car log))))
+          (should (equal "Review" def))
+          (should (string-search "Review" prompt)))
+        (call-interactively #'t3-shell-set-interaction-mode)
+        (pcase-let ((`(,prompt ,def) (pop (car log))))
+          (should (equal "plan" def))
+          (should (string-search "plan" prompt)))
+        (call-interactively #'t3-shell-set-tool-visibility)
+        (pcase-let ((`(,prompt ,def) (pop (car log))))
+          (should (equal "Show all" def))
+          (should (string-search "Show all" prompt)))
+        (call-interactively #'t3-shell-set-runtime-mode)
+        (pcase-let ((`(,prompt ,def) (pop (car log))))
+          (should (equal "Full access" def))
+          (should (string-search "Full access" prompt)))
+        ;; Accepting each default sent the current values back unchanged.
+        (should (equal '((threadId . "t1") (runtimeMode . "full-access")) (nth 2 (car calls))))))))
+
+;;;; Queue
+
+(ert-deftest t3-shell-ergo-old-queue-menu-is-gone ()
+  (should-not (fboundp 't3-shell-queue-menu))
+  (should (eq 't3-shell-queue (lookup-key t3-shell-mode-map (kbd "C-c C-q")))))
+
+(ert-deftest t3-shell-ergo-remove-all-queued-asks-with-the-count ()
+  (t3-ergo-test--with-shell
+    (setf (t3-shell-session-projection session)
+          '((thread . ((id . "t1")))
+            (visibleTurnItems)
+            (runs . [((id . "r0") (status . "running") (userMessageId . "m0") (ordinal . 1))
+                     ((id . "r1") (status . "queued") (userMessageId . "m1") (ordinal . 2) (queuePosition . 1))
+                     ((id . "r2") (status . "queued") (userMessageId . "m2") (ordinal . 3) (queuePosition . 2))])
+            (messages . [((id . "m1") (text . "first")) ((id . "m2") (text . "second"))])))
+    (let (asked cancelled)
+      (cl-letf (((symbol-function 't3-shell-queue-action)
+                 (lambda (action run) (push (list action run) cancelled)))
+                ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) nil)))
+        (t3-shell-queue-act shell 'remove-all nil)
+        (should (string-search "2" asked))
+        (should-not cancelled)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t)))
+          (t3-shell-queue-act shell 'remove-all nil))
+        (should (equal '(("cancel" "r1") ("cancel" "r2")) (reverse cancelled)))))))
+
+;;;; Attachments
+
+(ert-deftest t3-shell-ergo-detach-one-or-all ()
+  (let ((one (make-temp-file "t3-ergo-one-")) (two (make-temp-file "t3-ergo-two-")))
+    (unwind-protect
+        (t3-ergo-test--with-shell
+          (t3-shell-compose--stage one)
+          ;; A lone attachment goes without a picker.
+          (let (said)
+            (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Prompted for one attachment")))
+                      ((symbol-function 'message) (lambda (fmt &rest args) (setq said (apply #'format fmt args)))))
+              (call-interactively #'t3-shell-detach))
+            (should-not t3-shell-compose--files)
+            (should (string-search (file-name-nondirectory one) said)))
+          (t3-shell-compose--stage one)
+          (t3-shell-compose--stage two)
+          (let (offered)
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt choices &rest _)
+                         (setq offered (mapcar #'car choices))
+                         (seq-find (lambda (c) (string-prefix-p "All attachments" c)) offered))))
+              (call-interactively #'t3-shell-detach))
+            (should (member "All attachments (2)" offered))
+            (should-not t3-shell-compose--files)))
+      (delete-file one)
+      (delete-file two))))
+
+;;;; Keys
+
+(ert-deftest t3-shell-ergo-keys-leave-c-c-letter-to-the-user ()
+  (t3-ergo-test--with-shell
+    (should (eq 't3-shell-details (key-binding (kbd "C-c C-i"))))
+    (should (eq 't3-shell-dictate (key-binding (kbd "C-c C-x V"))))
+    (should-not (key-binding (kbd "C-c i")))
+    (should-not (key-binding (kbd "C-c m")))
+    (with-current-buffer (t3-shell-viewport-compose)
+      (should-not (key-binding (kbd "C-c m")))
+      ;; The viewport composer reaches dictation through its thread commands.
+      (should (lookup-key (t3-shell-viewport--thread-map) "V"))))
+  ;; The panel binds nothing under C-c; q closes it.
+  (should-not (keymap-lookup t3-shell-details-mode-map "C-c"))
+  (should (eq (quote kill-current-buffer) (keymap-lookup t3-shell-details-mode-map "q"))))
+
+(ert-deftest t3-shell-ergo-motion-and-find-repeat ()
+  (let ((items (symbol-value (get 't3-shell-ui-next-item 'repeat-map)))
+        (find (symbol-value (get 't3-shell-find 'repeat-map))))
+    (should (eq items (symbol-value (get 't3-shell-ui-previous-item 'repeat-map))))
+    (should (eq 't3-shell-ui-next-item (lookup-key items "n")))
+    (should (eq 't3-shell-ui-previous-item (lookup-key items "p")))
+    (should (eq 't3-shell-find-next (lookup-key find "n")))
+    (should (eq 't3-shell-find-previous (lookup-key find "p")))
+    (should (eq find (symbol-value (get 't3-shell-find-next 'repeat-map))))
+    (should (eq 't3-shell-find (lookup-key t3-shell-mode-map (kbd "C-c /"))))))
+
+(ert-deftest t3-shell-ergo-help-menu-keys-are-the-live-keys ()
+  "Every key the help menu shows runs its command in the shell."
+  (let (suffixes)
+    (named-let walk ((node (get 't3-shell-help-menu 'transient--layout)))
+      (cond ((vectorp node) (mapc #'walk node))
+            ((and (consp node) (eq (car node) 'transient-suffix))
+             (push (cons (plist-get (cdr node) :key) (plist-get (cdr node) :command)) suffixes))
+            ((consp node) (walk (car node)) (walk (cdr node)))))
+    (should (rassq 't3-shell-set-option suffixes))
+    (should (rassq 't3-shell-set-effort suffixes))
+    (pcase-dolist (`(,key . ,command) suffixes)
+      (ert-info (key)
+        (let ((binding (lookup-key t3-shell-mode-map (kbd key))))
+          (if (eq command 't3-shell-thread-commands)
+              (should (eq binding t3-shell-thread-map))
+            (should (eq command binding))))))))
+
+;;;; Details panel
+
+(ert-deftest t3-shell-ergo-details-revert-redraws ()
+  (t3-ergo-test--with-shell
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (t3-shell-details)
+      (with-current-buffer "*T3 Details*"
+        (should (eq 'revert-buffer (key-binding "g")))
+        (let ((inhibit-read-only t)) (erase-buffer))
+        (revert-buffer)
+        (should (string-search "Ergo" (buffer-string)))))))
+
+(ert-deftest t3-shell-ergo-details-stop-agent-asks-y-or-n ()
+  (t3-ergo-test--with-shell
+    (let ((panel (get-buffer-create "*T3 Details*")) stopped)
+      (with-current-buffer panel
+        (t3-shell-details-mode)
+        (setq t3-shell-details--session session)
+        (let ((inhibit-read-only t))
+          (insert (propertize "Worker" 't3-shell-agent
+                              (list "env1" nil '((id . "a1") (title . "Worker") (runId . "r1") (status . "running")) nil))))
+        (goto-char (point-min))
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) (error "Asked yes-or-no")))
+                  ((symbol-function 'y-or-n-p) (lambda (prompt) (should (string-search "Worker" prompt)) t))
+                  ((symbol-function 't3-shell-session-call)
+                   (lambda (_s method params &rest _) (setq stopped (list method params)))))
+          (call-interactively #'t3-shell-details-stop-agent))
+        (should (equal "stop-subagent" (car stopped)))))))
+
+;; A question card shown in a viewport keeps its option labels as data.
+(ert-deftest t3-shell-ergonomics-answer-digit-works-on-a-viewport-card ()
+  (let (chosen)
+    (with-temp-buffer
+      (let* ((shell (current-buffer))
+             (text (propertize "card" 't3-shell-request "r1"
+                               't3-shell-request-actions
+                               (list (cons 'options '("Yes" "No"))
+                                     (cons 'digit (lambda (n) (setq chosen n)))))))
+        (with-temp-buffer
+          (insert (t3-shell-viewport--adapt text shell))
+          (goto-char 1)
+          (cl-letf (((symbol-function 'completing-read) (lambda (_p coll &rest _) (cadr coll))))
+            (call-interactively #'t3-shell-request-answer-digit)))))
+    (should (equal 2 chosen))))
+
+;; Evil's g r reads the map's g when it binds, before the mode sets a parent.
+(ert-deftest t3-shell-ergonomics-g-refreshes-in-git-and-details ()
+  (require 't3-shell-git)
+  (should (eq #'revert-buffer (keymap-lookup t3-shell-git-mode-map "g")))
+  (should (eq #'revert-buffer (keymap-lookup t3-shell-details-mode-map "g"))))
+
+;; C-u C-c C-x V in a viewport reaches the thread command as in the shell.
+(ert-deftest t3-shell-ergonomics-viewport-thread-commands-keep-the-prefix ()
+  (cl-letf (((symbol-function 't3-shell-viewport--ensure) #'ignore)
+            ((symbol-function 't3-shell-viewport--thread-map) #'ignore)
+            ((symbol-function 'set-transient-map) #'ignore))
+    (let ((current-prefix-arg '(4)) (prefix-arg nil))
+      (t3-shell-viewport-thread-commands)
+      (should (equal '(4) prefix-arg)))))
+
+;; Rewinding from a viewport stages the prompt in the thread's shell.
+(ert-deftest t3-shell-ergonomics-rewind-from-a-viewport-runs-in-the-shell ()
+  (let* ((env (t3-shell-env--make :url "unit" :state 'connected))
+         (session (t3-shell-make-session env "t1"))
+         (shell (t3-shell--session-buffer session))
+         ran-in)
+    (unwind-protect
+        (with-temp-buffer
+          (setq major-mode 't3-shell-viewport-view-mode)
+          (setq-local t3-shell-viewport--session session)
+          (let ((t3-shell-row-override '((sourceThreadId . "t1") (sourceItemId . "s1")
+                                         (item . ((type . "user_message") (text . "hi"))))))
+            (cl-letf (((symbol-function 't3-shell-session-call)
+                       (lambda (_s _m _p cb) (funcall cb '((ok . t)) nil)))
+                      ((symbol-function 'run-at-time) (lambda (_t _r f) (funcall f)))
+                      ((symbol-function 'completing-read) (lambda (&rest _) "Rewind and keep files"))
+                      ((symbol-function 't3-shell-lifecycle--rewind)
+                       (lambda (&rest _) (setq ran-in (current-buffer)))))
+              (t3-shell-rewind-at-point))))
+      (let ((kill-buffer-query-functions nil)) (kill-buffer shell)))
+    (should (eq shell ran-in))))
+
+;; All down servers retries each one, even after one refuses.
+(ert-deftest t3-shell-ergonomics-reconnect-all-continues-past-a-refusal ()
+  (let* ((a (t3-shell-env--make :url "a" :state 'disconnected :wanted t))
+         (b (t3-shell-env--make :url "b" :state 'disconnected :wanted t))
+         (off (t3-shell-env--make :url "off" :state 'disconnected))
+         tried)
+    (cl-letf (((symbol-function 't3-shell-environments) (lambda () (list a b off)))
+              ((symbol-function 't3-shell--reconnect-now-1)
+               (lambda (env) (push (t3-shell-env-url env) tried)
+                 (when (eq env a) (user-error "Already connecting")))))
+      (t3-shell-reconnect-now 'all))
+    (should (equal '("a" "b" "off") (sort tried #'string<)))))
+
+(provide 't3-shell-command-ergonomics-unit)
+;;; t3-shell-command-ergonomics-unit.el ends here

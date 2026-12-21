@@ -61,7 +61,7 @@
        (with-current-buffer sidebar (t3-shell-sidebar-undo))
        (t3-sidebar-test-wait-section sidebar "Alpha" 'idle)
        (t3-sidebar-test-wait-section sidebar "Beta" 'idle)
-       (princ "Marked Alpha and Beta, settled both with e; U undid both together.\n")
+       (princ "Marked Alpha and Beta, settled both with e; undo restored both together.\n")
        ;; The pair: settle both again (a web shot outlasts T3's 5 s undo window), then e un-settles them.
        (t3-sidebar-test-in sidebar "Alpha" #'t3-shell-sidebar-mark)
        (t3-sidebar-test-in sidebar "Beta" #'t3-shell-sidebar-mark)

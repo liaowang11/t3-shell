@@ -1283,7 +1283,7 @@ PARAMS is an alist (or nil).  Returns the request id."
          (id (cl-incf (t3-shell-env-next-id env))))
     (unless (process-live-p process)
       (if callback (funcall callback nil "The T3 helper is not running")
-        (user-error "T3 environment %s is not connected" (t3-shell-env-label env))))
+        (user-error "T3 server %s is not connected" (t3-shell-env-label env))))
     (when (process-live-p process)
       (let ((timer (run-at-time (or timeout (t3-shell--request-seconds env method params)) nil
                                 (lambda ()
@@ -1525,9 +1525,11 @@ entry before it runs COMMAND."
 ;;;###autoload
 (defun t3-shell-update-token (env token &optional callback)
   "Update ENV's session credential to TOKEN without dropping an open connection.
-When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
+When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR).
+Interactively, ENV is the current buffer's server; with a prefix argument,
+choose the server."
   (interactive
-   (let ((env (t3-shell-read-environment "Update token for T3 server: ")))
+   (let ((env (t3-shell-read-context-environment "Update token for T3 server: " current-prefix-arg)))
      (when (eq (t3-shell-env-auth-mode env) 'pairing)
        (user-error "Server %s uses pairing authentication; run M-x t3-shell-pair to re-pair"
                    (t3-shell-env-label env)))
@@ -1553,8 +1555,10 @@ When ENV is disconnected, reconnect with TOKEN.  CALLBACK gets (ENV ERROR)."
 
 ;;;###autoload
 (defun t3-shell-helper-info (env)
-  "Report the helper version and pinned t3code revision for ENV."
-  (interactive (list (t3-shell-read-environment "Helper info for T3 server: ")))
+  "Report the helper version and pinned t3code revision for ENV.
+Interactively, ENV is the current buffer's server; with a prefix argument,
+choose the server."
+  (interactive (list (t3-shell-read-context-environment "Helper info for T3 server: " current-prefix-arg)))
   (let ((report (lambda (info)
                   (message "T3 helper on %s: version=%s t3code=%s rev=%s%s"
                            (t3-shell-env-label env)
@@ -1748,35 +1752,44 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
 ;;;###autoload
 (defun t3-shell-unpair (env &optional callback)
   "Disconnect ENV and delete its persisted pairing key and session credentials.
-CALLBACK gets (REMOVED ERROR)."
-  (interactive (list (t3-shell-read-environment "Unpair T3 server: ")))
-  (let ((url (t3-shell-env-url env)))
-    (setf (t3-shell-env-wanted env) nil)
-    (t3-shell--cancel-reconnect env)
-    (let* ((send-unpair
-            (lambda ()
-              (t3-shell--pairing-request
-               env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
-               (lambda (result failure)
-                 (t3-shell--stop-helper env)
-                 (when (and (not failure) (eq (t3-shell-env-auth-mode env) 'pairing))
-                   (setf (t3-shell-env-auth-failed env) 'unpaired))
-                 (let ((removed (t3-shell-truthy (alist-get 'removed result))))
-                   (if callback
-                       (funcall callback removed failure)
-                     (if failure (message "T3 unpair failed: %s" failure)
-                       (message (if removed "T3: removed pairing credentials for %s"
-                                  "T3: no pairing credentials found for %s")
-                                (t3-shell-env-label env)))))))))
-           (start (t3-shell--start-helper
-                   env
-                   (lambda (_proc failure)
-                     (if failure
-                         (if callback (funcall callback nil failure)
-                           (message "T3 unpair failed: %s" failure))
-                       (funcall send-unpair))))))
-      (unless (eq start 'updating)
-        (funcall send-unpair)))))
+CALLBACK gets (REMOVED ERROR).  Interactively, offer only paired servers,
+use the current buffer's server (with a prefix argument, choose one), and
+confirm first; answering no does nothing."
+  (interactive
+   (let* ((envs (or (seq-filter (lambda (env) (eq (t3-shell-env-auth-mode env) 'pairing))
+                                (t3-shell-environments))
+                    (user-error "No paired T3 server")))
+          (env (t3-shell-read-context-environment "Unpair T3 server: " current-prefix-arg nil envs)))
+     (list (and (yes-or-no-p (format "Unpair %s and delete its credentials? " (t3-shell-env-label env)))
+                env))))
+  (when env
+    (let ((url (t3-shell-env-url env)))
+      (setf (t3-shell-env-wanted env) nil)
+      (t3-shell--cancel-reconnect env)
+      (let* ((send-unpair
+              (lambda ()
+                (t3-shell--pairing-request
+                 env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
+                 (lambda (result failure)
+                   (t3-shell--stop-helper env)
+                   (when (and (not failure) (eq (t3-shell-env-auth-mode env) 'pairing))
+                     (setf (t3-shell-env-auth-failed env) 'unpaired))
+                   (let ((removed (t3-shell-truthy (alist-get 'removed result))))
+                     (if callback
+                         (funcall callback removed failure)
+                       (if failure (message "T3 unpair failed: %s" failure)
+                         (message (if removed "T3: removed pairing credentials for %s"
+                                    "T3: no pairing credentials found for %s")
+                                  (t3-shell-env-label env)))))))))
+             (start (t3-shell--start-helper
+                     env
+                     (lambda (_proc failure)
+                       (if failure
+                           (if callback (funcall callback nil failure)
+                             (message "T3 unpair failed: %s" failure))
+                         (funcall send-unpair))))))
+        (unless (eq start 'updating)
+          (funcall send-unpair))))))
 
 (defun t3-shell--read-connect-target ()
   (if (null t3-shell-servers) 'unlisted
@@ -1789,13 +1802,16 @@ CALLBACK gets (REMOVED ERROR)."
                                  (cons (if name (format "%s (%s)" name url) url) server)))
                              t3-shell-servers)
                      '(("Other server…" . unlisted)))))
-      (cdr (assoc (completing-read "Connect to T3: " choices nil t nil nil all) choices)))))
+      (cdr (assoc (completing-read (format-prompt "Connect to T3 server" all) choices nil t nil nil all)
+                  choices)))))
 
 (defun t3-shell--connect-unlisted ()
-  (if (equal (completing-read "T3 authentication method: " '("pairing" "bearer") nil t nil nil "pairing")
+  (if (equal (completing-read (format-prompt "T3 authentication method" "pairing")
+                              '("pairing" "bearer") nil t nil nil "pairing")
              "pairing")
       (call-interactively #'t3-shell-pair)
-    (t3-shell-connect (read-string "T3 server URL: " "http://127.0.0.1:3773")
+    (t3-shell-connect (let ((default "http://127.0.0.1:3773"))
+                        (read-string (format-prompt "T3 server URL" default) nil nil default))
                       (read-passwd "T3 token: "))))
 
 ;;;###autoload
@@ -1908,23 +1924,56 @@ CALLBACK receives the connected environments when this batch settles."
             (error (if settled (signal (car err) (cdr err))
                      (funcall done nil "Could not start connection; check this server's configuration and credential source")))))))))
 
+(defun t3-shell--environments-on ()
+  "Return the servers that are connected, connecting or retrying."
+  (seq-filter (lambda (env) (or (t3-shell-env-wanted env)
+                                (memq (t3-shell-env-state env) '(connected connecting))))
+              (t3-shell-environments)))
+
+(defun t3-shell--environments-down ()
+  "Return the servers that are neither connected nor connecting."
+  (seq-remove (lambda (env) (memq (t3-shell-env-state env) '(connected connecting)))
+              (t3-shell-environments)))
+
 ;;;###autoload
 (defun t3-shell-disconnect (env)
   "Disconnect ENV and stop its helper.
-ENV may be `all', which the prompt offers when there are several servers."
-  (interactive (list (t3-shell-read-environment "Disconnect: " nil nil nil "All servers")))
-  (dolist (env (if (eq env 'all) (t3-shell-environments) (list env)))
+ENV may be `all', which the prompt offers when several servers are on.
+Interactively, ENV is the current buffer's server; with a prefix argument,
+choose among the servers that are connected, connecting or retrying."
+  (interactive
+   (list (t3-shell-read-context-environment
+          "Disconnect T3 server: " current-prefix-arg nil
+          (or (t3-shell--environments-on) (user-error "No T3 server is connected"))
+          "All servers")))
+  (dolist (env (if (eq env 'all) (t3-shell--environments-on) (list env)))
     (setf (t3-shell-env-wanted env) nil)
     (t3-shell--stop-helper env)))
 
 ;;;###autoload
 (defun t3-shell-reconnect-now (env)
   "Retry ENV's connection now instead of waiting for its next scheduled attempt.
-Stock's \"Retry now\" on its reconnecting banner."
-  (interactive (list (t3-shell-read-environment "Reconnect: ")))
+Stock's \"Retry now\" on its reconnecting banner.  ENV may be `all', which
+the prompt offers when several servers are down.  Interactively, ENV is the
+current buffer's server; with a prefix argument, choose among the servers
+that are neither connected nor connecting."
+  (interactive
+   (list (t3-shell-read-context-environment
+          "Reconnect T3 server: " current-prefix-arg nil
+          (or (t3-shell--environments-down) (user-error "Every T3 server is connected or connecting"))
+          "All down servers")))
+  (if (eq env 'all)
+      ;; One refusal skips just that server.
+      (dolist (env (t3-shell--environments-down))
+        (condition-case err (t3-shell--reconnect-now-1 env)
+          (user-error (message "%s: %s" (t3-shell-env-label env) (error-message-string err)))))
+    (t3-shell--reconnect-now-1 env)))
+
+(defun t3-shell--reconnect-now-1 (env)
+  "Retry ENV's connection now; see `t3-shell-reconnect-now'."
   (pcase (t3-shell-env-state env)
-    ('connected (user-error "T3 environment %s is connected" (t3-shell-env-label env)))
-    ('connecting (user-error "T3 environment %s is already connecting" (t3-shell-env-label env))))
+    ('connected (user-error "T3 server %s is already connected" (t3-shell-env-label env)))
+    ('connecting (user-error "T3 server %s is already connecting" (t3-shell-env-label env))))
   (let* ((url (t3-shell-env-url env))
          (configured (t3-shell--configured-server url))
          (mode (if configured
@@ -1964,7 +2013,7 @@ DEFAULT is the environment offered first.  With ALL, a label such as
                              envs labels)))
     (when (and all (cdr choices))
       (setq choices (append choices (list (cons (format "%s (%d)" all (length choices)) 'all)))))
-    (cond ((null choices) (user-error "No T3 environment; run `t3-shell-connect' or set `t3-shell-servers'"))
+    (cond ((null choices) (user-error "No T3 server; run `t3-shell-connect' or set `t3-shell-servers'"))
           ((null (cdr choices)) (cdar choices))
           (t (let ((label (car (rassq default choices))))
                (cdr (assoc (completing-read (if label (format-prompt (string-trim-right prompt "[: ]+") label) prompt)
@@ -1973,8 +2022,9 @@ DEFAULT is the environment offered first.  With ALL, a label such as
 
 (defvar-local t3-shell-context-environment-function nil
   "Function of no arguments returning the T3 server this buffer is about, or nil.
-Modes whose buffers belong to one server (a shell, a viewport, a dashboard, the
-sidebar row at point) set it locally; `t3-shell-read-context-environment' uses it.")
+Modes whose buffers belong to one server (a shell, a viewport, a dashboard,
+the sidebar row at point) set it locally for
+`t3-shell-read-context-environment'.")
 
 (defun t3-shell-context-environment ()
   "Return the T3 server the current buffer is about, or nil."

@@ -76,9 +76,15 @@
         (insert "  " (t3-shell--one-line progress) "\n"))
       (put-text-property pos (point) 't3-shell-agent record))))
 
+(defun t3-shell-details--require-panel ()
+  "Signal a `user-error' outside the thread details panel."
+  (unless (derived-mode-p 't3-shell-details-mode)
+    (user-error "Open the thread details panel first")))
+
 (defun t3-shell-details-open-child ()
   "Open the exact child thread at point, or inspect a provider-native task."
-  (interactive)
+  (interactive nil t3-shell-details-mode)
+  (t3-shell-details--require-panel)
   (if-let* ((button (button-at (point)))) (button-activate button)
     (pcase-let* ((`(,host ,child ,agent ,_) (or (get-text-property (point) 't3-shell-agent)
                                                (user-error "Move to a subagent")))
@@ -96,19 +102,19 @@
 
 (defun t3-shell-details-stop-agent ()
   "Stop only the selected running task, after confirmation."
-  (interactive)
+  (interactive nil t3-shell-details-mode)
+  (t3-shell-details--require-panel)
   (let* ((session t3-shell-details--session)
          (agent (nth 2 (get-text-property (point) 't3-shell-agent))))
     (unless (and (alist-get 'runId agent) (member (alist-get 'status agent) '("running" "waiting" "pending")))
       (user-error "Move to a running subagent"))
-    (when (yes-or-no-p (format "Stop %s in %s? " (or (alist-get 'title agent) (alist-get 'id agent))
+    (when (y-or-n-p (format "Stop %s in %s? " (or (alist-get 'title agent) (alist-get 'id agent))
                                (t3-shell-session-title session)))
       (t3-shell-session-call session "stop-subagent"
                              `((subagentId . ,(alist-get 'id agent)) (runId . ,(alist-get 'runId agent)))))))
 
 (defun t3-shell-details--render ()
   "Update this panel, keeping point stable across streaming updates."
-  (interactive)
   (let* ((session t3-shell-details--session)
          (env (t3-shell-session-env session))
          (thread (t3-shell-session-thread session))
@@ -191,30 +197,37 @@
   (remove-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)
   (remove-hook 'window-selection-change-functions #'t3-shell-details--follow))
 
+(defun t3-shell-details--revert (&rest _)
+  "Redraw this panel from scratch, for `revert-buffer'."
+  (setq t3-shell-details--content nil)
+  (t3-shell-details--render))
+
 (defvar-keymap t3-shell-details-mode-map
+  :parent special-mode-map
   "q" #'kill-current-buffer
   "RET" #'t3-shell-details-open-child
   "s" #'t3-shell-details-stop-agent
-  "C-c i" #'kill-current-buffer
   "TAB" #'forward-button
   "<tab>" #'forward-button
-  "<backtab>" #'backward-button
-  "g" #'t3-shell-details--render)
-(t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "q" "TAB" "<tab>" "<backtab>")
+  "<backtab>" #'backward-button)
 
 (define-derived-mode t3-shell-details-mode special-mode "T3 Details"
-  "Live status, checkout, tasks and context for the current thread."
+  "Live status, checkout, tasks and context for the current thread.
+
+\\{t3-shell-details-mode-map}"
+  (setq-local revert-buffer-function #'t3-shell-details--revert)
   (setq-local word-wrap t)
   (setq-local truncate-lines nil)
   (setq t3-shell-details--subscription (t3-shell-subscribe-to :on-event #'t3-shell-details--update))
   (add-hook 'kill-buffer-hook #'t3-shell-details--cleanup nil t)
   (add-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)
   (add-hook 'window-selection-change-functions #'t3-shell-details--follow))
+;; After the mode: `g' comes from `special-mode-map', the parent keymap.
+(t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "q" "TAB" "<tab>" "<backtab>")
 
-;;;###autoload
 (defun t3-shell-details ()
   "Toggle the live thread details panel beside a shell or viewport."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-current-session))
          (panel (get-buffer-create t3-shell-details--name)))
     (if (and (get-buffer-window panel) (eq session (buffer-local-value 't3-shell-details--session panel)))
@@ -225,10 +238,9 @@
         (t3-shell-details--render))
       (display-buffer-in-side-window panel '((side . right) (slot . 0) (window-width . 38))))))
 
-;;;###autoload
 (defun t3-shell-subagents ()
   "Focus the subagent list in the live thread panel."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((panel (get-buffer t3-shell-details--name)))
     (unless (and panel (get-buffer-window panel)
                  (eq (buffer-local-value 't3-shell-details--session panel) (t3-shell-current-session)))

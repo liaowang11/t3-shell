@@ -1,0 +1,29 @@
+;;; t3-shell-command-scope-unit.el --- Buffer-only commands declare and enforce their buffers -*- lexical-binding: t; -*-
+;;   emacs -Q --batch -L . -l tests/t3-shell-command-scope-unit.el -f ert-run-tests-batch-and-exit
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-actions)
+(require 't3-shell-consult)
+(require 't3-shell-file)
+(require 't3-shell-git)
+(require 't3-shell-review)
+(require 't3-shell-tools)
+(require 't3-shell-connections)
+
+(defconst t3-shell-command-scope-unit--commands
+  '(t3-shell-consult-line t3-shell-consult-imenu
+    t3-shell-remote-file-refresh t3-shell-remote-file-preview t3-shell-remote-file-copy-location
+    t3-shell-git t3-shell-git-mark t3-shell-git-unmark t3-shell-git-unmark-all t3-shell-git-toggle-marks
+    t3-shell-git-diff t3-shell-git-action t3-shell-git-open-pr
+    t3-shell-review-work t3-shell-project-scripts t3-shell-terminal t3-shell-browser
+    t3-shell-new-in-project t3-shell-inspect-request-in-shell t3-shell-connections-act-at-point)
+  "Commands that only work in particular buffers.")
+
+;; M-x offers them only where they work, and elsewhere they refuse before prompting.
+(ert-deftest t3-shell-command-scope-declared-and-enforced ()
+  (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Prompted outside its buffer")))
+            ((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Prompted outside its buffer"))))
+    (with-temp-buffer
+      (dolist (command t3-shell-command-scope-unit--commands)
+        (should (command-modes command))
+        (should-error (call-interactively command) :type 'user-error)))))

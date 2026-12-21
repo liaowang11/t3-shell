@@ -59,7 +59,7 @@
        (t3-shell-test-wait "preferences" (lambda () (t3-shell-test-text view "Auto-pull")) 15)
        (with-current-buffer view
          (goto-char (point-min)) (search-forward "Auto-pull")
-         (cl-letf (((symbol-function 'yes-or-no-p) (lambda (text) (string-search "Auto-pull" text))))
+         (cl-letf (((symbol-function 'y-or-n-p) (lambda (text) (string-search "Auto-pull" text))))
            (t3-shell-settings-edit)))
        (t3-shell-test-wait "saved preference" (lambda () (with-current-buffer view
                                                            (string-match-p "Auto-pull +On" (buffer-string)))) 15))

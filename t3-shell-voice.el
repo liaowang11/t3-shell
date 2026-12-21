@@ -21,10 +21,11 @@
       (setq position (point)))
     (when advance (goto-char position))))
 
-;;;###autoload
 (defun t3-shell-insert-transcript ()
   "Insert this composer's pending dictation at point, without sending it."
-  (interactive)
+  (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
+  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+    (user-error "Open a T3 composer first"))
   (unless (and t3-shell-voice--pending (t3-shell--in-input-p))
     (user-error "No pending dictation here. Move to the original prompt"))
   (t3-shell-voice--insert t3-shell-voice--pending (point))
@@ -70,10 +71,30 @@
         (delete-process errors)
         (kill-buffer output)))))
 
-;;;###autoload
+(defvar t3-shell-viewport--session)
+
+(defun t3-shell-voice--composer ()
+  "The composer to dictate into.
+A viewport runs thread commands in its shell; when the selected window shows
+that shell's viewport composer, dictate there, where the user is typing."
+  (let ((shown (window-buffer)))
+    (if (and (derived-mode-p 't3-shell-mode)
+             (not (eq shown (current-buffer)))
+             (eq 't3-shell-viewport-compose-mode (buffer-local-value 'major-mode shown))
+             (eq t3-shell--session (buffer-local-value 't3-shell-viewport--session shown)))
+        shown
+      (current-buffer))))
+
 (defun t3-shell-dictate (&optional cancel)
-  "Start dictation, or send EOF to finish. With CANCEL, discard the recording."
-  (interactive "P")
+  "Start dictation in this composer, or finish the one running.
+Finishing sends EOF to `t3-shell-voice-command'.  With a prefix argument,
+cancel the recording and discard any pending transcript."
+  (interactive "P" t3-shell-mode t3-shell-viewport-compose-mode)
+  (with-current-buffer (t3-shell-voice--composer)
+    (t3-shell-voice--dictate cancel)))
+
+(defun t3-shell-voice--dictate (cancel)
+  "Start, finish or (with CANCEL) cancel dictation in this composer."
   (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
     (user-error "Open a T3 composer first"))
   (cond (cancel (t3-shell-voice--cancel) (setq t3-shell-voice--pending nil) (message "T3: Dictation cancelled"))

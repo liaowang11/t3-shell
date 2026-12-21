@@ -284,12 +284,15 @@ a space."
   :doc "Keymap for `t3-shell-projects-mode'."
   :parent tabulated-list-mode-map
   "@" #'t3-shell-connections
+  ;; The other T3 buffers still open Actions with C-c .; keep it here too.
   "C-c ." #'t3-shell-actions
+  "C-c C-a" #'t3-shell-actions
   "RET" #'t3-shell-projects-open
   "TAB" #'t3-shell-projects-toggle-checkouts
   "<tab>" #'t3-shell-projects-toggle-checkouts
-  "n" #'t3-shell-projects-new-thread
+  "c" #'t3-shell-projects-new-thread
   "s" #'t3-shell-projects-search
+  "f" #'t3-shell-projects-filter
   "/" #'t3-shell-projects-filter
   "g" #'t3-shell-projects-refresh
   "U" #'t3-shell-projects-set-grouping
@@ -320,7 +323,10 @@ a space."
         tabulated-list-sort-key nil)
   (setq-local truncate-lines t)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-projects-refresh)))
-  (setq-local mode-line-process '((:eval (if t3-shell-projects--loading " loading" "")) "  C-c . Actions"))
+  (setq-local t3-shell-context-environment-function #'t3-shell-projects--context-environment)
+  (setq-local mode-line-process
+              `((:eval (if t3-shell-projects--loading " loading" ""))
+                ,(substitute-command-keys "  \\<t3-shell-projects-mode-map>\\[t3-shell-actions] Actions")))
   (add-hook 'kill-buffer-hook
             (lambda ()
               (unless (seq-some (lambda (b) (and (not (eq b (current-buffer)))
@@ -330,6 +336,24 @@ a space."
                 (remove-hook 't3-shell-client-state-functions #'t3-shell-projects--on-rows-changed)))
             nil t)
   (tabulated-list-init-header))
+
+(defun t3-shell-projects--context-environment ()
+  "The server of the row at point, or nil off a row or on a group across servers."
+  (pcase (tabulated-list-get-id)
+    (`(connection ,url) (and url (t3-shell-env-by-url url)))
+    (`(checkout ,url ,_) (t3-shell-env-by-url url))
+    (`(group ,key) (let ((envs (delete-dups (mapcar #'car (cdr (assoc key (t3-shell-projects--groups)))))))
+                     (and (null (cdr envs)) (car envs))))))
+
+(defun t3-shell-projects--check (&optional mode)
+  "Signal a `user-error' unless this buffer is in MODE.
+MODE defaults to the project index's."
+  (let ((mode (or mode 't3-shell-projects-mode)))
+    (unless (derived-mode-p mode)
+      (user-error (pcase mode
+                    ('t3-shell-projects-clones-mode "Not in the T3 clone list")
+                    ('t3-shell-projects-settings-mode "Not in a T3 project settings editor")
+                    (_ "Not in the T3 project index"))))))
 
 ;;;###autoload
 (defun t3-shell-projects-index ()
@@ -385,7 +409,8 @@ a space."
 (defun t3-shell-projects-open (&optional several)
   "Open the project at point as a scoped thread list.
 With SEVERAL (a prefix), choose several groups and list their threads together."
-  (interactive "P")
+  (interactive "P" t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let ((id (tabulated-list-get-id)))
     (if (and (not several) (eq (car-safe id) 'connection))
         (let* ((url (cadr id))
@@ -400,37 +425,46 @@ With SEVERAL (a prefix), choose several groups and list their threads together."
 
 (defun t3-shell-projects-toggle-checkouts ()
   "List checkouts instead of groups, or back."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (setq t3-shell-projects--checkouts (not t3-shell-projects--checkouts))
   (t3-shell-projects--render))
 
 (defun t3-shell-projects-toggle-archived ()
   "Show or hide archived projects."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (setq t3-shell-projects--show-archived (not t3-shell-projects--show-archived))
   (t3-shell-projects--render))
 
 (defun t3-shell-projects-filter (regexp)
   "Show rows whose project name (followed by a space) matches REGEXP; empty clears."
-  (interactive (list (read-string "Filter projects (regexp): " t3-shell-projects--filter)))
+  (interactive (progn (t3-shell-projects--check)
+                      (list (read-string (format-prompt "Filter projects (regexp)" t3-shell-projects--filter)
+                                         nil nil t3-shell-projects--filter)))
+               t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (setq t3-shell-projects--filter (and (not (string-empty-p regexp)) regexp))
   (t3-shell-projects--render))
 
 (defun t3-shell-projects-refresh ()
   "Reload projects from every server."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (t3-shell-projects--fetch))
 
 (defun t3-shell-projects-new-thread ()
   "Start a new thread shell in the project at point.
 Choose a checkout when it has several."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let ((entry (t3-shell-projects--read-checkout (t3-shell-projects--members))))
     (t3-shell-new (car entry) (alist-get 'id (cdr entry)) nil t)))
 
 (defun t3-shell-projects-search ()
   "Search the threads of the project at point."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let ((entries (t3-shell-projects--members)))
     (with-temp-buffer
       (t3-shell-sidebar-mode)
@@ -454,18 +488,21 @@ Choose a checkout when it has several."
 
 (defun t3-shell-projects-move-up ()
   "Move the project at point up; the order is saved with Customize."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (t3-shell-projects--move -1))
 
 (defun t3-shell-projects-move-down ()
   "Move the project at point down; the order is saved with Customize."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (t3-shell-projects--move 1))
 
 (defun t3-shell-projects-set-grouping (default)
   "Change how the checkout at point groups.
 With DEFAULT (a prefix), change the default for all."
-  (interactive "P")
+  (interactive "P" t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let ((modes '("repository" "repository_path" "separate")))
     (if default
         (customize-save-variable 't3-shell-project-grouping-mode
@@ -500,7 +537,8 @@ server."
              (or (seq-some (lambda (h) (not (eq (t3-shell-projects--host-state h) 'ready)))
                            t3-shell-projects--hosts)
                  (t3-shell-projects--connecting-p)))
-    (user-error "Incomplete group: wait for all project lists or press g to retry; TAB selects individual checkouts")))
+    (user-error (substitute-command-keys
+                 "\\<t3-shell-projects-mode-map>Incomplete group: wait for all project lists or press \\[revert-buffer] to retry; \\[t3-shell-projects-toggle-checkouts] selects individual checkouts"))))
 
 (defun t3-shell-projects--each (entries method params-fn verb &optional preflight callback)
   "Call METHOD on every checkout of ENTRIES with PARAMS-FN's params; report VERB.
@@ -532,7 +570,10 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
 
 (defun t3-shell-projects-rename (title)
   "Rename every checkout of the project at point to TITLE."
-  (interactive (list (read-string "Project title: " (t3-shell-projects--label (t3-shell-projects--members)))))
+  (interactive (progn (t3-shell-projects--check)
+                      (list (read-string "Project title: " (t3-shell-projects--label (t3-shell-projects--members)))))
+               t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (when (string-blank-p title) (user-error "A title cannot be empty"))
   (t3-shell-projects--each (t3-shell-projects--members) "project-update"
                            (lambda (e) `((id . ,(alist-get 'id (cdr e))) (title . ,title)))
@@ -540,7 +581,8 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
 
 (defun t3-shell-projects-toggle-pin ()
   "Pin the project at point on every server, or unpin it."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let* ((entries (t3-shell-projects--members))
          (pinned (seq-every-p (lambda (e) (t3-shell-projects--pinned-p (cdr e))) entries)))
     (t3-shell-projects--each entries "project-update"
@@ -549,7 +591,8 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
 
 (defun t3-shell-projects-toggle-archive ()
   "Archive the project at point on every server, or restore it."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let* ((entries (t3-shell-projects--members))
          (archived (seq-every-p (lambda (e) (t3-shell-projects--archived-p (cdr e))) entries)))
     (t3-shell-projects--each entries "project-update"
@@ -559,7 +602,8 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
 (defun t3-shell-projects-remove ()
   "Remove the project at point from T3 on every server.
 Its threads go too.  Files stay."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let ((entries (t3-shell-projects--members)))
     (unless (yes-or-no-p (format "Remove %s (%d checkout%s) and its threads from T3? Files stay. "
                                  (t3-shell-projects--label entries) (length entries) (if (cdr entries) "s" "")))
@@ -572,9 +616,11 @@ Its threads go too.  Files stay."
   (t3-shell-env-local-p env))
 
 (defun t3-shell-projects-add (env directory title)
-  "Add DIRECTORY on server ENV as a T3 project named TITLE."
+  "Add DIRECTORY on server ENV as a T3 project named TITLE.
+With a prefix argument, choose the server; otherwise the server of the
+project index row at point is used, when there is one."
   (interactive
-   (let* ((env (t3-shell-read-environment "T3 server: " t))
+   (let* ((env (t3-shell-read-context-environment "T3 server: " current-prefix-arg t))
           (directory (if (t3-shell-projects--local-env-p env)
                          (expand-file-name (read-directory-name "Project directory (on the T3 server): "))
                        (read-string "Project directory (on the T3 server): "))))
@@ -590,8 +636,10 @@ Its threads go too.  Files stay."
 
 (defun t3-shell-projects-import-sessions (env)
   "Scan ENV for native provider sessions and import one project's history.
-The providers are Claude Code and Codex."
-  (interactive (list (t3-shell-read-environment "T3 server: " t)))
+The providers are Claude Code and Codex.
+With a prefix argument, choose the server; otherwise the server of the
+project index row at point is used, when there is one."
+  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)))
   (let* ((scan (or (t3-shell-request-sync env "session-scan" nil 60) (user-error "T3 found no session history")))
          (candidates (append (alist-get 'candidates scan) nil))
          (choices (mapcar (lambda (c) (cons (format "%s  %s · %d thread%s" (alist-get 'path c)
@@ -619,7 +667,8 @@ The providers are Claude Code and Codex."
 (defun t3-shell-projects-copy-path ()
   "Copy the directory of the checkout at point.
 Choose one when the group has several."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (let* ((entry (t3-shell-projects--read-checkout (t3-shell-projects--members)))
          (path (or (t3-shell-string (alist-get 'workspaceRoot (cdr entry))) (user-error "This checkout has no directory"))))
     (kill-new path)
@@ -636,13 +685,23 @@ REVISION); BASELINE the JSON text of the overrides every checkout shares.")
 (defvar-keymap t3-shell-projects-settings-mode-map
   :doc "Keymap for `t3-shell-projects-settings-mode'."
   "C-c C-c" #'t3-shell-projects-settings-save
-  "C-c C-k" #'kill-current-buffer)
+  "C-c C-k" #'t3-shell-projects-settings-cancel)
 
 (define-derived-mode t3-shell-projects-settings-mode text-mode "T3 Settings"
   "Edit T3 project overrides as a JSON object.
 Delete a key to inherit the server's default.
 \\{t3-shell-projects-settings-mode-map}"
-  (setq header-line-format "C-c C-c saves project overrides · delete a key to inherit the server default"))
+  (setq header-line-format
+        (substitute-command-keys
+         "\\<t3-shell-projects-settings-mode-map>\\[t3-shell-projects-settings-save] saves project overrides · \\[t3-shell-projects-settings-cancel] discards · delete a key to inherit the server default")))
+
+(defun t3-shell-projects-settings-cancel ()
+  "Close this project settings editor without saving.
+Ask first when it has unsaved changes."
+  (interactive nil t3-shell-projects-settings-mode)
+  (t3-shell-projects--check 't3-shell-projects-settings-mode)
+  (when (or (not (buffer-modified-p)) (y-or-n-p "Discard the changes to these project overrides? "))
+    (kill-buffer)))
 
 (defun t3-shell-projects--json-equal (left right)
   "Non-nil when JSON values LEFT and RIGHT are equal, ignoring object key order."
@@ -723,7 +782,9 @@ the editor instead of it being shown."
              (setq t3-shell-projects--settings (list key targets baseline))
              (when (and key (cdr entries))
                (setq header-line-format
-                     (format "%d linked checkouts · C-c C-c saves changes to common overrides" (length entries))))
+                     (format (substitute-command-keys
+                              "%d linked checkouts · \\<t3-shell-projects-settings-mode-map>\\[t3-shell-projects-settings-save] saves changes to common overrides")
+                             (length entries))))
              (t3-shell-projects--settings-show baseline))
            (if callback (funcall callback buffer) (pop-to-buffer buffer))))))))
 
@@ -732,7 +793,8 @@ the editor instead of it being shown."
 On a group row, the editor shows the overrides all its checkouts share and
 saves a change to every checkout on every server.  CALLBACK, if given, receives
 the editor instead."
-  (interactive)
+  (interactive nil t3-shell-projects-mode)
+  (t3-shell-projects--check)
   (t3-shell-projects--check-group-complete)
   (let* ((id (or (tabulated-list-get-id) (user-error "No project on this line")))
          (entries (t3-shell-projects--members)))
@@ -743,7 +805,8 @@ the editor instead."
 A group editor first checks that the group still has the same checkouts, then
 asks every server whether the change is allowed and current; only then does it
 write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
-  (interactive)
+  (interactive nil t3-shell-projects-settings-mode)
+  (t3-shell-projects--check 't3-shell-projects-settings-mode)
   (unless t3-shell-projects--settings (user-error "Reopen the project settings"))
   (when t3-shell-projects--settings-saving (user-error "Already saving"))
   (pcase-let* ((`(,key ,targets ,baseline) t3-shell-projects--settings)
@@ -797,8 +860,11 @@ write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
     (with-current-buffer buffer (t3-shell-projects--fetch))))
 
 (defun t3-shell-projects-create (env title)
-  "Create a project named TITLE that server ENV manages (stock's New project)."
-  (interactive (list (t3-shell-read-environment "T3 server: " t) (read-string "New project name: ")))
+  "Create a project named TITLE that server ENV manages (stock's New project).
+With a prefix argument, choose the server; otherwise the server of the
+project index row at point is used, when there is one."
+  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)
+                     (read-string "New project name: ")))
   (when (string-blank-p title) (user-error "A project name cannot be empty"))
   (t3-shell-request env "project-create" `((title . ,title))
                     (lambda (result failure)
@@ -807,8 +873,11 @@ write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
                         (t3-shell-projects--refresh-index)))))
 
 (defun t3-shell-projects-browse (env path)
-  "Browse server ENV's folders from PATH and add the chosen folder as a project."
-  (interactive (list (t3-shell-read-environment "T3 server: " t) (read-string "Browse server folders from: " "~/")))
+  "Browse server ENV's folders from PATH and add the chosen folder as a project.
+With a prefix argument, choose the server; otherwise the server of the
+project index row at point is used, when there is one."
+  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)
+                     (read-string (format-prompt "Browse server folders from" "~/") nil nil "~/")))
   (let ((listing (t3-shell-request-sync env "project-browse" `((path . ,path)) 20)))
     (let* ((directory (alist-get 'parentPath listing))
            (entries (mapcar (lambda (entry) (cons (concat (alist-get 'name entry) "/") (alist-get 'fullPath entry)))
@@ -830,7 +899,6 @@ write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
 (defvar-keymap t3-shell-projects-clones-mode-map
   :doc "Keymap for `t3-shell-projects-clones-mode'."
   :parent tabulated-list-mode-map
-  "g" #'t3-shell-projects-clones
   "c" #'t3-shell-projects-clone-cancel
   "r" #'t3-shell-projects-clone-retry)
 
@@ -839,7 +907,13 @@ write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
 \\{t3-shell-projects-clones-mode-map}"
   (setq tabulated-list-format [("Destination" 44 t) ("Phase" 10 t) ("Stage" 16 t) ("Progress" 9 nil) ("Server" 16 t)]
         tabulated-list-padding 2)
+  (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-projects--clones-watch) (t3-shell-projects--clones-render)))
   (tabulated-list-init-header))
+
+(defun t3-shell-projects--clones-watch ()
+  "Ask every connected server for its clone list and live progress."
+  (dolist (env (t3-shell-connected-environments))
+    (t3-shell-request env "clone-watch" nil (lambda (_r failure) (when failure (message "T3: %s" failure))))))
 
 (defun t3-shell-projects--clones-buffer ()
   (let ((buffer (get-buffer-create t3-shell-projects--clones-buffer-name)))
@@ -891,15 +965,16 @@ Refresh the index when one finishes."
 (defun t3-shell-projects-clones ()
   "Show the clones every connected T3 server runs, with live progress."
   (interactive)
-  (dolist (env (t3-shell-connected-environments))
-    (t3-shell-request env "clone-watch" nil (lambda (_r failure) (when failure (message "T3: %s" failure)))))
+  (t3-shell-projects--clones-watch)
   (pop-to-buffer (t3-shell-projects--clones-buffer)))
 
 (defun t3-shell-projects-clone (env remote destination title)
   "Have server ENV clone REMOTE into its DESTINATION directory.
-Add it as project TITLE."
+Add it as project TITLE.
+With a prefix argument, choose the server; otherwise the server of the
+project index row at point is used, when there is one."
   (interactive
-   (let* ((env (t3-shell-read-environment "T3 server: " t))
+   (let* ((env (t3-shell-read-context-environment "T3 server: " current-prefix-arg t))
           (remote (string-trim (read-string "Git clone URL: ")))
           (name (file-name-sans-extension (file-name-nondirectory (directory-file-name remote)))))
      (list env remote (string-trim (read-string "New checkout directory on the T3 server: "))
@@ -914,15 +989,20 @@ Add it as project TITLE."
 (defun t3-shell-projects-clone-hosted (env)
   "Look up a repository on a source-control host, then clone it.
 The host is one that server ENV knows. Like stock, only an installed host that
-is not signed out is offered."
-  (interactive (list (t3-shell-read-environment "T3 server: " t)))
+is not signed out is offered.
+With a prefix argument, choose the server; otherwise the server of the
+project index row at point is used, when there is one."
+  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)))
   (let* ((hosts (seq-filter (lambda (host) (and (equal "available" (alist-get 'status host))
                                                  (not (equal "unauthenticated" (alist-get 'auth host)))))
                             (append (t3-shell-request-sync env "clone-hosts" nil 30) nil)))
          (choices (mapcar (lambda (host) (cons (format "%s (%s, %s)" (alist-get 'label host) (alist-get 'kind host) (alist-get 'auth host))
                                                (alist-get 'kind host)))
                           hosts)))
-    (unless choices (user-error "No source-control host is available on %s; clone by URL with `C'" (t3-shell-env-label env)))
+    (unless choices
+      (user-error (substitute-command-keys
+                   "No source-control host is available on %s; clone by URL with \\<t3-shell-projects-mode-map>\\[t3-shell-projects-clone]")
+                  (t3-shell-env-label env)))
     (let* ((provider (cdr (assoc (completing-read "Source-control host: " choices nil t) choices)))
            (repository (string-trim (read-string "Repository (owner/name): ")))
            (found (t3-shell-request-sync env "clone-lookup" `((provider . ,provider) (repository . ,repository)) 30))
@@ -939,13 +1019,17 @@ is not signed out is offered."
                               ((not (t3-shell-truthy (alist-get 'applied result))) (message "T3 applied nothing to this clone")))))))
 
 (defun t3-shell-projects-clone-cancel ()
-  "Cancel the clone at point."
-  (interactive)
-  (when (yes-or-no-p "Cancel this clone? ") (t3-shell-projects--clone-action "clone-cancel")))
+  "Cancel the clone at point after confirmation."
+  (interactive nil t3-shell-projects-clones-mode)
+  (t3-shell-projects--check 't3-shell-projects-clones-mode)
+  (let ((entry (or (tabulated-list-get-entry) (user-error "No clone on this line"))))
+    (when (y-or-n-p (format "Cancel cloning into %s? " (aref entry 0)))
+      (t3-shell-projects--clone-action "clone-cancel"))))
 
 (defun t3-shell-projects-clone-retry ()
   "Retry the failed or cancelled clone at point."
-  (interactive)
+  (interactive nil t3-shell-projects-clones-mode)
+  (t3-shell-projects--check 't3-shell-projects-clones-mode)
   (t3-shell-projects--clone-action "clone-retry"))
 
 (defun t3-shell-projects-first (env)
