@@ -233,10 +233,12 @@
 (ert-deftest t3-shell-ergo-help-menu-keys-are-the-live-keys ()
   "Every key the help menu shows runs its command in the shell."
   (let (suffixes)
+    ;; Any list holding :key and :command, whatever shape this transient
+    ;; version gives its layout.
     (named-let walk ((node (get 't3-shell-help-menu 'transient--layout)))
       (cond ((vectorp node) (mapc #'walk node))
-            ((and (consp node) (eq (car node) 'transient-suffix))
-             (push (cons (plist-get (cdr node) :key) (plist-get (cdr node) :command)) suffixes))
+            ((and (proper-list-p node) (memq :command node) (memq :key node))
+             (push (cons (cadr (memq :key node)) (cadr (memq :command node))) suffixes))
             ((consp node) (walk (car node)) (walk (cdr node)))))
     (should (rassq 't3-shell-set-option suffixes))
     (should (rassq 't3-shell-set-effort suffixes))
