@@ -246,3 +246,28 @@
       (call-interactively #'t3-shell-disconnect)
       (should-not offered)
       (should (equal (list one) stopped)))))
+
+;; Commands about "this" server use the buffer's server; C-u (CHOOSE) asks, offering it first.
+(ert-deftest t3-shell-context-environment-is-used-or-offered ()
+  (let* ((one (t3-shell-env--make :url "https://one.example" :name "One" :state 'connected))
+         (two (t3-shell-env--make :url "https://two.example" :name "Two" :state 'connected))
+         (t3-shell--environments (make-hash-table :test #'equal))
+         asked)
+    (puthash (t3-shell-env-url one) one t3-shell--environments)
+    (puthash (t3-shell-env-url two) two t3-shell--environments)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (prompt _choices &rest args)
+                 (setq asked (cons prompt (nth 4 args)))
+                 (nth 4 args))))
+      (with-temp-buffer
+        (setq-local t3-shell-context-environment-function (lambda () two))
+        (should (eq two (t3-shell-read-context-environment "Usage on: ")))
+        (should-not asked)
+        (should (eq two (t3-shell-read-context-environment "Usage on: " t)))
+        (should (equal '("Usage on (default Two (connected)): " . "Two (connected)") asked))
+        ;; A context server outside the candidates is not used.
+        (setq asked nil)
+        (should (eq one (t3-shell-read-context-environment "Usage on: " nil nil (list one))))
+        (setq-local t3-shell-context-environment-function nil)
+        (t3-shell-read-context-environment "Usage on: ")
+        (should (equal "Usage on: " (car asked)))))))

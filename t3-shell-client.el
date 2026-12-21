@@ -1966,7 +1966,32 @@ DEFAULT is the environment offered first.  With ALL, a label such as
       (setq choices (append choices (list (cons (format "%s (%d)" all (length choices)) 'all)))))
     (cond ((null choices) (user-error "No T3 environment; run `t3-shell-connect' or set `t3-shell-servers'"))
           ((null (cdr choices)) (cdar choices))
-          (t (cdr (assoc (completing-read prompt choices nil t nil nil (car (rassq default choices))) choices))))))
+          (t (let ((label (car (rassq default choices))))
+               (cdr (assoc (completing-read (if label (format-prompt (string-trim-right prompt "[: ]+") label) prompt)
+                                            choices nil t nil nil label)
+                           choices)))))))
+
+(defvar-local t3-shell-context-environment-function nil
+  "Function of no arguments returning the T3 server this buffer is about, or nil.
+Modes whose buffers belong to one server (a shell, a viewport, a dashboard, the
+sidebar row at point) set it locally; `t3-shell-read-context-environment' uses it.")
+
+(defun t3-shell-context-environment ()
+  "Return the T3 server the current buffer is about, or nil."
+  (let ((env (and t3-shell-context-environment-function
+                  (funcall t3-shell-context-environment-function))))
+    (and (t3-shell-env-p env) env)))
+
+(defun t3-shell-read-context-environment (prompt &optional choose connected-only environments all)
+  "Return the current buffer's server, or read one with PROMPT.
+Without CHOOSE (interactively, a prefix argument), a context server among the
+candidates is returned without asking; otherwise it is the default offered.
+CONNECTED-ONLY, ENVIRONMENTS and ALL are as in `t3-shell-read-environment'."
+  (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
+         (context (car (memq (t3-shell-context-environment) envs))))
+    (if (and context (not choose))
+        context
+      (t3-shell-read-environment prompt connected-only envs context all))))
 
 (provide 't3-shell-client)
 ;;; t3-shell-client.el ends here
