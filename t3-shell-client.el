@@ -1910,10 +1910,12 @@ CALLBACK receives the connected environments when this batch settles."
 
 ;;;###autoload
 (defun t3-shell-disconnect (env)
-  "Disconnect ENV and stop its helper."
-  (interactive (list (t3-shell-read-environment "Disconnect: ")))
-  (setf (t3-shell-env-wanted env) nil)
-  (t3-shell--stop-helper env))
+  "Disconnect ENV and stop its helper.
+ENV may be `all', which the prompt offers when there are several servers."
+  (interactive (list (t3-shell-read-environment "Disconnect: " nil nil nil "All servers")))
+  (dolist (env (if (eq env 'all) (t3-shell-environments) (list env)))
+    (setf (t3-shell-env-wanted env) nil)
+    (t3-shell--stop-helper env)))
 
 ;;;###autoload
 (defun t3-shell-reconnect-now (env)
@@ -1945,10 +1947,11 @@ Stock's \"Retry now\" on its reconnecting banner."
                                     (when-let* ((fn (plist-get configured :token))) (list :token fn))
                                     (when-let* ((as (plist-get configured :auth-source))) (list :auth-source as)))))))))
 
-(defun t3-shell-read-environment (prompt &optional connected-only environments default)
+(defun t3-shell-read-environment (prompt &optional connected-only environments default all)
   "Read an environment with PROMPT; return it.
 A single candidate is returned directly.  Use ENVIRONMENTS if supplied.
-DEFAULT is the environment offered first."
+DEFAULT is the environment offered first.  With ALL, a label such as
+\"All servers\", several candidates also offer that label, which returns `all'."
   (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
          (labels (mapcar (lambda (env) (format "%s (%s)" (t3-shell-env-label env) (t3-shell-env-state env)))
                          envs))
@@ -1959,6 +1962,8 @@ DEFAULT is the environment offered first."
                                        label)
                                      env))
                              envs labels)))
+    (when (and all (cdr choices))
+      (setq choices (append choices (list (cons (format "%s (%d)" all (length choices)) 'all)))))
     (cond ((null choices) (user-error "No T3 environment; run `t3-shell-connect' or set `t3-shell-servers'"))
           ((null (cdr choices)) (cdar choices))
           (t (cdr (assoc (completing-read prompt choices nil t nil nil (car (rassq default choices))) choices))))))
