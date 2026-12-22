@@ -512,3 +512,7 @@ Shell buffers made in BODY are killed afterwards."
 
 (ert-deftest t3-shell-switch-empty-choice-says-so ()
   (should (equal "Nothing chosen" (cadr (should-error (t3-shell-switch "") :type 'user-error)))))
+
+(ert-deftest t3-shell-switch-embark-renames-with-the-sidebar-key ()
+  (should (eq #'t3-shell-switch-rename-thread (lookup-key t3-shell-switch-embark-map "r")))
+  (should-not (lookup-key t3-shell-switch-embark-map "C")))

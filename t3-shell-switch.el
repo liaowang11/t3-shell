@@ -630,7 +630,7 @@ Interactively, offer the current shell's thread as the default."
   "o" #'t3-shell-switch-other-window
   "a" #'t3-shell-switch-archive-thread
   "e" #'t3-shell-switch-settle-thread
-  "C" #'t3-shell-switch-rename-thread)
+  "r" #'t3-shell-switch-rename-thread)
 
 (with-eval-after-load 'embark
   (add-to-list 'embark-keymap-alist '(t3-shell-thread . t3-shell-switch-embark-map)))
