@@ -65,6 +65,26 @@ See [upstream](https://example.org/t3/issues/42) for the discussion, and
 `inline code` with *emphasis*.\n"
   "One assistant answer.")
 
+(defvar t3-bench--answer-start ""
+  "What the newest answer already says before the measured chunks.")
+(defvar t3-bench--newest-prompt nil "The newest prompt, or nil for a short one.")
+
+(defun t3-bench--long-answer (size)
+  "At least SIZE characters of ordinary answer."
+  (let ((parts '()) (length 0) (i 0))
+    (while (< length size)
+      (push (format "## Step %d\n\nParagraph %d.\n\n%s\n" (cl-incf i) i t3-bench--markdown) parts)
+      (cl-incf length (length (car parts))))
+    (apply #'concat (nreverse parts))))
+
+(defun t3-bench--log (size)
+  "At least SIZE characters of colored terminal output, as pasted into a prompt."
+  (let ((parts '()) (length 0) (i 0))
+    (while (< length size)
+      (push (format "\e[32m[%d]\e[0m \e[1mINFO\e[0m request `served in %d ms\n" (cl-incf i) i) parts)
+      (cl-incf length (length (car parts))))
+    (apply #'concat (nreverse parts))))
+
 (defun t3-bench--time (n)
   (format-time-string "%Y-%m-%dT%H:%M:%SZ" (+ 1797000000 n) t))
 
@@ -96,7 +116,9 @@ See [upstream](https://example.org/t3/issues/42) for the discussion, and
   "A projection of TURNS turns; the newest answer is TAIL and still streaming."
   (let* ((items (cl-loop for n from 1 to turns append (t3-bench--turn n items-per-turn)))
          (last (car (last items))))
-    (setf (alist-get 'text last) tail
+    (when t3-bench--newest-prompt
+      (setf (alist-get 'text (nth (- (length items) items-per-turn) items)) t3-bench--newest-prompt))
+    (setf (alist-get 'text last) (concat t3-bench--answer-start tail)
           (alist-get 'status last) "running")
     `((thread . ((id . "t1") (title . "Render benchmark")))
       (runs . ,(vconcat
@@ -318,6 +340,12 @@ Return (UPDATES SHELL-DRAWS VIEWPORT-DRAWS), or nil before coalescing existed."
           (`(,updates ,shell ,viewport)
            (princ (format "%-9s %-23s %d updates 10 ms apart: shell drew %d times, viewport %d\n"
                           name "coalesced burst" updates shell viewport))))))
+    (dolist (case (list (list "32 KB answer grows" (t3-bench--long-answer 32768) nil)
+                        (list "128 KB answer grows" (t3-bench--long-answer 131072) nil)
+                        (list "24 KB log as prompt" "" (t3-bench--log 24576))))
+      (pcase-let* ((`(,name ,t3-bench--answer-start ,t3-bench--newest-prompt) case)
+                   (`(,items ,lines ,total ,_) (t3-bench--run 4 40 'shell 'latest)))
+        (princ (format "%-9s %-23s %5d %5d | %s |\n" "4 turns" name items lines (t3-bench--fmt total)))))
     (when t3-bench--compiled (delete-directory t3-bench--compiled t))))
 
 (defvar t3-bench-no-main nil "Non-nil to load the benchmark without running it.")
