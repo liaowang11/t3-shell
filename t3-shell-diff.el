@@ -1,0 +1,299 @@
+;;; t3-shell-diff.el --- Read a thread's changes and comment on them -*- lexical-binding: t; -*-
+
+;;; Commentary:
+;; One read-only `diff-mode' child shows both the changes T3 recorded for a run
+;; and the uncommitted changes of a checkout.  The paths belong to the thread's
+;; server, so diff-mode's commands that patch or commit local files are refused;
+;; RET opens the source line through the thread's own file links, and `c' puts a
+;; comment on the lines at point in the thread's draft for the agent.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'seq)
+(require 'diff-mode)
+(require 't3-shell-util)
+(require 't3-shell-client)
+(require 't3-shell-session)
+
+(declare-function t3-shell--follow-source-link "t3-shell" (dest env owner-id source &optional own-session))
+(declare-function t3-shell--stage-text "t3-shell" (shell text))
+(declare-function evil-define-key* "ext:evil-core" (state keymap key def &rest bindings))
+
+(define-obsolete-variable-alias 't3-shell-checkpoint-files 't3-shell-diff-files "0.4.0")
+(define-obsolete-variable-alias 't3-shell-checkpoint-mode-map 't3-shell-diff-mode-map "0.4.0")
+(define-obsolete-function-alias 't3-shell-checkpoint-mode #'t3-shell-diff-mode "0.4.0")
+(define-obsolete-function-alias 't3-shell-checkpoint-goto-file #'t3-shell-diff-goto-file "0.4.0")
+
+(defvar-local t3-shell-diff-files nil
+  "Alist of server paths and the positions of their sections in this diff.")
+
+(defvar-local t3-shell-diff--context nil
+  "Plist of what this buffer shows: :key, :session, :source thread and :read.
+:generation counts its reads.")
+(put 't3-shell-diff--context 'permanent-local t)
+
+;;;; Files and lines
+
+(defun t3-shell-diff--header-path (name &optional side)
+  "Git's file NAME from a patch header, unquoted, without the SIDE prefix."
+  (let* ((name (string-trim-right name "\t+"))
+         (name (if (string-prefix-p "\"" name)
+                   (ignore-errors (decode-coding-string (string-to-unibyte (car (read-from-string name))) 'utf-8))
+                 name)))
+    (when (and name (not (string-empty-p name)) (not (equal name "/dev/null")))
+      (if (and side (string-prefix-p side name)) (substring name (length side)) name))))
+
+(defun t3-shell-diff-index ()
+  "Each file section of the Git patch in this buffer as (PATH . START)."
+  (save-excursion
+    (goto-char (point-min))
+    (let (files)
+      (while (re-search-forward "^diff --git \\(.*\\)$" nil t)
+        (let ((start (match-beginning 0))
+              (header (match-string-no-properties 1))
+              (next (save-excursion (if (re-search-forward "^diff --git " nil t) (match-beginning 0) (point-max))))
+              old new)
+          (forward-line 1)
+          (while (and (< (point) next) (not (looking-at-p "^@@")))
+            (cond ((looking-at "^\\(?:rename to\\|copy to\\) \\(.*\\)$")
+                   (setq new (t3-shell-diff--header-path (match-string-no-properties 1))))
+                  ((looking-at "^[+][+][+] \\(.*\\)$")
+                   (setq new (t3-shell-diff--header-path (match-string-no-properties 1) "b/")))
+                  ((looking-at "^--- \\(.*\\)$")
+                   (setq old (t3-shell-diff--header-path (match-string-no-properties 1) "a/"))))
+            (forward-line 1))
+          (when-let* ((name (or new old
+                                (and (string-match "\\`a/\\(.+\\) b/\\1\\'" header) (match-string 1 header)))))
+            (push (cons name start) files))
+          (goto-char next)))
+      (nreverse files))))
+
+(defun t3-shell-diff-count (patch)
+  "The number of files changed in the Git PATCH."
+  (let ((start 0) (count 0))
+    (while (string-match "^diff --git " patch start) (setq count (1+ count) start (match-end 0)))
+    count))
+
+(defun t3-shell-diff--mark-files ()
+  "Index this patch and note on each line which file it belongs to."
+  (setq t3-shell-diff-files (t3-shell-diff-index))
+  (with-silent-modifications
+    (cl-loop for (file next) on t3-shell-diff-files
+             do (put-text-property (cdr file) (if next (cdr next) (point-max)) 't3-shell-diff-path (car file)))))
+
+(defun t3-shell-diff--path (&optional position)
+  "The server path of the file section at POSITION or point."
+  (or (get-text-property (or position (point)) 't3-shell-diff-path)
+      (user-error "Move to a changed file")))
+
+(defun t3-shell-diff--line (position)
+  "Return (KIND OLD NEW) for the diff line at POSITION, or nil outside a hunk.
+KIND is the line's first character.  OLD and NEW are its line numbers;
+on the side that lacks the line, the number of the line that follows."
+  (save-excursion
+    (goto-char position)
+    (beginning-of-line)
+    (let ((line (point)) (path (get-text-property (point) 't3-shell-diff-path)))
+      (when (and (not (looking-at-p "@@"))
+                 (re-search-backward "^@@ -\\([0-9]+\\)\\(?:,[0-9]+\\)? [+]\\([0-9]+\\)" nil t)
+                 ;; The headers of a file follow the last hunk of the one before.
+                 (equal path (get-text-property (point) 't3-shell-diff-path)))
+        (let ((old (string-to-number (match-string 1))) (new (string-to-number (match-string 2))))
+          (forward-line 1)
+          (while (< (point) line)
+            (pcase (char-after)
+              (?- (cl-incf old)) (?+ (cl-incf new)) (?\\) (_ (cl-incf old) (cl-incf new)))
+            (forward-line 1))
+          (list (or (char-after) ?\s) old new))))))
+
+(defun t3-shell-diff-goto-file (path)
+  "Move to PATH's section of this diff."
+  (interactive
+   (progn (unless (derived-mode-p 't3-shell-diff-mode) (user-error "Not in a T3 diff"))
+          ;; Sections move when a hunk is hidden with k.
+          (t3-shell-diff--mark-files)
+          (unless t3-shell-diff-files (user-error "No files in this diff"))
+          (list (t3-shell-read-choice "File: " t3-shell-diff-files)))
+   t3-shell-diff-mode)
+  (goto-char (or (cdr (assoc path t3-shell-diff-files)) (user-error "No recorded patch for %s" path))))
+
+;;;; Source and comments
+
+(defun t3-shell-diff--session ()
+  "The live session of the thread whose changes this buffer shows."
+  (let* ((session (or (plist-get t3-shell-diff--context :session) (user-error "This diff belongs to no thread"))))
+    (cond ((t3-shell-session-live-p session) session)
+          ((t3-shell-find-session (t3-shell-session-env session) (t3-shell-session-thread-id session)))
+          (t (user-error "Reopen the thread of these changes first")))))
+
+(defun t3-shell-diff-goto-source (&optional event)
+  "Open the file of the change at point, or at mouse EVENT, at that line.
+The line is the changed file's; a removed line opens where it was.
+A file on another host opens as its links in the thread do, and a prefix
+argument offers the same choices."
+  (interactive (list last-nonmenu-event) t3-shell-diff-mode)
+  (when (mouse-event-p event) (mouse-set-point event))
+  (let* ((path (t3-shell-diff--path)) (line (nth 2 (t3-shell-diff--line (point))))
+         (session (t3-shell-diff--session)) (source (plist-get t3-shell-diff--context :source)))
+    (t3-shell--follow-source-link
+     ;; File links are URLs: escape what a path may hold and a URL may not.
+     (concat (mapconcat #'url-hexify-string (split-string path "/") "/") (if line (format ":%d" line) ""))
+     (t3-shell-session-env session) (t3-shell-session-env-id session) source
+     (and (equal source (t3-shell-session-thread-id session)) session))))
+
+(defun t3-shell-diff--range (beg end)
+  "Return (LOCATION . EXCERPT) for the diff lines from BEG to END.
+LOCATION names the file and its lines, or for removed lines alone those
+they had before."
+  (let* ((path (t3-shell-diff--path beg)) old new)
+    (unless (equal path (t3-shell-diff--path (max beg (1- end)))) (user-error "Select lines of one file"))
+    (save-excursion
+      (goto-char beg)
+      (while (< (point) end)
+        (pcase (t3-shell-diff--line (point))
+          (`(?- ,line ,_) (push line old))
+          (`(?\\ . ,_))
+          (`(,_ ,_ ,line) (push line new)))
+        (forward-line 1)))
+    (let ((lines (or new old (user-error "Move to a changed line"))))
+      (cons (format "@%s:L%d%s%s" path (apply #'min lines)
+                    (if (cdr lines) (format "-L%d" (apply #'max lines)) "")
+                    (if new "" " (removed)"))
+            (string-trim-right (buffer-substring-no-properties beg end) "\n+")))))
+
+(defun t3-shell-diff-comment (beg end)
+  "Add a comment on the lines from BEG to END to the thread's draft.
+Interactively, use the region or the line at point.  The draft gets the
+file, its lines, this part of the diff and the comment; nothing is sent,
+so several comments can go to the agent as one message."
+  (interactive (if (use-region-p) (list (region-beginning) (region-end)) (list (point) (point))) t3-shell-diff-mode)
+  (unless (derived-mode-p 't3-shell-diff-mode) (user-error "Not in a T3 diff"))
+  (let* ((session (t3-shell-diff--session))
+         (range (save-excursion
+                  (t3-shell-diff--range
+                   (progn (goto-char beg) (pos-bol))
+                   ;; A region that ends at the start of a line does not include it.
+                   (progn (goto-char (if (> end beg) (1- end) end)) (min (point-max) (1+ (pos-eol)))))))
+         (comment (string-trim (read-string (format "Comment on %s: " (string-remove-prefix "@" (car range))))))
+         (fence "```"))
+    (when (string-empty-p comment) (user-error "Write a comment; nothing was added"))
+    (while (string-search fence (cdr range)) (setq fence (concat fence "`")))
+    (t3-shell--stage-text (t3-shell-session-buffer session)
+                          (concat (car range) "\n" fence "diff\n" (cdr range) "\n" fence "\n" comment "\n"))
+    (deactivate-mark)
+    (message "Added to the draft of %s; send it from there" (t3-shell-session-title session))))
+
+(defun t3-shell-diff-refuse ()
+  "Refuse to patch or commit local files with a diff of a server's checkout."
+  (interactive nil t3-shell-diff-mode)
+  (user-error (substitute-command-keys
+               "This diff is for reading. \\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] asks the agent to change something")))
+
+;;;; Mode
+
+;; In a read-only diff, diff-mode's own keys (n, p, N, P, k, RET, ...) outrank this
+;; map, so its commands are remapped rather than rebound.
+(defvar-keymap t3-shell-diff-mode-map
+  :doc "Keymap for `t3-shell-diff-mode', added to those of a read-only diff."
+  "RET" #'t3-shell-diff-goto-source
+  "c" #'t3-shell-diff-comment
+  "g" #'revert-buffer
+  "q" #'quit-window
+  "TAB" #'diff-hunk-next
+  "<backtab>" #'diff-hunk-prev
+  "M-g f" #'t3-shell-diff-goto-file
+  "<remap> <diff-goto-source>" #'t3-shell-diff-goto-source
+  "<remap> <diff-apply-hunk>" #'t3-shell-diff-refuse
+  "<remap> <diff-apply-buffer>" #'t3-shell-diff-refuse
+  "<remap> <diff-test-hunk>" #'t3-shell-diff-refuse
+  "<remap> <diff-revert-and-kill-hunk>" #'t3-shell-diff-refuse
+  "<remap> <diff-delete-other-hunks>" #'t3-shell-diff-refuse
+  "<remap> <diff-ediff-patch>" #'t3-shell-diff-refuse
+  "<remap> <diff-add-change-log-entries-other-window>" #'t3-shell-diff-refuse
+  "<remap> <vc-next-action>" #'t3-shell-diff-refuse)
+
+(define-derived-mode t3-shell-diff-mode diff-mode "T3 Diff"
+  "Read changes made on a thread's server, whose paths are not local files.
+
+\\{t3-shell-diff-mode-map}"
+  (t3-shell-diff--mark-files)
+  (setq default-directory temporary-file-directory)
+  (setq-local revert-buffer-function #'t3-shell-diff--revert)
+  ;; diff-mode turns its read-only keys on from this command, not from the variable.
+  (let ((view-read-only nil)) (read-only-mode 1)))
+(t3-shell--evil-panel-keys t3-shell-diff-mode-map "RET" "c" "TAB" "<backtab>")
+(with-eval-after-load 'evil
+  ;; The lines to comment on are often a visual selection.
+  (evil-define-key* 'visual t3-shell-diff-mode-map (kbd "c") #'t3-shell-diff-comment))
+
+;;;; Buffers
+
+(defun t3-shell-diff-open (key name session source read &optional callback path)
+  "Show the diff KEY in the buffer already used for it, or in a new one.
+NAME names a new buffer.  SESSION owns the comments made in it, and SOURCE is
+the thread whose files it changes.  READ is called with a function that
+takes the diff text, a header and an error message.  When CALLBACK is
+given, call it with the buffer and an error message instead of showing the
+buffer.  Start at PATH's changes, if given."
+  (let ((buffer (or (seq-find (lambda (b) (equal key (plist-get (buffer-local-value 't3-shell-diff--context b) :key)))
+                              (buffer-list))
+                    (generate-new-buffer name))))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff-mode))
+      (setq t3-shell-diff--context
+            (list :key key :session session :source source :read read
+                  :generation (or (plist-get t3-shell-diff--context :generation) 0)))
+      (unless header-line-format (setq header-line-format " Loading…")))
+    ;; Now, not when the reply arrives: by then the user may be elsewhere.
+    (unless callback (pop-to-buffer buffer))
+    (with-current-buffer buffer
+      (t3-shell-diff--read (lambda (failure)
+                             (when (and path (not failure))
+                               (when-let* ((start (cdr (assoc path t3-shell-diff-files))))
+                                 (goto-char start)
+                                 (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window start))))
+                             (when callback
+                               (when (and failure (= (point-min) (point-max))) (kill-buffer buffer))
+                               (funcall callback (and (not failure) buffer) failure)))))
+    buffer))
+
+(defun t3-shell-diff--read (&optional done)
+  "Read this diff again, then call DONE with nil or an error message."
+  (let ((buffer (current-buffer))
+        (generation (cl-incf (plist-get t3-shell-diff--context :generation))))
+    (setq mode-line-process " Loading…")
+    (force-mode-line-update)
+    (funcall (plist-get t3-shell-diff--context :read)
+             (lambda (text header failure)
+               (when (and (buffer-live-p buffer)
+                          (= generation (plist-get (buffer-local-value 't3-shell-diff--context buffer) :generation)))
+                 (with-current-buffer buffer
+                   (if failure
+                       (progn (setq mode-line-process " Refresh failed")
+                              (when (equal header-line-format " Loading…") (setq header-line-format " Not loaded"))
+                              (unless (and done (= (point-min) (point-max))) (message "T3: %s" failure)))
+                     (t3-shell-diff--show text header))
+                   (when done (funcall done failure))))))))
+
+(defun t3-shell-diff--show (text header)
+  "Replace this diff with TEXT under HEADER, keeping each window's place."
+  (t3-shell-redraw (lambda () (get-text-property (point) 't3-shell-diff-path))
+    ;; diff-mode would mend hunk headers on each change; it starts anew below.
+    (let ((inhibit-read-only t) (inhibit-modification-hooks t)) (erase-buffer) (insert text))
+    (t3-shell-diff-mode)
+    (setq header-line-format
+          (concat " " (string-replace "%" "%%" (string-replace "\n" " · " header)) "   "
+                  (substitute-command-keys
+                   "\\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] comment  \\[t3-shell-diff-goto-source] source  \
+\\[t3-shell-diff-goto-file] file  \\[revert-buffer] refresh"))
+          buffer-undo-list nil)
+    (set-buffer-modified-p nil)))
+
+(defun t3-shell-diff--revert (&rest _)
+  "Read this diff again, for `revert-buffer'."
+  (unless t3-shell-diff--context (user-error "This diff has no source to read again"))
+  (t3-shell-diff--read))
+
+(provide 't3-shell-diff)
+;;; t3-shell-diff.el ends here
