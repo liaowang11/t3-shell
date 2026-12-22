@@ -1877,7 +1877,8 @@ With a click EVENT, the thread at the click."
 (define-derived-mode t3-shell-sidebar-peek-mode special-mode "T3 Peek"
   "What a thread asks and last said, answerable without opening (or reading) it.
 \\{t3-shell-sidebar-peek-mode-map}"
-  (setq truncate-lines nil)
+  ;; What an approval allows must be readable to its end, however narrow the sidebar.
+  (setq-local truncate-lines nil truncate-partial-width-windows nil word-wrap t)
   (add-hook 'kill-buffer-hook #'t3-shell-sidebar--peek-unsubscribe nil t))
 
 (defun t3-shell-sidebar--peek-release (shell)
@@ -1946,7 +1947,7 @@ The value is (REQUEST . ITEM)."
                               (if label (concat "  " (propertize label 'face (t3-shell-sidebar--label-face label))) ""))
                       (propertize (t3-shell-sidebar--project-line env row) 'face 't3-shell-sidebar-detail)
                       "")))
-    (when pending
+    (when (and pending (t3-shell-ui--answers-for-another-p session))
       (setq lines (append lines (list (concat "Responds in: " (t3-shell-request-owner-label env row t)) ""))))
     (when-let* ((children (t3-shell-child-inputs env (alist-get 'id row))))
       (setq lines (append lines (mapcar (lambda (entry) (t3-shell-child-attention-label entry t)) children)

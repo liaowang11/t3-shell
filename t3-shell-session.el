@@ -833,6 +833,17 @@ a message."
               (t3-shell--emit "tool-call-update" session (list :item item :first first))))))))
     (setf (t3-shell-session-pending-cards session) cards)))
 
+(defun t3-shell--retire-session (session)
+  "Leave SESSION's transcript to read, with nothing to answer, steer or wait for.
+Its thread was deleted."
+  (when-let* ((projection (t3-shell-session-projection session)))
+    (setf (t3-shell-session-projection session)
+          `((runtimeRequests)
+            (runs . ,(seq-remove (lambda (run) (equal "queued" (alist-get 'status run))) (alist-get 'runs projection)))
+            ,@(seq-remove (lambda (cell) (memq (car cell) '(runtimeRequests runs))) projection))))
+  (setf (t3-shell-session-pending-cards session) nil)
+  (unless (eq 'new (t3-shell-session-status session)) (t3-shell--set-status session 'stopped nil)))
+
 (defun t3-shell--on-event (env frame)
   (pcase (alist-get 'event frame)
     ("thread"
@@ -858,6 +869,7 @@ a message."
                  (t3-shell-session-lost session) (equal (alist-get 'event frame) "thread-failed")
                  (t3-shell-session-failure session)
                  (or (alist-get 'message frame) "This T3 thread was deleted."))
+           (when (equal (alist-get 'event frame) "thread-deleted") (t3-shell--retire-session session))
            (t3-shell--emit (if (equal (alist-get 'event frame) "thread-deleted") "thread-deleted" "error")
                            session (list :message (t3-shell-session-failure session)))))))
     ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
