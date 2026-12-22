@@ -69,7 +69,9 @@
               (ert-info ((format "Composer state: %s" state))
                 (goto-char (point-max))
                 ;; Use the real session subscription, including its rerender.
-                (t3-shell--emit "permission-request" t3-shell--session)
+                ;; Batch Emacs is never idle; the user of this test is.
+                (cl-letf (((symbol-function 'current-idle-time) (lambda () '(0 5 0 0))))
+                  (t3-shell--emit "permission-request" t3-shell--session))
                 (if (eq state 'idle)
                     (should (get-text-property (point) 't3-shell-request))
                   (should (= (point) (point-max)))

@@ -218,6 +218,8 @@ This is the shell's `t3-shell-context-environment-function'."
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
   (setq-local line-move-visual t)
+  ;; Streamed output moves the prompt down: keep it on the last line, as comint does.
+  (setq-local scroll-conservatively 101)
   (setq-local header-line-format '((:eval (t3-shell--header-line-format))))
   (setq-local mode-line-process
               `((:eval (t3-shell--mode-line-status))
@@ -243,7 +245,8 @@ This is the shell's `t3-shell-context-environment-function'."
     (set-marker-insertion-type t3-shell-ui--end nil)
     (insert (propertize t3-shell-prompt 'face 't3-shell-prompt 'font-lock-face 't3-shell-prompt
                         'read-only t 'front-sticky '(read-only)
-                        'rear-nonsticky '(read-only face font-lock-face) 'field 'prompt 't3-shell-prompt t))
+                        ;; Nothing carries over to typed text: it is a field of its own.
+                        'rear-nonsticky t 'field 'prompt 't3-shell-prompt t))
     (setq t3-shell--input-start (point-marker))
     (set-buffer-modified-p nil)
     (setq buffer-undo-list nil)))
@@ -1071,11 +1074,14 @@ Avoid copying the draft on redisplay."
         (unless (eq actions (overlay-get t3-shell--busy-hint 't3-shell-actions))
           (overlay-put t3-shell--busy-hint 't3-shell-actions actions)
           (overlay-put t3-shell--busy-hint 'after-string
-                       (propertize
-                        (format (substitute-command-keys
-                                 "\n  \\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s")
-                                (car actions) (cdr actions))
-                        'face 't3-shell-dim))))
+                       ;; The space holds the cursor, which redisplay else draws after the hint.
+                       (concat
+                        (propertize " " 'cursor t)
+                        (propertize
+                         (format (substitute-command-keys
+                                  "\n  \\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s")
+                                 (car actions) (cdr actions))
+                         'face 't3-shell-dim)))))
     (when (overlayp t3-shell--busy-hint)
       (delete-overlay t3-shell--busy-hint)
       (setq t3-shell--busy-hint nil))))
@@ -1340,15 +1346,28 @@ MODE is nil, \"steer\" or \"queue\"."
 
 ;;;; Requests
 
+(defconst t3-shell--offer-idle-seconds 2
+  "How long Emacs must have been idle before a new request moves point.
+A key typed for the prompt must never answer a request.")
+
 (defun t3-shell--offer-request ()
-  "Move point to a new request when the user is idle at an empty prompt."
-  (when (and (t3-shell--in-input-p)
-             (= t3-shell--input-start (point-max))
-             (not (use-region-p)) (zerop (minibuffer-depth))
-             (not t3-shell-compose--files) (not t3-shell-compose--fresh)
-             (not t3-shell-compose--opening-edit) (not t3-shell-compose--editing)
-             (zerop t3-shell-compose--sending))
-    (t3-shell-jump-to-request t)))
+  "Move point to a new request when the user is idle at an empty prompt.
+Otherwise leave point alone and name the key that goes there."
+  (if (and (t3-shell--in-input-p)
+           (= t3-shell--input-start (point-max))
+           (not (use-region-p)) (zerop (minibuffer-depth))
+           (not t3-shell-compose--files) (not t3-shell-compose--fresh)
+           (not t3-shell-compose--opening-edit) (not t3-shell-compose--editing)
+           (zerop t3-shell-compose--sending)
+           (when-let* ((idle (current-idle-time)))
+             (>= (float-time idle) t3-shell--offer-idle-seconds)))
+      (t3-shell-jump-to-request t)
+    (t3-shell--hint-request "Your answer is needed")))
+
+(defun t3-shell--hint-request (text)
+  "Say TEXT and the key that goes to the request, when this shell is shown."
+  (when (and (get-buffer-window nil t) (zerop (minibuffer-depth)))
+    (message "%s: %s" text (substitute-command-keys "\\[t3-shell-jump-to-request]"))))
 
 (defun t3-shell-jump-to-request (&optional quiet)
   "Move point to the latest pending permission or question.
