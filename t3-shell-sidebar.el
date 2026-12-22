@@ -1228,9 +1228,13 @@ words, each of which must be in the title, the detail line or the project."
 ;;;; Opening
 
 (defun t3-shell-sidebar--main-window ()
-  "A window outside the side windows to show threads in."
-  (or (seq-find (lambda (w) (not (window-parameter w 'window-side))) (window-list nil 'nomini))
-      (selected-window)))
+  "The window to show threads in.
+That is the last used one that is neither a side window nor dedicated."
+  (let ((windows (seq-remove (lambda (w) (window-parameter w 'window-side))
+                             (sort (window-list nil 'nomini) :key #'window-use-time :reverse t))))
+    (or (seq-find (lambda (w) (not (window-dedicated-p w))) windows)
+        (car windows)
+        (selected-window))))
 
 (defun t3-shell-sidebar-activate ()
   "Open the thread at point in the main window, or fold the section at point."
@@ -1315,6 +1319,7 @@ message, paging history in as needed."
   (interactive (progn (t3-shell-sidebar--check) (list (read-string "Search threads: ")))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
+  (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
   (pcase-let ((`(,hits . ,coverage) (t3-shell-recall--query query t3-shell-sidebar--scope))
               (choices nil))
     (dolist (hit hits)
@@ -2068,10 +2073,19 @@ thread, so it is not marked read.  Point stays in the sidebar."
     (t3-shell-sidebar-peek-quit)
     (t3-shell-sidebar--open-entry (cons env (or (t3-shell-row env id) `((id . ,id)))))))
 
+(defun t3-shell-sidebar--not-sent (failure text)
+  "Report FAILURE to send TEXT, which goes to the kill ring to try again."
+  (kill-new text)
+  (message "T3: %s. Your text is on the kill ring" (string-remove-suffix "." failure)))
+
 (defun t3-shell-sidebar--peek-call (method params)
   (let ((session (t3-shell-sidebar--peek-session)))
     (t3-shell-thread-call (t3-shell-session-env session) (t3-shell-session-thread-id session) method params
-                          (lambda (_r failure) (if failure (message "T3: %s" failure) (message "T3: sent"))))))
+                          (lambda (_r failure)
+                            (cond ((not failure) (message "T3: sent"))
+                                  ((alist-get 'text params)
+                                   (t3-shell-sidebar--not-sent failure (alist-get 'text params)))
+                                  (t (message "T3: %s" failure)))))))
 
 (defun t3-shell-sidebar--peek-respond (decision)
   (let ((pending (t3-shell-sidebar--peek-request (t3-shell-sidebar--peek-session))))
@@ -2276,7 +2290,7 @@ server and project; the row's or shell's are the defaults."
   (pcase-let ((`(,env . ,project) (t3-shell-sidebar--dispatch-project choose)))
     (t3-shell-request env "launch" `((projectId . ,project) (text . ,(string-trim prompt)))
                       (lambda (_result failure)
-                        (if failure (message "T3: %s" failure)
+                        (if failure (t3-shell-sidebar--not-sent failure prompt)
                           (message "T3: dispatched to a new thread in %s" (t3-shell-project-name env project)))))))
 
 ;;;; Mode-line count

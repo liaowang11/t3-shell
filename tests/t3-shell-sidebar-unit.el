@@ -2159,3 +2159,50 @@
           (should (string-search "1 marked" shown))
           (should (string-search "/s:in" shown))
           (should-not (string-search "Actions" header-line-format)))))))
+
+(ert-deftest t3-shell-sidebar-failed-prompts-go-to-the-kill-ring ()
+  "A reply or dispatched prompt T3 did not take is not lost."
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "Here"))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (let ((kill-ring nil) (interprogram-cut-function nil) said)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env _method _params &optional callback &rest _) (funcall callback nil "socket closed")))
+                ((symbol-function 'message) (lambda (format &rest args) (setq said (and format (apply #'format format args)))))
+                ((symbol-function 'read-string) (lambda (&rest _) "My long reply")))
+        (t3-shell-sidebar-dispatch "Do the thing")
+        (should (equal "Do the thing" (car kill-ring)))
+        (should (string-match-p "socket closed.*kill ring" said))
+        (t3-shell-make-session env "a")
+        (with-temp-buffer
+          (t3-shell-sidebar-peek-mode)
+          (setq t3-shell-sidebar--peek (cons env "a"))
+          (t3-shell-sidebar-peek-reply)
+          (should (equal "My long reply" (car kill-ring)))
+          (should (string-match-p "socket closed.*kill ring" said)))))))
+
+(ert-deftest t3-shell-sidebar-opens-in-the-window-used-last ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "One"))
+    (save-window-excursion
+      (delete-other-windows)
+      (let* ((first (selected-window)) (last (split-window)) (dedicated (split-window last))
+             (side (display-buffer-in-side-window (current-buffer) '((side . left)))))
+        (unwind-protect
+            (progn
+              (select-window last)
+              (select-window dedicated)
+              (set-window-dedicated-p dedicated t)
+              (select-window side)
+              (should (eq last (t3-shell-sidebar--main-window)))
+              (select-window first)
+              (select-window side)
+              (should (eq first (t3-shell-sidebar--main-window))))
+          (set-window-dedicated-p dedicated nil)
+          (delete-window side))))))
+
+(ert-deftest t3-shell-sidebar-search-needs-two-characters ()
+  (t3-shell-sidebar-unit--with-rows nil
+    (cl-letf (((symbol-function 't3-shell-recall--query) (lambda (&rest _) (ert-fail "Searched"))))
+      (should (equal "Type at least two characters"
+                     (cadr (should-error (t3-shell-sidebar-search " x ") :type 'user-error)))))))
