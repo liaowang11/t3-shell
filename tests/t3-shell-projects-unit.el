@@ -315,7 +315,6 @@
             (kill-buffer editor)))))))
 
 (provide 't3-shell-projects-unit)
-;;; t3-shell-projects-unit.el ends here
 
 ;; H offers the hosts stock's Add-project palette treats as ready: available and not
 ;; unauthenticated (buildAddProjectRemoteSourceReadiness); the lookup's remote is cloned.
@@ -692,6 +691,39 @@
             (should (= 1 syncs))
             (t3-shell-projects--on-rows-changed)
             (should (= 2 syncs))))))))
+
+;; T3 announces every change, so the list often reloads while someone works on it.
+(ert-deftest t3-shell-projects-group-commands-work-during-a-reload ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((t3-shell--projects (make-hash-table :test #'equal)) (answering (list one)) (failure nil))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (env _method _params &optional callback _timeout)
+                   (when (memq env answering)
+                     (let ((url (t3-shell-env-url env)))
+                       (funcall callback (unless failure (list (t3-shell-projects-unit--project url url "/w" "k1")))
+                                failure))))))
+        (cl-flet ((check-group ()
+                    (goto-char (point-min))
+                    (while (not (equal '(group "k1") (tabulated-list-get-id))) (forward-line 1))
+                    (t3-shell-projects--check-group-complete)
+                    (length (t3-shell-projects--members))))
+          ;; One server has never answered.
+          (t3-shell-projects--fetch)
+          (should-error (check-group) :type 'user-error)
+          ;; Both have, and are asked again.
+          (setq answering (list one two))
+          (t3-shell-projects--fetch)
+          (setq answering nil)
+          (t3-shell-projects--fetch)
+          (t3-shell-projects--fetch)
+          (should t3-shell-projects--loading)
+          (should (= 2 (check-group)))
+          ;; A failed reload takes a server's projects away: unknown again, also while it is retried.
+          (setq answering (list two) failure "No answer")
+          (t3-shell-projects--fetch)
+          (setq answering (list one) failure nil)
+          (t3-shell-projects--fetch)
+          (should-error (check-group) :type 'user-error))))))
 
 (ert-deftest t3-shell-projects-reload-keeps-rows-until-the-reply ()
   (t3-shell-projects-unit--with nil nil

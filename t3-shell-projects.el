@@ -58,7 +58,8 @@ By repository, by repository and subdirectory, or not."
 (defvar-local t3-shell-projects--show-archived nil "Non-nil to list archived projects too.")
 (defvar-local t3-shell-projects--loading nil)
 (cl-defstruct (t3-shell-projects--host (:constructor t3-shell-projects--host-create))
-  env signature (state 'loading) error entries)
+  env signature (state 'loading) error entries
+  known) ; whether ENTRIES are the server's last answer, also while it is asked again
 
 (defvar-local t3-shell-projects--hosts nil
   "Current project requests in host order.  Object identity guards late replies.")
@@ -108,7 +109,8 @@ order, whichever server answered first."
                        ;; Keep showing the known projects until the new list arrives.
                        (car (push (t3-shell-projects--host-create
                                    :env env :signature signature
-                                   :entries (and old (t3-shell-projects--host-entries old)))
+                                   :entries (and old (t3-shell-projects--host-entries old))
+                                   :known (and old (t3-shell-projects--host-known old)))
                                   fresh)))))
           (push host hosts))))
     ;; Register ALL targets before the first (possibly synchronous) callback.
@@ -123,6 +125,7 @@ order, whichever server answered first."
              (with-current-buffer buffer
                (when (memq host t3-shell-projects--hosts)
                  (setf (t3-shell-projects--host-state host) (if failure 'failed 'ready)
+                       (t3-shell-projects--host-known host) (not failure)
                        (t3-shell-projects--host-error host) (t3-shell--redact env failure)
                        (t3-shell-projects--host-entries host)
                        (unless failure (mapcar (lambda (project) (cons env project)) projects)))
@@ -559,8 +562,7 @@ server."
 (defun t3-shell-projects--check-group-complete ()
   "Do not mutate an incomplete group while host membership is still unknown."
   (when (and (eq (car-safe (tabulated-list-get-id)) 'group)
-             (or (seq-some (lambda (h) (not (eq (t3-shell-projects--host-state h) 'ready)))
-                           t3-shell-projects--hosts)
+             (or (not (seq-every-p #'t3-shell-projects--host-known t3-shell-projects--hosts))
                  (t3-shell-projects--connecting-p)))
     (user-error (substitute-command-keys
                  "\\<t3-shell-projects-mode-map>Incomplete group: wait for all project lists or press \\[revert-buffer] to retry; \\[t3-shell-projects-toggle-checkouts] selects individual checkouts"))))
