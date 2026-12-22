@@ -26,7 +26,10 @@
      (t3-shell-test-type plan "Plan source")
      (t3-shell-test-wait "the plan thread" (lambda () (equal "plan" (alist-get 'interactionMode (t3-shell-test-thread plan)))) 60)
      (t3-shell-test-wait "its reply" (lambda () (eq 'done (t3-shell-test-status plan))) 90)
-     (let ((shell (t3-shell-new env project '(:runtime-mode "full-access") t))
+     ;; Name a model with a Fast toggle: stock downloads its catalog, and the default may have none.
+     (let ((shell (t3-shell-new env project '(:runtime-mode "full-access" :model-selection
+                                              ((instanceId . "claudeAgent") (model . "claude-opus-5-5")))
+                                t))
            (prompt "Please   review the payload builder\nand explain every field it sends to the server today")
            (seed "Please review the payload builder and explain ever..."))
        (unless (string-match-p "Default" (with-current-buffer shell (t3-shell--header-line)))
