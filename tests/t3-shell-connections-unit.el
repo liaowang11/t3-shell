@@ -154,3 +154,12 @@
                 (should (equal '("https://h3.example")
                                (get-text-property (window-point window) 't3-shell-connection-row)))))
           (kill-buffer buffer))))))
+
+(ert-deftest t3-shell-connections-actions-have-evil-keys ()
+  "RET acts on the server in Evil's normal state too, where it would only move down."
+  (let (bound (features features))
+    (cl-letf (((symbol-function 'evil-define-key*)
+               (lambda (states map key command &rest _)
+                 (when (eq map t3-shell-connections-mode-map) (push (list states key command) bound)))))
+      (provide 'evil))
+    (should (member (list '(normal motion) (kbd "RET") #'t3-shell-connections-act-at-point) bound))))

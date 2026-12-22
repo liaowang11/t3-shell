@@ -108,6 +108,7 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
   "RET" #'t3-shell-connections-act-at-point
   "n" #'next-line
   "p" #'previous-line)
+(t3-shell--evil-panel-keys t3-shell-connections-mode-map "RET")
 
 (define-derived-mode t3-shell-connections-mode special-mode "T3 Connections"
   "Connection state and explicit actions for T3 hosts."
