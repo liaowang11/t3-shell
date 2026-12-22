@@ -1,0 +1,94 @@
+// How the helper's streams behave when a connection drops and while a thread runs, against an
+// in-process fixture server (no T3 daemon).  tests/reconnect.mjs checks replay on a stock server.
+import assert from "node:assert/strict";
+import { setTimeout as sleep } from "node:timers/promises";
+import { TOKEN, environment, startHelper, startServer, thread, threadProjection } from "./fixture-server.mjs";
+
+const lost = (event) => event.event === "connection" && event.state === "disconnected";
+const subscribed = (server) => server.calls.filter((call) => call.tag === "orchestration.subscribeThread").map((call) => call.payload);
+
+async function scenario(name, options, run) {
+  const server = await startServer(options);
+  const helper = startHelper();
+  const connect = async (to = server) => {
+    const reply = await helper.request("connect", { url: to.origin, token: TOKEN });
+    assert.equal(reply.error, undefined, `${name}: ${reply.error}`);
+    return reply.result;
+  };
+  try {
+    await connect();
+    await run({ server, helper, connect });
+    console.log(name);
+  } finally {
+    helper.stop();
+    await server.stop();
+  }
+}
+
+// T3 Shell opens every thread with `keep'.
+const whole = threadProjection("a", 20);
+await scenario("A kept thread keeps its loaded history across a reconnect.", {
+  history: { snapshotSequence: 1, items: whole.visibleTurnItems.slice(0, 10), nextCursor: null, hasMoreHistory: false },
+  rpc(frame, send) {
+    if (frame.tag !== "orchestration.subscribeThread") return false;
+    if (frame.payload.afterSequence !== undefined) send({ kind: "synchronized" });
+    else send({ kind: "snapshot", snapshotSequence: 7, historyCursor: "c1", hasMoreHistory: true, latestLocalTurnOrdinal: 20,
+      projection: { ...whole, turnItems: whole.turnItems.slice(10), visibleTurnItems: whole.visibleTurnItems.slice(10) } },
+    { kind: "synchronized" });
+    return true;
+  },
+}, async ({ server, helper, connect }) => {
+  await helper.request("open", { threadId: "a", keep: true });
+  assert.equal((await helper.request("history", { threadId: "a" })).error, undefined);
+  const before = helper.events.findLast((event) => event.event === "thread");
+  assert.equal(before.projection.visibleTurnItems.length, 20);
+  const mark = helper.events.length;
+  server.drop();
+  await helper.event(lost, mark);
+  assert.equal((await connect()).sync, "replay");
+  const after = await helper.event((event) => event.event === "thread", mark);
+  assert.equal(subscribed(server).at(-1).afterSequence, 7);
+  assert.equal(after.projection.visibleTurnItems.length, 20);
+  assert.equal(after.history.hasMoreHistory, false);
+  // The connection failed, not the thread.
+  assert.deepEqual(helper.events.slice(mark).filter((event) => event.event === "thread-failed"), []);
+});
+
+let stalled;
+await scenario("A drop during replay keeps every thread's cursor.", {
+  // Leave one replay unanswered.
+  rpc: (frame) => frame.tag === "orchestration.subscribeThread" && frame.payload.afterSequence !== undefined &&
+    frame.payload.threadId === stalled,
+}, async ({ server, helper, connect }) => {
+  for (const threadId of ["a", "b", "c"]) await helper.request("open", { threadId, keep: true });
+  let mark = helper.events.length;
+  server.drop();
+  await helper.event(lost, mark);
+  stalled = "b";
+  mark = helper.events.length;
+  const second = helper.request("connect", { url: server.origin, token: TOKEN });
+  while (!subscribed(server).slice(3).some((call) => call.threadId === "b")) await sleep(5);
+  await sleep(50);
+  server.drop();
+  assert.ok((await second).error);
+  stalled = undefined;
+  const calls = subscribed(server).length;
+  await connect();
+  assert.deepEqual(subscribed(server).slice(calls).map((call) => [call.threadId, call.afterSequence]).sort(),
+    [["a", 1], ["b", 1], ["c", 1]]);
+  assert.deepEqual(helper.events.slice(mark).filter((event) => event.event === "thread-failed"), []);
+});
+
+await scenario("A new environment at the same address is connected, not refused.", {}, async ({ server, helper, connect }) => {
+  await helper.request("open", { threadId: "a", keep: true });
+  const mark = helper.events.length;
+  await server.stop();
+  await helper.event(lost, mark);
+  const other = await startServer({ port: server.port, descriptor: { ...environment, environmentId: "env-other" } });
+  try {
+    assert.equal((await connect(other)).environmentId, "env-other");
+    assert.deepEqual(subscribed(other), []);
+  } finally {
+    await other.stop();
+  }
+});

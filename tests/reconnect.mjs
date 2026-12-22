@@ -110,7 +110,8 @@ async function rename(title) {
 try {
   await openPeer();
   await request('connect', { url: clientOrigin, token });
-  await request('open', { threadId });
+  // As T3 Shell opens every thread.
+  await request('open', { threadId, keep: true });
   await until(() => projection?.thread.id === threadId, 'initial snapshot');
 
   disconnect();

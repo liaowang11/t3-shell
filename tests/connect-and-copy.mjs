@@ -3,152 +3,11 @@
 //    presets). T3 Code v0.1.17 made these read gt-i18n and throw until it is initialized;
 //  - plain-HTTP connections, which need an explicit opt-in unless the origin is loopback.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
 import http from "node:http";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { ENVIRONMENT_ID, THREAD_ID, THREAD_TITLE, TICKET, TOKEN, acceptUpgrade, attachWsReader, environment, project,
+  serverConfig, startHelper, thread, wsSend } from "./fixture-server.mjs";
 
-const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-const ENVIRONMENT_ID = "env-copy-fixture";
-const PROJECT_ID = "proj-copy-fixture";
 const SCRATCH_PROJECT_ID = "proj-copy-scratch";
-const THREAD_ID = "th-copy-fixture";
-const THREAD_TITLE = "Fixture Thread Title";
-const WORKSPACE_ROOT = "/tmp/t3-copy-fixture";
-const TOKEN = "fixture-copy-token";
-const TICKET = "fixture-copy-ws-ticket";
-const NOW = "2026-12-08T00:00:00.000Z";
-
-function wsSend(socket, value) {
-  const payload = Buffer.from(JSON.stringify(value), "utf8");
-  let header;
-  if (payload.length < 126) {
-    header = Buffer.from([0x81, payload.length]);
-  } else if (payload.length < 65536) {
-    header = Buffer.alloc(4);
-    header[0] = 0x81;
-    header[1] = 126;
-    header.writeUInt16BE(payload.length, 2);
-  } else {
-    header = Buffer.alloc(10);
-    header[0] = 0x81;
-    header[1] = 127;
-    header.writeBigUInt64BE(BigInt(payload.length), 2);
-  }
-  socket.write(Buffer.concat([header, payload]));
-}
-
-function attachWsReader(socket, onMessage) {
-  let buffer = Buffer.alloc(0);
-  socket.on("data", (chunk) => {
-    buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length >= 2) {
-      const opcode = buffer[0] & 0x0f;
-      const masked = (buffer[1] & 0x80) !== 0;
-      let length = buffer[1] & 0x7f;
-      let offset = 2;
-      if (length === 126) {
-        if (buffer.length < 4) return;
-        length = buffer.readUInt16BE(2);
-        offset = 4;
-      } else if (length === 127) {
-        if (buffer.length < 10) return;
-        length = Number(buffer.readBigUInt64BE(2));
-        offset = 10;
-      }
-      const maskOffset = offset;
-      if (masked) offset += 4;
-      if (buffer.length < offset + length) return;
-      const data = Buffer.from(buffer.subarray(offset, offset + length));
-      if (masked) {
-        for (let i = 0; i < length; i++) data[i] ^= buffer[maskOffset + (i & 3)];
-      }
-      buffer = buffer.subarray(offset + length);
-      if (opcode === 0x08) {
-        socket.end();
-        return;
-      }
-      if (opcode === 0x09) {
-        socket.write(Buffer.concat([Buffer.from([0x8a, data.length]), data]));
-        continue;
-      }
-      if (opcode === 0x01) onMessage(JSON.parse(data.toString("utf8")));
-    }
-  });
-}
-
-const environment = {
-  environmentId: ENVIRONMENT_ID,
-  label: "Copy Fixture",
-  platform: { os: "darwin", arch: "arm64" },
-  serverVersion: "0.1.17",
-  orchestrationProtocolVersion: 2,
-  capabilities: { repositoryIdentity: false },
-};
-
-const thread = {
-  createdBy: "user",
-  creationSource: "web",
-  id: THREAD_ID,
-  projectId: PROJECT_ID,
-  title: THREAD_TITLE,
-  providerInstanceId: "codex",
-  modelSelection: { instanceId: "codex", model: "gpt-5" },
-  runtimeMode: "approval-required",
-  interactionMode: "default",
-  branch: null,
-  worktreePath: null,
-  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: THREAD_ID },
-  forkedFrom: null,
-  activeProviderThreadId: null,
-  latestRunId: null,
-  activeRunId: null,
-  status: "idle",
-  pendingRuntimeRequest: null,
-  latestVisibleMessage: null,
-  latestUserMessageAt: null,
-  hasActionableProposedPlan: false,
-  itemCount: 0,
-  visibleItemCount: 0,
-  createdAt: NOW,
-  updatedAt: NOW,
-  archivedAt: null,
-  settledOverride: null,
-  settledAt: null,
-  deletedAt: null,
-};
-
-const project = {
-  id: PROJECT_ID,
-  title: "Copy Repo",
-  repositoryIdentity: null,
-  workspaceRoot: WORKSPACE_ROOT,
-  defaultModelSelection: null,
-  scripts: [],
-  createdAt: NOW,
-  updatedAt: NOW,
-};
-
-const serverConfig = {
-  environment,
-  scratchWorkspaceRoot: "/tmp/t3-scratch",
-  newProjectsRoot: "/tmp",
-  auth: { policy: "loopback-browser", bootstrapMethods: ["one-time-token"], sessionMethods: ["bearer-access-token"], sessionCookieName: "t3_session" },
-  cwd: WORKSPACE_ROOT,
-  keybindingsConfigPath: `${WORKSPACE_ROOT}/keybindings.json`,
-  keybindings: [],
-  issues: [],
-  providers: [],
-  availableEditors: [],
-  observability: { logsDirectoryPath: `${WORKSPACE_ROOT}/logs`, localTracingEnabled: false, otlpTracesEnabled: false, otlpMetricsEnabled: false, otlpLogsEnabled: false },
-  settings: {
-    defaultRuntimeMode: "approval-required",
-    defaultThreadEnvMode: "local",
-    newWorktreesStartFromOrigin: false,
-  },
-};
-
 const sockets = new Set();
 const launches = [];
 const unhandled = [];
@@ -185,15 +44,7 @@ server.on("upgrade", (req, socket) => {
     socket.destroy();
     return;
   }
-  const accept = createHash("sha1")
-    .update(`${req.headers["sec-websocket-key"]}${WS_GUID}`)
-    .digest("base64");
-  socket.write(
-    "HTTP/1.1 101 Switching Protocols\r\n" +
-    "Upgrade: websocket\r\n" +
-    "Connection: Upgrade\r\n" +
-    `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
-  );
+  acceptUpgrade(req, socket);
 
   attachWsReader(socket, (frame) => {
     if (frame._tag === "Ping") {
@@ -244,37 +95,8 @@ await new Promise((resolve, reject) => {
 const port = server.address().port;
 const origin = `http://127.0.0.1:${port}`;
 
-const helper = spawn(
-  process.execPath,
-  [fileURLToPath(new URL("../dist/helper.mjs", import.meta.url))],
-  { stdio: ["pipe", "pipe", "inherit"] },
-);
-const pending = new Map();
-let seq = 0;
-
-createInterface({ input: helper.stdout }).on("line", (line) => {
-  const msg = JSON.parse(line);
-  const done = pending.get(msg.id);
-  if (done) {
-    pending.delete(msg.id);
-    done(msg);
-  }
-});
-
-function request(method, params = {}) {
-  const id = ++seq;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error(`Timed out waiting for ${method}`));
-    }, 10_000);
-    pending.set(id, (reply) => {
-      clearTimeout(timer);
-      resolve(reply);
-    });
-    helper.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
-  });
-}
+const helper = startHelper();
+const request = helper.request;
 
 try {
   // 1. Plain HTTP to an origin the helper does not treat as loopback needs allowHttp.
@@ -340,8 +162,7 @@ try {
   assert.deepEqual(unhandled, []);
   console.log("Copy helpers and the HTTP opt-in work against the fixture server.");
 } finally {
-  helper.stdin.end();
-  helper.kill();
+  helper.stop();
   for (const s of sockets) s.destroy();
   server.close();
 }

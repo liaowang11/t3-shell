@@ -464,7 +464,7 @@ tests/stock/run.sh shell-two-threads   # one scenario
 tests/stock/run-all.sh [LOG_DIR]       # every scenario, one PASS/FAIL line each
 ```
 
-`npm run test:helper` checks the HTTP opt-in against a fixture server (`tests/connect-and-copy.mjs`).
+`npm run test:helper` checks the HTTP opt-in (`tests/connect-and-copy.mjs`) and reconnect replay (`tests/helper-streams.mjs`) against a fixture server.
 
 No provider account is needed. Scenarios that need agent turns run stock's Claude driver with the real `claude` CLI pointed at `tests/stock/fake-anthropic.mjs`, a scripted Messages API on loopback; GitHub, Codex and ACP have local fakes too (`fake-gh`, `fake-codex.mjs`, `stub-acp.mjs`). `run.sh` unsets inherited `CLAUDE*` and `ANTHROPIC*` variables and hides real Git-host CLIs. `T3_TEST_BACKTRACE=1` prints a backtrace before a FAIL line.
 

@@ -519,7 +519,10 @@ function closeSession(session: Session, reason: string, code?: string): void {
       focus: session.focus === detail.id,
     });
   }
-  if (saved.length) savedThreads = saved;
+  // A drop during replay leaves threads this session never reopened; keep their cursors too.
+  if (saved.length) savedThreads = [...savedThreads.filter((cursor) => cursor.origin === session.origin &&
+    cursor.environmentId === session.environmentId &&
+    !saved.some((other) => other.projection.thread.id === cursor.projection.thread.id)), ...saved];
   if (session.auth.kind === "dpop" && session.auth.renewTimer !== undefined) {
     clearTimeout(session.auth.renewTimer);
     session.auth.renewTimer = undefined;
@@ -774,9 +777,6 @@ async function prepareSocket(session: Session): Promise<string> {
   const descriptor = await fetchDescriptor(session.origin, signal);
   if (session.auth.kind === "dpop" && session.auth.record.environmentId !== descriptor.environmentId) {
     throw new HelperError("The T3 environment at this origin has changed. Re-pair with M-x t3-shell-pair.", "env_mismatch");
-  }
-  if (savedThreads.some((cursor) => cursor.origin === session.origin && cursor.environmentId !== descriptor.environmentId)) {
-    throw new HelperError("The T3 environment at this origin has changed. Restart the helper to attach to it.");
   }
   session.environmentId = descriptor.environmentId;
   session.threadStop = descriptor.capabilities.threadStop === true;
@@ -1215,9 +1215,12 @@ async function subscribeThread(
     Effect.mapError((error) => subscriptionError(error, "Could not open the T3 thread. It may have been removed.")),
     Effect.andThen(Effect.fail(new HelperError("The T3 thread stream ended."))),
   );
-  void Effect.runPromise(stream, { signal: detail.lifetime.signal }).catch((error: unknown) => {
-    if (detail.lifetime.signal.aborted || active !== session) return;
-    const reason = message(error, "Could not synchronize the T3 thread projection.");
+  void Effect.runPromiseExit(stream, { signal: detail.lifetime.signal }).then((exit) => {
+    if (detail.lifetime.signal.aborted || active !== session || exit._tag === "Success") return;
+    // A dropped socket interrupts its streams before it reports itself.  The connection failed,
+    // not this thread: disconnect while the detail is still there to be replayed.
+    if (Cause.hasInterruptsOnly(exit.cause)) return disconnect(session, "The T3 WebSocket disconnected.");
+    const reason = message(Cause.squash(exit.cause), "Could not synchronize the T3 thread projection.");
     if (session.details.get(detail.id) !== detail) detail.initial.reject(new HelperError(reason));
     else if (!detail.keep) disconnect(session, reason);
     else {
@@ -1272,19 +1275,21 @@ async function connect(origin: string, auth: SessionAuth) {
     let resumeError: string | undefined;
     const cursors = savedThreads.filter((cursor) => cursor.origin === origin && cursor.environmentId === environmentId);
     savedThreads = cursors;
-    // Replay the focused thread last so it stays the default target.
-    for (const cursor of [...cursors.filter((c) => !c.focus), ...cursors.filter((c) => c.focus)]) {
+    const replay = async (cursor: ThreadCursor) => {
       try {
         await subscribeThread(session, cursor.projection.thread.id, cursor, cursor.keep, cursor.focus);
       } catch (error) {
+        if (active !== session) return;
         resumeError ??= message(error, "Could not reopen the selected T3 thread.");
         if (cursor.keep) emit({ event: "thread-failed", threadId: cursor.projection.thread.id,
           message: message(error, "Could not reopen this T3 thread.") });
       }
-      if (active !== session) throw new HelperError("The connection attempt was cancelled.");
-    }
-    savedThreads = [];
+    };
+    // Kept threads replay together; an unkept one replaces pending opens, so it goes last.
+    await Promise.all(cursors.filter((cursor) => cursor.keep).map(replay));
+    for (const cursor of cursors.filter((cursor) => !cursor.keep)) await replay(cursor);
     if (active !== session) throw new HelperError("The connection attempt was cancelled.");
+    savedThreads = [];
     const detail = session.focus === undefined ? undefined : session.details.get(session.focus);
     session.connected = true;
     scheduleProactiveRenewal(session);
