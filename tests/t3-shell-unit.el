@@ -383,6 +383,26 @@
          (entries (progn (require 't3-shell-queue) (t3-shell-queue--runs session))))
     (should (equal '("manual") (mapcar (lambda (entry) (alist-get 'id (car entry))) entries)))))
 
+(ert-deftest t3-shell-copies-plain-transcript-text-and-whole-input ()
+  (let ((env (t3-shell-env--make :url "unit-copy" :state 'connected)))
+    (with-current-buffer (t3-shell--session-buffer (t3-shell-make-session env "t1"))
+      (unwind-protect
+          (let ((draft (concat "see " (propertize "Thread" 't3-shell-links-records '(((contextId . "c1")))))))
+            (t3-shell-ui-update (list (cons "a" (t3-shell-markdown-render "- some **bold** item\n"))))
+            (goto-char (point-max))
+            (insert draft)
+            (copy-region-as-kill (point-min) (point-max))
+            (let* ((kill (current-kill 0)) (input (- (length kill) (length draft))))
+              (should (string-prefix-p "• some bold item\n" kill))
+              (should (equal-including-properties kill (concat (substring-no-properties kill 0 input) draft))))
+            ;; Killing input and yanking it back keeps its references.
+            (kill-region t3-shell--input-start (point-max))
+            (should (equal "" (t3-shell--input)))
+            (yank)
+            (should (equal "see Thread" (t3-shell--input)))
+            (should (equal '(((contextId . "c1"))) (get-text-property (1- (point-max)) 't3-shell-links-records))))
+        (kill-buffer)))))
+
 (ert-deftest t3-shell-command-output-reads-as-in-a-terminal ()
   (cl-flet ((body (output) (nth 3 (t3-shell-ui-tool-label
                                    `((type . "command_execution") (input . "make") (output . ,output))))))

@@ -225,6 +225,7 @@ This is the shell's `t3-shell-context-environment-function'."
   (setq-local t3-shell-context-environment-function #'t3-shell--context-env)
   (setq-local t3-shell-markdown-link-function #'t3-shell--follow-link)
   (setq-local font-lock-defaults '(nil t))
+  (setq-local filter-buffer-substring-function #'t3-shell-ui-filter-substring)
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (add-hook 'kill-buffer-hook #'t3-shell--kill-buffer nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t)
