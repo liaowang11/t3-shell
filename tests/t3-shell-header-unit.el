@@ -169,6 +169,15 @@ With DRAFT non-nil the session is an unsent draft with the same settings."
         (should-not (string-search "history" header))))))
 
 ;; Whatever is long, the line fits and keeps the status, model and access.
+;; The cut used to take the separator with it: "Peer task @ …To: stock".
+(ert-deftest t3-shell-header-keeps-a-shortened-notice-apart ()
+  (dolist (width '(60 80 100))
+    (let ((line (t3-shell--header-layout
+                 width (list :head "" :attention (concat "⚠ Subagent needs approval: " (make-string 60 ?x) " ➤ ")
+                             :to "To: " :place '("stock" "project" "main") :title "Delegator" :status "  ready"))))
+      (should (<= (string-width line) width))
+      (should (string-search "… To: " line)))))
+
 (ert-deftest t3-shell-header-fits-with-long-parts ()
   (let ((ready (substring-no-properties (t3-shell--status-icon 'done))))
     (t3-header-test--with-shell nil

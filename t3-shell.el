@@ -916,7 +916,12 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                                                (plist-get parts :settings)))
                          (shown (butlast hints (seq-count (lambda (step) (eq step 'hint)) drop))))
                     (concat (plist-get parts :head)
-                            (funcall cut (plist-get parts :attention) attention)
+                            ;; Cutting it takes its separator too; keep a space.
+                            (let* ((whole (or (plist-get parts :attention) ""))
+                                   (short (funcall cut whole (and attention (1- attention)))))
+                              (cond ((or (null attention) (<= (string-width whole) attention)) whole)
+                                    ((string-empty-p short) "")
+                                    (t (concat short " "))))
                             (string-join (seq-remove #'string-empty-p (cons destination (mapcar #'cdr settings))) sep)
                             (plist-get parts :status)
                             (if (and (plist-get parts :progress) (not (memq 'progress drop)))
