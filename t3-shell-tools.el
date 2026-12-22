@@ -55,7 +55,8 @@ Answering no at the confirmation does nothing and returns nil."
          (result (t3-shell-request-sync env "project-scripts" `((projectId . ,id)) 15))
          (scripts (alist-get 'scripts result))
          (choices (mapcar (lambda (s) (cons (format "%s  [%s]" (alist-get 'name s) (alist-get 'id s)) s)) scripts))
-         (action (completing-read "Project script: " (append (mapcar #'car choices) '("Add script…" "Edit scripts…")) nil t)))
+         (action (t3-shell-read-choice "Project script: "
+                                       (append (mapcar #'car choices) '("Add script…" "Edit scripts…")))))
     (unless (equal id (t3-shell-session-project-id session)) (user-error "Project changed"))
     (if-let* ((script (cdr (assoc action choices))))
         (t3-shell-tools--run-script session script)
@@ -139,8 +140,8 @@ With a prefix argument (MANUAL), enter a URL instead of choosing a preview."
                                           ,@(when project `((projectId . ,project)))) 20)))
          (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'name row) (alist-get 'url row))
                                               (alist-get 'url row))) rows))
-         (choice (and choices (completing-read (format "Preview on %s: " (t3-shell-env-label env))
-                                                (append (mapcar #'car choices) '("Enter URL…")) nil t)))
+         (choice (and choices (t3-shell-read-choice (format "Preview on %s: " (t3-shell-env-label env))
+                                                     (append (mapcar #'car choices) '("Enter URL…")))))
          (url (or (cdr (assoc choice choices)) (read-string "Preview URL: "))))
     (browse-url-default-browser (t3-shell-tools--preview-url session url))))
 
