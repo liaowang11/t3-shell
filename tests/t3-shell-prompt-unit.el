@@ -231,6 +231,34 @@ An answer is the text to return, or `default' for what RET would take."
         (should t3-shell--launch-options)
         (should (string-search "C-c C-v" (car messages)))))))
 
+;; What the side chat's header shows is what it runs with.
+(ert-deftest t3-shell-prompt-side-chat-runs-with-the-settings-it-shows ()
+  (t3-shell-prompt-test--with-shell
+    (setf (alist-get 'thread (t3-shell-session-projection session))
+          '((id . "t1") (runtimeMode . "full-access") (interactionMode . "default")
+            (modelSelection . ((instanceId . "claude") (model . "opus") (options . (((id . "effort") (value . "high"))))))))
+    (cl-letf (((symbol-function 't3-shell--display-buffer) #'switch-to-buffer))
+      (t3-shell-side-chat))
+    (let ((draft (t3-shell-buffer-session (current-buffer))) (first t))
+      (unwind-protect
+          (progn
+            (should (equal '("claude" "opus") (mapcar #'cdr (seq-take (car (t3-shell--settings draft)) 2))))
+            (dolist (expected '((nil nil nil) ("haiku" "approval-required" "plan")))
+              (unless first
+                (setf (t3-shell-session-draft draft)
+                      (thread-first (t3-shell-session-draft draft)
+                                    (plist-put :model-selection '((instanceId . "claude") (model . "haiku")))
+                                    (plist-put :runtime-mode "approval-required")
+                                    (plist-put :interaction-mode "plan"))))
+              (setq first nil)
+              (t3-shell-lifecycle-launch-side-chat draft '(:text "why?") #'ignore)
+              (let ((params (cdar calls)))
+                (should (equal "side-chat-create" (caar calls)))
+                (should (equal "t1" (alist-get 'threadId params)))
+                (should (equal expected (list (alist-get 'model (alist-get 'modelSelection params))
+                                              (alist-get 'runtimeMode params) (alist-get 'interactionMode params)))))))
+        (kill-buffer (t3-shell-session-buffer draft))))))
+
 ;;;; Visiting
 
 (ert-deftest t3-shell-prompt-visits-only-in-a-focused-frame ()

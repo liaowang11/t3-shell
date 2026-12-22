@@ -29,6 +29,8 @@
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
 (declare-function t3-shell--input "t3-shell")
+(declare-function t3-shell--settings "t3-shell")
+(declare-function t3-shell--json-selection "t3-shell")
 (declare-function t3-shell--rename "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell-retarget-draft "t3-shell")
@@ -116,8 +118,11 @@ With TEXT, send it at once; interactively, open an unsent side-chat draft."
     (when-let* ((reason (t3-shell-lifecycle-side-refusal session))) (user-error "Side chat not started: %s" reason))
     (if text
         (t3-shell-session-call session "side-chat-create" `((text . ,text)) (t3-shell-lifecycle--open-result session))
-      (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
-                    (list :side-parent (t3-shell-session-thread-id session)) t))))
+      (pcase-let ((`(,model ,runtime ,interaction) (t3-shell--settings session)))
+        (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
+                      (list :side-parent (t3-shell-session-thread-id session)
+                            :model-selection model :runtime-mode runtime :interaction-mode interaction)
+                      t)))))
 
 (defun t3-shell-lifecycle-side-refusal (session)
   "Why SESSION cannot start a side chat now, or nil.
@@ -144,8 +149,18 @@ toast does; nothing is sent and the prompt stays."
         (funcall callback nil "Open the parent thread again to start this side chat")
       (t3-shell-request (t3-shell-session-env session) "side-chat-create"
                         `((threadId . ,parent) (text . ,(plist-get composition :text))
+                          ,@(t3-shell-lifecycle--changed-settings session parent-session)
                           ,@(t3-shell-compose-params composition))
                         callback))))
+
+(defun t3-shell-lifecycle--changed-settings (session parent)
+  "SESSION's settings that differ from PARENT's, which a side chat starts with."
+  (cl-loop for key in '(modelSelection runtimeMode interactionMode)
+           for value in (t3-shell--settings session)
+           for inherited in (t3-shell--settings parent)
+           for json = (if (consp value) (t3-shell--json-selection value) value)
+           when (and value (not (equal json (if (consp inherited) (t3-shell--json-selection inherited) inherited))))
+           collect (cons key json)))
 
 (defun t3-shell-side-chats ()
   "Open one of this thread's side chats."
