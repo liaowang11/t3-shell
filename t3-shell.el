@@ -1421,8 +1421,21 @@ QUIET skips the message."
     (t3-shell-session-call session "respond" `((requestId . ,request-id) (decision . ,decision))
                            (lambda (_result failure)
                              (if failure (message "T3: %s" failure)
-                               (t3-shell--emit "permission-response" session (list :decision decision)))))
+                               (t3-shell--emit "permission-response" session (list :decision decision))
+                               (t3-shell--hint-next-request session request-id))))
     (goto-char (point-max))))
+
+(defun t3-shell--hint-next-request (session answered)
+  "Name the key to SESSION's next pending request, if ANSWERED was not the last.
+Point stays at the prompt: a second quick key must not answer that request."
+  (when (and (buffer-live-p (t3-shell-session-buffer session))
+             (seq-some (lambda (row)
+                         (when-let* ((id (alist-get 'requestId (alist-get 'item row))))
+                           (and (not (equal id answered))
+                                (t3-shell-ui--pending-request (t3-shell-session-projection session) id))))
+                       (alist-get 'visibleTurnItems (t3-shell-session-projection session))))
+    (with-current-buffer (t3-shell-session-buffer session)
+      (t3-shell--hint-request "Another request needs your answer"))))
 
 (defvar-local t3-shell--request-detail-key nil
   "Exact (ORIGIN ENVIRONMENT-ID THREAD-ID REQUEST-ID) this detail buffer shows.")
@@ -1472,7 +1485,8 @@ QUIET skips the message."
     (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers))
                            (lambda (_result failure)
                              (if failure (message "T3: %s" failure)
-                               (t3-shell--emit "question-response" session))))
+                               (t3-shell--emit "question-response" session)
+                               (t3-shell--hint-next-request session request-id))))
     (goto-char (point-max))))
 
 (defun t3-shell-answer-digit (request-id n)
