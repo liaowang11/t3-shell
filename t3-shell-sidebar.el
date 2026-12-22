@@ -1347,18 +1347,25 @@ Marks on threads not drawn here, such as in a folded section, stay."
 
 ;;;; Actions
 
-(defun t3-shell-sidebar--apply (verb action targets &optional params-fn)
+(defun t3-shell-sidebar--drop-marks (entries)
+  "Unmark ENTRIES, which a finished command was about."
+  (setq t3-shell-sidebar--marks
+        (seq-difference t3-shell-sidebar--marks
+                        (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) entries))))
+
+(defun t3-shell-sidebar--apply (verb action targets &optional params-fn already)
   "Send thread-organize ACTION for each of TARGETS and report VERB with the count.
-PARAMS-FN maps an entry to extra params."
+PARAMS-FN maps an entry to extra params.  ALREADY lists chosen entries that need
+no change.  Marks go from the entries that end as asked; the others keep theirs."
   (let* ((buffer (current-buffer))
          (row-menu t3-shell-sidebar--menu-entry)
-         (left (length targets)) (failures nil))
+         (left (length targets)) (done already) (failures nil))
     (dolist (entry targets)
       (t3-shell-thread-call
        (car entry) (alist-get 'id (cdr entry)) "thread-organize"
        `((action . ,action) ,@(and params-fn (funcall params-fn entry)))
        (lambda (_result failure)
-         (when failure (push failure failures))
+         (if failure (push failure failures) (push entry done))
          (when (zerop (cl-decf left))
            (if failures
                (message "T3: %s (%d of %d failed)" (car failures) (length failures) (length targets))
@@ -1367,19 +1374,21 @@ PARAMS-FN maps an entry to extra params."
              (with-current-buffer buffer
                (when (member action '("settle" "snooze" "unpin" "archive"))
                  (setq t3-shell-sidebar--undo-envs (cl-delete-duplicates (mapcar #'car targets) :test #'eq)))
-               (unless row-menu (setq t3-shell-sidebar--marks nil))
+               (unless row-menu (t3-shell-sidebar--drop-marks done))
                (t3-shell-sidebar--refresh-buffer)))))))))
 
+(defun t3-shell-sidebar--pinned-p (entry)
+  "Whether (ENV . ROW) ENTRY is pinned."
+  (equal (alist-get 'shelf (cdr entry)) "pinned"))
+
 (defun t3-shell-sidebar-pin ()
-  "Unpin the pinned targets; when none is pinned, pin them all.
-Like stock's bulk menu, Unpin applies to the pinned threads among the marked
-ones."
+  "Pin the targets, or unpin them when they are all pinned."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (let* ((targets (t3-shell-sidebar--targets))
-         (pinned (seq-filter (lambda (e) (equal (alist-get 'shelf (cdr e)) "pinned")) targets)))
-    (if pinned (t3-shell-sidebar--apply "Unpinned" "unpin" pinned)
-      (t3-shell-sidebar--apply "Pinned" "pin" targets))))
+         (loose (seq-remove #'t3-shell-sidebar--pinned-p targets)))
+    (if loose (t3-shell-sidebar--apply "Pinned" "pin" loose nil (seq-difference targets loose #'eq))
+      (t3-shell-sidebar--apply "Unpinned" "unpin" targets))))
 
 (defun t3-shell-sidebar-settle ()
   "Settle the targets, or unsettle them when they are all settled."
@@ -1436,7 +1445,8 @@ This is stock's Dismiss Woke."
                             `((action . "dismiss-wake") (wokeAt . ,(alist-get 'wokeAt (cdr entry))))
                             (lambda (_r failure) (when failure (message "T3: %s" failure)))))
     (when (and (not t3-shell-sidebar--menu-entry) t3-shell-sidebar--marks)
-      (setq t3-shell-sidebar--marks nil) (t3-shell-sidebar-render))))
+      (t3-shell-sidebar--drop-marks targets)
+      (t3-shell-sidebar-render))))
 
 (defun t3-shell-sidebar-copy-path ()
   "Copy the path of the thread at point (stock's Copy path).
@@ -1477,8 +1487,9 @@ That is its worktree, else its project's root."
 (defun t3-shell-sidebar-delete ()
   "Permanently delete the targets after confirmation.
 For each, T3 says whether a worktree only it used can go too; that is asked
-separately. A lone thread open in a shell is deleted from the shell, which then
-closes."
+separately.  Every question comes before the first deletion, so \\[keyboard-quit]
+deletes nothing.  A lone thread open in a shell is deleted from the shell, which
+then closes."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (let* ((targets (t3-shell-sidebar--targets))
@@ -1488,33 +1499,57 @@ closes."
         (with-current-buffer (t3-shell-session-buffer session) (t3-shell-delete))
       (unless (t3-shell-confirm-delete-threads (mapcar (lambda (e) (t3-shell-sidebar--title (cdr e))) targets))
         (user-error "Not deleted"))
-      (unless t3-shell-sidebar--menu-entry (setq t3-shell-sidebar--marks nil))
-      (t3-shell-sidebar--delete-next targets 0 nil))))
+      (t3-shell-sidebar--delete-next (current-buffer) targets (t3-shell-sidebar--delete-worktrees targets) nil nil))))
 
-(defun t3-shell-sidebar--delete-next (targets done failures)
-  "Delete the first of TARGETS, then the rest; DONE and FAILURES count so far."
+(defun t3-shell-sidebar--delete-worktrees (targets)
+  "Ask which worktrees go with TARGETS; return ((ENTRY . PATH) ...) for those.
+A worktree several targets share goes with the last of them.  T3 checks again when
+it deletes, and keeps a worktree another thread uses."
+  (cl-loop for (entry . rest) on targets
+           for (env . row) = entry
+           for root = (alist-get 'workspaceRoot (t3-shell-project env (alist-get 'projectId row)))
+           for path = (when-let* ((path (t3-shell-string (alist-get 'worktreePath row)))
+                                  ((not (equal (file-name-as-directory path)
+                                               (file-name-as-directory (or root ""))))))
+                        path)
+           for same = (lambda (e) (and (eq env (car e)) (equal path (alist-get 'worktreePath (cdr e)))))
+           for sharers = (and path (seq-count same targets))
+           for offered = (and path (= sharers 1)
+                              ;; Without an answer the worktree is kept, as T3 does.
+                              (ignore-errors
+                                (t3-shell-request-sync env "thread-delete-worktree"
+                                                       `((threadId . ,(alist-get 'id row))) 10)))
+           when (cond ((null path) nil)
+                      ((= sharers 1)
+                       (and (stringp offered)
+                            (t3-shell-confirm-delete-worktree (t3-shell-sidebar--title row) offered)))
+                      ((not (seq-some same rest))
+                       (yes-or-no-p (format "%d of these threads share this worktree: %s. Delete it too, unless another thread uses it? "
+                                            sharers path))))
+           collect (cons entry (or offered path))))
+
+(defun t3-shell-sidebar--delete-next (buffer targets worktrees done failures)
+  "Delete the first of TARGETS, then the rest, unmarking each in sidebar BUFFER.
+WORKTREES are the paths to delete with them.  DONE and FAILURES are the entries
+deleted and the errors so far."
   (if (null targets)
-      (if failures (message "T3: %s (%d failed, %d deleted)" (car failures) (length failures) done)
-        (message "T3: Deleted %d thread%s" done (if (= done 1) "" "s")))
-    (pcase-let* ((`(,env . ,row) (car targets))
-                 (id (alist-get 'id row))
-                 (finish (lambda (path)
-                           (t3-shell-thread-call
-                            env id "thread-organize" `((action . "delete") ,@(and path `((worktreePath . ,path))))
-                            (lambda (result failure)
-                              (when-let* ((warning (and (not failure) (alist-get 'warning result))))
-                                (message "T3: %s" warning))
-                              (t3-shell-sidebar--delete-next (cdr targets) (if failure done (1+ done))
-                                                             (if failure (cons failure failures) failures)))))))
-      (t3-shell-thread-call
-       env id "thread-delete-worktree" nil
-       (lambda (path failure)
-         (run-at-time 0 nil
-                      (lambda ()
-                        (funcall finish
-                                 (and (not failure) (stringp path)
-                                      (t3-shell-confirm-delete-worktree (t3-shell-sidebar--title row) path)
-                                      path)))))))))
+      (if failures (message "T3: %s (%d failed, %d deleted)" (car failures) (length failures) (length done))
+        (message "T3: Deleted %d thread%s" (length done) (if (cdr done) "s" "")))
+    (pcase-let* ((entry (car targets))
+                 (path (alist-get entry worktrees nil nil #'eq))
+                 (next (lambda (result failure)
+                         (when-let* ((warning (and (not failure) (alist-get 'warning result))))
+                           (message "T3: %s" warning))
+                         (when (and (not failure) (buffer-live-p buffer))
+                           (with-current-buffer buffer (t3-shell-sidebar--drop-marks (list entry))))
+                         (t3-shell-sidebar--delete-next buffer (cdr targets) worktrees
+                                                        (if failure done (cons entry done))
+                                                        (if failure (cons failure failures) failures)))))
+      ;; The server can go away between two deletions: count the rest as failed.
+      (if (not (t3-shell-env-ready-p (car entry)))
+          (funcall next nil (format "%s is not connected" (t3-shell-env-label (car entry))))
+        (t3-shell-thread-call (car entry) (alist-get 'id (cdr entry)) "thread-organize"
+                              `((action . "delete") ,@(and path `((worktreePath . ,path)))) next)))))
 
 (defun t3-shell-sidebar--move (action)
   (let ((entry (t3-shell-sidebar--entry)))

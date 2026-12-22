@@ -253,7 +253,7 @@
         (should (equal called '("a" "archive")))))))
 
 ;; Stock's bulk menu offers Unpin only for the pinned threads among the selection.
-(ert-deftest t3-shell-sidebar-bulk-pin-unpins-only-the-pinned ()
+(ert-deftest t3-shell-sidebar-bulk-pin-pins-all-unless-all-are-pinned ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
             (t3-shell-sidebar-unit--row "b" "Loose"))
@@ -263,7 +263,15 @@
       (cl-letf (((symbol-function 't3-shell-thread-call)
                  (lambda (_env id method params callback) (push (list id method params) calls) (funcall callback nil nil))))
         (t3-shell-sidebar-pin)
-        (should (equal '(("a" "thread-organize" ((action . "unpin")))) calls))))))
+        (should (equal '(("b" "thread-organize" ((action . "pin")))) calls))
+        ;; The one already pinned is as asked too.
+        (should-not t3-shell-sidebar--marks)
+        (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
+                                        (t3-shell-sidebar-unit--row "b" "Loose" 'shelf "pinned")))
+        (setq t3-shell-sidebar--marks '(("unit" . "a") ("unit" . "b")) calls nil)
+        (t3-shell-sidebar-pin)
+        (should (equal '("b" "a") (mapcar #'car calls)))
+        (should (equal '(action . "unpin") (car (nth 2 (car calls)))))))))
 
 (ert-deftest t3-shell-sidebar-delete-asks-with-stock-wording ()
   (t3-shell-sidebar-unit--with-rows
@@ -1911,3 +1919,78 @@
     (search-forward "Needle parent")
     (should-error (t3-shell-sidebar-toggle-group) :type 'user-error)
     (should-not t3-shell-sidebar--expanded)))
+
+(ert-deftest t3-shell-sidebar-group-pin-pins-until-all-are-pinned ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'shelf "pinned" 'group '((id . "g1") (name . "Batch")))
+            (t3-shell-sidebar-unit--row "b" "Two" 'canGroup t 'group '((id . "g1") (name . "Batch"))))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (search-forward "Two")
+    (let (offered calls)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _) (setq offered choices) (seq-find (lambda (c) (string-search "in group" c)) choices)))
+                ((symbol-function 't3-shell-thread-call) (lambda (_env id _m params &rest _) (push (cons id params) calls)))
+                ((symbol-function 't3-shell-sidebar--new-in-group) #'ignore))
+        (t3-shell-sidebar-group-menu)
+        (should (member "Pin group" offered))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Pin group"))) (t3-shell-sidebar-group-menu))
+        (should (equal '(("b" (action . "pin"))) calls))))))
+
+(ert-deftest t3-shell-sidebar-actions-unmark-only-what-succeeded ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second")
+            (t3-shell-sidebar-unit--row "c" "Third"))
+    (t3-shell-sidebar-render)
+    (cl-letf (((symbol-function 't3-shell-thread-call)
+               (lambda (_env id _method _params callback) (funcall callback nil (and (equal id "b") "no")))))
+      ;; A command on the row at point leaves marks elsewhere alone.
+      (setq t3-shell-sidebar--marks '(("unit" . "a") ("unit" . "b")))
+      (goto-char (point-min))
+      (search-forward "Third")
+      (t3-shell-sidebar-rename "New")
+      (should (equal '(("unit" . "a") ("unit" . "b")) t3-shell-sidebar--marks))
+      ;; A bulk action keeps the threads it failed on marked, to try again.
+      (t3-shell-sidebar-mark-unread)
+      (should (equal '(("unit" . "b")) t3-shell-sidebar--marks)))))
+
+(ert-deftest t3-shell-sidebar-bulk-delete-asks-everything-first ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Alone" 'worktreePath "/wt/a")
+            (t3-shell-sidebar-unit--row "b" "Shares" 'worktreePath "/wt/s")
+            (t3-shell-sidebar-unit--row "c" "Shares too" 'worktreePath "/wt/s")
+            (t3-shell-sidebar-unit--row "d" "Fails"))
+    (t3-shell-sidebar-render)
+    (let ((marks (mapcar (lambda (id) (cons "unit" id)) '("a" "b" "c" "d"))) (asked 0) quit-at deleted)
+      (cl-letf (((symbol-function 't3-shell-env-ready-p) #'always)
+                ((symbol-function 't3-shell-request-sync)
+                 (lambda (_env method params &rest _)
+                   (should (equal "thread-delete-worktree" method))
+                   (and (equal "a" (alist-get 'threadId params)) "/wt/a")))
+                ((symbol-function 'yes-or-no-p)
+                 (lambda (_prompt)
+                   ;; Nothing is deleted while there is still something to ask.
+                   (should-not deleted)
+                   (when (eql (cl-incf asked) quit-at) (signal 'quit nil))
+                   t))
+                ((symbol-function 't3-shell-thread-call)
+                 (lambda (_env id _method params callback)
+                   (push (list id (alist-get 'worktreePath params)) deleted)
+                   (funcall callback nil (and (equal id "d") "no")))))
+        ;; C-g at a worktree question deletes nothing and keeps the marks.
+        (setq t3-shell-sidebar--marks marks quit-at 3)
+        (should (eq 'quit (condition-case nil (t3-shell-sidebar-delete) (quit 'quit))))
+        (should-not deleted)
+        (should (equal marks t3-shell-sidebar--marks))
+        (setq quit-at nil asked 0)
+        (t3-shell-sidebar-delete)
+        (should (= 3 asked))
+        ;; The worktree two of them share goes with the last one.
+        (should (equal '(("a" "/wt/a") ("b" nil) ("c" "/wt/s") ("d" nil)) (nreverse deleted)))
+        (should (equal '(("unit" . "d")) t3-shell-sidebar--marks))
+        ;; Never offer the project's own folder.
+        (puthash "unit" '(((id . "p1") (title . "alpha") (workspaceRoot . "/wt/s"))) t3-shell--projects)
+        (setq t3-shell-sidebar--marks '(("unit" . "b") ("unit" . "c")) asked 0 deleted nil)
+        (t3-shell-sidebar-delete)
+        (should (= 1 asked))
+        (should (equal '(("b" nil) ("c" nil)) (nreverse deleted)))))))

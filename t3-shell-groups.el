@@ -23,7 +23,8 @@
     (t3-shell-sidebar--apply
      (if group "Grouped" "Ungrouped") "group" changed
      (lambda (entry) `((group . ,(or group :null))
-                       (expectedGroup . ,(or (alist-get 'group (cdr entry)) :null)))))))
+                       (expectedGroup . ,(or (alist-get 'group (cdr entry)) :null))))
+     (seq-difference targets changed #'eq))))
 
 (defun t3-shell-sidebar--group-rows ()
   "Read all non-archived group members, even outside this sidebar's page."
@@ -88,12 +89,12 @@ same way they are done."
                               (t3-shell-sidebar--group-rows)))
          (group (alist-get 'group (cdar targets)))
          (hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-         (pinned (seq-filter (lambda (e) (equal "pinned" (alist-get 'shelf (cdr e)))) targets))
+         (loose (seq-remove #'t3-shell-sidebar--pinned-p targets))
          (sleeping (seq-filter (lambda (e) (equal "snoozed" (alist-get 'shelf (cdr e)))) targets))
          (settled (seq-filter (lambda (e) (equal "settled" (alist-get 'shelf (cdr e)))) targets)))
     (unless group (user-error "Group disappeared. Refresh the sidebar"))
     (let* ((choices (delq nil (list "New thread in group" "Rename group" "Ungroup threads"
-                                    (if pinned "Unpin group" "Pin group")
+                                    (if loose "Pin group" "Unpin group")
                                     (if (equal targets settled) "Reopen group" "Settle group")
                                     (cond (sleeping "Wake group")
                                           ((seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
@@ -103,7 +104,7 @@ same way they are done."
            (rename (and (equal choice "Rename group") (t3-shell-sidebar--group-name name)))
            (until (and (equal choice "Snooze group") (t3-shell-sidebar--read-wake (caar targets))))
            (affected (pcase choice
-                       ("Unpin group" pinned) ("Wake group" sleeping)
+                       ("Pin group" loose) ("Wake group" sleeping)
                        ("Settle group" (seq-difference targets settled #'eq))
                        (_ targets)))
            ;; An explicit group action leaves unrelated marks and their scope alone.
