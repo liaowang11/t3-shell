@@ -682,15 +682,25 @@ sets it off, and a folded header ends in \" ⋯\"."
         (sort blocks :key (lambda (block) (if (car block) 0 1)) :in-place t)
       blocks)))
 
+(defun t3-shell-sidebar--group-closed-p (token)
+  "Whether the named group TOKEN, (SECTION . GROUP-ID), hides its threads."
+  (and (cdr token) (not t3-shell-sidebar--filter)
+       (if (memq (car token) '(snoozed settled))
+           (not (member token t3-shell-sidebar--group-toggles))
+         (member token t3-shell-sidebar--group-toggles))))
+
+(defun t3-shell-sidebar--toggle-token (token)
+  "Fold the named group TOKEN, or unfold it."
+  (setq t3-shell-sidebar--group-toggles
+        (if (member token t3-shell-sidebar--group-toggles) (delete token t3-shell-sidebar--group-toggles)
+          (cons token t3-shell-sidebar--group-toggles))))
+
 (defun t3-shell-sidebar--insert-block (block key width members)
   "Insert a named group or one ungrouped family from BLOCK."
   (let* ((group (car block)) (items (cdr block))
          (id (alist-get 'id group))
          (token (cons key id))
-         (closed (and id (not t3-shell-sidebar--filter)
-                      (if (memq key '(snoozed settled))
-                          (not (member token t3-shell-sidebar--group-toggles))
-                        (member token t3-shell-sidebar--group-toggles)))))
+         (closed (t3-shell-sidebar--group-closed-p token)))
     (when id
       (let* ((count (seq-count (lambda (item) (zerop (cadr item))) items))
              (partial (and (eq key 'settled)
@@ -998,22 +1008,39 @@ With a prefix argument N, move that many."
   (t3-shell-sidebar--check)
   (t3-shell-sidebar-next-row (- (or n 1))))
 
+(defun t3-shell-sidebar--goto-key (key)
+  "Move to the row of thread KEY; return nil if it is not drawn."
+  (when-let* ((pos (seq-find (lambda (pos)
+                               (let ((entry (get-text-property pos 't3-shell-sidebar-row)))
+                                 (equal key (t3-shell-sidebar--key (car entry) (cdr entry)))))
+                             (t3-shell-sidebar--row-starts))))
+    (goto-char pos)))
+
 (defun t3-shell-sidebar-next-attention ()
-  "Move to the next thread that needs you, wrapping around."
+  "Move to the next thread that needs you, wrapping around.
+Unfold the section and named group it is in."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (let ((start (point)) found)
-    (cl-flet ((scan (from to)
-                (let ((pos from))
-                  (while (and (not found) pos (< pos to))
-                    (let ((entry (get-text-property pos 't3-shell-sidebar-row)))
-                      (when (and entry (t3-shell-sidebar--row-start-p pos) (/= pos start)
-                                 (t3-shell-sidebar-needs-you-p (cdr entry)))
-                        (setq found pos)))
-                    (setq pos (next-single-property-change pos 't3-shell-sidebar-row nil to))))))
-      (scan (min (point-max) (1+ start)) (point-max))
-      (unless found (scan (point-min) start)))
-    (if found (goto-char found) (message "No thread needs you"))))
+  (let* ((key (lambda (entry) (t3-shell-sidebar--key (car entry) (cdr entry))))
+         (places (t3-shell-sidebar--display-places))
+         ;; Start after the row at or above point.  The rest of a folded heading comes after it.
+         (above (car (last (seq-take-while (lambda (pos) (<= pos (point))) (t3-shell-sidebar--row-starts)))))
+         (here (and above (funcall key (get-text-property above 't3-shell-sidebar-row))))
+         (index (or (and here (seq-position places here (lambda (place k) (equal k (funcall key (car place)))))) -1))
+         (place (seq-find (lambda (place) (t3-shell-sidebar-needs-you-p (cdr (car place))))
+                          (append (nthcdr (1+ index) places) (seq-take places (max 0 index))))))
+    (if (not place)
+        (let ((hidden (if (or t3-shell-sidebar--filter t3-shell-sidebar--scope) (t3-shell-sidebar-need-you-count) 0)))
+          (cond ((and (>= index 0) (t3-shell-sidebar-needs-you-p (cdr (car (nth index places)))))
+                 (message "No other thread needs you"))
+                ((> hidden 0) (message "No thread here needs you; %d %s hidden" hidden (if (= hidden 1) "is" "are")))
+                (t (message "No thread needs you"))))
+      (pcase-let ((`(,entry . ,(and token `(,section . ,_))) place))
+        (when (or (member section t3-shell-sidebar--folded) (t3-shell-sidebar--group-closed-p token))
+          (setq t3-shell-sidebar--folded (remove section t3-shell-sidebar--folded))
+          (when (t3-shell-sidebar--group-closed-p token) (t3-shell-sidebar--toggle-token token))
+          (t3-shell-sidebar-render))
+        (t3-shell-sidebar--goto-key (funcall key entry))))))
 
 (defun t3-shell-sidebar--goto-header ()
   "Move to the current group's header and return its key."
@@ -1033,10 +1060,7 @@ With a prefix argument N, move that many."
              (get-text-property (line-beginning-position) 't3-shell-sidebar-children)))
     (user-error "The filter shows every match; clear it to fold"))
    ((get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
-    (let ((key (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)))
-      (setq t3-shell-sidebar--group-toggles
-            (if (member key t3-shell-sidebar--group-toggles) (delete key t3-shell-sidebar--group-toggles)
-              (cons key t3-shell-sidebar--group-toggles)))))
+    (t3-shell-sidebar--toggle-token (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)))
    ((get-text-property (line-beginning-position) 't3-shell-sidebar-children)
     (pcase-let* ((`(,env . ,row) (t3-shell-sidebar--entry))
                  (key (t3-shell-sidebar--key env row)))
@@ -2033,20 +2057,32 @@ While it works or waits, the prompt steers it."
 More rows than keys get two-key labels, so N keys reach N*N rows."
   :type '(repeat character))
 
-(defun t3-shell-sidebar--display-order ()
+(defun t3-shell-sidebar--display-places ()
+  "Every entry this buffer lists, in the order it draws them, with its heading.
+Each is (ENTRY SECTION . GROUP-ID).  Threads in folded sections and groups are
+included."
+  (mapcan (lambda (group)
+            (let ((items (t3-shell-sidebar--visible-items
+                          (t3-shell-sidebar--nest (nth 2 group))
+                          (and (eq (car group) 'settled) t3-shell-sidebar--settled-limit))))
+              (mapcan (lambda (block)
+                        (mapcar (lambda (item) (cons (car item) (cons (car group) (alist-get 'id (car block)))))
+                                (cdr block)))
+                      (t3-shell-sidebar--blocks items (car group)))))
+          (t3-shell-sidebar--groups (t3-shell-sidebar--entries))))
+
+(defun t3-shell-sidebar--display-order (&optional all)
   "Every listed entry in the order the sidebar draws them.
-Folded sections are included."
+Folded sections are included.  With ALL, so are the threads a filter or scope
+hides."
   (let ((buffer (or (and (derived-mode-p 't3-shell-sidebar-mode) (current-buffer))
                     (get-buffer t3-shell-sidebar--buffer-name))))
     (with-current-buffer (or buffer (current-buffer))
-      (let ((t3-shell-sidebar--view (if buffer t3-shell-sidebar--view 'sections)))
-        (mapcan (lambda (group)
-                  (let ((items (t3-shell-sidebar--visible-items
-                                (t3-shell-sidebar--nest (nth 2 group))
-                                (and (eq (car group) 'settled) t3-shell-sidebar--settled-limit))))
-                    (mapcan (lambda (block) (mapcar #'car (cdr block)))
-                            (t3-shell-sidebar--blocks items (car group)))))
-                (t3-shell-sidebar--groups (t3-shell-sidebar--entries)))))))
+      (let ((t3-shell-sidebar--view (if buffer t3-shell-sidebar--view 'sections))
+            (t3-shell-sidebar--filter (and (not all) t3-shell-sidebar--filter))
+            (t3-shell-sidebar--scope (and (not all) t3-shell-sidebar--scope))
+            (t3-shell-sidebar--older (and (not all) t3-shell-sidebar--older)))
+        (mapcar #'car (t3-shell-sidebar--display-places))))))
 
 ;;;###autoload
 (defun t3-shell-sidebar-jump-to-index (index &optional other-window)
@@ -2210,11 +2246,12 @@ This works whether or not the sidebar is open."
 (defun t3-shell-sidebar-jump-to-attention (&optional other-window)
   "Show the thread that most needs you.
 Threads waiting on an answer come first, then threads with a finished turn
-you have not read (outside Snoozed and Settled), each in the sidebar's order.
-The thread in the selected window is skipped, so repeating the command moves on.
+you have not read (outside Snoozed and Settled), each in the sidebar's order,
+whatever its filter hides.  From one of them, go to the next, so repeating the
+command visits them all.
 With a prefix argument (OTHER-WINDOW), show it in another window."
   (interactive "P")
-  (let* ((order (t3-shell-sidebar--display-order))
+  (let* ((order (t3-shell-sidebar--display-order t))
          (unread (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
                                   (t3-shell-truthy (alist-get 'unread (cdr e))))))
          (candidates (append (seq-filter (lambda (e) (t3-shell-sidebar-needs-you-p (cdr e))) order)
@@ -2223,11 +2260,13 @@ With a prefix argument (OTHER-WINDOW), show it in another window."
                                          order)))
          (here (with-current-buffer (window-buffer (selected-window))
                  (ignore-errors (t3-shell-current-session))))
-         (target (seq-find (lambda (e) (not (and here
-                                                 (eq (car e) (t3-shell-session-env here))
-                                                 (equal (alist-get 'id (cdr e))
-                                                        (t3-shell-session-thread-id here)))))
-                           candidates)))
+         (position (and here (seq-position candidates here
+                                           (lambda (e session)
+                                             (and (eq (car e) (t3-shell-session-env session))
+                                                  (equal (alist-get 'id (cdr e))
+                                                         (t3-shell-session-thread-id session)))))))
+         (target (if position (or (nth (1+ position) candidates) (and (> position 0) (car candidates)))
+                   (car candidates))))
     (cond (target (t3-shell-sidebar--open-entry target (and other-window t)))
           (candidates (user-error "No other thread needs you"))
           (t (user-error "No thread needs you")))))

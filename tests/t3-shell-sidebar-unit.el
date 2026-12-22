@@ -1994,3 +1994,42 @@
         (t3-shell-sidebar-delete)
         (should (= 1 asked))
         (should (equal '(("b" nil) ("c" nil)) (nreverse deleted)))))))
+
+(ert-deftest t3-shell-sidebar-next-attention-unfolds-the-waiting-thread ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Asks" 'attention "approval")
+            (t3-shell-sidebar-unit--row "p" "Pinned" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "g" "Grouped asks" 'attention "input" 'group '((id . "g1") (name . "Batch"))))
+    (setq t3-shell-sidebar--layout 'sections
+          t3-shell-sidebar--folded '(attention pinned)
+          t3-shell-sidebar--group-toggles '((attention . "g1")))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (let ((at (lambda () (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+          (seen nil))
+      (dotimes (_ 3)
+        (t3-shell-sidebar-next-attention)
+        (push (funcall at) seen))
+      (should (equal '("g" "a" "g") seen))
+      ;; Only what hid them opened.
+      (should (equal '(pinned) t3-shell-sidebar--folded))
+      ;; The filter hides them: say how many wait elsewhere.
+      (t3-shell-sidebar-filter "pinned")
+      (should (equal "No thread here needs you; 2 are hidden" (t3-shell-sidebar-next-attention))))))
+
+(ert-deftest t3-shell-sidebar-jump-to-attention-cycles-through-every-thread ()
+  "Repeating the jump reaches each waiting thread, also those the sidebar's filter or scope hides."
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One" 'attention "approval")
+            (t3-shell-sidebar-unit--row "b" "Two" 'attention "approval")
+            (t3-shell-sidebar-unit--row "c" "Three" 'attention "approval"))
+    (setq t3-shell-sidebar--filter "nothing" t3-shell-sidebar--scope '(("unit" . "other")))
+    (let ((sidebar (current-buffer)) opened)
+      (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+                 (lambda (entry &rest _) (push (alist-get 'id (cdr entry)) opened))))
+        (with-temp-buffer
+          (set-window-buffer (selected-window) (current-buffer))
+          (dotimes (_ 4)
+            (with-current-buffer sidebar (t3-shell-sidebar-jump-to-attention))
+            (setq-local t3-shell--session (t3-shell-session--make :env env :thread-id (car opened)))))
+        (should (equal '("a" "b" "c" "a") (nreverse opened)))))))
