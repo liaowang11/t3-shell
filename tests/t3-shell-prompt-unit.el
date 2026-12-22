@@ -400,5 +400,77 @@ An answer is the text to return, or `default' for what RET would take."
         (t3-shell-respond "r1" "accept")
         (should-not messages)))))
 
+;;;; Header, hints and help
+
+(ert-deftest t3-shell-prompt-context-near-its-limit-stays-in-a-narrow-header ()
+  (t3-shell-prompt-test--with-shell
+    (pcase-dolist (`(,percent ,face) '((41 nil) (80 nil) (86 warning) (97 error)))
+      (setf (alist-get 'contextWindow (t3-shell-session-projection session))
+            `((usedTokens . 1) (maxTokens . 2) (usedPercentage . ,percent)))
+      (let* ((label (format "Context %d%%" percent)) (wide (t3-shell--header-line 300)) (narrow (t3-shell--header-line 40))
+             (at (string-search label wide)))
+        (should at)
+        (should-not (string-search label wide (1+ at)))
+        (should (eq face (get-text-property at 'face wide)))
+        (should (eq (and face t) (and (string-search label narrow) t)))))
+    (let ((t3-shell-header-segments '(model)))
+      (should-not (string-search "Context" (t3-shell--header-line 300))))))
+
+(ert-deftest t3-shell-prompt-new-shell-names-the-actions-key ()
+  (t3-shell-prompt-test--with-shell
+    (let ((draft (t3-shell-new env "p1")))
+      (unwind-protect
+          (with-current-buffer draft
+            (should (string-search "C-c . lists what you can do" (buffer-string)))
+            ;; The key in force, not a fixed one.
+            (let ((map (make-sparse-keymap)))
+              (set-keymap-parent map t3-shell-mode-map)
+              (keymap-set map "C-c ." #'ignore)
+              (keymap-set map "<f8>" #'t3-shell-actions)
+              (use-local-map map)
+              (t3-shell-rerender)
+              (should (string-search "<f8> lists what you can do" (buffer-string)))))
+        (kill-buffer draft)))))
+
+;;;; Toggle
+
+(ert-deftest t3-shell-prompt-toggle-shows-and-buries-the-project-shell ()
+  (t3-shell-prompt-test--with-shell
+    (let* ((root (file-name-as-directory (make-temp-file "t3-toggle-" t)))
+           (t3-shell--projects (make-hash-table :test #'equal))
+           (t3-shell--environments (make-hash-table :test #'equal))
+           (other (progn (puthash "unit" `(((id . "p1") (title . "one") (workspaceRoot . ,root))
+                                           ((id . "p2") (title . "two") (workspaceRoot . "/nowhere")))
+                                  t3-shell--projects)
+                         (puthash "unit" env t3-shell--environments)
+                         (t3-shell-new env "p2")))
+           started)
+      (setf (alist-get 'projectId (alist-get 'thread (t3-shell-session-projection session))) "p1")
+      (unwind-protect
+          (with-temp-buffer
+            (setq default-directory root)
+            (switch-to-buffer (current-buffer))
+            (delete-other-windows)
+            (let ((work (current-buffer)))
+              (cl-letf (((symbol-function 't3-shell) (lambda (&rest _) (interactive) (setq started t))))
+                ;; OTHER was used last, but belongs to another project.
+                (switch-to-buffer other)
+                (switch-to-buffer work)
+                (t3-shell-toggle)
+                (should (eq shell (window-buffer (selected-window))))
+                (t3-shell-toggle)
+                (should (eq work (window-buffer (selected-window))))
+                ;; It hides a shell shown in another window too, and leaves this one selected.
+                (display-buffer shell '(display-buffer-pop-up-window))
+                (t3-shell-toggle)
+                (should-not (get-buffer-window shell))
+                (should (eq work (window-buffer (selected-window))))
+                (should-not started)
+                (kill-buffer shell)
+                (t3-shell-toggle)
+                (should started))))
+        (kill-buffer other)
+        (delete-directory root t)))))
+
 (provide 't3-shell-prompt-unit)
 ;;; t3-shell-prompt-unit.el ends here

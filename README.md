@@ -225,6 +225,7 @@ Optional integrations (opt-in):
 | Command | Action |
 | --- | --- |
 | `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. The picker's prompt names the server and project. When no project holds the directory, the prompt and the new draft say so; `C-c C-x t` changes the destination. |
+| `M-x t3-shell-toggle` | Hide the shell on this frame, or show this project's most recent one. |
 | `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
 | `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]` or `RET` on the last line. Open details with `RET` and the web page with `b`. In details, `c` writes a comment in a buffer (`C-c C-c` posts after a confirmation, `C-c C-k` cancels) that stays until the server accepts it, and `s` changes the state after a confirmation. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |

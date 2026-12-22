@@ -242,6 +242,9 @@
             ((consp node) (walk (car node)) (walk (cdr node)))))
     (should (rassq 't3-shell-set-option suffixes))
     (should (rassq 't3-shell-set-effort suffixes))
+    (dolist (command '(t3-shell-previous-input t3-shell-recall-input t3-shell-links-copy-message t3-shell-copy-block
+                       t3-shell-cycle-interaction-mode t3-shell-figures-toggle))
+      (should (rassq command suffixes)))
     (pcase-dolist (`(,key . ,command) suffixes)
       (ert-info (key)
         (let ((binding (lookup-key t3-shell-mode-map (kbd key))))

@@ -491,7 +491,9 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
                            "this draft has no project")
                          (substitute-command-keys "\\[t3-shell-set-destination]"))
                  'face 'warning))
-              (propertize "  Type a prompt and press RET to start it.\n\n" 'face 't3-shell-dim))))))
+              (propertize (substitute-command-keys
+                           "  Type a prompt and press RET to start it.  \\[t3-shell-actions] lists what you can do.\n\n")
+                          'face 't3-shell-dim))))))
 
 (defun t3-shell--provider-instance-id (session)
   "Provider instance id of SESSION's active model selection, or nil."
@@ -741,20 +743,28 @@ PR-LABEL, when present, is the linked pull request next to its branch."
   (and (null (t3-shell-session-thread-id session))
        (null (plist-get (t3-shell-session-draft session) :side-parent))))
 
-(defun t3-shell--progress-label (session)
-  "Compact progress for SESSION, using only the current projection."
+(defun t3-shell--context-face (session)
+  "The face that warns of SESSION's full context, or nil while there is room."
+  (let ((percent (alist-get 'usedPercentage (alist-get 'contextWindow (t3-shell-session-projection session)))))
+    (cond ((null percent) nil) ((> percent 95) 'error) ((> percent 80) 'warning))))
+
+(defun t3-shell--progress-label (session part)
+  "The count PART of SESSION's current projection for a header, or nil.
+PART is `tasks' or `context'."
   (let* ((projection (t3-shell-session-projection session))
          (steps (alist-get 'tasks projection))
          (context (alist-get 'contextWindow projection))
          (percent (alist-get 'usedPercentage context))
-         (used (alist-get 'usedTokens context)))
-    (when (or steps used)
+         (used (alist-get 'usedTokens context))
+         (text (cond ((eq part 'tasks)
+                      (and steps (format "Tasks %d/%d"
+                                         (seq-count (lambda (s) (equal "completed" (alist-get 'status s))) steps)
+                                         (length steps))))
+                     (percent (format "Context %d%%" (round percent)))
+                     (used (format "%d tokens" used)))))
+    (when text
       (t3-shell--header-segment
-       (concat (when steps (format "Tasks %d/%d  "
-                                   (seq-count (lambda (s) (equal "completed" (alist-get 'status s))) steps)
-                                   (length steps)))
-               (cond (percent (format "Context %d%%  " (round percent)))
-                     (used (format "%d tokens  " used))))
+       (if-let* ((face (and (eq part 'context) (t3-shell--context-face session)))) (propertize text 'face face) text)
        #'t3-shell-details "Show thread details (\\<t3-shell-mode-map>\\[t3-shell-details])"))))
 
 (defcustom t3-shell-header-segments '(provider model interaction access progress)
@@ -762,8 +772,9 @@ PR-LABEL, when present, is the linked pull request next to its branch."
 The send settings show in the order listed: `provider', `model' (with its
 reasoning level), `interaction' (Default or Plan) and `access'.
 `progress' is the task and context counts; it closes the line and is the
-first part a narrow window drops.  The destination, a waiting child and
-the status always show.  The viewport leaves the provider out."
+first part a narrow window drops, unless the context is nearly full.
+The destination, a waiting child and the status always show.
+The viewport leaves the provider out."
   :type '(repeat (choice (const provider) (const model) (const interaction) (const access) (const progress)))
   :group 't3-shell)
 
@@ -804,9 +815,12 @@ viewport shows the names its shell has loaded."
 (defun t3-shell--header-progress (session)
   "SESSION's task and context counts for a header, or nil.
 Nil too when `t3-shell-header-segments' leaves `progress' out."
-  (when-let* (((memq 'progress t3-shell-header-segments))
-              (progress (t3-shell--progress-label session)))
-    (string-trim-right progress)))
+  (when (memq 'progress t3-shell-header-segments)
+    (let ((parts (delq nil (list (t3-shell--progress-label session 'tasks)
+                                 ;; Nearly full, it stands with the status instead.
+                                 (unless (t3-shell--context-face session)
+                                   (t3-shell--progress-label session 'context))))))
+      (and parts (string-join parts "  ")))))
 
 (defun t3-shell--header-parts (session)
   "What every header shows for SESSION, as a plist for `t3-shell--header-layout'.
@@ -824,7 +838,10 @@ A caller adds its own :head, :hints, :files and :position."
           :status (concat (if (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))
                               (propertize "  archived" 'face 't3-shell-dim)
                             "")
-                          "  " (t3-shell--header-status session))
+                          "  " (t3-shell--header-status session)
+                          (if (and (memq 'progress t3-shell-header-segments) (t3-shell--context-face session))
+                              (concat "  " (t3-shell--progress-label session 'context))
+                            ""))
           :progress (t3-shell--header-progress session))))
 
 (defconst t3-shell--header-steps
@@ -2553,10 +2570,13 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c C-f" "Attach file" t3-shell-attach-file)
       ("C-c C-y" "Paste image" t3-shell-paste-image)
       ("C-c C-d" "Detach" t3-shell-detach)
-      ("C-c C-k" "Cancel edit" t3-shell-cancel-edit)]
+      ("C-c C-k" "Cancel edit" t3-shell-cancel-edit)
+      ("M-p" "Previous prompt" t3-shell-previous-input)
+      ("M-n" "Next prompt" t3-shell-next-input)
+      ("M-r" "Insert an earlier prompt" t3-shell-recall-input)]
      ["Navigate & Search"
-      ("C-c C-n" "Next item" t3-shell-ui-next-item)
-      ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
+      ("C-c C-n" "Next item (n above the prompt)" t3-shell-ui-next-item)
+      ("C-c C-p" "Previous item (p)" t3-shell-ui-previous-item)
       ("C-c C-a" "Jump to request" t3-shell-jump-to-request)
       ("C-c C-o" "Toggle viewport" t3-shell-viewport-toggle)
       ("C-c C-i" "Thread details" t3-shell-details)
@@ -2565,6 +2585,7 @@ reviewable draft, use `t3-shell-stage-region' instead."
      ["Model, Requests & Tools"
       ("C-c C-v" "Model" t3-shell-set-model)
       ("C-c C-m" "Interaction mode" t3-shell-set-interaction-mode)
+      ("C-<tab>" "Next interaction mode" t3-shell-cycle-interaction-mode)
       ("C-c C-r" "Runtime mode" t3-shell-set-runtime-mode)
       ("C-c C-t" "Reasoning effort" t3-shell-set-effort)
       ("C-c C-s" "Model option" t3-shell-set-option)
@@ -2573,6 +2594,9 @@ reviewable draft, use `t3-shell-stage-region' instead."
      ["Links & Workspace"
       ("C-c ." "Actions" t3-shell-actions)
       ("C-c C-w" "Links menu" t3-shell-links-menu)
+      ("C-c M-w" "Copy message" t3-shell-links-copy-message)
+      ("C-c M-c" "Copy block" t3-shell-copy-block)
+      ("C-c M-f" "Toggle figures" t3-shell-figures-toggle)
       ("C-c M-s" "Stash menu" t3-shell-stash)
       ("C-c C-u" "Command output" t3-shell-command-output)
       ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
