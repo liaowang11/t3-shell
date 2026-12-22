@@ -84,8 +84,9 @@
   "Overlay shielding inline card keys during Evil modal states.")
 
 (defconst t3-shell-ui--card-keys
-  '("y" "!" "n" "v" "o" "d" "s" "e" "r" "1" "2" "3" "4" "5" "6" "7" "8" "9")
-  "Printable card keys yielded to Evil modal states.")
+  '("y" "!" "n" "v" "o" "d" "s" "e" "r")
+  "Printable card keys yielded to Evil modal states.
+Not the digits: on a question they choose, which is worth more than a count.")
 
 (defun t3-shell-ui--evil-modal-state ()
   "Active Evil modal state symbol that owns bare letters/digits, or nil."
@@ -98,7 +99,7 @@
 Check active maps in `evil-mode-map-alist' first so major-mode Evil bindings
 \(like `:n \"r\"' or `:n \"!\"') and minor-mode Evil maps win, then fall back to
 the global state maps (including `evil-motion-state-map' under normal, visual
-and operator states, which holds `v', `n', `e' and the digits)."
+and operator states, which holds `v', `n' and `e')."
   (or (when (boundp 'evil-mode-map-alist)
         (cl-some (lambda (entry)
                    (when (and (consp entry) (boundp (car entry)) (symbol-value (car entry)))

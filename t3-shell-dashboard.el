@@ -51,7 +51,7 @@
             t3-shell-dashboard--refresh refresh
             header-line-format (list (propertize (concat " " (string-replace "%" "%%" title) "  ") 'face 'bold)
                                      (string-replace "%" "%%" (t3-shell-env-display-label env))
-                                     (if (bound-and-true-p evil-local-mode) "    g r refresh" "    g refresh") "   q close"))
+                                     (format "    %s refresh   q close" (t3-shell-refresh-key))))
       (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-dashboard-refresh)))
       (setq-local t3-shell-context-environment-function #'t3-shell-dashboard--context-env))
     (pop-to-buffer buffer)

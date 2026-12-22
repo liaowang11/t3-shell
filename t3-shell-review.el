@@ -72,9 +72,8 @@ Nothing is changed when the menu opens. Return on the default closes it."
          (archived (t3-shell-string (alist-get 'archivedAt thread)))
          (settled (or (equal "settled" (alist-get 'settledOverride thread))
                       (equal "settled" (alist-get 'shelf (t3-shell-session-row session)))))
-         (title (format "%s (%s) · %s [%s]\nCheckout: %s%s"
-                        (t3-shell-env-label env) (t3-shell-env-url env)
-                        (t3-shell-session-title session) id (or cwd "unknown")
+         (title (format "%s · %s\nCheckout: %s%s"
+                        (t3-shell-env-display-label env) (t3-shell-session-title session) (or cwd "unknown")
                         (if branch (format "  [%s]" branch) "")))
          (choices `(("Close without changes" . close)
                     ,@(when cwd '(("View uncommitted checkout diff" . diff) ("Git status and actions" . git)))

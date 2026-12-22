@@ -115,9 +115,8 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
 (define-derived-mode t3-shell-connections-mode special-mode "T3 Connections"
   "Connection state and explicit actions for T3 hosts."
   (setq-local revert-buffer-function #'t3-shell-connections--refresh)
-  (setq-local header-line-format
-              (substitute-command-keys
-               " T3 servers · \\<t3-shell-connections-mode-map>\\[t3-shell-connections-act-at-point] actions · \\[revert-buffer] refresh"))
+  ;; Evil sets itself up after this.
+  (setq-local header-line-format '((:eval (format " T3 servers · RET actions · %s refresh · q close" (t3-shell-refresh-key)))))
   (add-hook 'kill-buffer-hook
             (lambda () (remove-hook 't3-shell-client-state-functions #'t3-shell-connections--refresh)) nil t))
 

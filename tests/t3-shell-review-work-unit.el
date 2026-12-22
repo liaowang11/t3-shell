@@ -26,7 +26,7 @@
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (prompt options &rest args)
                    (setq opened t)
-                   (dolist (s '("example.invalid" "thread-b" "/host-only/checkout" "feature/review"))
+                   (dolist (s (list "Shared host label" "Review me" "/host-only/checkout" "feature/review"))
                      (should (string-search s prompt)))
                    (should (assoc "Settle thread (mark done)" options))
                    (should (assoc "Archive thread (hide from active list)" options))

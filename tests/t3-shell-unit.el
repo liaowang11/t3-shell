@@ -1245,6 +1245,24 @@
                         (key-binding (kbd "y")))))
         (kill-buffer buffer)))))
 
+;; A question's card says to press its numbers, so they must work in normal state.
+(ert-deftest t3-shell-evil-shield-leaves-a-question-its-digits ()
+  (let* ((session (t3-shell-unit--session
+                   '(((id . "q") (type . "user_input_request") (requestId . "r1") (status . "pending")
+                      (questions . (((id . "a") (question . "Which?") (options . (((label . "One")) ((label . "Two")))))))))))
+         (buffer (t3-shell--session-buffer session))
+         chosen)
+    (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) '(((id . "r1") (status . "pending"))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (dlet ((evil-local-mode t) (evil-state 'normal))
+            (t3-shell-rerender)
+            (t3-shell-jump-to-request)
+            (cl-letf (((symbol-function 't3-shell-answer-digit) (lambda (_id n) (setq chosen n))))
+              (call-interactively (key-binding (kbd "2") t)))
+            (should (equal 2 chosen))))
+      (kill-buffer buffer))))
+
 (ert-deftest t3-shell-evil-shield-does-not-outlive-a-major-mode-change ()
   ;; A viewport page becomes the compose page in the same buffer.  The shield
   ;; overlay survives `kill-all-local-variables', so it must go with the mode,
@@ -1415,7 +1433,6 @@
          (mock-visual (lambda () (interactive) 'visual))
          (mock-next (lambda () (interactive) 'next))
          (mock-end (lambda () (interactive) 'end))
-         (mock-digit (lambda () (interactive) 'digit))
          (mock-replace (lambda () (interactive) 'replace))
          (mock-reply (lambda () (interactive) 'reply))
          (mock-shell (lambda () (interactive) 'shell))
@@ -1423,7 +1440,7 @@
     (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) '(((id . "r1") (status . "pending"))))
     (unwind-protect
         (with-current-buffer buffer
-          ;; Without `evil-mode-map-alist', motion-state keys (`v', `n', `e', `1')
+          ;; Without `evil-mode-map-alist', motion-state keys (`v', `n', `e')
           ;; still resolve through `evil-motion-state-map' instead of `ignore'.
           (dlet ((evil-normal-state-map (let ((m (make-sparse-keymap)))
                                           (define-key m (kbd "r") mock-replace)
@@ -1432,7 +1449,6 @@
                                           (define-key m (kbd "v") mock-visual)
                                           (define-key m (kbd "n") mock-next)
                                           (define-key m (kbd "e") mock-end)
-                                          (define-key m (kbd "1") mock-digit)
                                           m))
                  (evil-mode-map-alist nil)
                  (evil-local-mode t)
@@ -1442,7 +1458,6 @@
             (should (eq mock-visual (key-binding (kbd "v"))))
             (should (eq mock-next (key-binding (kbd "n"))))
             (should (eq mock-end (key-binding (kbd "e"))))
-            (should (eq mock-digit (key-binding (kbd "1"))))
             (should (eq mock-replace (key-binding (kbd "r")))))
           ;; With `evil-mode-map-alist' active, earlier/mode-local Evil maps beat
           ;; global `evil-normal-state-map'.

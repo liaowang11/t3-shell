@@ -454,7 +454,7 @@ discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 draft is kept, and `M-n` past the newest prompt brings it back. `C-c ?` lists
 the keys.
 
-With Evil, view pages also get `g f`/`g b` (pages), `] ]`/`[ [` (items),
+With Evil, a card's letters stay Evil's in normal state: `g y`, `g !`, `g n` and `g v` answer it, and `g a` goes to it. The digits still choose an option. View pages also get `g f`/`g b` (pages), `] ]`/`[ [` (items),
 `g r`/`g R` (reply), `g m` (follow up), `g a` (pending request) and `g y`,
 `g !`, `g n`, `g v` (request responses). `TAB` and `RET` keep their meaning.
 

@@ -228,7 +228,7 @@
                     "Review work in this thread"
                     (lambda (prompt _table) (setq review-prompt prompt) "Close without changes"))))
           (t3-shell-actions)))
-      (should (string-search "Fix tests [t1]" review-prompt)))))
+      (should (string-search "PN50 · Fix tests\nCheckout: /trees/x" review-prompt)))))
 
 (ert-deftest t3-shell-actions-viewport-find-shows-the-match-page ()
   (t3-actions-test--with-shell

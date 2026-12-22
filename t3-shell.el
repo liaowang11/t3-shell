@@ -228,6 +228,8 @@ This is the shell's `t3-shell-context-environment-function'."
     map)
   "Keymap for `t3-shell-mode'.")
 
+(put 't3-shell-actions :advertised-binding (kbd "C-c .")) ; lists have C-c C-a too
+
 (define-derived-mode t3-shell-mode text-mode "T3"
   "Major mode for a T3 Code thread shell.
 

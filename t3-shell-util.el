@@ -116,6 +116,10 @@ HISTORY are as in `completing-read'."
 
 ;;;; Evil
 
+(defun t3-shell-refresh-key ()
+  "The key that refreshes this panel, as its header names it."
+  (if (bound-and-true-p evil-local-mode) "g r" "g"))
+
 (declare-function evil-define-key* "ext:evil-core" (state keymap key def &rest bindings))
 
 (defun t3-shell--evil-panel-keys-1 (map keys)
