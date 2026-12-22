@@ -8,20 +8,6 @@
 (defvar-local t3-shell-usage--summary nil)
 (defvar-local t3-shell-usage--daily nil)
 
-(defun t3-shell-usage--tokens (count)
-  "Show COUNT tokens in three digits, with the exact number in the help echo."
-  (propertize
-   (pcase-let ((`(,unit . ,size) (or (seq-find (lambda (scale) (>= count (* 0.9995 (cdr scale))))
-                                               '(("B" . 1e9) ("M" . 1e6) ("K" . 1e3)))
-                                     '("" . 1))))
-     (if (= size 1) (number-to-string count)
-       (let ((value (/ count size)))
-         (concat (format (cond ((< value 9.995) "%.2f") ((< value 99.95) "%.1f") (t "%.0f")) value) unit))))
-   'help-echo (let ((digits (number-to-string count)))
-                (while (string-match "\\`\\([0-9]+\\)\\([0-9]\\{3\\}\\)" digits)
-                  (setq digits (concat (match-string 1 digits) "," (match-string 2 digits) (substring digits (match-end 0)))))
-                (concat digits " tokens"))))
-
 (defun t3-shell-usage--render (result)
   "Show the historical RESULT, marking partial costs and incomplete sources."
   (setq t3-shell-usage--summary result)
@@ -53,7 +39,7 @@
                          "\\<t3-shell-usage-mode-map>\\[t3-shell-usage-toggle-days] day/model   \\[t3-shell-usage-range] date range\n\n")
                         'face 'shadow)
             (format "%s input  ·  %s output  ·  $%.2f priced  ·  $%.2f cache savings\n"
-                    (t3-shell-usage--tokens input) (t3-shell-usage--tokens output) cost saved)
+                    (t3-shell-token-count input) (t3-shell-token-count output) cost saved)
             (format "Pricing %s  ·  %d unpriced records\n" (t3-shell-get result 'pricing 'status) unpriced))
     (dolist (request (alist-get 'accessRequests result))
       (insert (propertize (format "Usage access required for %s\n" (alist-get 'instanceId request)) 'face 'warning)))
@@ -69,7 +55,7 @@
                          :key (lambda (key) (pcase-let ((`[,in ,out ,usd ,_] (gethash key rows))) (list usd (+ in out))))
                          :reverse t)))
       (pcase-let ((`[,in ,out ,usd ,unknown] (gethash key rows)) (start (point)))
-        (insert (format "%12s  %12s  %10.2f%s   %s\n" (t3-shell-usage--tokens in) (t3-shell-usage--tokens out)
+        (insert (format "%12s  %12s  %10.2f%s   %s\n" (t3-shell-token-count in) (t3-shell-token-count out)
                         usd (if (> unknown 0) "+" " ") key))
         (put-text-property start (point) 't3-shell-usage-row key)))
     (when (zerop (hash-table-count rows)) (insert "No usage reported for this period.\n"))

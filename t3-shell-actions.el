@@ -338,8 +338,6 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's destination: server, project, checkout" t3-shell-set-destination)))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
-   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
-     '(("Dictate into draft" t3-shell-dictate)))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
    (when (and s (t3-shell-actions--waiting-p s)
@@ -380,6 +378,8 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
              (when t3-shell-sidebar--scope
                '(("New draft in this sidebar's project scope" t3-shell-sidebar-new)
                  ("Search messages and titles in this sidebar" t3-shell-sidebar-search))))))
+   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+     '(("Dictate into draft" t3-shell-dictate)))
    (unless s '(("Choose a project thread or start a new draft" t3-shell-choose-project)))
    (when (and s (t3-shell-session-project-id s)
               (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))

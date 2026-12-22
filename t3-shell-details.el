@@ -131,6 +131,11 @@
          (thread (t3-shell-session-thread session))
          (projection (t3-shell-session-projection session))
          (model (car (t3-shell--settings session)))
+         ;; The names come from the options its shell has read.
+         (labels (when model
+                   (with-current-buffer (if (buffer-live-p (t3-shell-session-buffer session)) (t3-shell-session-buffer session)
+                                          (current-buffer))
+                     (list (t3-shell--provider-label model) (t3-shell--model-label model)))))
          (agents (t3-shell-details--agents session))
          (steps (alist-get 'tasks projection))
          (usage (alist-get 'contextWindow projection))
@@ -140,7 +145,7 @@
          (project (t3-shell-project-name env (t3-shell-session-project-id session)))
          (group (or (t3-shell-get thread 'group 'name) (t3-shell-get (plist-get (t3-shell-session-draft session) :group) 'name)))
          (state (list title project workspace (t3-shell-env-state env) (t3-shell-session-status session)
-                      (alist-get 'branch thread) model group steps usage pr agents (t3-shell-session-thread-id session))))
+                      (alist-get 'branch thread) labels group steps usage pr agents (t3-shell-session-thread-id session))))
     (unless (equal state t3-shell-details--content)
       (let ((inhibit-read-only t))
         (t3-shell-redraw #'t3-shell-details--row-key
@@ -154,8 +159,8 @@
           (t3-shell-details--field "Status" (if (eq (t3-shell-env-state env) 'connected)
                                                (t3-shell-session-status session) (t3-shell-env-state env)))
           (when model
-            (t3-shell-details--field "Provider" (t3-shell--provider-label model))
-            (t3-shell-details--field "Model" (t3-shell--model-label model)))
+            (t3-shell-details--field "Provider" (car labels))
+            (t3-shell-details--field "Model" (cadr labels)))
           (when (t3-shell-session-project-id session)
             (t3-shell-details--button "Project scripts" #'t3-shell-project-scripts))
           (when workspace (t3-shell-details--button "Terminal" #'t3-shell-terminal))
@@ -165,10 +170,12 @@
             (t3-shell-details--button "Review changes" #'t3-shell-review-work))
           (when usage
             (t3-shell-details--heading "Context")
-            (t3-shell-details--field "Used" (alist-get 'usedTokens usage))
-            (t3-shell-details--field "Capacity" (alist-get 'maxTokens usage))
-            (t3-shell-details--field "Remaining" (alist-get 'remainingTokens usage))
-            (t3-shell-details--field "Auto-compact at" (alist-get 'autoCompactThreshold usage)))
+            (let ((used (alist-get 'usedTokens usage)) (size (alist-get 'maxTokens usage))
+                  (percent (alist-get 'usedPercentage usage)) (compact (alist-get 'autoCompactThreshold usage)))
+              (t3-shell-details--field
+               "Used" (and used (concat (t3-shell-token-count used) (and size (concat " of " (t3-shell-token-count size)))
+                                        (and percent (format " · %d%%" (round percent))))))
+              (t3-shell-details--field "Auto-compact at" (and compact (t3-shell-token-count compact)))))
           (when steps
             (t3-shell-details--heading (format "Tasks · %d/%d"
                                                (seq-count (lambda (s) (equal "completed" (alist-get 'status s))) steps)

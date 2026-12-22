@@ -23,6 +23,20 @@ these lines are paragraphs, as in `visual-line-mode'."
               fringe-indicator-alist (cons '(continuation nil nil)
                                            (assq-delete-all 'continuation (copy-sequence fringe-indicator-alist)))))
 
+(defun t3-shell-token-count (count)
+  "Show COUNT tokens in three digits, with the exact number in the help echo."
+  (propertize
+   (pcase-let ((`(,unit . ,size) (or (seq-find (lambda (scale) (>= count (* 0.9995 (cdr scale))))
+                                               '(("B" . 1e9) ("M" . 1e6) ("K" . 1e3)))
+                                     '("" . 1))))
+     (if (= size 1) (number-to-string count)
+       (let ((value (/ count size)))
+         (concat (format (cond ((< value 9.995) "%.2f") ((< value 99.95) "%.1f") (t "%.0f")) value) unit))))
+   'help-echo (let ((digits (number-to-string count)))
+                (while (string-match "\\`\\([0-9]+\\)\\([0-9]\\{3\\}\\)" digits)
+                  (setq digits (concat (match-string 1 digits) "," (match-string 2 digits) (substring digits (match-end 0)))))
+                (concat digits " tokens"))))
+
 ;;;; Redraw
 
 (defun t3-shell-redraw--row-start (key-function)

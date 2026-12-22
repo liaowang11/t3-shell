@@ -252,7 +252,34 @@
               (should (eq binding t3-shell-thread-map))
             (should (eq command binding))))))))
 
+;; Transient breaks a row that is wider than the frame into an unreadable one.
+(ert-deftest t3-shell-ergo-help-menu-fits-80-columns ()
+  (t3-ergo-test--with-shell
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (unwind-protect
+          (progn
+            (t3-shell-help-menu)
+            (with-current-buffer transient--buffer-name
+              (should (string-search "All actions" (buffer-string)))
+              (dolist (line (split-string (buffer-string) "\n"))
+                (should (<= (string-width line) 80)))))
+        (transient--emergency-exit)))))
+
 ;;;; Details panel
+
+(ert-deftest t3-shell-ergo-details-name-things-as-the-header-does ()
+  (t3-ergo-test--with-shell
+    (setf (alist-get 'contextWindow (t3-shell-session-projection session))
+          '((usedTokens . 151234) (maxTokens . 1000000) (remainingTokens . 848766) (usedPercentage . 15.1)))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (t3-shell-details)
+      (with-current-buffer "*T3 Details*"
+        (let ((text (buffer-string)))
+          (should (string-search "Provider  Claude\n" text))
+          (should (string-match-p "Model  Opus 5\\.5" text))
+          (should (string-search "Used  151K of 1.00M · 15%\n" text)))))))
 
 (ert-deftest t3-shell-ergo-details-revert-redraws ()
   (t3-ergo-test--with-shell

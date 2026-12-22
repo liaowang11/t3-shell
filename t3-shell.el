@@ -2609,44 +2609,47 @@ reviewable draft, use `t3-shell-stage-region' instead."
 
 (transient-define-prefix t3-shell-help-menu ()
     "T3 Shell keybindings."
-    [["Compose & Send"
-      ("RET" "Submit (primary action)" t3-shell-return)
-      ("M-RET" "Submit (alternate action)" t3-shell-alternate-return)
+    ;; At most 80 columns wide: Transient cuts wider rows.
+    [["Compose"
+      ("RET" "Submit" t3-shell-return)
+      ("M-RET" "Submit the other way" t3-shell-alternate-return)
       ("C-c C-f" "Attach file" t3-shell-attach-file)
       ("C-c C-y" "Paste image" t3-shell-paste-image)
       ("C-c C-d" "Detach" t3-shell-detach)
       ("C-c C-k" "Cancel edit" t3-shell-cancel-edit)
       ("M-p" "Previous prompt" t3-shell-previous-input)
       ("M-n" "Next prompt" t3-shell-next-input)
-      ("M-r" "Insert an earlier prompt" t3-shell-recall-input)]
-     ["Navigate & Search"
-      ("C-c C-n" "Next item (n above the prompt)" t3-shell-ui-next-item)
-      ("C-c C-p" "Previous item (p)" t3-shell-ui-previous-item)
-      ("C-c C-a" "Jump to request" t3-shell-jump-to-request)
-      ("C-c C-o" "Toggle viewport" t3-shell-viewport-toggle)
-      ("C-c C-i" "Thread details" t3-shell-details)
+      ("M-r" "Earlier prompt…" t3-shell-recall-input)
+      ("C-c M-s" "Stash…" t3-shell-stash)]
+     ["Move"
+      ("C-c C-n" "Next item" t3-shell-ui-next-item)
+      ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
+      ("C-c C-a" "Pending request" t3-shell-jump-to-request)
       ("C-c /" "Find in thread" t3-shell-find)
-      ("C-c C-e" "Load earlier" t3-shell-load-earlier)]
-     ["Model, Requests & Tools"
+      ("C-c C-e" "Load earlier" t3-shell-load-earlier)
+      ("C-c C-o" "Viewport" t3-shell-viewport-toggle)
+      ("C-c C-i" "Thread details" t3-shell-details)]
+     ["Agent"
+      ("C-c C-c" "Stop / reject" t3-shell-interrupt)
+      ("C-c C-q" "Queue" t3-shell-queue)
       ("C-c C-v" "Model" t3-shell-set-model)
-      ("C-c C-m" "Interaction mode" t3-shell-set-interaction-mode)
-      ("C-<tab>" "Next interaction mode" t3-shell-cycle-interaction-mode)
-      ("C-c C-r" "Runtime mode" t3-shell-set-runtime-mode)
-      ("C-c C-t" "Reasoning effort" t3-shell-set-effort)
+      ("C-c C-t" "Effort" t3-shell-set-effort)
       ("C-c C-s" "Model option" t3-shell-set-option)
-      ("C-c C-q" "Manage queue" t3-shell-queue)
-      ("C-c C-c" "Interrupt / reject" t3-shell-interrupt)]
-     ["Links & Workspace"
-      ("C-c ." "Actions" t3-shell-actions)
-      ("C-c C-w" "Links menu" t3-shell-links-menu)
+      ("C-c C-m" "Mode" t3-shell-set-interaction-mode)
+      ("C-<tab>" "Next mode" t3-shell-cycle-interaction-mode)
+      ("C-c C-r" "Access" t3-shell-set-runtime-mode)]]
+    [["Copy"
       ("C-c M-w" "Copy message" t3-shell-links-copy-message)
       ("C-c M-c" "Copy block" t3-shell-copy-block)
-      ("C-c M-f" "Toggle figures" t3-shell-figures-toggle)
-      ("C-c M-s" "Stash menu" t3-shell-stash)
-      ("C-c C-u" "Command output" t3-shell-command-output)
+      ("C-c C-u" "Command output" t3-shell-command-output)]
+     ["Show"
       ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
-      ("C-c C-x" "Thread commands (V dictates)" t3-shell-thread-commands)
-      ("C-c C-l" "Rerender" t3-shell-rerender)]])
+      ("C-c M-f" "Figures" t3-shell-figures-toggle)
+      ("C-c C-l" "Redraw" t3-shell-rerender)]
+     ["More"
+      ("C-c ." "All actions" t3-shell-actions)
+      ("C-c C-x" "Thread…" t3-shell-thread-commands)
+      ("C-c C-w" "Links…" t3-shell-links-menu)]])
 
 (defun t3-shell-help (&optional raw)
   "Show T3 Shell's key menu.
