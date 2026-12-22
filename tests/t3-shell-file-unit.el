@@ -377,5 +377,31 @@
             (funcall pending-cb '((contents . "secret") (truncated . :false)) nil)
             (should (= (length (buffer-list)) before))))))))
 
+;; A buffer already on screen keeps its window's own point.
+(ert-deftest t3-shell-file-second-link-moves-a-displayed-remote-file ()
+  (let ((env (t3-shell-env--make
+              :url "https://remote.invalid:3773" :name "builder" :id "remote-1" :state 'connected
+              :helper-info '((helperProtocol . 3) (helperCapabilities . ((remoteFileAccess . t))))))
+        (contents (mapconcat (lambda (i) (format "line %d" i)) (number-sequence 1 100) "\n"))
+        (configuration (current-window-configuration))
+        file)
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell-env-local-p) (lambda (_) nil))
+                  ((symbol-function 't3-shell-request)
+                   (lambda (_env _method _params &optional callback _timeout)
+                     (funcall callback `((contents . ,contents)) nil))))
+          (delete-other-windows)
+          (t3-shell-file-follow-remote "src/a.txt:10" env "remote-1" "t1" "/repo")
+          (setq file (window-buffer))
+          (should (= 10 (line-number-at-pos (window-point))))
+          (when (one-window-p) (split-window))
+          (other-window 1)
+          (switch-to-buffer "*scratch*")
+          (t3-shell-file-follow-remote "src/a.txt:70" env "remote-1" "t1" "/repo")
+          (should (eq file (window-buffer)))
+          (should (= 70 (line-number-at-pos (window-point)) (line-number-at-pos))))
+      (set-window-configuration configuration)
+      (when (buffer-live-p file) (kill-buffer file)))))
+
 (provide 't3-shell-file-unit)
 ;;; t3-shell-file-unit.el ends here

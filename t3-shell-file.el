@@ -221,14 +221,16 @@ Mark header when TRUNCATED is non-nil and jump to target position."
             (format " T3 [%s] [read-only]%s  %s"
                     (t3-shell-file--escape-header (t3-shell-env-label env))
                     (if truncated " [truncated]" "")
-                    (t3-shell-file--escape-header display-path)))
-      (goto-char (point-min))
-      (when line
-        (forward-line (1- line))
-        (when column (move-to-column (1- column)))
-        (when (and end (> end line))
-          (message "Lines %d–%d" line end))))
-    (pop-to-buffer buffer)))
+                    (t3-shell-file--escape-header display-path))))
+    ;; Move last: a window already showing the buffer has its own point.
+    (pop-to-buffer buffer)
+    (goto-char (point-min))
+    (when line
+      (forward-line (1- line))
+      (when column (move-to-column (1- column)))
+      (when (and end (> end line))
+        (message "Lines %d–%d" line end)))
+    buffer))
 
 (defun t3-shell-file--handle-binary (env owner-id source workspace path display-path inside-workspace suffix)
   "Offer browser preview or copy when PATH on ENV is reported as binary.
