@@ -487,5 +487,62 @@
   (should (equal "Intro\n▎ x\nOutro\n"
                  (substring-no-properties (t3-shell-markdown-render "Intro\n> ```\n> x\n> ```\nOutro")))))
 
+;;;; Growing text
+
+(defconst t3-shell-markdown-unit--corpus
+  (list
+   "# Title\n\nIntro with **bold**, `src/a.ts:3` and [a link](https://ex.org/x_(y)).\nSecond line\n\n## Title\n\n- one\n- two\n  wrapped *and\n  emphasised*\n    - deep\n\n      para in deep\n- three\nlazy\n\n1. First\n\n   ```sh\n   npm ci\n   ```\n\n2. Second\n   | a | b |\n   |---|---|\n   | 1 | 2 |\n\n## Title\nEnd.\n"
+   "Text\n\n> quote\n> - item\n>\n> ```js\n> let x\n> ```\n\n> again\nplain\n\n<details><summary>More **x**</summary>\n\n- in\n\n```\n</details>\n```\n\n</details>\n\nafter\n\n<details>\nnever closed\n\n# Heading inside\n\n- x\n"
+   "See `lib/a.ts` first.\n\nPara one.\n\nThen `other/x.ts` and more.\n\nNow `src/a.ts:9` clashes.\n\n| File | N |\n|:--|--:|\n| `src/deep/a.ts` | 1 |\n| [t](b.md) | 宽 🌿 |\n\nDone `lib/a.ts:4`.\n"
+   "Uses [ref] and [other][o] and a note[^1].\n\nBody.\n\n[ref]: https://ex.org/ref\n\nMore [ref].\n\n[^1]: The note.\n\n[o]: notes.md\n\nLast [^1].\n"
+   "- ```bash\n  one\n  ```\n- next\n\n~~~\nunclosed\n\n# not a heading\n\n- not a list\n"
+   "Big title\n===\n\ntext\n\n---\n\n* * *\n\n&lt;b&gt; <kbd>K</kbd><br>x \\\ny\n\nhttps://ex.org/a_b. www.x.org/y and me@ex.org\n\n***both*** *.ts and *it*\n\n    ```\n    x\n    ```\n"
+   "a\r\n\r\n- b\r\n\r\nc **d**\r\n"
+   "/Users/me/w/file.el:12 and more\n\n/Users/me/z/file.el:1\n\n\n\n[x] `` a ` b `` [y\n\nz]\n")
+  "Documents covering each construct and each way later text changes earlier text.")
+
+(defun t3-shell-markdown-unit--grow (document width chunk)
+  "Render DOCUMENT as it grows by CHUNK characters or fewer, for WIDTH columns.
+Check each step against a render from nothing.  Return the number of
+characters of inline text rendered by the growing and by the fresh renders."
+  (let ((state nil) (notes nil) (end 0) (grown 0) (fresh 0) (rest (concat document "\n\n" document))
+        (inline (symbol-function 't3-shell-markdown-inline))
+        (t3-shell-markdown-table-width width)
+        (t3-shell-markdown-link-label-function
+         (lambda (dest label) (t3-shell-markdown-note (list 'label dest label nil)) nil)))
+    (while (< end (length rest))
+      (setq end (min (length rest) (+ end 1 (random chunk))))
+      (let* ((text (substring rest 0 end)) count
+             (render (lambda (from)
+                       (setq count 0)
+                       (let ((t3-shell-markdown-state from) (t3-shell-markdown-notes nil))
+                         (cl-letf (((symbol-function 't3-shell-markdown-inline)
+                                    (lambda (text &rest args) (cl-incf count (length text)) (apply inline text args))))
+                           (list (t3-shell-markdown-render text) t3-shell-markdown-state t3-shell-markdown-notes)))))
+             (more (prog1 (funcall render state) (cl-incf grown count)))
+             (whole (prog1 (funcall render nil) (cl-incf fresh count))))
+        (setq state (nth 1 more) notes (nth 2 more))
+        (unless (and (equal-including-properties (car whole) (car more)) (equal (nth 2 whole) notes))
+          (ert-fail (list 'after text 'fresh (car whole) 'grown (car more) (nth 2 whole) notes)))))
+    (cons grown fresh)))
+
+(ert-deftest t3-shell-markdown-growing-text-renders-as-from-nothing ()
+  (random "grow")
+  (dolist (document t3-shell-markdown-unit--corpus)
+    (dolist (width '(nil 24))
+      (t3-shell-markdown-unit--grow document width (if width 15 40))))
+  ;; And mixed: any order of any blocks.
+  (dotimes (_ 6)
+    (let ((blocks (apply #'append (mapcar (lambda (document) (split-string document "\n\n")) t3-shell-markdown-unit--corpus))))
+      (t3-shell-markdown-unit--grow
+       (string-join (cl-loop repeat 8 collect (seq-random-elt blocks)) (seq-random-elt '("\n\n" "\n"))) 30 40))))
+
+(ert-deftest t3-shell-markdown-growing-text-renders-only-its-tail ()
+  (random "tail")
+  (let ((counts (t3-shell-markdown-unit--grow
+                 (string-join (cl-loop for n below 40 collect (format "Paragraph %d of `file-%d.el`.\n\n- item\n- item" n n)) "\n\n")
+                 80 20)))
+    (should (< (* 10 (car counts)) (cdr counts)))))
+
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here

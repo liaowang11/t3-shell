@@ -135,21 +135,51 @@ Turn 2's commands failed."
     copy))
 
 (ert-deftest t3-shell-render-rebuilds-only-changed-turns ()
-  "Streaming into the newest answer leaves the other turns' blocks alone."
+  "Streaming into the newest answer leaves the other turns' blocks alone.
+The newest turn's own prompt, which can be a long paste, is not redone either."
   (with-temp-buffer
-    (let* ((proj (t3-shell-perf--thread 5)) (prompts 0)
-           (user-block (symbol-function 't3-shell-ui--user-block)))
+    (let* ((proj (t3-shell-perf--thread 5)) (prompts 0) (turns 0)
+           (user-block (symbol-function 't3-shell-ui--user-block))
+           (turn-blocks (symbol-function 't3-shell-ui--turn-blocks)))
       (cl-letf (((symbol-function 't3-shell-ui--user-block)
-                 (lambda (item) (cl-incf prompts) (funcall user-block item))))
+                 (lambda (item) (cl-incf prompts) (funcall user-block item)))
+                ((symbol-function 't3-shell-ui--turn-blocks)
+                 (lambda (&rest args) (cl-incf turns) (apply turn-blocks args))))
         (let ((first (t3-shell-ui-blocks proj nil t)))
-          (should (= 5 prompts))
+          (should (= 5 prompts turns))
           (dotimes (i 10)
             (setq proj (t3-shell-perf--answer proj (format "Streaming %s" (make-string i ?x))))
             (let ((blocks (t3-shell-ui-blocks proj nil t)))
               (should (string-match-p (format "Streaming %s$" (make-string i ?x)) (cdr (car (last blocks)))))
               ;; Unchanged turns reuse their very strings.
               (should (eq (cdr (assoc "u1" first)) (cdr (assoc "u1" blocks))))))
-          (should (= 15 prompts)))))))
+          (should (= 5 prompts))
+          (should (= 15 turns))
+          ;; Editing it does redo it.
+          (setf (alist-get 'text (alist-get 'item (nth 16 (alist-get 'visibleTurnItems proj)))) "edited in place")
+          (should (string-search "edited in place" (cdr (assoc "u5" (t3-shell-ui-blocks proj nil t)))))
+          (should (= 6 prompts)))))))
+
+(ert-deftest t3-shell-render-width-redoes-only-what-has-a-width ()
+  "A new width, or none while hidden, redraws tables and boxes and nothing else."
+  (with-temp-buffer
+    (let* ((n 0) (width 60) (renderer (symbol-function 't3-shell-markdown-render))
+           (table "| a | b |\n|---|---|\n| one two three four five six seven | x |")
+           (proj `((visibleTurnItems . (,(t3-shell-perf--row "1" "prose") ,(t3-shell-perf--row "2" table)
+                                        ,(t3-shell-perf--row "3" (concat "<details>\n\n" table "\n</details>")))))))
+      (cl-letf (((symbol-function 't3-shell-markdown-render)
+                 (lambda (text) (cl-incf n) (funcall renderer text)))
+                ((symbol-function 'get-buffer-window-list) (lambda (&rest _) (and width '(window))))
+                ((symbol-function 'window-body-width) (lambda (&rest _) width)))
+        (t3-shell-ui-blocks proj nil)
+        (should (= 3 n))
+        (setq width nil)
+        (t3-shell-ui-blocks proj nil)
+        (should (= 3 n))
+        (setq width 30)
+        (let ((blocks (t3-shell-ui-blocks proj nil)))
+          (should (= 5 n))
+          (should (equal (t3-shell-perf--fresh-blocks proj) blocks)))))))
 
 (ert-deftest t3-shell-render-turn-cache-matches-a-fresh-render ()
   "After each kind of change, cached blocks equal a render from scratch.

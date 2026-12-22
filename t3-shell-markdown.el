@@ -436,7 +436,8 @@ Commands such as `/usr/bin/python3 -m venv .venv' are not paths."
       candidate)))
 
 (defvar t3-shell-markdown--file-groups nil
-  "Automatic file labels grouped by basename in the current message.")
+  "A cell holding an alist of basename to the files labelled in this message.
+The alist only grows at its head, so an earlier value of it stays valid.")
 
 (defun t3-shell-markdown--parent-label (file paths)
   "Shortest distinctive parent suffix of FILE among PATHS, at least two folders."
@@ -457,7 +458,10 @@ Commands such as `/usr/bin/python3 -m venv .venv' are not paths."
                (file (directory-file-name (string-replace "\\" "/" file)))
                (name (file-name-nondirectory file))
                (paths (when t3-shell-markdown--file-groups
-                        (cl-pushnew file (gethash name t3-shell-markdown--file-groups) :test #'equal))))
+                        (let ((known (cdr (assoc name (car t3-shell-markdown--file-groups)))))
+                          (if (member file known) known
+                            (push (cons name (cons file known)) (car t3-shell-markdown--file-groups))
+                            (cons file known))))))
     (string-join (delq nil (list (if (string-empty-p name) file name)
                                  (and (cdr paths) (t3-shell-markdown--parent-label file paths))
                                  (cond ((and line end (> end line)) (format "L%d–%d" line end))
@@ -901,6 +905,19 @@ A tree-sitter mode needs its grammar."
 (defvar t3-shell-markdown-table-width nil
   "Available columns for tables, or nil for unconstrained rendering.")
 
+(defvar t3-shell-markdown--whole-width nil
+  "`t3-shell-markdown-table-width' outside any list item, quote or details.")
+
+(defvar t3-shell-markdown-notes 'unused
+  "What the current render read besides its text, newest first.
+While this is a list, tables add (width WIDTH) to it with
+`t3-shell-markdown-note', and so can the caller's label and details
+functions, so the caller knows when the result is out of date.")
+
+(defun t3-shell-markdown-note (note)
+  "Add NOTE to `t3-shell-markdown-notes', unless nobody reads them."
+  (when (listp t3-shell-markdown-notes) (push note t3-shell-markdown-notes)))
+
 (defun t3-shell-markdown--fit-columns (widths limit)
   "Share LIMIT between WIDTHS, leaving narrow columns at natural width.
 Return nil when even a compact grid would be unreadable."
@@ -1010,6 +1027,7 @@ Return nil when even a compact grid would be unreadable."
                   (string-join (t3-shell-markdown--wrap-cell cell t3-shell-markdown-table-width) "\n"))
                 (cl-mapcar (lambda (name value) (concat name ": " value)) header row) "\n"))
              (or rows (list (make-list columns ""))) "\n\n"))))
+    (t3-shell-markdown-note (list 'width t3-shell-markdown--whole-width))
     ;; For `t3-shell-copy-block' (stock's Copy table): the plain cells and their Markdown.
     (add-text-properties 0 (length table)
                          (list 't3-shell-table
@@ -1118,13 +1136,17 @@ A backtick fence's info string may not contain a backtick."
   (rx bos (repeat 0 3 " ") "[^" (group (+ (not (any "]" space)))) "]:" (* (any " \t")) (group (* nonl)))
   "A footnote definition line.")
 
-(defun t3-shell-markdown--definitions-of (lines)
-  "(LINKS FOOTNOTES SKIP) for LINES outside fenced code.
+(defun t3-shell-markdown--definitions-of (lines &optional state)
+  "(LINKS FOOTNOTES SKIP STATES) for LINES outside fenced code.
 LINKS maps folded labels to destinations (first wins), FOOTNOTES lists folded
 footnote labels, SKIP the indexes of definition lines, which render as nothing.
-A link definition cannot interrupt a paragraph."
-  (let ((i 0) (fence nil) (previous-blank t) (after-blank t) items links footnotes skip closed)
+A link definition cannot interrupt a paragraph.  STATES has the state before
+each line, last first; pass one as STATE to go on from its line."
+  (pcase-let ((`(,i ,fence ,previous-blank ,after-blank ,items ,links ,footnotes ,skip)
+               (or state '(0 nil t t nil nil nil nil)))
+              (closed nil) (states '()))
     (dolist (line lines)
+      (push (list i fence previous-blank after-blank items links footnotes skip) states)
       (unless fence
         (setq items (t3-shell-markdown--open-items items line after-blank)
               after-blank (string-blank-p line)))
@@ -1143,7 +1165,7 @@ A link definition cannot interrupt a paragraph."
                                (string-match-p "\\` \\{0,3\\}#\\{1,6\\}\\(?:[ \t]\\|\\'\\)" line)))
       (setq closed nil)
       (cl-incf i))
-    (list (nreverse links) footnotes skip)))
+    (list (reverse links) footnotes skip states)))
 
 (defun t3-shell-markdown--heading-slug (text)
   "Stock githubHeadingSlug for heading TEXT."
@@ -1244,60 +1266,157 @@ ends in a newline of its own."
         ((get-text-property 0 't3-shell-markdown-list chunk) 'list)
         (t 'prose)))
 
-(defun t3-shell-markdown--space-blocks (chunks)
-  "CHUNKS with exactly one blank line where a list, table or code block meets
-another block, and never two blank lines in a row.  Like agent-shell, prose
-next to prose or headings keeps the source's spacing."
-  (let ((out '()) (previous nil))
-    (dolist (chunk chunks)
-      (if (equal chunk "\n")
-          (unless (or (null out) (equal (car out) "\n")) (push chunk out))
-        (let ((kind (t3-shell-markdown--block-kind chunk)))
-          (when (and previous (not (equal (car out) "\n"))
-                     (or (not (eq kind previous)) (memq kind '(code table))))
-            (push "\n" out))
-          (push chunk out)
-          (setq previous kind))))
-    (nreverse out)))
+(cl-defstruct (t3-shell-markdown--checkpoint (:constructor t3-shell-markdown--checkpoint-make)
+                                             (:copier nil))
+  "Where rendering can go on once text is added after TEXT, the source so far.
+OUT holds the rendered chunks, newest first; the other slots are the state
+of `t3-shell-markdown--render-lines' there.  SCAN is that of
+`t3-shell-markdown--definitions-of'."
+  text index items after-blank out blank kind slugs slug-counts groups scan notes)
+
+(defvar t3-shell-markdown-state 'unused
+  "What the last render of a growing text left for its next one.
+Bind it to the value `t3-shell-markdown-render' left it at, or to nil at
+first, around a render of the same text with more after it: only the part
+that can have changed is rendered again.  The value is (CHECKPOINT LINKS
+FOOTNOTES GROUPS): the last three are what the whole text defined.")
+
+(defvar t3-shell-markdown-doc-id nil
+  "Names the text being rendered, when it is rendered again as it grows.
+It tells the parts of one text apart from those of others for fragment links.")
+
+(defun t3-shell-markdown--same-labels-p (checkpoint used groups)
+  "Non-nil when files before CHECKPOINT look the same with GROUPS as with USED.
+A file's label names its folder only when another file has its basename."
+  (seq-every-p (lambda (group)
+                 (let ((before (cdr (assoc (car group) used))) (now (cdr (assoc (car group) groups))))
+                   (or (not (or (cdr before) (cdr now)))
+                       (seq-set-equal-p before now))))
+               (t3-shell-markdown--checkpoint-groups checkpoint)))
 
 (defun t3-shell-markdown-render (text)
   "Render Markdown TEXT into a propertized string ending in a newline.
 Headings and footnotes carry `t3-shell-markdown-anchor' for fragment links;
-the whole result carries one `t3-shell-markdown-doc' value."
-  ;; Only ambiguous labels require a second layout pass (including table widths).
-  (let* ((t3-shell-markdown--file-groups (make-hash-table :test #'equal))
-         (rendered (t3-shell-markdown--render text)))
-    (if (seq-some #'cdr (hash-table-values t3-shell-markdown--file-groups))
-        (t3-shell-markdown--render text)
-      rendered)))
+the whole result carries one `t3-shell-markdown-doc' value.  To render a
+growing text, see `t3-shell-markdown-state'."
+  (let* ((text (or text ""))
+         (t3-shell-markdown--whole-width t3-shell-markdown-table-width)
+         (previous (and (consp t3-shell-markdown-state) t3-shell-markdown-state))
+         (from (and (car previous)
+                    (string-prefix-p (t3-shell-markdown--checkpoint-text (car previous)) text)
+                    (car previous))))
+    (if (not (listp t3-shell-markdown-notes))
+        (or (and from (t3-shell-markdown--render-document text from previous))
+            (t3-shell-markdown--render-document text nil nil))
+      (let (rendered notes)
+        ;; The notes of this text alone are what its checkpoint must keep.
+        (let ((t3-shell-markdown-notes nil))
+          (setq rendered (or (and from (t3-shell-markdown--render-document text from previous))
+                             (t3-shell-markdown--render-document text nil nil))
+                notes t3-shell-markdown-notes))
+        (setq t3-shell-markdown-notes (append notes t3-shell-markdown-notes))
+        rendered))))
+
+(defun t3-shell-markdown--render-document (text from previous)
+  "Render TEXT, going on after checkpoint FROM of the render PREVIOUS, or nil.
+Return nil when what follows FROM changes how the text before it looks."
+  (let* ((start (if from (length (t3-shell-markdown--checkpoint-text from)) 0))
+         (lines (split-string (if from (substring text start) text) "\r\n?\\|\n"))
+         (definitions (t3-shell-markdown--definitions-of lines (and from (t3-shell-markdown--checkpoint-scan from))))
+         (t3-shell-markdown--file-groups (list (and from (t3-shell-markdown--checkpoint-groups from)))))
+    (when (or (null from)
+              (and (equal (nth 0 definitions) (nth 1 previous)) (equal (nth 1 definitions) (nth 2 previous))))
+      (pcase-let ((`(,rendered . ,checkpoint) (t3-shell-markdown--render-lines lines definitions from)))
+        (when (or (null from)
+                  (t3-shell-markdown--same-labels-p from (nth 3 previous) (car t3-shell-markdown--file-groups)))
+          ;; Only ambiguous labels require a second layout pass (including table widths).
+          (when (seq-some #'cddr (car t3-shell-markdown--file-groups))
+            (let ((groups (and checkpoint (t3-shell-markdown--checkpoint-groups checkpoint)))
+                  (again (t3-shell-markdown--render-lines lines definitions from)))
+              (setq rendered (car again) checkpoint (cdr again))
+              (when checkpoint (setf (t3-shell-markdown--checkpoint-groups checkpoint) groups))))
+          (unless (eq t3-shell-markdown-state 'unused)
+            (setq t3-shell-markdown-state
+                  (and (not (string-search "\r" text))
+                       (progn
+                         (when checkpoint (t3-shell-markdown--settle checkpoint from text lines definitions))
+                         (list (or checkpoint from) (nth 0 definitions) (nth 1 definitions)
+                               (car t3-shell-markdown--file-groups))))))
+          rendered)))))
+
+(defun t3-shell-markdown--settle (checkpoint from text lines definitions)
+  "Complete CHECKPOINT, reached in LINES of TEXT after checkpoint FROM.
+DEFINITIONS are those of LINES."
+  (let* ((first (if from (t3-shell-markdown--checkpoint-index from) 0))
+         (count (- (t3-shell-markdown--checkpoint-index checkpoint) first))
+         (length (if from (length (t3-shell-markdown--checkpoint-text from)) 0)))
+    (dolist (line (take count lines)) (cl-incf length (1+ (length line))))
+    (setf (t3-shell-markdown--checkpoint-text checkpoint) (substring text 0 length)
+          (t3-shell-markdown--checkpoint-scan checkpoint)
+          (nth (- (length lines) count 1) (nth 3 definitions)))))
 
 (defun t3-shell-markdown--render (text)
-  (let* ((lines (split-string (or text "") "\r\n?\\|\n"))
-         (definitions (t3-shell-markdown--definitions-of lines))
-         ;; Definitions are document-wide: a nested block also sees its parents'.
+  "Render TEXT, a part of the document being rendered."
+  (let ((lines (split-string text "\r\n?\\|\n")))
+    (car (t3-shell-markdown--render-lines lines (t3-shell-markdown--definitions-of lines)))))
+
+(defun t3-shell-markdown--render-lines (lines definitions &optional from)
+  "Render LINES, which have DEFINITIONS, going on from checkpoint FROM.
+Return (STRING . CHECKPOINT); CHECKPOINT is the last place in LINES that
+text added after them leaves as it is, or nil.
+
+Exactly one blank line separates a list, table or code block from another
+block, and there are never two in a row.  Like agent-shell, prose next to
+prose or headings keeps the source's spacing."
+  (let* (;; Definitions are document-wide: a nested block also sees its parents'.
          (t3-shell-markdown--definitions
           (append (nth 0 definitions) (and t3-shell-markdown--parents t3-shell-markdown--definitions)))
          (t3-shell-markdown--footnotes
           (append (nth 1 definitions) (and t3-shell-markdown--parents t3-shell-markdown--footnotes)))
          (skip (nth 2 definitions))
          (t3-shell-markdown--raw-html t)
-         (slugs (if t3-shell-markdown--footnotes (list "footnote-label") nil))
-         (slug-counts (make-hash-table :test #'equal))
-         (index -1)
-         (after-blank t)
-         items fence
-         (out '())
+         (doc (list 'doc t3-shell-markdown-doc-id))
+         (newline (propertize "\n" 't3-shell-markdown-doc doc))
+         (slugs (if from (t3-shell-markdown--checkpoint-slugs from)
+                  (if t3-shell-markdown--footnotes (list "footnote-label") nil)))
+         (slug-counts (and from (t3-shell-markdown--checkpoint-slug-counts from)))
+         (index (if from (1- (t3-shell-markdown--checkpoint-index from)) -1))
+         (after-blank (if from (t3-shell-markdown--checkpoint-after-blank from) t))
+         (items (and from (t3-shell-markdown--checkpoint-items from)))
+         (out (and from (t3-shell-markdown--checkpoint-out from)))
+         ;; Whether OUT ends in a blank line, and the kind of its last block.
+         (blank (if from (t3-shell-markdown--checkpoint-blank from) t))
+         (previous (and from (t3-shell-markdown--checkpoint-kind from)))
+         (settled (null t3-shell-markdown--parents))
+         fence checkpoint
          (para '())
          para-item)                     ; the (INDENT BULLET) of a paragraph that is a list item
-    (cl-labels ((flush ()
+    (when (and (null t3-shell-markdown--parents) (listp t3-shell-markdown-notes))
+      (setq t3-shell-markdown-notes (and from (t3-shell-markdown--checkpoint-notes from))))
+    (cl-labels ((add-blank ()
+                  (unless blank (push newline out) (setq blank t)))
+                (add (chunk)
+                  (let ((kind (t3-shell-markdown--block-kind chunk)))
+                    (when (and previous (or (not (eq kind previous)) (memq kind '(code table)))) (add-blank))
+                    (put-text-property 0 (length chunk) 't3-shell-markdown-doc doc chunk)
+                    (push chunk out)
+                    (setq previous kind blank nil)))
+                (settle (index items after-blank)
+                  ;; Line INDEX is whole and starts a block, so all before it is done.
+                  (when (and settled lines)
+                    (setq checkpoint (t3-shell-markdown--checkpoint-make
+                                      :index index :items items :after-blank after-blank :out out :blank blank
+                                      :kind previous :slugs slugs :slug-counts slug-counts
+                                      :groups (car t3-shell-markdown--file-groups)
+                                      :notes t3-shell-markdown-notes))))
+                (flush ()
                   ;; The next block still needs its captures after inline rendering.
                   (save-match-data
                     (when para
                       (let ((text (t3-shell-markdown-inline (string-join (nreverse para) "\n"))))
-                        (push (if para-item
-                                  (t3-shell-markdown--list-item (car para-item) (cadr para-item) text)
-                                (concat text "\n"))
-                              out))
+                        (add (if para-item
+                                 (t3-shell-markdown--list-item (car para-item) (cadr para-item) text)
+                               (concat text "\n"))))
                       (setq para nil para-item nil))))
                 (heading (text level)
                   (let* ((face (pcase level (1 't3-shell-markdown-h1) (2 't3-shell-markdown-h2) (_ 't3-shell-markdown-h3)))
@@ -1305,16 +1424,17 @@ the whole result carries one `t3-shell-markdown-doc' value."
                          (slug (t3-shell-markdown--heading-slug (substring-no-properties heading))))
                     (unless (string-empty-p slug)
                       (put-text-property 0 (length heading) 't3-shell-markdown-anchor (anchor slug) heading))
-                    (push (concat heading "\n") out)))
+                    (add (concat heading "\n"))))
                 (anchor (slug)
-                  (let ((count (gethash slug slug-counts 0)) (id slug))
+                  (let ((count (or (cdr (assoc slug slug-counts)) 0)) (id slug))
                     (while (member id slugs) (setq id (format "%s-%d" slug (cl-incf count))))
-                    (puthash slug count slug-counts)
+                    (push (cons slug count) slug-counts)
                     (push id slugs)
                     id)))
       (while lines
-        (let ((line (pop lines)) details item)
+        (let ((line (pop lines)) (items-before items) (blank-before after-blank) details item)
           (cl-incf index)
+          (unless para (settle index items after-blank))
           (setq items (t3-shell-markdown--open-items items line after-blank)
                 after-blank (string-blank-p line))
           (cond
@@ -1337,13 +1457,15 @@ the whole result carries one `t3-shell-markdown-doc' value."
                                       (unless language "\n")
                                       block))
                   (when language (remove-text-properties 0 (string-search "\n" block) '(line-prefix nil) block)))
-                (push block out))))
+                (add block))))
            ((and (< (length t3-shell-markdown--parents) 16)
-                 (setq details (t3-shell-markdown--details line lines index)))
+                 (or (setq details (t3-shell-markdown--details line lines index))
+                     ;; One still without its end may take in all that follows.
+                     (when (string-match-p t3-shell-markdown--details-start line) (setq settled nil))))
             (flush)
             (cl-incf index (cdr details))
             (setq lines (nthcdr (cdr details) lines))
-            (push (car details) out))
+            (add (car details)))
            ((and (< (length t3-shell-markdown--parents) 16)
                  (string-match t3-shell-markdown--quote-prefix line))
             (flush)
@@ -1354,8 +1476,7 @@ the whole result carries one `t3-shell-markdown-doc' value."
               (let* ((body (t3-shell-markdown--nested (string-join (nreverse quoted) "\n") start 2))
                      (prefix (propertize "▎ " 'face 't3-shell-markdown-quote)))
                 (add-face-text-property 0 (length body) 't3-shell-markdown-quote t body)
-                (push (concat prefix (string-replace "\n" (concat "\n" prefix) (string-remove-suffix "\n" body)) "\n")
-                      out))))
+                (add (concat prefix (string-replace "\n" (concat "\n" prefix) (string-remove-suffix "\n" body)) "\n")))))
            ;; Table: a header row followed by a separator row.
            ((and (string-match-p "|" line) lines (t3-shell-markdown--separator-p (car lines))
                  (= (length (t3-shell-markdown--split-row line))
@@ -1370,7 +1491,7 @@ the whole result carries one `t3-shell-markdown-doc' value."
                      (hang (cdr (seq-find (lambda (open) (<= (car open) column)) items '(0 . 0))))
                      (t3-shell-markdown-table-width (and t3-shell-markdown-table-width
                                                          (max 1 (- t3-shell-markdown-table-width hang)))))
-                (push (t3-shell-markdown--hang (t3-shell-markdown--table (nreverse rows)) hang) out))))
+                (add (t3-shell-markdown--hang (t3-shell-markdown--table (nreverse rows)) hang)))))
            ((string-match (rx bos (repeat 0 3 " ") (group (repeat 1 6 "#"))
                               (+ blank) (group (*? nonl)) (? (+ blank) (+ "#")) (* blank) eos)
                           line)
@@ -1388,12 +1509,14 @@ the whole result carries one `t3-shell-markdown-doc' value."
                    (mark (apply #'propertize (format "[%s]" label)
                                 't3-shell-markdown-anchor (concat "fn-" (downcase label))
                                 (t3-shell-markdown--link-props (concat "#fnref-" (downcase label))))))
-              (push (concat mark ": " note "\n") out)))
+              (add (concat mark ": " note "\n"))))
            ((string-match-p t3-shell-markdown--rule-regexp line)
             (flush)
-            (push (propertize (concat (make-string 40 ?─) "\n") 'face 't3-shell-markdown-rule) out))
+            (add (propertize (concat (make-string 40 ?─) "\n") 'face 't3-shell-markdown-rule)))
            ((setq item (t3-shell-markdown--item line))
-            (flush)
+            (when para
+              (flush)
+              (settle index items-before blank-before))
             (pcase-let ((`(,indent ,marker ,text) item) (task nil))
               (when (and (memq (aref marker 0) '(?- ?* ?+)) (string-match "\\`\\[\\([ xX]\\)\\][ \t]+" text))
                 (setq task (if (equal (match-string 1 text) " ") "☐" "☑") text (substring text (match-end 0))))
@@ -1401,16 +1524,23 @@ the whole result carries one `t3-shell-markdown-doc' value."
                     para-item (list indent (t3-shell-markdown--bullet items (or task marker))))))
            ((string-blank-p line)
             (flush)
-            (unless (or (null out) (equal (car out) "\n")) (push "\n" out)))
+            (add-blank))
            (t
             ;; Only indented lines continue a list item.
             (when (and para-item (not (string-match-p "\\`[ \t]" line))) (flush))
             (push line para)))))
       (flush))
-    (let ((result (apply #'concat (t3-shell-markdown--space-blocks (nreverse out)))))
-      (when (string-suffix-p "\n\n" result) (setq result (substring result 0 -1)))
-      (put-text-property 0 (length result) 't3-shell-markdown-doc (list 'doc) result)
-      result)))
+    (when checkpoint
+      ;; Join what is done, once; the result shares it.
+      (setf (t3-shell-markdown--checkpoint-out checkpoint)
+            (let ((done (t3-shell-markdown--checkpoint-out checkpoint)))
+              (setq out (take (- (length out) (length done)) out))
+              (setq done (list (apply #'concat (reverse done))))
+              (setq out (append out done))
+              done)))
+    (let ((result (apply #'concat (reverse out))))
+      (cons (if (string-suffix-p "\n\n" result) (substring result 0 -1) result)
+            checkpoint))))
 
 ;;;; Following links
 
@@ -1440,7 +1570,9 @@ scrolls to the id (handleMarkdownFragmentClick)."
                  (let ((p (point-min)) found)
                    (while (and (not found) p (< p (point-max)))
                      (if (and (equal id (get-text-property p 't3-shell-markdown-anchor))
-                              (or (not same-doc) (eq doc (get-text-property p 't3-shell-markdown-doc))))
+                              (or (not same-doc)
+                                  (let ((other (get-text-property p 't3-shell-markdown-doc)))
+                                    (if (cadr doc) (equal doc other) (eq doc other)))))
                          (setq found p)
                        (setq p (next-single-property-change p 't3-shell-markdown-anchor))))
                    found)))

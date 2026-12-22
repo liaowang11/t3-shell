@@ -482,6 +482,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
 (defun t3-shell-ui--box (title lines &optional face)
   "A rounded box with TITLE over LINES.
 Its border is no wider than the window, so only long LINES wrap."
+  (t3-shell-markdown-note (list 'width (t3-shell-ui--table-width)))
   (let* ((face (or face 't3-shell-box))
          (width (max 40 (+ 6 (string-width title))
                      (apply #'max 0 (mapcar (lambda (l) (+ 4 (string-width l))) lines))))
@@ -1100,70 +1101,92 @@ Like stock, workspace preparation is hidden unless it deferred work."
   "Display-only indentation of prompts and responses in this buffer.
 Viewport view pages set it; the shell leaves its transcript flush left.")
 
-(defun t3-shell-ui--table-width ()
-  "Fit tables to the narrowest window displaying this transcript.
-Leave room for the display-only `t3-shell-ui--inset'."
-  (let ((windows (get-buffer-window-list nil nil t)))
-    (when windows
-      (max 1 (- (apply #'min (mapcar #'window-body-width windows)) 1 (string-width t3-shell-ui--inset))))))
-
 (defvar-local t3-shell-ui--render-width nil
   "Table width used for the last transcript render.")
+
+(defun t3-shell-ui--table-width ()
+  "Fit tables to the narrowest window displaying this transcript.
+Leave room for the display-only `t3-shell-ui--inset'.  A transcript that no
+window shows keeps the width it had."
+  (if-let* ((windows (get-buffer-window-list nil nil t)))
+      (max 1 (- (apply #'min (mapcar #'window-body-width windows)) 1 (string-width t3-shell-ui--inset)))
+    t3-shell-ui--render-width))
 
 (defun t3-shell-ui--resize (_window)
   "Reflow a displayed transcript when its available width changes."
   (unless (equal t3-shell-ui--render-width (t3-shell-ui--table-width))
     (if (derived-mode-p 't3-shell-mode)
         (t3-shell-rerender)
-      (t3-shell-viewport-refresh))))
+      (t3-shell-viewport--render))))
 
-(declare-function t3-shell-viewport-refresh "t3-shell-viewport")
+(declare-function t3-shell-viewport--render "t3-shell-viewport")
 
 (defvar-local t3-shell-ui--markdown-cache nil
-  "Last render's visible Markdown entries, keyed by item id, in this buffer.")
+  "Last render's Markdown and prompt entries by item, see `t3-shell-ui--cached'.")
 (defvar-local t3-shell-ui--markdown-style nil
   "Rendering settings used for the buffer's Markdown cache.")
 
-(defun t3-shell-ui--labels-current-p (labels)
-  "Non-nil when every (DEST LABEL RESULT) in LABELS still labels as RESULT."
-  (let ((labeler t3-shell-markdown-link-label-function))
-    (cl-every (lambda (dep)
-                (equal-including-properties
-                 (nth 2 dep) (funcall labeler (car dep) (nth 1 dep))))
-              labels)))
+(defun t3-shell-ui--notes-current-p (notes)
+  "Non-nil when what a render read, `t3-shell-markdown-notes' NOTES, is unchanged."
+  (cl-every (pcase-lambda (`(,kind . ,note))
+              (pcase kind
+                ('width (equal (car note) t3-shell-ui--render-width))
+                ('fold (eq (nth 2 note) (t3-shell-ui--folded-p (car note) (cadr note))))
+                (_ (equal-including-properties
+                    (nth 2 note) (funcall t3-shell-markdown-link-label-function (car note) (cadr note))))))
+            notes))
 
-(defun t3-shell-ui--markdown-current-p (entry)
-  "Non-nil when the folds and link labels Markdown ENTRY used are unchanged."
-  (and (cl-every (lambda (fold)
-                   (eq (nth 2 fold) (t3-shell-ui--folded-p (car fold) (cadr fold))))
-                 (nth 3 entry))
-       (t3-shell-ui--labels-current-p (nth 2 entry))))
+(defun t3-shell-ui--noting-labeler ()
+  "`t3-shell-markdown-link-label-function', noting each label it gives."
+  (when-let* ((labeler t3-shell-markdown-link-label-function))
+    (lambda (dest label)
+      (let ((result (funcall labeler dest label)))
+        (t3-shell-markdown-note (list 'label dest label result))
+        result))))
+
+(defun t3-shell-ui--cached (id key previous next render)
+  "The string for item ID made from KEY, reusing its entry in PREVIOUS.
+Otherwise call RENDER with the entry's last `t3-shell-markdown-state' if it
+is otherwise current, or nil; it returns (STRING . STATE).  Keep the entry,
+\(KEY STRING NOTES STATE), in NEXT."
+  (let* ((cached (and previous (gethash id previous)))
+         (current (and cached (t3-shell-ui--notes-current-p (nth 2 cached))))
+         (entry (if (and current (equal key (car cached))) cached
+                  (let* ((t3-shell-markdown-notes nil)
+                         (made (funcall render (and current (nth 3 cached)))))
+                    (list key (car made) t3-shell-markdown-notes (cdr made))))))
+    (puthash id entry next)
+    (nth 1 entry)))
 
 (defun t3-shell-ui--cached-markdown (id text previous next)
   "Render TEXT under ID, reusing its entry in PREVIOUS and retaining it in NEXT.
 Cache only the Markdown, not the row metadata, folds, approvals, or buttons.
-Link labels can depend on live thread titles: recheck what was actually used."
-  (let* ((cached (and previous (gethash id previous)))
-         (labeler t3-shell-markdown-link-label-function)
-         (entry
-          (if (and cached (equal text (car cached))
-                   (t3-shell-ui--markdown-current-p cached))
-              cached
-            (let* (dependencies folds
-                   (t3-shell-markdown-link-label-function
-                    (and labeler (lambda (dest label)
-                                   (let ((result (funcall labeler dest label)))
-                                     (push (list dest label result) dependencies)
-                                     result))))
-                   (t3-shell-markdown-details-function
-                    (lambda (path summary body open)
-                      (let ((key (format "details:%s:%S" id path)))
-                        (push (list key (not open) (t3-shell-ui--folded-p key (not open))) folds)
-                        (t3-shell-ui-fragment key nil summary nil nil body (not open)))))
-                   (rendered (t3-shell-markdown-render text)))
-              (list text rendered dependencies folds)))))
-    (puthash id entry next)
-    (nth 1 entry)))
+Text that only grew is rendered from where it grew."
+  (t3-shell-ui--cached
+   id text previous next
+   (lambda (state)
+     (let* ((t3-shell-markdown-state state)
+            (t3-shell-markdown-doc-id id)
+            (t3-shell-markdown-link-label-function (t3-shell-ui--noting-labeler))
+            (t3-shell-markdown-details-function
+             (lambda (path summary body open)
+               (let ((key (format "details:%s:%S" id path)))
+                 (t3-shell-markdown-note (list 'fold key (not open) (t3-shell-ui--folded-p key (not open))))
+                 (t3-shell-ui-fragment key nil summary nil nil body (not open)))))
+            (rendered (t3-shell-markdown-render text)))
+       (cons rendered t3-shell-markdown-state)))))
+
+(defun t3-shell-ui--cached-prompt (item previous next)
+  "The block of prompt ITEM, reusing its entry in PREVIOUS and keeping it in NEXT."
+  (t3-shell-ui--cached
+   (list 'prompt (alist-get 'id item))
+   ;; Copy the item: callers may still edit this projection in place.
+   (list (copy-tree item) t3-shell-ui-show-prompt-prefix t3-shell-ui-prompt-chips-function
+         (bound-and-true-p t3-shell-links-card-width))
+   previous next
+   (lambda (_state)
+     (let ((t3-shell-markdown-link-label-function (t3-shell-ui--noting-labeler)))
+       (list (t3-shell-ui--user-block item))))))
 
 (defun t3-shell-ui--work-items (items)
   "Return work in a completed run, keeping the last nonempty answer visible.
@@ -1295,7 +1318,7 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
             (flush)
             (when-let* ((text
                          (pcase type
-                           ("user_message" (t3-shell-ui--user-block item))
+                           ("user_message" (t3-shell-ui--cached-prompt item previous-markdown next-markdown))
                            ("assistant_message"
                             (let ((text (alist-get 'text item)))
                               (and (t3-shell-string text) (concat (t3-shell-ui--cached-markdown id text previous-markdown next-markdown) "\n"))))
@@ -1349,17 +1372,17 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
   "Blocks of the last render's turns, as (SETTINGS MARKDOWN . TABLE).
 SETTINGS are the render settings they depend on and MARKDOWN the Markdown
 generation they registered in.  TABLE maps a turn's first item id to
-\(KEY BLOCKS TIMED ENTRIES LABELS): KEY is everything the turn's blocks were
-built from, TIMED the run ids it timed, ENTRIES its Markdown entries by item
-id and LABELS the link labels its tool rows asked for.")
+\(KEY BLOCKS TIMED ENTRIES NOTES): KEY is everything the turn's blocks were
+built from, TIMED the run ids it timed, ENTRIES its cached items by id and
+NOTES what its other rows read, see `t3-shell-ui--notes-current-p'.")
 
 (defun t3-shell-ui--turn-current-p (entry previous-markdown)
-  "Check ENTRY against PREVIOUS-MARKDOWN and the current link labels."
+  "Check ENTRY against PREVIOUS-MARKDOWN and what its render read."
   (and (cl-every (lambda (cell)
                    (and (eq (gethash (car cell) previous-markdown) (cdr cell))
-                        (t3-shell-ui--markdown-current-p (cdr cell))))
+                        (t3-shell-ui--notes-current-p (nth 2 (cdr cell)))))
                  (nth 3 entry))
-       (t3-shell-ui--labels-current-p (nth 4 entry))))
+       (t3-shell-ui--notes-current-p (nth 4 entry))))
 
 (defun t3-shell-ui-invalidate-cache ()
   "Forget this buffer's rendered Markdown and turn blocks.
@@ -1441,7 +1464,7 @@ reuse their blocks."
                                                `((title . ,(t3-shell-session-title session))
                                                  (id . ,(t3-shell-session-thread-id session))) t)))
          (t3-shell-markdown-table-width (t3-shell-ui--table-width))
-         (style (list t3-shell-markdown-table-width t3-shell-markdown-fontify-limit t3-shell-markdown-languages
+         (style (list t3-shell-markdown-fontify-limit t3-shell-markdown-languages
                       t3-shell-markdown-link-label-function t3-shell-markdown-link-map
                       custom-enabled-themes))
          (caching (not t3-shell-ui-all-open))
@@ -1484,6 +1507,7 @@ reuse their blocks."
          (table (make-hash-table :test #'equal))
          (turns (t3-shell-ui--turns rows))
          (blocks '()))
+    (setq t3-shell-ui--render-width t3-shell-markdown-table-width)
     (when (or (t3-shell-truthy (alist-get 'hasMoreHistory history)) (alist-get 'historyCursor history))
       (push (cons "history"
                   (concat (if (t3-shell-truthy (alist-get 'loading history))
@@ -1501,14 +1525,9 @@ reuse their blocks."
         (unless (and entry (equal (car entry) key)
                      (t3-shell-ui--turn-current-p entry previous-markdown))
           (let* ((entries (make-hash-table :test #'equal))
-                 (labels '())
-                 (labeler t3-shell-markdown-link-label-function)
                  ;; Tool rows render some Markdown outside the cache.
-                 (t3-shell-markdown-link-label-function
-                  (and labeler (lambda (dest label)
-                                 (let ((result (funcall labeler dest label)))
-                                   (push (list dest label result) labels)
-                                   result))))
+                 (t3-shell-markdown-notes nil)
+                 (t3-shell-markdown-link-label-function (t3-shell-ui--noting-labeler))
                  (built (t3-shell-ui--turn-blocks turn (append (list :next entries) turn-context)))
                  cells)
             (maphash (lambda (k v) (push (cons k v) cells)) entries)
@@ -1517,7 +1536,7 @@ reuse their blocks."
                               (delq nil (mapcar (lambda (run) (and (not (nth 5 run)) (gethash (car run) timed)
                                                                    (car run)))
                                                 (nth 1 key)))
-                              cells labels))))
+                              cells t3-shell-markdown-notes))))
         (dolist (run (nth 2 entry)) (puthash run t timed))
         (dolist (cell (nth 3 entry)) (puthash (car cell) (cdr cell) next-markdown))
         (puthash id entry table)
@@ -1525,7 +1544,6 @@ reuse their blocks."
     (when-let* ((queue (t3-shell-ui--queue-block projection)))
       (push (cons "queue" (concat queue "\n")) blocks))
     (dolist (card (t3-shell-ui--child-approval-blocks projection session)) (push card blocks))
-    (setq t3-shell-ui--render-width t3-shell-markdown-table-width)
     (when caching
       (setq t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown
             t3-shell-ui--turn-cache (cons settings (cons next-markdown table))))
@@ -1681,32 +1699,34 @@ line moves places at that line along with it."
     (delete-region (point) (+ (point) (- to from)))
     (pcase-dolist (`(,place . ,pos) lost) (set-marker place pos))))
 
-(defun t3-shell-ui--restyle (start old new)
-  "Give the text at START, shown with OLD's text properties, those of NEW.
-OLD and NEW have the same characters."
-  (let ((pos 0) (end (length new)))
-    (while (< pos end)
-      (let ((chunk (min end (+ pos 4096))))
+(defun t3-shell-ui--restyle (start old from new to length)
+  "Give LENGTH characters of the block at START the text properties of NEW.
+They are shown with OLD's properties, start at FROM in OLD and at TO in NEW,
+and are the same characters in both."
+  (let ((pos 0) (part (lambda (string at pos end) (substring string (+ at pos) (+ at end)))))
+    (while (< pos length)
+      (let ((end (min length (+ pos 4096))))
         ;; The common case, compared whole.
-        (unless (equal-including-properties (substring old pos chunk) (substring new pos chunk))
-          (while (< pos chunk)
-            (let* ((next (min (next-property-change pos old chunk) (next-property-change pos new chunk)))
-                   (text (substring new pos next)))
-              (unless (equal-including-properties (substring old pos next) text)
-                (set-text-properties (+ start pos) (+ start next)
+        (unless (equal-including-properties (funcall part old from pos end) (funcall part new to pos end))
+          (while (< pos end)
+            (let* ((next (min (- (next-property-change (+ from pos) old (+ from end)) from)
+                              (- (next-property-change (+ to pos) new (+ to end)) to)))
+                   (text (funcall part new to pos next)))
+              (unless (equal-including-properties (funcall part old from pos next) text)
+                (set-text-properties (+ start to pos) (+ start to next)
                                      (text-properties-at 0 (t3-shell-ui--decorate text))))
               (setq pos next))))
-        (setq pos chunk)))))
+        (setq pos end)))))
 
 (defun t3-shell-ui--edit-block (start old new)
   "Turn the block OLD at START into NEW, leaving alone what they share."
-  (let ((hunks (t3-shell-ui--hunks old new)) (from 0) (to 0))
-    (pcase-dolist (`(,old-from ,old-to ,new-from ,new-to) hunks)
-      (t3-shell-ui--restyle (+ start to) (substring old from old-from) (substring new to new-from))
+  (let ((from 0) (to 0))
+    (pcase-dolist (`(,old-from ,old-to ,new-from ,new-to) (t3-shell-ui--hunks old new))
+      (t3-shell-ui--restyle start old from new to (- old-from from))
       (t3-shell-ui--replace (+ start new-from) (+ start new-from (- old-to old-from))
                             (t3-shell-ui--decorate (substring new new-from new-to)))
       (setq from old-to to new-to))
-    (t3-shell-ui--restyle (+ start to) (substring old from) (substring new to))))
+    (t3-shell-ui--restyle start old from new to (- (length old) from))))
 
 (defun t3-shell-ui--apply-blocks (old new first)
   "Turn the blocks OLD on show into the vector NEW, alike before index FIRST.
