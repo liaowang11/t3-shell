@@ -1042,9 +1042,18 @@ A launched thread that never ran shows its shelf, as stock does."
                    (and (fboundp 't3-shell-sidebar-woke-p) (t3-shell-sidebar-woke-p row)))
                (eq (window-buffer (selected-window)) (current-buffer))
                (not (minibufferp (window-buffer (selected-window))))
+               ;; Nobody reads a thread that finishes while Emacs is in the background.
+               (frame-focus-state)
                (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected))
       (setf (alist-get 'unread row) :false)
       (t3-shell-session-call session "thread-organize" '((action . "visit")) #'ignore))))
+
+(defun t3-shell--visit-on-focus ()
+  "Mark the selected window's thread read when its frame gets the focus."
+  (with-current-buffer (window-buffer (selected-window))
+    (when (derived-mode-p 't3-shell-mode) (t3-shell--maybe-visit))))
+
+(add-function :after after-focus-change-function #'t3-shell--visit-on-focus)
 
 ;;;; Input
 
