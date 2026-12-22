@@ -69,7 +69,10 @@ client marks it visited, as the desktop does; take such shots after any unread a
     (while (and (not (funcall predicate)) (< (float-time) deadline))
       (accept-process-output nil 0.1)
       (unless noninteractive (redisplay)))
-    (unless (funcall predicate) (error "Timed out waiting for %s" what))))
+    (unless (funcall predicate) (error "Timed out waiting for %s" what))
+    ;; Outside batch a redraw may lag behind the session that satisfied PREDICATE.
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer (when (derived-mode-p 't3-shell-mode) (t3-shell-flush-render))))))
 
 (defun t3-shell-test-text (buffer text)
   "Non-nil when BUFFER shows TEXT."
