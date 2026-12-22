@@ -154,6 +154,10 @@ state."
   "RET" #'t3-shell-ui-toggle
   "<mouse-1>" #'t3-shell-ui-toggle)
 
+(defvar t3-shell-ui--fragment-link-map
+  (make-composed-keymap t3-shell-markdown-link-map t3-shell-ui-fragment-map)
+  "Keymap on a file named in a fragment header.")
+
 (defvar-keymap t3-shell-ui-button-map
   :doc "Keymap on inline buttons."
   "RET" #'t3-shell-ui-press
@@ -287,6 +291,14 @@ FACE, when non-nil, replaces the label and title faces."
                                'keymap t3-shell-ui-fragment-map 'mouse-face 'highlight
                                'help-echo "RET: expand or collapse")
                          header)
+    ;; A file named in the title opens; the rest of the row folds.
+    (when-let* ((start (text-property-not-all 0 (length header) 't3-shell-link nil header)))
+      (add-text-properties
+       start (next-single-property-change start 't3-shell-link header)
+       (list 'keymap t3-shell-ui--fragment-link-map 'mouse-face '(highlight)
+             'help-echo "RET: open this file"
+             'face (list '(:underline t) (get-text-property start 'face header)))
+       header))
     header))
 
 (defun t3-shell-ui-fragment (key icon label title right body &optional default-closed face)
@@ -334,6 +346,15 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
                (let ((json (json-serialize value)))
                  (if (> (length json) 2000) (concat (substring json 0 2000) "…") json))
              (error (format "%S" value))))))
+
+(defun t3-shell-ui--file-link (path &optional line)
+  "PATH, a file of the thread, as a link that opens it, at LINE if given."
+  (let ((dest (concat (replace-regexp-in-string
+                       ;; A link's path is percent-decoded, and may end in a position.
+                       "[%#]\\|:[0-9]+" (lambda (text) (format "%%%02X%s" (aref text 0) (substring text 1))) path t t)
+                      (if line (format ":%d" line) ""))))
+    (propertize path 'face 't3-shell-markdown-link 't3-shell-link dest 'mouse-face 'highlight 'follow-link t
+                'keymap t3-shell-markdown-link-map 'help-echo (format "Open %s" path))))
 
 (defun t3-shell-ui--diff (item)
   (let ((diff (or (alist-get 'diffStr item)
@@ -417,15 +438,21 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                (concat (propertize (concat "$ " (string-trim (or (alist-get 'input item) "")) "\n") 'face 't3-shell-dim)
                        (t3-shell-ui--output (alist-get 'output item))))))
       ("file_change"
-       (list "Edit" (alist-get 'fileName item) (t3-shell-ui--counts item) (t3-shell-ui--diff item)))
+       (list "Edit"
+             (when-let* ((file (t3-shell-string (alist-get 'fileName item))))
+               (let ((diff (alist-get 'diffStr item)))
+                 (t3-shell-ui--file-link file (and (stringp diff)
+                                                   (string-match "^@@ -[0-9,]+ \\+\\([0-9]+\\)" diff)
+                                                   (string-to-number (match-string 1 diff))))))
+             (t3-shell-ui--counts item) (t3-shell-ui--diff item)))
       ("file_search"
        (list "Search" (or (alist-get 'pattern item) title)
              (when-let* ((results (alist-get 'results item))) (propertize (format "%d results" (length results)) 'face 't3-shell-dim))
              (mapconcat (lambda (result)
-                          (let ((path (or (alist-get 'path result) (alist-get 'file result) "")))
-                            (concat (propertize (format "%s%s" path (if-let* ((line (alist-get 'line result))) (format ":%d" line) ""))
-                                                't3-shell-link (format "%s%s" path (if-let* ((line (alist-get 'line result))) (format ":%d" line) ""))
-                                                'face 't3-shell-markdown-link 'keymap t3-shell-markdown-link-map 'mouse-face 'highlight)
+                          (let ((path (or (alist-get 'path result) (alist-get 'file result) ""))
+                                (line (alist-get 'line result)))
+                            (concat (t3-shell-ui--file-link path line)
+                                    (if line (propertize (format ":%d" line) 'face 't3-shell-dim) "")
                                     (if-let* ((preview (alist-get 'preview result))) (concat "  " (propertize (string-trim preview) 'face 't3-shell-dim)) "")
                                     "\n")))
                         (alist-get 'results item) "")))
@@ -936,7 +963,12 @@ a shell prefix, matching `agent-shell' viewports.")
          (count (or (alist-get 'count total) (length files)))
          (sum (lambda (key) (or (alist-get key total) (apply #'+ (mapcar (lambda (f) (or (alist-get key f) 0)) files)))))
          (counts (lambda (a d) (concat (propertize (format "+%d" a) 'face 't3-shell-added) " "
-                                       (propertize (format "−%d" d) 'face 't3-shell-removed)))))
+                                       (propertize (format "−%d" d) 'face 't3-shell-removed))))
+         (lines (mapcar (lambda (f)
+                          (concat (t3-shell-ui--file-link (alist-get 'path f)) " "
+                                  (funcall counts (or (alist-get 'additions f) 0) (or (alist-get 'deletions f) 0)) "\n"))
+                        files))
+         (hidden (- (length files) t3-shell-ui-checkpoint-files-shown)))
     (when (> count 0)
       (concat
        (propertize (format "  ◇ %d changed file%s " count (if (= count 1) "" "s")) 'face 't3-shell-dim)
@@ -944,11 +976,16 @@ a shell prefix, matching `agent-shell' viewports.")
        "  "
        (t3-shell-ui-button "View diff" #'t3-shell-checkpoint-patch "Inspect this turn's recorded changes")
        "\n"
-       (mapconcat (lambda (f) (concat "      " (propertize (alist-get 'path f) 'face 't3-shell-dim) " "
-                                      (funcall counts (or (alist-get 'additions f) 0) (or (alist-get 'deletions f) 0)) "\n"))
-                  (seq-take files t3-shell-ui-checkpoint-files-shown) "")
-       (if (> count (min (length files) t3-shell-ui-checkpoint-files-shown))
-           (propertize (format "      … %d more\n" (- count (min (length files) t3-shell-ui-checkpoint-files-shown))) 'face 't3-shell-dim)
+       (mapconcat (lambda (line) (concat "      " line)) (seq-take lines t3-shell-ui-checkpoint-files-shown) "")
+       (if (> hidden 0)
+           (t3-shell-ui-prefix-lines
+            (t3-shell-ui-fragment (concat "files:" (alist-get 'id item)) nil
+                                  (format "%d more file%s" hidden (if (= hidden 1) "" "s")) nil nil
+                                  (string-join (nthcdr t3-shell-ui-checkpoint-files-shown lines)) t)
+            "    ")
+         "")
+       (if (> count (length files))
+           (propertize (format "      … %d more: View diff shows all\n" (- count (length files))) 'face 't3-shell-dim)
          "")
        "\n"))))
 
@@ -1902,6 +1939,8 @@ requests.  A request card is one item: nothing inside it stops."
       (t3-shell-ui--run-start-p pos 't3-shell-request)
     (seq-some (lambda (prop)
                 (and (t3-shell-ui--run-start-p pos prop)
+                     ;; The row that names a file is the item, not the name too.
+                     (not (and (eq prop 't3-shell-link) (get-text-property pos 't3-shell-fold)))
                      (or (not (eq prop 't3-shell-row))
                          (equal "assistant_message"
                                 (alist-get 'type (alist-get 'item (get-text-property pos prop)))))))
