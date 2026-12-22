@@ -180,7 +180,8 @@
       (pcase-let ((`((,method ,params)) calls))
         (should (equal method "send"))
         (should (equal "review" (alist-get 'threadId params)))
-        (should (string-prefix-p "Review\n@" (alist-get 'text params)))
+        ;; A buffer without a file is quoted; its name is no path for the agent to open.
+        (should (string-prefix-p "Review\nFrom the Emacs buffer" (alist-get 'text params)))
         (should (string-suffix-p "\npublic\n```" (alist-get 'text params)))
         (should-not (string-match-p "private" (alist-get 'text params))))
       (should (string-empty-p (with-current-buffer b (t3-shell--input)))))))
@@ -215,6 +216,7 @@
         (switch-to-buffer b)
         (set-window-point (selected-window) (point-min))
         (with-temp-buffer
+          (setq buffer-file-name (expand-file-name "three.txt" temporary-file-directory))
           (insert "one\ntwo\nthree\n")
           ;; Two whole lines: the region ends at the start of line 3.
           (t3-shell-stage-region 1 9 b)
@@ -227,4 +229,102 @@
           (setf (t3-shell-env-state env) 'disconnected)
           (should-error (t3-shell-send-region 1 9 "Explain" b) :type 'user-error)
           (should (equal "" (with-current-buffer b (t3-shell--input)))))))))
+
+;;;; What the editor shows
+
+(defmacro t3-shell-context-test--in-file (text &rest body)
+  "Run BODY in a buffer visiting src/a.el of checkout /repo, holding TEXT."
+  (declare (indent 1))
+  `(with-temp-buffer
+     (emacs-lisp-mode)
+     (setq buffer-file-name "/repo/src/a.el")
+     (insert ,text)
+     (goto-char (point-min))
+     (prog1 (progn ,@body) (setq buffer-file-name nil))))
+
+(ert-deftest t3-shell-context-sources-give-region-error-then-line ()
+  (require 'flymake)
+  (t3-shell-context-test--in-file "(foo)\n(bar)\n"
+    (forward-line 1)
+    (should (equal "@src/a.el:L2" (t3-shell-context "/repo")))
+    ;; The checkout may be elsewhere, or not known yet.
+    (should (equal "@/repo/src/a.el:L2" (t3-shell-context "/repo-two")))
+    (should (equal "@/repo/src/a.el:L2" (t3-shell-context nil)))
+    (setq-local flymake-mode t)
+    (cl-letf (((symbol-function 'flymake-diagnostics)
+               (lambda (&optional beg _end)
+                 (list (flymake-make-diagnostic (current-buffer) (1+ beg) (+ beg 4) 'eglot-warning "bar is obsolete")))))
+      (should (equal "@src/a.el:L2:2 warning: bar is obsolete" (t3-shell-context "/repo")))
+      (setq-local transient-mark-mode t)
+      (set-mark (point))
+      (end-of-line)
+      (activate-mark)
+      (should (equal "@src/a.el:L2\n```elisp\n(bar)\n```" (t3-shell-context "/repo")))
+      (let ((t3-shell-context-sources (list (lambda (root) (format "in %s" root)) 'region)))
+        (should (equal "in /repo" (t3-shell-context "/repo")))))))
+
+(ert-deftest t3-shell-context-names-marked-dired-files ()
+  (let ((dir (file-name-as-directory (make-temp-file "t3-ctx-dired-" t))))
+    (unwind-protect
+        (progn
+          (dolist (name '("a.txt" "b.txt" "c.txt")) (write-region "" nil (expand-file-name name dir) nil 'silent))
+          (let ((buffer (dired-noselect dir)))
+            (unwind-protect
+                (with-current-buffer buffer
+                  (dired-goto-file (expand-file-name "c.txt" dir))
+                  (should (equal "@c.txt" (t3-shell-context dir)))
+                  (dolist (name '("a.txt" "b.txt"))
+                    (dired-goto-file (expand-file-name name dir))
+                    (dired-mark 1))
+                  (should (equal "@a.txt @b.txt" (t3-shell-context dir)))
+                  ;; A line that names no file.
+                  (dired-unmark-all-marks)
+                  (goto-char (point-min))
+                  (should-not (string-search "@" (or (t3-shell-context dir) ""))))
+              (kill-buffer buffer))))
+      (delete-directory dir t))))
+
+(ert-deftest t3-shell-context-quotes-a-buffer-without-a-file ()
+  (with-temp-buffer
+    (rename-buffer "*t3 compile*")
+    (insert "make: *** [all] ```Error``` 2\n\n")
+    (goto-char (point-min))
+    (should (equal "From the Emacs buffer *t3 compile*:\n````\nmake: *** [all] ```Error``` 2\n````"
+                   (t3-shell-context "/repo")))
+    (goto-char (point-max))
+    (should-not (t3-shell-context "/repo"))))
+
+(ert-deftest t3-shell-context-starts-a-draft-when-no-shell-is-open ()
+  (t3-shell-context-test--with-buffers
+    (let* ((root (file-name-as-directory (make-temp-file "t3-ctx-draft-" t)))
+           (env (t3-shell-env--make :url "http://127.0.0.1:3773" :name "here" :state 'connected :id "env"))
+           (t3-shell--environments (list env)))
+      (unwind-protect
+          (cl-letf (((symbol-function 't3-shell-connected-environments) (lambda () (list env)))
+                    ((symbol-function 't3-shell--load-draft-defaults) #'ignore)
+                    ((symbol-function 'project-current) (lambda (&rest _) nil)))
+            (with-temp-buffer
+              (setq default-directory root buffer-file-name (expand-file-name "x.el" root))
+              (insert "one")
+              (should-error (t3-shell-insert-context) :type 'user-error)
+              (puthash (t3-shell-env-url env) `(((id . "p") (title . "demo") (workspaceRoot . ,root))) t3-shell--projects)
+              ;; Sending starts no thread by itself.
+              (should-error (t3-shell-send-region 1 4) :type 'user-error)
+              (should-not t3-shell--sessions)
+              (let* ((shell (t3-shell-insert-context)) (session (t3-shell-buffer-session shell)))
+                (should (equal "p" (t3-shell-session-project-id session)))
+                (should-not (t3-shell-session-thread-id session))
+                (should (equal "@x.el:L1 " (with-current-buffer shell (t3-shell--input))))
+                ;; With two shells of this checkout the last used comes first, and a new one last.
+                (let ((second (t3-shell-new env "p")) offered)
+                  (cl-letf (((symbol-function 'completing-read)
+                             (lambda (_prompt choices _p _r _i _h default)
+                               (setq offered choices)
+                               default)))
+                    (bury-buffer shell)
+                    (should (eq second (t3-shell-insert-context)))
+                    (should (equal (list second shell) (mapcar #'cdr (seq-take offered 2))))
+                    (should (string-prefix-p "New thread · " (car (nth 2 offered)))))))
+              (setq buffer-file-name nil)))
+        (delete-directory root t)))))
 ;;; t3-shell-editor-context-unit.el ends here

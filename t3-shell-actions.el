@@ -186,6 +186,7 @@ Commands at point are offered only in the shell, where point is on a row."
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
      t3-shell-jump-to-request t3-shell-inspect-request-in-shell t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
+     t3-shell-limit-resume t3-shell-limit-snooze
      t3-shell-queue t3-shell-viewport-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
      t3-shell-viewport-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
@@ -326,6 +327,14 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
+   (when-let* ((limit (and s (t3-shell-limit--state s))) ((plist-get limit :schedule)))
+     (append `((,(cond ((plist-get limit :passed) "Resume this thread now")
+                       ((plist-get limit :resumes) "Cancel resuming when the usage limit resets")
+                       (t "Resume when the usage limit resets"))
+                t3-shell-limit-resume))
+             (unless (plist-get limit :passed)
+               `((,(if (plist-get limit :snoozed) "Wake this thread" "Snooze until the usage limit resets")
+                  t3-shell-limit-snooze)))))
    (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
      '(("Dictate into draft" t3-shell-dictate)))
    (when (and s (t3-shell--movable-draft-p s))

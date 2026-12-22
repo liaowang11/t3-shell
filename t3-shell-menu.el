@@ -21,6 +21,7 @@
 (defvar-keymap t3-shell-command-map
   :doc "T3 Shell commands for any buffer.  Bind it to a key of your own."
   "t" (cons "shell" #'t3-shell)
+  "o" (cons "show or hide shell" #'t3-shell-toggle)
   "n" (cons "new draft" #'t3-shell-new-thread)
   "s" (cons "switch thread" #'t3-shell-switch)
   "b" (cons "sidebar" #'t3-shell-sidebar)

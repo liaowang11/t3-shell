@@ -50,9 +50,10 @@
               (cond ((alist-get 'error frame) 'failed)
                     ((eq (alist-get 'running frame) :false) 'finished))
               header-line-format
-              (or (alist-get 'error frame)
-                  (concat (if (eq (alist-get 'running frame) t) "Command running" "Command finished")
-                          (if (eq (alist-get 'truncated frame) t) " · older output omitted" ""))))
+              (if-let* ((failure (alist-get 'error frame)))
+                  (concat " " (string-replace "%" "%%" failure))
+                (concat (if (eq (alist-get 'running frame) t) " Command running" " Command finished")
+                        (if (eq (alist-get 'truncated frame) t) " · older output omitted" ""))))
         (when (stringp text)
           (erase-buffer)
           (insert (ansi-color-apply text))
@@ -84,14 +85,14 @@
      ((eq t3-shell-output--state 'finished))
      ((or (not (t3-shell-env-ready-p env)) (not (equal original (t3-shell-env-id env))))
       (setq t3-shell-output--state 'disconnected
-            header-line-format "Command output disconnected"))
+            header-line-format " Command output disconnected"))
      ((or (null t3-shell-output--subscription) t3-shell-output--state)
       ;; A fresh id keeps late replies and frames from the old watch out.
       (when t3-shell-output--subscription (t3-shell-output--unwatch))
       (let ((subscription (format "output-%d" (cl-incf t3-shell-output--counter))))
         (setq t3-shell-output--subscription subscription
               t3-shell-output--state nil
-              header-line-format "Waiting for T3 command output…")
+              header-line-format " Waiting for T3 command output…")
         (puthash subscription (current-buffer) t3-shell-output--views)
         (t3-shell-request env "watch-command-output"
                           `((subscriptionId . ,subscription) (threadId . ,thread) (itemId . ,id))

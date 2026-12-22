@@ -37,6 +37,7 @@
 (require 't3-shell-requests)
 (require 't3-shell-limit)
 (require 't3-shell-suggest)
+(require 't3-shell-context)
 
 (autoload 't3-shell-actions "t3-shell-actions" nil t)
 (autoload 't3-shell-queue "t3-shell-queue" nil t)
@@ -220,7 +221,7 @@ This is the shell's `t3-shell-context-environment-function'."
     (define-key map (kbd "M-n") #'t3-shell-next-input)
     (t3-shell-compose-bind-attachment-keys map)
     (define-key map (kbd "C-c C-k") #'t3-shell-cancel-edit)
-    (define-key map (kbd "C-c C-x") t3-shell-thread-map)
+    (define-key map (kbd "C-c C-x") (cons "thread" t3-shell-thread-map))
     (define-key map (kbd "C-c /") #'t3-shell-find)
     (define-key map (kbd "C-c .") #'t3-shell-actions)
     (define-key map (kbd "C-c ?") #'t3-shell-help)
@@ -2445,10 +2446,12 @@ INTERACTIVE."
                   (t3-shell-session-title session) (buffer-name buffer))
           buffer)))
 
-(defun t3-shell--target-shell (&optional target)
+(defun t3-shell--target-shell (&optional target create)
   "Use TARGET, this shell, or the only exact local editor checkout match.
-Otherwise ask; never infer a destination from shell buffer order or its
-`default-directory'.  Remote server paths do not establish machine identity."
+Otherwise ask, offering this checkout's most recent shell first; never infer
+a destination from a shell's `default-directory'.  Remote server paths do not
+establish machine identity.  With CREATE, a new draft in the T3 project that
+holds this directory is a choice too, and the one used when no shell is open."
   (cond
    (target (if (t3-shell-buffer-session target) target (user-error "Not a live T3 Shell target")))
    ((t3-shell-buffer-session (current-buffer)) (current-buffer))
@@ -2464,39 +2467,24 @@ Otherwise ask; never infer a destination from shell buffer order or its
                                        (when-let* ((path (t3-shell--context-workspace
                                                          (t3-shell-buffer-session buf))))
                                          (equal root (directory-file-name path))))
-                                     shells))))
-      (cond ((null shells) (user-error "No open T3 Shell buffer"))
+                                     shells)))
+           (home (and create root (t3-shell-project-for-directory dir)))
+           (new (lambda () (t3-shell-new (car home) (alist-get 'id (cdr home)) (list :origin-directory dir)))))
+      (cond ((and (null shells) home) (funcall new))
+            ((null shells)
+             (user-error (if create "No open T3 Shell buffer, and no T3 project holds this directory"
+                           "No open T3 Shell buffer")))
             ((and (= (length matches) 1)
                   (t3-shell-env-local-p (t3-shell-session-env (t3-shell-buffer-session (car matches)))))
              (car matches))
-            (t (let* ((choices (mapcar #'t3-shell--context-choice shells))
-                      (choice (completing-read "Target T3 Shell: " choices nil t)))
-                 (or (cdr (assoc choice choices)) (user-error "Select a T3 Shell target")))))))))
-
-(defun t3-shell--language-from-mode ()
-  "Best-effort Markdown fence language name from the current `major-mode'."
-  (let ((name (symbol-name major-mode)))
-    (setq name (string-remove-suffix "-ts-mode" name))
-    (setq name (string-remove-suffix "-mode" name))
-    (pcase name ("emacs-lisp" "elisp") (_ name))))
-
-(defun t3-shell--editor-context (shell beg end region)
-  "Format the source location and optional REGION at BEG..END for SHELL."
-  (let* ((file (and buffer-file-name (file-local-name buffer-file-name)))
-         (root (t3-shell--context-workspace (t3-shell-buffer-session shell)))
-         ;; Purely lexical: do not open a server path or consult TRAMP.
-         (prefix (and root (file-name-as-directory root)))
-         (path (cond ((and file prefix (string-prefix-p prefix file))
-                      (substring file (length prefix)))
-                     (file file) (t (buffer-name))))
-         (l1 (line-number-at-pos beg))
-         ;; A region up to the start of a line does not include that line.
-         (l2 (line-number-at-pos (if (and (> end beg) (save-excursion (goto-char end) (bolp))) (1- end) end))))
-    (concat (if (and region (/= l1 l2)) (format "@%s:L%d-L%d" path l1 l2)
-              (format "@%s:L%d" path l1))
-            (when region
-              (format "\n```%s\n%s\n```" (t3-shell--language-from-mode)
-                      (string-trim-right (buffer-substring-no-properties beg end)))))))
+            (t (let* ((choices (append (mapcar #'t3-shell--context-choice (append matches (seq-difference shells matches)))
+                                       (and home
+                                            (list (cons (format "New thread · %s · %s" (t3-shell-env-label (car home))
+                                                                (alist-get 'title (cdr home)))
+                                                        new)))))
+                      (choice (completing-read "Target T3 Shell: " choices nil t nil nil (and matches (caar choices))))
+                      (picked (or (cdr (assoc choice choices)) (user-error "Select a T3 Shell target"))))
+                 (if (functionp picked) (funcall picked) picked))))))))
 
 (declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
 
@@ -2508,10 +2496,13 @@ Otherwise ask; never infer a destination from shell buffer order or its
           (and (derived-mode-p 't3-shell-viewport-compose-mode)
                (or (/= (point-min) (point-max)) t3-shell-compose--files))))))
 
-(defun t3-shell--put-editor-context (beg end region target &optional send prompt)
-  "Stage BEG..END in TARGET, or SEND it with PROMPT.  REGION includes text."
-  (let ((shell (t3-shell--target-shell target)))
-    (t3-shell--stage-text shell (t3-shell--editor-context shell beg end region) send prompt)
+(defun t3-shell--put-editor-context (context target &optional send prompt)
+  "Stage in TARGET, or SEND with PROMPT, what CONTEXT returns.
+CONTEXT is called here with the target's checkout, or nil if unknown."
+  (let* ((shell (t3-shell--target-shell target (not send)))
+         (text (or (funcall context (t3-shell--context-workspace (t3-shell-buffer-session shell)))
+                   (user-error "Nothing here to put in a prompt"))))
+    (t3-shell--stage-text shell text send prompt)
     (t3-shell--display-buffer shell)
     ;; The window has its own point: go on typing after the context.
     (dolist (window (get-buffer-window-list shell nil t))
@@ -2546,11 +2537,13 @@ Otherwise ask; never infer a destination from shell buffer order or its
 
 ;;;###autoload
 (defun t3-shell-insert-context (&optional target)
-  "Stage the current location and active region in TARGET without sending."
+  "Put what you are looking at in TARGET's draft, without sending it.
+That is the marked files in Dired, the active region, the errors at point or
+the current line; see `t3-shell-context-sources'.  Without TARGET, use the
+only open shell of this checkout, or ask.  When none is open, start a draft
+in the T3 project that holds this directory."
   (interactive)
-  (if (use-region-p)
-      (t3-shell-stage-region (region-beginning) (region-end) target)
-    (t3-shell--put-editor-context (point) (point) nil target)))
+  (t3-shell--put-editor-context #'t3-shell-context target))
 
 ;;;###autoload
 (defun t3-shell-stage-region (beg end &optional target)
@@ -2558,7 +2551,7 @@ Otherwise ask; never infer a destination from shell buffer order or its
 When TARGET is omitted, use this shell or a unique exact local workspace
 match; otherwise choose the host, checkout, and thread explicitly."
   (interactive "r")
-  (t3-shell--put-editor-context beg end t target))
+  (t3-shell--put-editor-context (lambda (root) (t3-shell-context-region beg end root)) target))
 
 ;;;###autoload
 (defun t3-shell-send-region (beg end &optional prompt target)
@@ -2566,7 +2559,7 @@ match; otherwise choose the host, checkout, and thread explicitly."
 Refuse to submit an existing draft or answer a pending request.  For a
 reviewable draft, use `t3-shell-stage-region' instead."
   (interactive "r\nsPrompt (optional): ")
-  (t3-shell--put-editor-context beg end t target t prompt))
+  (t3-shell--put-editor-context (lambda (root) (t3-shell-context-region beg end root)) target t prompt))
 
 (transient-define-prefix t3-shell-help-menu ()
     "T3 Shell keybindings."

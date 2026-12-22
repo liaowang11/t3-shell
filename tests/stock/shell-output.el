@@ -17,7 +17,7 @@
      ;; While the command runs, the buffer shows the lines printed so far.
      (t3-shell-test-wait "partial output"
                          (lambda () (with-current-buffer output
-                                      (and (equal header-line-format "Command running")
+                                      (and (equal header-line-format " Command running")
                                            (t3-shell-test-text output "out-step")
                                            (not (t3-shell-test-text output "out-after"))
                                            (setq partial (buffer-string)))))
@@ -34,7 +34,7 @@
      (t3-stock-snap "01-running")
      (t3-shell-test-wait "finished output"
                          (lambda () (with-current-buffer output
-                                      (and (equal header-line-format "Command finished")
+                                      (and (equal header-line-format " Command finished")
                                            (t3-shell-test-text output "out-step6\nout-after"))))
                          30)
      (princ (format "C-c C-u followed the command: %d line(s) while running, then all output and \"Command finished\".\n"

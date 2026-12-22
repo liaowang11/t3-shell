@@ -212,6 +212,7 @@ Optional integrations (opt-in):
 - `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
 - `(t3-shell-sidebar-mode-line-mode 1)` — show pending attention count in `global-mode-string`.
 - `(setopt t3-shell-notify-function #'t3-shell-notify-desktop)` — T3 Shell tells you in the echo area when a thread you are not looking at needs you or finishes. This sends a desktop notification instead; `nil` turns it off, and your own function gets the text.
+- `(desktop-save-mode 1)` — thread shells open when Emacs exits come back in their windows. Each loads its thread when its server connects. Shells can be bookmarked too.
 - `(add-to-list 'consult-buffer-sources 't3-shell-consult-buffer-source 'append)` — narrow T3 Shell buffers under `consult-buffer` with `3`.
 - [`pele-native`](https://github.com/LuciusChen/pele.el) on `load-path` — draw Mermaid diagrams as SVG; `omp` on `PATH` draws them as text otherwise.
 
@@ -293,14 +294,20 @@ copies Mermaid source. `C-c C-l` (`g` on a viewport page) reads the images again
 `M-x t3-shell-figures-clear-cache` forgets drawn figures and failures. See
 `M-x customize-group RET t3-shell-figures` for sizes, timeouts and programs.
 
-From an editor buffer, select text and run `M-x t3-shell-stage-region`.
-It appends a file/line reference and the selection to a draft; review it and
-press RET in the shell when ready. A single exact local checkout match is
-automatic. For remote, ambiguous or unknown workspaces, choose the open shell
-by host, project, checkout and thread. To opt into a programming-mode binding,
-use `(keymap-set prog-mode-map "C-c t" #'t3-shell-stage-region)`; T3 Shell
-doesn't install a global editor key. For immediate submission to an empty
-draft, explicitly run `M-x t3-shell-send-region`.
+`M-x t3-shell-insert-context`, from any other buffer, puts what you are
+looking at in a thread's draft: the marked files in Dired, the active region,
+the Flymake or Flycheck errors at point, or else the current line. A file is
+named by its path in the checkout; a region of a compilation or shell buffer is
+quoted. Nothing is sent: go on typing and press `RET`. Change what it looks at,
+or add a function of your own, with `t3-shell-context-sources`.
+
+The only open shell of this checkout takes the text. When there are several, or
+the thread's checkout is on another machine, you choose the thread; the last one
+you used in this checkout comes first. When no shell is open, a new draft starts
+in the T3 project that holds the directory. `M-x t3-shell-stage-region` does the
+same for just a region, and `M-x t3-shell-send-region` sends one at once to an
+empty draft. T3 Shell binds no global keys; see
+[the command map](#keys-from-any-buffer) for one prefix that holds them all.
 
 `RET` or a click on a file link opens that file; a file name in an Edit row
 opens it at the change, and one on the changed-files card opens its part of
@@ -340,7 +347,28 @@ React to what your open threads do with `t3-shell-subscribe-to`; its docstring l
 
 ## Keys
 
-In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
+### Keys from any buffer
+
+T3 Shell binds no global keys. `t3-shell-command-map` holds the commands you
+want outside its buffers, to put on a prefix of your own:
+
+```elisp
+(keymap-global-set "C-c t" 't3-shell-command-map)
+```
+
+Then `C-c t t` opens a shell, `o` shows or hides it, `n` starts a draft, `s`
+switches threads, `a` goes to the thread that needs you, `b` opens the sidebar,
+`p` the projects, `f` searches messages, `i` puts what you are looking at in a
+draft, `d` sends a prompt without opening a shell, `c` lists the servers and `.`
+opens Actions.
+
+With `menu-bar-mode`, T3 Shell's buffers have a **T3** menu with the same
+actions, and with `context-menu-mode` the right mouse button offers those for
+the text under it.
+
+### In a shell
+
+`C-c .` opens Actions; `C-c ?` opens help.
 
 | Key | Action |
 | --- | --- |
