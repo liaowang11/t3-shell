@@ -17,6 +17,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'text-property-search)
+(require 'hl-line)
 (require 't3-shell)
 (require 't3-shell-connections)
 (require 't3-shell-recall)
@@ -269,7 +270,7 @@ The newest comes first."
         (pr (t3-shell-sidebar--pull-request row)))
     (string-join (delq nil (list (t3-shell-sidebar--project-label env row)
                                  branch (and pr (format "#%s" (alist-get 'number pr)))
-                                 (t3-shell-string (alist-get 'providerInstanceId row)))) " · ")))
+                                 (t3-shell-row-provider row))) " · ")))
 
 (defun t3-shell-sidebar--in-scope-p (entry)
   (or (null t3-shell-sidebar--scope)
@@ -564,6 +565,8 @@ For older records without a settlement time use the last message or run."
                  when (or rows (and (eq key 'settled) (> (t3-shell-sidebar--unloaded) 0)))
                  collect (list key label (t3-shell-sidebar--ordered key rows)))))))
 
+(defface t3-shell-sidebar-current '((t :inherit hl-line :extend t))
+  "Face over the row of the thread shown in the window you are, or were last, in.")
 (defface t3-shell-sidebar-header-count '((t :inherit shadow :weight normal))
   "Face for the counts that follow a section's or project's label.")
 (defface t3-shell-sidebar-header-rule '((t :inherit shadow))
@@ -778,7 +781,39 @@ While `t3-shell-sidebar-jump-by-key' shows its labels, wait until they go."
             (t3-shell-redraw #'t3-shell-sidebar--line-key (t3-shell-sidebar--draw)))
       (cl-incf t3-shell-sidebar--older-pages)
       (t3-shell-sidebar--fetch-older))
+    (t3-shell-sidebar--mark-current)
     (t3-shell-sidebar--keep-ages)))
+
+;;;; The thread you are in
+
+(defvar t3-shell-sidebar--current nil "Key of the thread last shown in a selected window, or nil.")
+(defvar-local t3-shell-sidebar--current-overlay nil "Overlay over the row of that thread.")
+
+(defun t3-shell-sidebar--mark-current ()
+  "Move this sidebar's overlay to the row of the thread you are in."
+  (unless (overlayp t3-shell-sidebar--current-overlay)
+    (setq t3-shell-sidebar--current-overlay (make-overlay (point-min) (point-min)))
+    (overlay-put t3-shell-sidebar--current-overlay 'face 't3-shell-sidebar-current)
+    ;; Below a region or an Isearch match.
+    (overlay-put t3-shell-sidebar--current-overlay 'priority -50))
+  (if-let* ((start (and t3-shell-sidebar--current
+                        (save-excursion (t3-shell-sidebar--goto-key t3-shell-sidebar--current)))))
+      (move-overlay t3-shell-sidebar--current-overlay start
+                    (next-single-property-change start 't3-shell-sidebar-row nil (point-max)))
+    (delete-overlay t3-shell-sidebar--current-overlay)))
+
+(defun t3-shell-sidebar--follow (frame)
+  "Mark the thread shown in FRAME's selected window in every sidebar.
+Other buffers, such as a file or the sidebar itself, change nothing."
+  (when-let* ((session (with-current-buffer (window-buffer (frame-selected-window frame))
+                         (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+                           (t3-shell-current-session))))
+              (id (t3-shell-session-thread-id session))
+              (key (t3-shell-sidebar--key (t3-shell-session-env session) `((id . ,id))))
+              ((not (equal key t3-shell-sidebar--current))))
+    (setq t3-shell-sidebar--current key)
+    (dolist (buffer (t3-shell-sidebar--buffers))
+      (with-current-buffer buffer (t3-shell-sidebar--mark-current)))))
 
 ;;;; When lists are drawn
 ;;
@@ -1009,11 +1044,14 @@ While `t3-shell-sidebar-jump-by-key' shows its labels, wait until they go."
   "Keep every sidebar up to date from now on."
   (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
   (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--on-state t)
+  (add-hook 'window-selection-change-functions #'t3-shell-sidebar--follow)
+  (add-hook 'window-buffer-change-functions #'t3-shell-sidebar--follow)
   (t3-shell-sidebar--schedule-wake))
 
 ;;;###autoload
 (defun t3-shell-sidebar ()
-  "Show the T3 sidebar in a side window and select it; hide it when it is selected."
+  "Show the T3 sidebar in a side window and select it; hide it when it is selected.
+Point goes to the thread you came from, if the sidebar lists it."
   (interactive)
   (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
     (if (eq (window-buffer) buffer)
@@ -1021,12 +1059,14 @@ While `t3-shell-sidebar-jump-by-key' shows its labels, wait until they go."
       (with-current-buffer buffer
         (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
       (t3-shell-sidebar--watch)
+      (t3-shell-sidebar--follow (selected-frame))
       (let ((window (display-buffer-in-side-window
                      buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
                               (preserve-size . (t . nil))
                               (window-parameters . ((no-delete-other-windows . t)))))))
         (select-window window)
-        (t3-shell-sidebar-render)))
+        (t3-shell-sidebar-render)
+        (when t3-shell-sidebar--current (t3-shell-sidebar--goto-key t3-shell-sidebar--current))))
     buffer))
 
 ;;;; Navigation

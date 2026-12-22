@@ -57,6 +57,44 @@
     (t3-shell-sidebar-next-attention)
     (should (equal "a" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))))
 
+;; Opening the list from a thread lands on that thread, and its row stays marked while you
+;; read other buffers.
+(ert-deftest t3-shell-sidebar-shows-where-you-are ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First" 'providerInstanceId "claudeAgent")
+            (t3-shell-sidebar-unit--row "b" "Second" 'providerInstanceId "my_codex"))
+    (let ((t3-shell-sidebar--current nil)
+          (t3-shell-sidebar--buffer-name " *t3 sidebar unit*")
+          (window-selection-change-functions nil) (window-buffer-change-functions nil)
+          (t3-shell-client-state-functions nil)
+          (shells (mapcar (lambda (id) (t3-shell--session-buffer (t3-shell-make-session env id))) '("a" "b")))
+          (marked (lambda ()
+                    (with-current-buffer t3-shell-sidebar--buffer-name
+                      (let ((overlay t3-shell-sidebar--current-overlay))
+                        (and (overlay-buffer overlay)
+                             (buffer-substring-no-properties (overlay-start overlay) (overlay-end overlay))))))))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer (cadr shells))
+            (t3-shell-sidebar)
+            (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
+            (should (string-match-p "\\`.*Second.*\n.*alpha · my_codex\n\\'" (funcall marked)))
+            (select-window (get-buffer-window (cadr shells)))
+            (switch-to-buffer (car shells))
+            (run-hook-with-args 'window-buffer-change-functions (selected-frame))
+            (should (string-match-p "\\`.*First.*\n.*alpha · Claude\n\\'" (funcall marked)))
+            (switch-to-buffer "*scratch*")
+            (run-hook-with-args 'window-buffer-change-functions (selected-frame))
+            (should (string-search "First" (funcall marked)))
+            (with-current-buffer t3-shell-sidebar--buffer-name (t3-shell-sidebar-render))
+            (should (string-search "First" (funcall marked)))
+            (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "b" "Second")))
+            (with-current-buffer t3-shell-sidebar--buffer-name (t3-shell-sidebar-render))
+            (should-not (funcall marked)))
+        (mapc #'kill-buffer shells)
+        (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
+
 (ert-deftest t3-shell-sidebar-renders-sections-details-and-families ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Pinned one" 'shelf "pinned")

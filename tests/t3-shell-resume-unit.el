@@ -81,7 +81,7 @@ Returns (RESULT OFFERED) where OFFERED lists each read's (CANDIDATE ANNOTATION) 
         ;; Actions first, then the project's threads, then the archive entry; other projects are left out.
         (should (equal '("New thread" "Alpha" "Beta" "Show archived threads…") (mapcar #'car read)))
         (should (equal "" (cadr (assoc "New thread" read))))
-        (should (string-match-p "\\`Live · claudeAgent · claude-opus-5-5 · first prompt of a · 5m\\'"
+        (should (string-match-p "\\`Live · Claude · claude-opus-5-5 · first prompt of a · 5m\\'"
                                 (string-trim (cadr (assoc "Alpha" read)))))
         (should (string-match-p "\\`Resumable · codex · gpt-5-codex · first prompt of b · 5m\\'"
                                 (string-trim (cadr (assoc "Beta" read)))))))
@@ -129,7 +129,7 @@ Returns (RESULT OFFERED) where OFFERED lists each read's (CANDIDATE ANNOTATION) 
         (should-not (assq 'archived call)))
       (let ((second (cadr offered)))
         (should (equal '("Alpha" "Zed") (mapcar #'car second)))
-        (should (string-match-p "\\`Resumable · claudeAgent · claude-opus-5-5 · archived · 5m\\'"
+        (should (string-match-p "\\`Resumable · Claude · claude-opus-5-5 · archived · 5m\\'"
                                 (string-trim (cadr (assoc "Zed" second))))))
       ;; The archive never enters the shared row cache.
       (should-not (t3-shell-row env "z")))))

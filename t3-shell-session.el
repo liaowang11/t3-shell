@@ -157,6 +157,16 @@ Thread and connection:
 
 ;;;; Rows
 
+(defconst t3-shell-provider-names '(("claudeAgent" . "Claude") ("codex" . "Codex") ("antigravity" . "Antigravity"))
+  "T3's names for its built-in provider instances, by instance id.")
+
+(defun t3-shell-row-provider (row)
+  "The name of the provider ROW runs on, or nil.
+An instance you added yourself goes by the id you gave it."
+  (when-let* ((id (or (t3-shell-string (alist-get 'providerInstanceId row))
+                      (t3-shell-string (alist-get 'instanceId (alist-get 'modelSelection row))))))
+    (alist-get id t3-shell-provider-names id nil #'equal)))
+
 (defun t3-shell-rows (env)
   "Hash table of ENV's thread rows keyed by thread id."
   (or (gethash (t3-shell-env-url env) t3-shell--rows)

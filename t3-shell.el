@@ -718,29 +718,22 @@ are substituted when the tooltip shows."
      ((t3-shell-string (alist-get 'branch thread))
       (concat (if (alist-get 'worktreePath thread) "⑂ " "") (alist-get 'branch thread))))))
 
-(defun t3-shell--destination-place (session &optional detail)
-  "SESSION's server, project and checkout as (SERVER PROJECT CHECKOUT).
-With DETAIL, the server includes its origin."
+(defun t3-shell--destination-place (session)
+  "SESSION's server, project and checkout as (SERVER PROJECT CHECKOUT)."
   (let* ((env (t3-shell-session-env session))
          (id (t3-shell-session-project-id session))
          (project (t3-shell-project env id)))
     (mapcar #'t3-shell--one-line
-            (list (t3-shell-env-display-label env detail)
+            (list (t3-shell-env-display-label env)
                   (if project (t3-shell-project-name env id)
                     (or id (if (t3-shell-session-thread-id session) "project unknown" "scratch")))
                   (or (t3-shell--workspace-label session) (t3-shell--context-workspace session)
                       "checkout unknown")))))
 
-(defun t3-shell--destination-label (session &optional detail pr-label)
-  "Describe SESSION's destination without consulting the editor directory.
-With DETAIL, include the server origin and full known checkout path.
-PR-LABEL, when present, is the linked pull request next to its branch."
-  (let ((path (t3-shell--context-workspace session))
-        (where (t3-shell--workspace-label session)))
-    (concat (string-join (t3-shell--destination-place session detail) " · ")
-            (if pr-label (concat " ➤ " pr-label " ➤ ") " · ")
-            (t3-shell--one-line (t3-shell-session-title session))
-            (when (and detail where path) (concat " · " (t3-shell--one-line path))))))
+(defun t3-shell--destination-label (session)
+  "Describe SESSION's destination without consulting the editor directory."
+  (string-join (append (t3-shell--destination-place session) (list (t3-shell--one-line (t3-shell-session-title session))))
+               " · "))
 
 (defun t3-shell--movable-draft-p (session)
   "Non-nil when SESSION is an unsent draft whose destination may still change."

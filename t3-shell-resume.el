@@ -186,7 +186,7 @@ Live/Resumable · provider · model · first message · archived · age."
              (fields (delq nil
                            (list (propertize (if (t3-shell-resume--live-p env row) "Live" "Resumable")
                                              'face (if (t3-shell-resume--live-p env row) 'success 't3-shell-dim))
-                                 (t3-shell-string (or (alist-get 'providerInstanceId row) (alist-get 'instanceId selection)))
+                                 (t3-shell-row-provider row)
                                  (t3-shell-string (alist-get 'model selection))
                                  (and first (truncate-string-to-width first t3-shell-resume--message-width nil nil "…"))
                                  (and (t3-shell-resume--archived-p row) (propertize "archived" 'face 'warning))

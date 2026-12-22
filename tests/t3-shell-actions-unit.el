@@ -52,8 +52,8 @@
                    (should (member "Send prompt" (all-completions "" table)))
                    (signal 'quit nil))))
         (should (eq 'quit (condition-case nil (t3-shell-actions) (quit 'quit)))))
-      (dolist (part '("PN50" "https://pn50.invalid" "Demo" "/trees/x" "Fix tests"))
-        (should (string-search part read-prompt))))
+      ;; Short enough for one line: neither the server's address nor the checkout's path.
+      (should (equal "T3 Actions (PN50 · Demo · ⑂ topic · Fix tests): " read-prompt)))
     (should (equal "do not send" (t3-shell--input)))
     (should-not calls)))
 

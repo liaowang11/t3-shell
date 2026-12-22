@@ -335,11 +335,11 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
              (unless (plist-get limit :passed)
                `((,(if (plist-get limit :snoozed) "Wake this thread" "Snooze until the usage limit resets")
                   t3-shell-limit-snooze)))))
-   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
-     '(("Dictate into draft" t3-shell-dictate)))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's destination: server, project, checkout" t3-shell-set-destination)))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
+   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+     '(("Dictate into draft" t3-shell-dictate)))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
    (when (and s (t3-shell-actions--waiting-p s)
@@ -412,7 +412,7 @@ A prefix argument is passed on to the chosen command; for example,
          (draft (when (seq-some #'caddr choices)
                   (cons (buffer-substring t3-shell--input-start (point-max))
                         (copy-tree t3-shell-compose--files))))
-         (prompt (if session (format "T3 Actions (%s): " (t3-shell--destination-label session t)) "T3 Actions: "))
+         (prompt (if session (format "T3 Actions (%s): " (t3-shell--destination-label session)) "T3 Actions: "))
          (table (t3-shell-actions--table
                  choices
                  (lambda (item)
