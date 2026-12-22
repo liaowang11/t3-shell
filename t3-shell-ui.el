@@ -633,6 +633,7 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
 (defun t3-shell-ui-child-respond (env thread-id request-id decision)
   "Answer the approval REQUEST-ID of child THREAD-ID on ENV with DECISION.
 Answer from its parent."
+  (t3-shell-requests-check-key)
   (t3-shell-thread-call env thread-id "respond" `((requestId . ,request-id) (decision . ,decision))
                         (lambda (_result failure) (when failure (message "T3: %s" failure)))))
 
@@ -2021,6 +2022,7 @@ onto the adjacent page does."
   (t3-shell-ui-next-item (- (or n 1))))
 
 (declare-function t3-shell-respond "t3-shell")
+(declare-function t3-shell-requests-check-key "t3-shell-requests")
 (declare-function t3-shell-view-request "t3-shell")
 (declare-function t3-shell-answer "t3-shell")
 (declare-function t3-shell-answer-digit "t3-shell")

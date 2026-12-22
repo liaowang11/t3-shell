@@ -299,6 +299,9 @@ An answer is the text to return, or `default' for what RET would take."
       (while (not (get-text-property (point) 't3-shell-request)) (t3-shell-ui-next-item))
       (should-error (t3-shell-prompt-test--key "n") :type 'user-error)
       (should-not calls))
+    (let ((last-command 't3-shell-ui-next-item))
+      (cl-letf (((symbol-function 'this-command-keys) (lambda () "n")))
+        (should-error (t3-shell-ui-child-respond env "child" "r2" "decline") :type 'user-error)))
     (let ((last-command 'ignore)) (t3-shell-prompt-test--key "n"))
     (should (equal "decline" (alist-get 'decision (cdar calls))))))
 
