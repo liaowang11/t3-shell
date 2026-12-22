@@ -40,6 +40,12 @@ This is stock's linkDestination."
                     (format ":%s" (url-portspec url)) ""))
       address)))
 
+(defun t3-shell-requests-check-key ()
+  "Refuse an n that was meant to move on but has just reached a request.
+The key moves between items above the prompt, and rejects on a request."
+  (when (and (eq last-command 't3-shell-ui-next-item) (equal (this-command-keys) "n"))
+    (user-error "This request needs your answer; press n again to reject it")))
+
 (defun t3-shell-requests--card (title lines buttons note &optional request-id kind actions)
   "A pending request card: bold TITLE, dim LINES, BUTTONS and a dim NOTE.
 When REQUEST-ID is non-nil, tag the card as a navigable pending request of KIND
@@ -48,10 +54,15 @@ with optional ACTIONS alist."
                       (mapconcat (lambda (line) (concat "  " (propertize line 'face 't3-shell-dim) "\n")) (delq nil lines) "")
                       "  " (string-join buttons "  ") "\n"
                       (if note (concat "  " (propertize note 'face 't3-shell-dim) "\n") "")
-                      "\n")))
+                      "\n"))
+        (map (make-sparse-keymap)))
     (when request-id
+      (set-keymap-parent map t3-shell-ui-button-map)
+      (pcase-dolist (`(,key . ,action) '(("y" . accept) ("n" . decline)))
+        (when-let* ((run (alist-get action actions)))
+          (define-key map key (lambda () (interactive) (t3-shell-requests-check-key) (funcall run)))))
       (add-text-properties 0 (length card)
-                           `(t3-shell-request ,request-id t3-shell-request-kind ,kind
+                           `(t3-shell-request ,request-id t3-shell-request-kind ,kind keymap ,map
                              ,@(and actions `(t3-shell-request-actions ,actions)))
                            card))
     card))
@@ -96,10 +107,10 @@ That is its `url', else the first link in its reason."
               label
               (list (t3-shell-string (alist-get 'reason item))
                     (and link (t3-shell-string (alist-get 'url item)) (car link)))
-              (delq nil (list (t3-shell-ui-button "Save securely" (lambda () (t3-shell-answer-secret-request id))
+              (delq nil (list (t3-shell-ui-button "Save securely (y)" (lambda () (t3-shell-answer-secret-request id))
                                                   "Type the secret; it is stored by T3 and never shown to the agent")
                               (and link (t3-shell-ui-button (concat "Open " (cdr link)) (lambda () (browse-url (car link)))))
-                              (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-secret-request id)))))
+                              (t3-shell-ui-button "Decline (n)" (lambda () (t3-shell-decline-secret-request id)))))
               (if (equal (alist-get 'delivery item) "file")
                   "Kept out of chat, in a private file this agent's commands can read for 24 hours"
                 "Stored securely, never shown to the agent")
@@ -165,9 +176,9 @@ Paste the secret, or a provider reference."
          (t3-shell-requests--card
           (if target (format "Link %s to this environment" target) "Link a machine to this environment")
           (list (t3-shell-string (alist-get 'reason item)))
-          (list (t3-shell-ui-button (if (or url (alist-get 'environmentId item)) "Review link…" "Choose machine…")
+          (list (t3-shell-ui-button (if (or url (alist-get 'environmentId item)) "Review link… (y)" "Choose machine… (y)")
                                     (lambda () (t3-shell-answer-link-request id)))
-                (t3-shell-ui-button "Decline" (lambda () (t3-shell-decline-link-request id))))
+                (t3-shell-ui-button "Decline (n)" (lambda () (t3-shell-decline-link-request id))))
           nil
           id 'link
           `((accept . ,(lambda () (t3-shell-answer-link-request id)))

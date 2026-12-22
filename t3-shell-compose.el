@@ -415,7 +415,8 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
   (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
   (define-key map (kbd "C-c C-y") #'t3-shell-paste-image)
-  (define-key map (kbd "C-c C-d") #'t3-shell-detach))
+  (define-key map (kbd "C-c C-d") #'t3-shell-detach)
+  (define-key map [remap yank] #'t3-shell-yank))
 
 (defun t3-shell-compose-setup-attachments ()
   "Stage dropped files and pasted images in this composer buffer only."
@@ -479,6 +480,22 @@ Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
           (user-error "No image on the clipboard"))
         (t3-shell-compose--stage file t))
     (yank-media)))
+
+(defun t3-shell-compose--clipboard-text-p ()
+  "Whether the clipboard holds text."
+  (seq-some (lambda (type)
+              (when-let* ((text (ignore-errors (gui-get-selection 'CLIPBOARD type))))
+                (and (stringp text) (not (string-empty-p text)))))
+            (if (eq window-system 'mac) '(NSStringPboardType) '(UTF8_STRING STRING))))
+
+(defun t3-shell-yank (&optional arg)
+  "Attach the image on the clipboard, or `yank' when it holds text or no image.
+ARG is as in `yank'."
+  (interactive "*P" t3-shell-mode t3-shell-viewport-compose-mode)
+  (unless (and (null arg) (display-graphic-p) (not (t3-shell-compose--clipboard-text-p))
+               (condition-case nil (progn (t3-shell-paste-image) t) (user-error nil)))
+    (yank arg)))
+(put 't3-shell-yank 'delete-selection 'yank)
 
 (defun t3-shell-compose-drop (uri _action)
   "`dnd-protocol-alist' handler: attach the dropped local file at URI."

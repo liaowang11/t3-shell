@@ -43,7 +43,8 @@
   "Run the command KEY is bound to at point."
   (let ((command (key-binding (kbd key) t)))
     (setq last-command-event (aref (kbd key) (1- (length (kbd key)))))
-    (call-interactively command)))
+    (cl-letf (((symbol-function 'this-command-keys) (lambda () (kbd key))))
+      (call-interactively command))))
 
 ;;;; Point and display
 
@@ -258,6 +259,85 @@ An answer is the text to return, or `default' for what RET would take."
                 (should (equal expected (list (alist-get 'model (alist-get 'modelSelection params))
                                               (alist-get 'runtimeMode params) (alist-get 'interactionMode params)))))))
         (kill-buffer (t3-shell-session-buffer draft))))))
+
+;;;; Keys
+
+(ert-deftest t3-shell-prompt-transcript-keys-move-and-quote ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--items session '((id . "a") (type . "assistant_message") (text . "First answer"))
+                                 '((id . "b") (type . "assistant_message") (text . "Second answer")))
+    (goto-char (point-min))
+    (dolist (step '(("n" . "Second") ("p" . "First") ("TAB" . "Second") ("S-TAB" . "First")))
+      (t3-shell-prompt-test--key (car step))
+      (should (looking-at-p (concat ".*" (cdr step)))))
+    (should (eq 't3-shell-ui-previous-item (key-binding (kbd "<backtab>"))))
+    (let (did)
+      (cl-letf (((symbol-function 't3-shell-links-quote) (lambda (&rest _) (interactive "r") (setq did 'quote)))
+                ((symbol-function 't3-shell-links-reply) (lambda (&rest _) (interactive) (setq did 'reply))))
+        (t3-shell-prompt-test--key "r")
+        (should (eq did 'reply))
+        (let ((transient-mark-mode t) (mark-even-if-inactive nil))
+          (push-mark (+ (point) 3) t t)
+          (t3-shell-prompt-test--key "r"))
+        (should (eq did 'quote))))
+    ;; In the prompt they are letters, and TAB completes only where a completion starts.
+    (goto-char (point-max))
+    (deactivate-mark)
+    (dolist (key '("n" "p" "r")) (t3-shell-prompt-test--key key))
+    (should (equal "npr" (t3-shell--input)))
+    (should-not (memq (key-binding (kbd "TAB")) '(t3-shell-ui-next-item completion-at-point)))
+    (insert " @src")
+    (should (eq 'completion-at-point (key-binding (kbd "TAB"))))))
+
+;; Moving on with n must not reject the request that n has just reached.
+(ert-deftest t3-shell-prompt-n-n-does-not-reject-a-request ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--items session (t3-shell-prompt-test--approval "r1"))
+    (goto-char (point-min))
+    (setq calls nil)
+    (let ((last-command 't3-shell-ui-next-item))
+      (while (not (get-text-property (point) 't3-shell-request)) (t3-shell-ui-next-item))
+      (should-error (t3-shell-prompt-test--key "n") :type 'user-error)
+      (should-not calls))
+    (let ((last-command 'ignore)) (t3-shell-prompt-test--key "n"))
+    (should (equal "decline" (alist-get 'decision (cdar calls))))))
+
+(ert-deftest t3-shell-prompt-secret-and-link-cards-take-y-and-n ()
+  (t3-shell-prompt-test--with-shell
+    (let ((last-command 'ignore) did)
+      (cl-letf (((symbol-function 't3-shell-answer-secret-request) (lambda (id) (push (list 'save id) did)))
+                ((symbol-function 't3-shell-decline-secret-request) (lambda (id) (push (list 'no id) did)))
+                ((symbol-function 't3-shell-answer-link-request) (lambda (id) (push (list 'link id) did)))
+                ((symbol-function 't3-shell-decline-link-request) (lambda (id) (push (list 'no id) did))))
+        (dolist (case '((((id . "s") (type . "secret_request") (label . "Tok") (secretStatus . "pending"))
+                         "Save securely (y)" save)
+                        (((id . "l") (type . "link_request") (linkStatus . "pending")) "Choose machine… (y)" link)))
+          (setq did nil)
+          (t3-shell-prompt-test--items session (car case))
+          (goto-char (point-min))
+          (search-forward (nth 1 case))
+          (dolist (key '("y" "n")) (t3-shell-prompt-test--key key))
+          (should (equal `((no ,(alist-get 'id (car case))) (,(nth 2 case) ,(alist-get 'id (car case)))) did)))))))
+
+(ert-deftest t3-shell-prompt-yank-takes-an-image-only-without-text ()
+  (t3-shell-prompt-test--with-shell
+    (let (text (image t) pasted)
+      (cl-letf (((symbol-function 'display-graphic-p) #'always)
+                ((symbol-function 'gui-get-selection) (lambda (_type data-type) (and (eq data-type 'STRING) text)))
+                ((symbol-function 't3-shell-paste-image)
+                 (lambda () (if image (setq pasted (1+ (or pasted 0))) (user-error "No image on the clipboard")))))
+        (kill-new "words")
+        (t3-shell-prompt-test--key "C-y")
+        (should (equal 1 pasted))
+        (should (equal "" (t3-shell--input)))
+        ;; A spreadsheet puts both on the clipboard; its text is meant.
+        (setq text "words")
+        (t3-shell-prompt-test--key "C-y")
+        (should (equal "words" (t3-shell--input)))
+        (setq text nil image nil)
+        (t3-shell-prompt-test--key "C-y")
+        (should (equal "wordswords" (t3-shell--input)))
+        (should (equal 1 pasted))))))
 
 ;;;; Visiting
 

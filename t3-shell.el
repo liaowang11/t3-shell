@@ -53,6 +53,8 @@
 (autoload 't3-shell-links-copy-message "t3-shell-links" nil t)
 (autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
+(autoload 't3-shell-links-quote "t3-shell-links" nil t)
+(autoload 't3-shell-links-reply "t3-shell-links" nil t)
 (autoload 't3-shell-links-bookmark-jump "t3-shell-links")
 (autoload 't3-shell-links-org-follow "t3-shell-links")
 (autoload 't3-shell-links-org-store "t3-shell-links")
@@ -166,8 +168,26 @@ This is the shell's `t3-shell-context-environment-function'."
   "n" #'t3-shell-find-next
   "p" #'t3-shell-find-previous)
 
+(defun t3-shell-reply-or-quote ()
+  "Quote the region in the prompt, or reply to the response at point."
+  (interactive nil t3-shell-mode)
+  (call-interactively (if (use-region-p) #'t3-shell-links-quote #'t3-shell-links-reply)))
+
+(defun t3-shell--transcript-key (command)
+  "COMMAND above the prompt, nil in it: a `:filter' for keys that type there."
+  (unless (and t3-shell--input-start (t3-shell--in-input-p)) command))
+
+(defun t3-shell--tab-key (command)
+  "COMMAND above the prompt; in it, completion where a token starts one."
+  (or (t3-shell--transcript-key command)
+      (and (t3-shell-compose-trigger) #'completion-at-point)))
+
 (defvar t3-shell-mode-map
   (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "TAB") '(menu-item "" t3-shell-ui-next-item :filter t3-shell--tab-key))
+    (dolist (key '(("n" . t3-shell-ui-next-item) ("r" . t3-shell-reply-or-quote) ("p" . t3-shell-ui-previous-item)
+                   ("S-TAB" . t3-shell-ui-previous-item) ("<backtab>" . t3-shell-ui-previous-item)))
+      (define-key map (kbd (car key)) `(menu-item "" ,(cdr key) :filter t3-shell--transcript-key)))
     (define-key map (kbd "RET") #'t3-shell-return)
     (define-key map (kbd "M-RET") #'t3-shell-alternate-return)
     (define-key map (kbd "M-<return>") #'t3-shell-alternate-return)
@@ -1417,6 +1437,7 @@ QUIET skips the message."
 
 (defun t3-shell-respond (request-id decision)
   "Answer approval REQUEST-ID with DECISION."
+  (t3-shell-requests-check-key)
   (let ((session t3-shell--session))
     (t3-shell-session-call session "respond" `((requestId . ,request-id) (decision . ,decision))
                            (lambda (_result failure)

@@ -79,8 +79,11 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   thought/effort, `C-c C-s` other provider options, `C-c C-r` runtime (permission) mode. All
   `completing-read`; also clickable in a text header line:
   `Claude ➤ Opus 5.5 · high ➤ Default ➤ full-access ➤ project ➤ title ◔`.
-- **Other keys (shell map):** `TAB`/`n` and `S-TAB`/`p` next/previous item, `r` quote region,
-  `C-c C-o` other buffer (shell ↔ viewport), `C-c C-w` copy, quote and link menu (`C-c C-k` cancels a queued-prompt edit or keeps the session after `/clear`), `?`/`C-c ?` help transient.
+- **Other keys (shell map):** `TAB`/`n` and `S-TAB`/`p` next/previous item and
+  `r` reply or quote region, above the prompt only (in it they type, and `TAB` completes at
+  `@`, `/` and `$`),
+  `C-c C-o` other buffer (shell ↔ viewport), `C-c C-w` copy, quote and link menu (`C-c C-k` cancels a queued-prompt edit or keeps the session after `/clear`), `C-c ?` help
+  transient (`?` in the viewport).
 
 ## Sessions and threads
 

@@ -796,12 +796,12 @@
                   (t3-shell-requests-secret-card '((id . "s") (label . "Tok") (secretStatus . "pending")
                                                    (reason . "Get one at https://example.com/x.") (delivery . "file"))
                                                  "local"))))
-    (dolist (text '("Tok" "Get one at" "[ Save securely ]" "[ Open example.com ]" "[ Decline ]" "private file"))
+    (dolist (text '("Tok" "Get one at" "[ Save securely (y) ]" "[ Open example.com ]" "[ Decline (n) ]" "private file"))
       (should (string-search text pending))))
   (should (string-search "Tok · Waiting for an answer in the original thread"
                          (t3-shell-requests-secret-card '((label . "Tok") (secretStatus . "pending")) "inherited")))
   (should (string-search "Tok · Saved securely and kept private" (t3-shell-requests-secret-card '((label . "Tok") (secretStatus . "saved")) "local")))
-  (should (string-search "[ Choose machine… ]" (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending")) nil)))
+  (should (string-search "[ Choose machine… (y) ]" (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending")) nil)))
   (should (string-search "Link https://peer.example:8443 to this environment"
                          (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending") (url . "https://peer.example:8443/x")) nil)))
   (should (string-search "Linked vps · Supervised"
