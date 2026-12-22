@@ -226,7 +226,8 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
          (parent (and (equal "fork" (t3-shell-get thread 'lineage 'relationshipToParent))
                       (t3-shell-string (if (equal "run" (alist-get 'type origin)) (alist-get 'threadId origin)
                                          (t3-shell-get thread 'lineage 'parentThreadId)))))
-         (known (mapcar (lambda (run) (alist-get 'id run)) (alist-get 'runs (t3-shell-session-projection session)))))
+         (last (cl-loop for run in (append (alist-get 'runs (t3-shell-session-projection session)) nil)
+                        maximize (or (alist-get 'ordinal run) 0))))
     (unless parent (user-error "Only a side chat or a fork has a source to summarize for"))
     (when (memq (t3-shell-session-status session) '(working blocked))
       (user-error "Wait until this thread has finished its turn"))
@@ -238,7 +239,7 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
              :on-event (lambda (event)
                          (pcase (plist-get event :event)
                            ((or "projection" "turn-complete")
-                            (t3-shell-lifecycle--take-summary session parent known))
+                            (t3-shell-lifecycle--take-summary session parent (or last 0)))
                            ((or "clean-up" "thread-deleted") (t3-shell-lifecycle--end-summary shell)))))))
     (t3-shell-session-call session "send" `((text . ,t3-shell-summary-prompt))
                            (lambda (_result failure)
@@ -253,11 +254,13 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
       (t3-shell-unsubscribe t3-shell-lifecycle--summary-token)
       (setq t3-shell-lifecycle--summary-token nil))))
 
-(defun t3-shell-lifecycle--take-summary (session parent known)
+(defun t3-shell-lifecycle--take-summary (session parent last)
   "Put SESSION's summary in the draft of thread PARENT once its run has ended.
-The run is the first one not in KNOWN, the ids of those before the request."
+The run is the first one after ordinal LAST; loaded history is before it."
   (when-let* ((projection (t3-shell-session-projection session))
-              (run (seq-find (lambda (run) (not (member (alist-get 'id run) known))) (alist-get 'runs projection)))
+              (run (seq-find (lambda (run) (> (or (alist-get 'ordinal run) 0) last))
+                             (sort (append (alist-get 'runs projection) nil)
+                                   :key (lambda (run) (or (alist-get 'ordinal run) 0)))))
               ((not (member (alist-get 'status run) t3-shell--live-statuses))))
     (t3-shell-lifecycle--end-summary (t3-shell-session-buffer session))
     (let ((text (cl-loop for row in (reverse (append (alist-get 'visibleTurnItems projection) nil))

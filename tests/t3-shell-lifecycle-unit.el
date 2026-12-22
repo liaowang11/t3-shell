@@ -372,14 +372,19 @@
          (parent (t3-shell-make-session env "parent"))
          (side (t3-shell-make-session env "side"))
          (parent-buffer (t3-shell--session-buffer parent)) (side-buffer (t3-shell--session-buffer side))
+         earlier
          (answer (lambda (run status &rest texts)
                    (setf (t3-shell-session-projection side)
                          `((thread . ((id . "side") (title . "Aside")
                                       (lineage . ((parentThreadId . "parent") (relationshipToParent . "fork") (sideChat . t)))))
-                           (runs . (((id . "r0") (status . "completed"))
-                                    ,@(and run `(((id . ,run) (status . ,status))))))
+                           (runs . (,@(and earlier '(((id . "old") (ordinal . 1) (status . "completed"))))
+                                    ((id . "r0") (ordinal . 5) (status . "completed"))
+                                    ,@(and run `(((id . ,run) (status . ,status)
+                                                  (ordinal . ,(+ 5 (string-to-number (substring run 1)))))))))
                            (visibleTurnItems
-                            . (((item . ((type . "assistant_message") (runId . "r0") (status . "completed") (text . "old answer"))))
+                            . (,@(and earlier '(((item . ((type . "assistant_message") (runId . "old") (status . "completed")
+                                                          (text . "ancient answer"))))))
+                               ((item . ((type . "assistant_message") (runId . "r0") (status . "completed") (text . "old answer"))))
                                ,@(mapcar (lambda (text)
                                            `((item . ((type . "assistant_message") (runId . ,run) (status . "completed") (text . ,text)))))
                                          texts)))))
@@ -402,6 +407,10 @@
             (should (equal t3-shell-summary-prompt (alist-get 'text (cdar calls))))
             ;; A second request would send the prompt twice.
             (should-error (t3-shell-summarize-to-parent) :type 'user-error)
+            ;; Earlier history loaded meanwhile brings runs that are not the answer.
+            (setq earlier t)
+            (funcall answer nil nil)
+            (sleep-for 0.02)
             (funcall answer "r1" "running" "Looking back.")
             (should (equal "my draft" (with-current-buffer parent-buffer (t3-shell--input))))
             (funcall answer "r1" "completed" "Looking back." "It is the cache.")
