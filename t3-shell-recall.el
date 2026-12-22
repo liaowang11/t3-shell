@@ -384,6 +384,8 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   "o" #'t3-shell-recall-reader-open-shell
   "?" #'describe-mode)
 
+(t3-shell--evil-panel-keys t3-shell-recall-reader-mode-map "RET" "o" "TAB" "<backtab>" "]" "[" "c" "m")
+
 (define-derived-mode t3-shell-recall-reader-mode special-mode "T3-Reader"
   "Read a T3 thread's whole transcript.
 \\<t3-shell-recall-reader-mode-map>

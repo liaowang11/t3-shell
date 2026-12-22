@@ -2206,3 +2206,26 @@
     (cl-letf (((symbol-function 't3-shell-recall--query) (lambda (&rest _) (ert-fail "Searched"))))
       (should (equal "Type at least two characters"
                      (cadr (should-error (t3-shell-sidebar-search " x ") :type 'user-error)))))))
+
+(ert-deftest t3-shell-sidebar-evil-panels-keep-their-keys ()
+  "In Evil, a list's own keys work in normal state and moving stays Evil's."
+  (require 't3-shell-projects)
+  (let ((features (copy-sequence features)) bound)
+    (cl-letf (((symbol-function 'evil-define-key*)
+               (lambda (states map &rest bindings)
+                 (when (equal states '(normal motion))
+                   (cl-loop for (key command) on bindings by #'cddr
+                            do (push (cons (cons map (key-description key)) command) bound))))))
+      (provide 'evil))
+    (pcase-dolist (`(,map . ,keys)
+                   `((,t3-shell-sidebar-mode-map "RET" "TAB" "m" "u" "t" "P" "e" "z" "A" "D" "r" "." "f" "q")
+                     (,t3-shell-projects-mode-map "RET" "TAB" "c" "f" "P" "A" "D" "S" "q")
+                     (,t3-shell-projects-clones-mode-map "c" "r" "q")
+                     (,t3-shell-sidebar-peek-mode-map "RET" "y" "n" "!" "r" "1" "9" "q")
+                     (,t3-shell-recall-reader-mode-map "RET" "TAB" "c" "m" "q")))
+      (dolist (key keys)
+        (let ((command (alist-get (cons map key) bound nil nil #'equal)))
+          (should command)
+          (should (eq command (or (lookup-key map (kbd key)) 'quit-window)))))
+      (dolist (key (append '("j" "k" "h" "l" "/" "G" "v") (unless (eq map t3-shell-sidebar-peek-mode-map) '("y"))))
+        (should-not (alist-get (cons map key) bound nil nil #'equal))))))

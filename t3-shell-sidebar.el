@@ -962,6 +962,12 @@ While `t3-shell-sidebar-jump-by-key' shows its labels, wait until they go."
   "<remap> <undo>" #'t3-shell-sidebar-undo
   "q" #'quit-window)
 
+;; Evil keeps its keys for moving, searching and selecting.  `t3-shell-evil-setup' puts the
+;; commands whose key it shadows under g.
+(t3-shell--evil-panel-keys t3-shell-sidebar-mode-map
+                           "RET" "TAB" "<tab>" "<backtab>" "S-TAB" "." "@" "o" "O" "c" "d" "s" "f" "F" "E" "r" "R"
+                           "m" "u" "U" "M" "t" "P" "e" "z" "*" "!" "A" "D" "^" "=" "W" "]")
+
 (define-derived-mode t3-shell-sidebar-mode special-mode "T3 Sidebar"
   "Every T3 thread in agent-view sections.
 \\{t3-shell-sidebar-mode-map}"
@@ -1859,6 +1865,9 @@ With a click EVENT, the thread at the click."
   "5" #'t3-shell-sidebar-peek-answer-key "6" #'t3-shell-sidebar-peek-answer-key
   "7" #'t3-shell-sidebar-peek-answer-key "8" #'t3-shell-sidebar-peek-answer-key
   "9" #'t3-shell-sidebar-peek-answer-key)
+
+(t3-shell--evil-panel-keys t3-shell-sidebar-peek-mode-map
+                           "RET" "y" "!" "n" "r" "1" "2" "3" "4" "5" "6" "7" "8" "9")
 
 (defun t3-shell-sidebar--check-peek ()
   "Signal a `user-error' unless this is a T3 peek buffer."

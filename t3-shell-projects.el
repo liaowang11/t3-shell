@@ -329,6 +329,9 @@ server.  A project has no `:output' or `:agent'."
   "+" #'t3-shell-projects-create
   "B" #'t3-shell-projects-browse)
 
+(t3-shell--evil-panel-keys t3-shell-projects-mode-map
+                           "RET" "TAB" "<tab>" "@" "c" "s" "f" "U" "a" "r" "P" "A" "D" "I" "i" "T" "S" "C" "H" "L" "+" "B")
+
 (define-derived-mode t3-shell-projects-mode tabulated-list-mode "T3 Projects"
   "T3 projects on every connected server, grouped by repository.
 \\{t3-shell-projects-mode-map}"
@@ -922,6 +925,8 @@ project index row at point is used, when there is one."
   :parent tabulated-list-mode-map
   "c" #'t3-shell-projects-clone-cancel
   "r" #'t3-shell-projects-clone-retry)
+
+(t3-shell--evil-panel-keys t3-shell-projects-clones-mode-map "c" "r")
 
 (define-derived-mode t3-shell-projects-clones-mode tabulated-list-mode "T3 Clones"
   "Repository clones the T3 servers run.
