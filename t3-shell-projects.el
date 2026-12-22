@@ -338,7 +338,7 @@ server.  A project has no `:output' or `:agent'."
 (define-derived-mode t3-shell-projects-mode tabulated-list-mode "T3 Projects"
   "T3 projects on every connected server, grouped by repository.
 \\{t3-shell-projects-mode-map}"
-  (setq tabulated-list-format [("Project" 30 nil) ("Threads" 7 nil :right-align t) ("Activity" 12 nil)
+  (setq tabulated-list-format [("Project" 30 nil) ("Threads" 7 nil :right-align t :pad-right 2) ("Activity" 12 nil)
                                ("Server" 16 nil) ("Checkouts" 0 nil)]
         tabulated-list-padding 2
         tabulated-list-sort-key nil)
