@@ -108,3 +108,22 @@
       (should (equal '(("Theme (default dark): " . "dark")
                        ("Default model (default inst / Model two [m-2]): " . "inst / Model two [m-2]"))
                      asked)))))
+
+(ert-deftest t3-shell-settings-refresh-keeps-the-row-and-an-empty-choice-changes-nothing ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (t3-shell-settings-mode)
+      (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
+            t3-shell-dashboard--id "one")
+      (let ((result '((providers . (((instanceId . "inst") (displayName . "Codex") (enabled . t))))
+                      (settings . (((key . "model") (label . "Default model") (section . "New threads")
+                                    (kind . "model") (value (instanceId . "gone") (model . "m")) (revision . "v1")))))))
+        (t3-shell-settings--render result)
+        (should (looking-at "  On")) ; starts on the first row
+        (goto-char (point-min)) (search-forward "Default mo")
+        (t3-shell-settings--render result)
+        (should (looking-back "Default mo" (pos-bol)))
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) ""))
+                  ((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Asked to change to nothing"))))
+          (should (equal "Nothing chosen" (cadr (should-error (t3-shell-settings-edit) :type 'user-error)))))))))

@@ -13,17 +13,20 @@
         (t (format "%s" value))))
 
 (defun t3-shell-settings--render (result)
-  (let* ((inhibit-read-only t) (current (get-text-property (point) 't3-shell-setting))
-         (key (or (alist-get 'instanceId current) (alist-get 'key current))) section selected)
-    (erase-buffer)
-    (setq t3-shell-settings--providers (alist-get 'providers result))
+  (setq t3-shell-settings--providers (alist-get 'providers result))
+  (t3-shell-dashboard-redraw 't3-shell-setting
+                             (lambda (row) (or (alist-get 'instanceId row) (alist-get 'key row)))
+                             (lambda () (t3-shell-settings--insert (alist-get 'settings result)))))
+
+(defun t3-shell-settings--insert (settings)
+  "Insert the providers, then SETTINGS by section."
+  (let (section)
     (insert (propertize (substitute-command-keys
                          "\\<t3-shell-settings-mode-map>\\[t3-shell-settings-edit] change   \\[t3-shell-settings-refresh-provider] refresh provider   \\[t3-shell-settings-customize] customize Emacs\n\n")
                         'face 'shadow)
             (propertize "Providers\n" 'face 'bold))
     (dolist (provider t3-shell-settings--providers)
       (let ((id (alist-get 'instanceId provider)) (start (point)))
-        (when (equal key id) (setq selected start))
         (insert (format "  %-4s %s [%s]  ·  %s  ·  %s  ·  %s\n"
                         (t3-shell-settings--value (alist-get 'enabled provider))
                         (t3-shell--one-line (or (alist-get 'displayName provider) id)) id
@@ -32,15 +35,13 @@
                             (or (alist-get 'version provider) "installed") "not installed")))
         (put-text-property start (point) 't3-shell-setting provider)))
     (unless t3-shell-settings--providers (insert "  No providers reported\n"))
-    (dolist (row (alist-get 'settings result))
+    (dolist (row settings)
       (unless (equal section (alist-get 'section row))
         (setq section (alist-get 'section row))
         (insert "\n" (propertize section 'face 'bold) "\n"))
       (let ((start (point)))
-        (when (equal key (alist-get 'key row)) (setq selected start))
         (insert (format "  %-34s %s\n" (alist-get 'label row) (t3-shell-settings--value (alist-get 'value row))))
-        (put-text-property start (point) 't3-shell-setting row)))
-    (goto-char (or selected (text-property-not-all (point-min) (point-max) 't3-shell-setting nil) (point-min)))))
+        (put-text-property start (point) 't3-shell-setting row)))))
 
 (defun t3-shell-settings--refresh ()
   (t3-shell-dashboard-read "preferences" nil #'t3-shell-settings--render))
@@ -61,7 +62,7 @@
          (let ((current (car (seq-find (lambda (choice) (equal (t3-shell-settings--value (cdr choice))
                                                                (t3-shell-settings--value value)))
                                        choices))))
-           (cdr (assoc (completing-read (format-prompt label current) choices nil t nil nil current) choices)))))
+           (cdr (assoc (t3-shell-read-choice (format-prompt label current) choices nil current) choices)))))
       ("days"
        (let ((days (read-number "Auto-settle after days (1–90, 0 disables): " (or value 0))))
          (cond ((zerop days) :null) ((<= 1 days 90) days) (t (user-error "Enter 1–90 days or 0")))))
@@ -69,9 +70,9 @@
        (let* ((options (alist-get 'choices row))
               (current (if (memq value '(nil :null)) (and (equal (alist-get 'kind row) "nullable") "Unset")
                          (format "%s" value)))
-              (choice (completing-read (format-prompt label current)
-                                       (if (equal (alist-get 'kind row) "nullable") (cons "Unset" options) options)
-                                       nil t nil nil current)))
+              (choice (t3-shell-read-choice (format-prompt label current)
+                                            (if (equal (alist-get 'kind row) "nullable") (cons "Unset" options) options)
+                                            nil current)))
          (if (equal choice "Unset") :null choice)))
       ("toggle" (if (t3-shell-truthy value) :false t)))))
 
