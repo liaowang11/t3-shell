@@ -26,6 +26,7 @@
 (require 'ring)
 (require 'project)
 (require 'transient)
+(require 't3-shell-util)
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-markdown)
@@ -2161,14 +2162,6 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
 (defun t3-shell--sync-evil-buffer ()
   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
     (t3-shell-ui-sync-evil-overlay)))
-
-(defun t3-shell--evil-panel-keys (map &rest keys)
-  "Make a read-only panel's KEYS available in Evil normal and motion states.
-Use g r for refresh so g remains a navigation prefix."
-  (with-eval-after-load 'evil
-    (dolist (key (cons "g" keys))
-      (evil-define-key* '(normal motion) map (kbd (if (equal key "g") "g r" key))
-                        (lookup-key map (kbd key))))))
 
 (defun t3-shell-evil-setup ()
   "Configure Evil modal safety and g-prefixed keys for T3 Shell buffers."

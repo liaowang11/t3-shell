@@ -1,0 +1,111 @@
+;;; t3-shell-util.el --- Shared list and prompt helpers -*- lexical-binding: t; -*-
+
+;;; Commentary:
+
+;; What every T3 Shell list and picker needs alike: a redraw that leaves each
+;; window where it was, a completion prompt that refuses an empty answer, and
+;; the Evil keys of a read-only panel.
+
+;;; Code:
+
+(require 'seq)
+
+;;;; Redraw
+
+(defun t3-shell-redraw--row-start (key-function)
+  "Move to the first line of the row at point, as KEY-FUNCTION names rows.
+Return the number of lines moved."
+  (beginning-of-line)
+  (let ((key (funcall key-function)) (lines 0))
+    (while (and key (not (bobp))
+                (save-excursion (forward-line -1) (equal key (funcall key-function))))
+      (forward-line -1)
+      (setq lines (1+ lines)))
+    lines))
+
+(defun t3-shell-redraw--place (key-function position)
+  "Describe POSITION as (KEY LINE-IN-ROW LINE COLUMN), rows named by KEY-FUNCTION."
+  (save-excursion
+    (goto-char position)
+    (let ((column (current-column)) (line (count-lines (point-min) (line-beginning-position))))
+      (beginning-of-line)
+      (let ((key (funcall key-function)))
+        (list key (t3-shell-redraw--row-start key-function) line column)))))
+
+(defun t3-shell-redraw--find (key-function place)
+  "Return the position of PLACE after a redraw, rows named by KEY-FUNCTION."
+  (pcase-let ((`(,key ,offset ,line ,column) place))
+    (save-excursion
+      (goto-char (point-min))
+      (while (and key (not (eobp)) (not (equal key (funcall key-function))))
+        (forward-line 1))
+      (if (or (null key) (eobp))
+          (progn (goto-char (point-min)) (forward-line line))
+        ;; The row may have fewer lines now: stay inside it.
+        (while (and (> offset 0)
+                    (save-excursion (and (zerop (forward-line 1)) (equal key (funcall key-function)))))
+          (forward-line 1)
+          (setq offset (1- offset))))
+      (move-to-column column)
+      (point))))
+
+(defun t3-shell-redraw--call (key-function draw)
+  "Call DRAW, then put point and every window back; see `t3-shell-redraw'."
+  (let* ((buffer (current-buffer))
+         (place (t3-shell-redraw--place key-function (point)))
+         (windows (mapcar (lambda (window)
+                            (let ((start (window-start window)))
+                              (list window
+                                    (t3-shell-redraw--place key-function (window-point window))
+                                    (and (> start (point-min))
+                                         (t3-shell-redraw--place key-function start)))))
+                          (get-buffer-window-list buffer nil t))))
+    (prog1 (funcall draw)
+      (goto-char (t3-shell-redraw--find key-function place))
+      (pcase-dolist (`(,window ,point ,start) windows)
+        (set-window-start window (if start (t3-shell-redraw--find key-function start) (point-min)) t)
+        (set-window-point window (t3-shell-redraw--find key-function point))))))
+
+(defmacro t3-shell-redraw (key-function &rest body)
+  "Run BODY, which redraws the current buffer, leaving every window where it was.
+KEY-FUNCTION is called with point at the start of a line.  It returns the
+identity of the row there, or nil for a line that belongs to no row.
+Neighbouring lines with `equal' identities are one row.
+Point, and each window's point and start, stay on their row, or on
+their line when the row is gone.  A window that showed
+the top of the buffer still does.  Return the value of BODY."
+  (declare (indent 1) (debug t))
+  `(t3-shell-redraw--call ,key-function (lambda () ,@body)))
+
+;;;; Prompts
+
+(defun t3-shell-read-choice (prompt collection &optional predicate default history)
+  "Read one of COLLECTION with PROMPT, or signal a `user-error' if none is chosen.
+Default completion returns an empty string for a bare RET even when a match is
+required, which callers would take for a real answer.  PREDICATE, DEFAULT and
+HISTORY are as in `completing-read'."
+  (let ((choice (completing-read prompt collection predicate t nil history default)))
+    (if (member choice '(nil "")) (user-error "Nothing chosen") choice)))
+
+;;;; Evil
+
+(declare-function evil-define-key* "ext:evil-core" (state keymap key def &rest bindings))
+
+(defun t3-shell--evil-panel-keys-1 (map keys)
+  "Bind KEYS of MAP, refresh and quit in Evil normal and motion states."
+  (let ((refresh (lookup-key map "g")) (quit (lookup-key map "q")))
+    (evil-define-key* '(normal motion) map (kbd "g r")
+                      ;; evil-collection takes g out of `special-mode-map'.
+                      (if (commandp refresh) refresh #'revert-buffer))
+    (evil-define-key* '(normal motion) map (kbd "q") (if (commandp quit) quit #'quit-window))
+    (dolist (key keys)
+      (evil-define-key* '(normal motion) map (kbd key) (lookup-key map (kbd key))))))
+
+(defun t3-shell--evil-panel-keys (map &rest keys)
+  "Make a read-only panel's KEYS in MAP available in Evil normal and motion states.
+Quitting stays on q.  Use g r for refresh so g remains a navigation prefix."
+  (with-eval-after-load 'evil
+    (t3-shell--evil-panel-keys-1 map keys)))
+
+(provide 't3-shell-util)
+;;; t3-shell-util.el ends here
