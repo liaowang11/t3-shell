@@ -1159,16 +1159,51 @@
       (kill-buffer buffer))))
 
 (ert-deftest t3-shell-ui-names-files-from-the-checkout ()
-  (dolist (case '(("/work/app/" "/work/app/src/a.el" "src/a.el")
-                  ("/work/app" "/work/app/src/a.el" "src/a.el")
-                  ("/ssh:host:/work/app/" "/work/app/src/a.el" "src/a.el")
-                  ("/work/app/" "/work/apple/a.el" "/work/apple/a.el")
-                  ("/work/app/" "src/a.el" "src/a.el")))
-    (pcase-let ((`(,default-directory ,path ,shown) case))
+  (let ((t3-shell-ui--checkout "/work/app/"))
+    (pcase-dolist (`(,path ,shown) '(("/work/app/src/a.el" "src/a.el") ("/work/apple/a.el" "/work/apple/a.el") ("src/a.el" "src/a.el")))
       (let ((link (t3-shell-ui--file-link path)))
         (should (equal shown (substring-no-properties link)))
         ;; It still opens the file T3 named.
-        (should (equal path (get-text-property 0 't3-shell-link link)))))))
+        (should (equal path (get-text-property 0 't3-shell-link link))))))
+  ;; The thread's own checkout, wherever its server runs: never this buffer's directory.
+  (let* ((session (t3-shell-unit--session '(((id . "f") (type . "file_change") (fileName . "/srv/wt/a.el") (status . "completed")))))
+         (thread (alist-get 'thread (t3-shell-session-projection session))))
+    (should-not (t3-shell-ui--session-checkout session))
+    (nconc thread (list (cons 'worktreePath "/srv/wt")))
+    (should (equal "/srv/wt/" (t3-shell-ui--session-checkout session)))
+    (should (string-search "Edit  a.el\n" (mapconcat #'cdr (t3-shell-ui-blocks (t3-shell-session-projection session) nil nil session) "")))
+    (setf (alist-get 'worktreePath thread) "/")
+    (should-not (t3-shell-ui--session-checkout session))))
+
+(ert-deftest t3-shell-ui-tool-title-names-its-file-once ()
+  (let ((t3-shell-ui--checkout "/work/app/"))
+    (pcase-dolist (`(,title ,input ,label ,detail)
+                   '(("Read /work/app/a.el" ((file_path . "/work/app/a.el")) "Read a.el" nil)
+                     ("Look" ((path . "/work/app/src")) "Look" "src")
+                     (nil ((url . "https://ex.org")) "Fetch" "https://ex.org")))
+      (let ((row (t3-shell-ui-tool-label `((type . "dynamic_tool") (title . ,title) (toolName . "Fetch") (input . ,input)))))
+        (should (equal (list label detail) (list (nth 0 row) (t3-shell-string (nth 1 row)))))))))
+
+(ert-deftest t3-shell-ui-shows-images-of-a-tool-output ()
+  (cl-flet ((result (output)
+              (t3-shell-ui--tool-result `((id . "i1") (threadId . "t9") (type . "dynamic_tool") (output . ,output)))))
+    (let ((text (result '((content . [((type . "text") (text . "The page:")) ((type . "image") (mimeType . "image/svg+xml"))
+                                      ((type . "image") (mimeType . "image/png"))
+                                      ((type . "image") (source . ((type . "base64") (media_type . "image/jpeg"))))])))))
+      ;; T3 counts only what it serves; the SVG has no picture.
+      (should (equal "The page:\n[image]\n[image 1]\n[image 2]" (substring-no-properties text)))
+      (should-not (get-text-property (string-search "[image]" text) 't3-shell-figure text))
+      (should (equal '(attachment ("t9" "i1" 1) "[image 2]")
+                     (get-text-property (string-search "[image 2]" text) 't3-shell-figure text))))
+    ;; Of an image read from a file T3 keeps the path, not the picture.
+    (should (equal '(image "/w/a%20b.png" "[image 1]")
+                   (get-text-property 0 't3-shell-figure
+                                      (t3-shell-ui--tool-result
+                                       '((id . "i1") (type . "dynamic_tool") (viewedImagePath . "/w/a b.png")
+                                         (output . ((content . [((type . "image") (source . ((type . "base64") (media_type . "image/png"))))]))))))))
+    ;; More than text and images stays JSON.
+    (should (equal "{\"rows\":2}" (result '((rows . 2)))))
+    (should (equal "" (result nil)))))
 
 (ert-deftest t3-shell-ui-background-outcome-opens-its-detail ()
   (let* ((session (t3-shell-unit--session
@@ -1188,7 +1223,7 @@
       (kill-buffer buffer))))
 
 (ert-deftest t3-shell-ui-answered-approval-says-what-was-decided ()
-  (let ((default-directory "/work/app/"))
+  (let ((t3-shell-ui--checkout "/work/app/"))
     (pcase-dolist (`(,status ,kind ,prompt ,shown)
                    '(("completed" "file-change" "update /work/app/src/a.el" "✓ Allowed · Change files: update src/a.el")
                      ("cancelled" "file-change" "/work/app/src/a.el" "✗ Not allowed · Change files: src/a.el")

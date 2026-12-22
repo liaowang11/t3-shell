@@ -4010,12 +4010,18 @@ async function handle(method: unknown, params: Params) {
       } catch { throw new HelperError("T3 could not download the rendered page."); }
       return { path };
     }
+    case "tool-image-url":
     case "attachment-url": {
       const session = attached();
-      const attachmentId = stringParam(params, "attachmentId");
-      const { relativeUrl } = await runRpc(session, session.client[WS_METHODS.assetsCreateUrl]({
-        resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
-      }),
+      const index = params.index;
+      if (method === "tool-image-url" && (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)) {
+        throw new HelperError("Missing or invalid index.");
+      }
+      const resource: AssetResource = method === "tool-image-url"
+        ? { _tag: "tool-output-image", threadId: ThreadId.make(stringParam(params, "threadId")),
+          itemId: TurnItemId.make(stringParam(params, "itemId")), index: index as number }
+        : { _tag: "attachment", attachmentId: stringParam(params, "attachmentId"), disposition: "attachment" };
+      const { relativeUrl } = await runRpc(session, session.client[WS_METHODS.assetsCreateUrl]({ resource }),
         "T3 could not open this attachment.");
       const url = sessionUrl(session, relativeUrl, "/api/assets/");
       if (!url) throw new HelperError("T3 could not open this attachment.");

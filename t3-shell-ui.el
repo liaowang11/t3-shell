@@ -18,6 +18,7 @@
 (require 'iso8601)
 (require 'seq)
 (require 'subr-x)
+(require 'url-util)
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-markdown)
@@ -349,25 +350,57 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
 (defconst t3-shell-ui--tool-types
   '("command_execution" "file_change" "file_search" "web_search" "dynamic_tool" "subagent" "reasoning"))
 
-(defun t3-shell-ui--tool-text (value)
+(defun t3-shell-ui--tool-image-p (block)
+  "Non-nil when T3 serves output BLOCK as an image (stock's readToolOutputImage)."
+  (and (consp block) (consp (car block)) (equal "image" (alist-get 'type block))
+       (let ((source (alist-get 'source block)))
+         (and (or (null source) (equal "base64" (alist-get 'type source)))
+              (member (or (alist-get 'media_type source) (alist-get 'mimeType block))
+                      '("image/png" "image/jpeg" "image/gif" "image/webp"))))))
+
+(defun t3-shell-ui--tool-text (value images)
   "The text of a tool's output VALUE, or nil when it holds more than text.
-Providers wrap it in content blocks; this is stock's textFromBlocks."
+Providers wrap it in content blocks; this is stock's textFromBlocks.  IMAGES
+maps the blocks T3 serves as images to the text that stands for them."
   (cond
    ((stringp value) value)
-   ((vectorp value) (t3-shell-ui--tool-text (append value nil)))
+   ((vectorp value) (t3-shell-ui--tool-text (append value nil) images))
    ((and (consp value) (consp (car value)) (symbolp (caar value)))
     (let ((type (alist-get 'type value)) (content (alist-get 'content value)))
       (cond
        ((equal type "text") (let ((text (alist-get 'text value))) (and (stringp text) text)))
-       ((equal type "content") (and content (t3-shell-ui--tool-text content)))
-       ((equal type "image") "[image]")
+       ((equal type "content") (and content (t3-shell-ui--tool-text content images)))
+       ((equal type "image") (or (alist-get value images) "[image]"))
        ((equal type "resource_link") (alist-get 'uri value))
        ((and content (null (seq-remove (lambda (cell) (memq (car cell) '(content isError is_error _meta structuredContent)))
                                        value)))
-        (t3-shell-ui--tool-text content)))))
+        (t3-shell-ui--tool-text content images)))))
    ((consp value)
-    (let ((parts (mapcar #'t3-shell-ui--tool-text value)))
+    (let ((parts (mapcar (lambda (part) (t3-shell-ui--tool-text part images)) value)))
       (and (not (memq nil parts)) (string-join (remove "" parts) "\n"))))))
+
+(defun t3-shell-ui--tool-result (item)
+  "The output of tool ITEM: its text and its images, or else its JSON."
+  (let* ((output (alist-get 'output item))
+         (blocks (or (and (consp output) (consp (car output)) (symbolp (caar output)) (alist-get 'content output))
+                     output))
+         (images (and (sequencep blocks) (not (stringp blocks))
+                      (seq-take (seq-filter #'t3-shell-ui--tool-image-p (append blocks nil)) 8))))
+    (t3-shell-ui--output
+     (or (t3-shell-ui--tool-text
+          output
+          (seq-map-indexed
+           (lambda (block index)
+             (let ((label (format "[image %d]" (1+ index)))
+                   ;; Of an image that the agent read from a file, T3 keeps only the path.
+                   (path (t3-shell-string (alist-get 'viewedImagePath item))))
+               (cons block (propertize label 'face 't3-shell-dim
+                                       't3-shell-figure
+                                       (if path (list 'image (url-hexify-string path (cons ?/ url-unreserved-chars)) label)
+                                         (list 'attachment (list (alist-get 'threadId item) (alist-get 'id item) index)
+                                               label))))))
+           images))
+         (t3-shell-ui--json-preview output)))))
 
 (defun t3-shell-ui--json-preview (value)
   (cond ((stringp value) value)
@@ -377,16 +410,22 @@ Providers wrap it in content blocks; this is stock's textFromBlocks."
                  (if (> (length json) 2000) (concat (substring json 0 2000) "…") json))
              (error (format "%S" value))))))
 
-(defun t3-shell-ui--checkout-root ()
-  "This buffer's checkout as its own host names it, with a final slash."
-  (file-local-name (file-name-as-directory (expand-file-name default-directory))))
+(defvar t3-shell-ui--checkout nil
+  "The checkout of the thread being rendered, as its host names it, or nil.
+It ends in a slash.")
 
-(defun t3-shell-ui--short-path (path)
-  "PATH relative to this buffer's checkout when it is a file in there."
-  (let ((root (t3-shell-ui--checkout-root)))
-    (if (and (string-prefix-p root path) (> (length path) (length root)))
-        (substring path (length root))
-      path)))
+(defun t3-shell-ui--session-checkout (session)
+  "The value of `t3-shell-ui--checkout' for SESSION."
+  (when-let* ((session)
+              (dir (or (t3-shell-string (alist-get 'worktreePath (t3-shell-session-thread session)))
+                       (t3-shell-string (alist-get 'workspaceRoot (t3-shell-project (t3-shell-session-env session)
+                                                                                    (t3-shell-session-project-id session))))))
+              ((string-match-p "[^/]" dir)))
+    (concat (string-remove-suffix "/" dir) "/")))
+
+(defun t3-shell-ui--in-checkout (text)
+  "TEXT with the paths of files in the checkout relative to it."
+  (if t3-shell-ui--checkout (string-replace t3-shell-ui--checkout "" text) text))
 
 (defun t3-shell-ui--file-link (path &optional line)
   "PATH, a file of the thread, as a link that opens it, at LINE if given.
@@ -395,7 +434,7 @@ A file in the checkout shows its path in there."
                        ;; A link's path is percent-decoded, and may end in a position.
                        "[%#]\\|:[0-9]+" (lambda (text) (format "%%%02X%s" (aref text 0) (substring text 1))) path t t)
                       (if line (format ":%d" line) ""))))
-    (propertize (t3-shell-ui--short-path path)
+    (propertize (t3-shell-ui--in-checkout path)
                 'face 't3-shell-markdown-link 't3-shell-link dest 'mouse-face 'highlight 'follow-link t
                 'keymap t3-shell-markdown-link-map 'help-echo (format "Open %s" path))))
 
@@ -629,20 +668,20 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
       ((guard (t3-shell-ui--t3-tool (alist-get 'toolName item)))
        (list "T3" (t3-shell-ui--t3-tool-sentence (t3-shell-ui--t3-tool (alist-get 'toolName item)) (alist-get 'status item)) nil
              (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--output (let ((output (alist-get 'output item)))
-                       (or (t3-shell-ui--tool-text output) (t3-shell-ui--json-preview output)))))))
+                     (t3-shell-ui--tool-result item))))
       (_
-       (list (or title (alist-get 'toolName item) "Tool")
-             (let ((input (alist-get 'input item)))
-               (t3-shell-ui--first-line (or (alist-get 'command input) (alist-get 'file_path input)
-                                            (alist-get 'path input) (alist-get 'pattern input)
-                                            (alist-get 'url input) (alist-get 'description input)
-                                            (and (stringp input) input))
-                                        80))
+       (list (t3-shell-ui--in-checkout (or title (alist-get 'toolName item) "Tool"))
+             (let* ((input (alist-get 'input item))
+                    (detail (or (alist-get 'command input) (alist-get 'file_path input)
+                                (alist-get 'path input) (alist-get 'pattern input)
+                                (alist-get 'url input) (alist-get 'description input)
+                                (and (stringp input) input))))
+               ;; T3 titles some tools with it already: "Read a.el".
+               (unless (and title (stringp detail) (string-search detail title))
+                 (t3-shell-ui--first-line (and (stringp detail) (t3-shell-ui--in-checkout detail)) 80)))
              nil
              (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--output (let ((output (alist-get 'output item)))
-                       (or (t3-shell-ui--tool-text output) (t3-shell-ui--json-preview output))))))))))
+                     (t3-shell-ui--tool-result item)))))))
 
 (defun t3-shell-ui-activity-summary (items)
   "Summarize tool ITEMS as agent-shell does: \"Ran 2 commands, edited a file\"."
@@ -742,7 +781,7 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
          (detail (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
          ;; Files show their path in the checkout, as elsewhere; View has it all.
          (detail (if (member kind '("file-read" "file-change"))
-                     (string-replace (t3-shell-ui--checkout-root) "" detail)
+                     (t3-shell-ui--in-checkout detail)
                    detail))
          (request-id (alist-get 'requestId item)))
     (if (not pending)
@@ -1810,13 +1849,14 @@ reuse their blocks."
          (latest-run (alist-get 'id (car (last (seq-filter (lambda (r) (t3-shell-string (alist-get 'startedAt r))) runs)))))
          (timed (make-hash-table :test #'equal))
          (t3-shell-ui--wanted-details nil)
+         (t3-shell-ui--checkout (t3-shell-ui--session-checkout session))
          (context (list :projection projection :session session :owner owner :pages pages :sent sent
                         :picks (and session (t3-shell-session-picks session))
                         :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
                         :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
                         :previous previous-markdown))
          ;; Render settings a turn's blocks depend on beyond its own rows.
-         (settings (list style default-directory (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
+         (settings (list style t3-shell-ui--checkout (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
                          t3-shell-ui-tool-visibility t3-shell-expand-running-activity
                          t3-shell-tool-output-limit t3-shell-ui-checkpoint-files-shown
                          t3-shell-ui-t3-tool-labels t3-shell-ui-prompt-chips-function

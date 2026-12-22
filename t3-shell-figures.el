@@ -118,8 +118,10 @@ the image in the cache and FETCHER, called later with a callback,
 calls it with (:file FILE), (:url URL) or nil.")
 
 (defvar t3-shell-figures-attachment-source-function nil
-  "Function of (ATTACHMENT-ID) locating a sent image attachment.
-Same contract as `t3-shell-figures-image-source-function'.")
+  "Function of (ATTACHMENT) locating an image T3 keeps.
+ATTACHMENT is the id of a sent file, or (THREAD-ID ITEM-ID INDEX) for an
+image in a tool's output.  The contract is that of
+`t3-shell-figures-image-source-function'.")
 
 (defvar-keymap t3-shell-figures-map
   :doc "Keymap on drawn Mermaid diagrams."

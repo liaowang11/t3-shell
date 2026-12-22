@@ -372,6 +372,15 @@
     (dolist (case '(("old" . diff-removed) ("new" . diff-added)))
       (should (memq (cdr case) (ensure-list (get-text-property (string-search (car case) out) 'face out)))))))
 
+(ert-deftest t3-shell-markdown-diff-starts-no-process ()
+  "`diff-refine' runs `diff' for every hunk, for overlays that nobody would see."
+  (let ((started 0))
+    (cl-letf* ((real (symbol-function 'call-process))
+               ((symbol-function 'call-process) (lambda (&rest args) (cl-incf started) (apply real args))))
+      (let ((out (t3-shell-markdown-fontify "@@ -7 +7 @@\n-old word\n+new word" "diff")))
+        (should (memq 'diff-added (ensure-list (get-text-property (string-search "new" out) 'face out)))))
+      (should (= 0 started)))))
+
 (ert-deftest t3-shell-markdown-table-copy-keeps-markup ()
   (with-temp-buffer
     (setq major-mode 't3-shell-mode)

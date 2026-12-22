@@ -452,6 +452,12 @@ try {
   assert.equal(attachmentUrl.result.url, `${origin}/api/assets/tok123/file`);
   assert.deepEqual(assetUrlCalls.at(-1), { _tag: "attachment", attachmentId: "att-1", disposition: "attachment" });
 
+  const toolImage = await request("tool-image-url", { threadId: THREAD_ID, itemId: "item-1", index: 2 });
+  assert.equal(toolImage.error, undefined, toolImage.error);
+  assert.equal(toolImage.result.url, `${origin}/api/assets/tok123/file`);
+  assert.deepEqual(assetUrlCalls.at(-1), { _tag: "tool-output-image", threadId: THREAD_ID, itemId: "item-1", index: 2 });
+  assert.match((await request("tool-image-url", { threadId: THREAD_ID, itemId: "item-1" })).error, /index/);
+
   console.log("Remote file and asset URL wire suite passed.");
 } finally {
   helper.stdin.end();

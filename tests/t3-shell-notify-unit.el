@@ -140,8 +140,10 @@ SAID collects what is reported when (flush) ends a burst."
         (should-not t3-shell-notify--timer)))))
 
 (ert-deftest t3-shell-notify-desktop-passes-text-as-data ()
-  (let ((system-type 'darwin) (features (remq 'dbusbind features)) (text "T3: \" & (do shell script \"x\") finished") call said)
-    (cl-letf (((symbol-function 'executable-find) (lambda (name &rest _) name))
+  (let ((system-type 'darwin) (real-featurep (symbol-function 'featurep)) (text "T3: \" & (do shell script \"x\") finished") call said)
+    (cl-letf (((symbol-function 'featurep) (lambda (feature &rest args)
+                                             (and (not (eq feature 'dbusbind)) (apply real-featurep feature args))))
+              ((symbol-function 'executable-find) (lambda (name &rest _) name))
               ((symbol-function 'call-process) (lambda (&rest args) (setq call args) nil))
               ((symbol-function 'message) (lambda (_ said-text) (setq said said-text))))
       (t3-shell-notify-desktop text)

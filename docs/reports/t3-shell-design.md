@@ -52,6 +52,7 @@ lost draft, then what takes fewer steps.
 | --- | --- | --- |
 | Folding of tool calls | T3 Shell | Kept |
 | Output of a finished command, diff of an edit | T3 Code: loaded when you open the row | The same, in the row itself. T3 streams neither; before, an opened row showed only the command |
+| Pictures in a tool's output | T3 Code | Drawn in graphical Emacs, named `[image 1]` in a terminal |
 | Paths of files | both: relative to the project | Relative to the checkout; the link still opens the exact file |
 | An answered permission | T3 Shell | The row says "Allowed" or "Not allowed" and names the file or command |
 | Single keys above the prompt | agent-shell | `n`, `p`, `TAB`, `S-TAB` move and `r` replies or quotes; in the prompt they type |
@@ -115,9 +116,6 @@ Returning a summary from a side chat, as agent-shell-side does, is not built. T3
 
 ## Not checked
 
-- Desktop notifications were not sent on macOS or over D-Bus; the text and the choice of backend
-  have unit tests.
 - No live provider account was used; agents are local fakes that speak the real protocols. In T3
   0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
-- Images in a tool's output show as `[image]`; T3 Code shows the picture.

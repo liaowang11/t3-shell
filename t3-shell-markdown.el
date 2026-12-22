@@ -821,6 +821,8 @@ A tree-sitter mode needs its grammar."
                        (list (intern (concat (match-string 1 (symbol-name mode)) "-mode"))
                              (and (member (match-string 1 (symbol-name mode)) '("typescript" "tsx")) 'js-mode)))))))
 
+(defvar diff-refine)
+
 (defun t3-shell-markdown-fontify (code language)
   "CODE fontified as LANGUAGE (face properties); cached."
   (let ((mode (t3-shell-markdown--mode language)))
@@ -834,7 +836,10 @@ A tree-sitter mode needs its grammar."
                          ;; Diff mode knows a line only by its end.
                          (insert code "\n")
                          ;; Some modes report how they guessed the indentation.
-                         (let ((inhibit-message t) (message-log-max nil))
+                         (let ((inhibit-message t) (message-log-max nil)
+                               ;; It runs `diff' for each hunk, and marks with overlays, which
+                               ;; the string below does not keep.
+                               (diff-refine nil))
                            (delay-mode-hooks (funcall mode))
                            (font-lock-ensure))
                          (let ((s (buffer-substring (point-min) (1- (point-max)))) (pos 0))

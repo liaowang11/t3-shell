@@ -7,7 +7,8 @@
 // session/load replays a session's history as session/update notifications. Each request is
 // appended to LOG (method and params) so a scenario can see what T3 sent. A prompt starts a turn
 // that reports a change to src/a.el with its diff, asks permission and does as it is told
-// (tests/stock/shell-file-approval.el).
+// (tests/stock/shell-file-approval.el), or, asked for a picture, one that returns an image
+// (tests/stock/shell-output.el).
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -45,6 +46,17 @@ const changeFile = async (sessionId) => {
   return { stopReason: "end_turn" };
 };
 
+const takePicture = (sessionId) => {
+  const toolCallId = `picture-${Date.now()}`;
+  const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  update(sessionId, { sessionUpdate: "tool_call", toolCallId, title: "take_screenshot", kind: "other", status: "pending" });
+  update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: "completed",
+    rawOutput: { content: [{ type: "text", text: "The page now:" }, { type: "image", mimeType: "image/png", data }] } });
+  update(sessionId, { sessionUpdate: "agent_message_chunk", messageId: `m-${Date.now()}`,
+    content: { type: "text", text: "PICTURE-DONE" } });
+  return { stopReason: "end_turn" };
+};
+
 const handlers = {
   initialize: () => ({
     protocolVersion: 1,
@@ -52,7 +64,8 @@ const handlers = {
     agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {} } },
     authMethods: [],
   }),
-  "session/prompt": ({ sessionId }) => changeFile(sessionId),
+  "session/prompt": ({ sessionId, prompt }) =>
+    JSON.stringify(prompt).includes("picture") ? takePicture(sessionId) : changeFile(sessionId),
   "session/new": ({ cwd }) => {
     const { models, modes, configOptions } = readState();
     const sessionId = `stub-probe-${process.pid}-${++probeSessions}`;
