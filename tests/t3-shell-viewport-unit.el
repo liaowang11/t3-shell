@@ -834,7 +834,9 @@
         (should (get-text-property (point) 't3-shell-action))
         (should (looking-at-p (regexp-quote "[ View diff ]")))
         (t3-shell-ui-next-item)
-        (should (equal "a.el" (get-text-property (point) 't3-shell-link)))
+        ;; The card's file name opens that file's part of the diff.
+        (should (get-text-property (point) 't3-shell-action))
+        (should (looking-at-p "a\\.el"))
         ;; No more items here: the next page's first item, its prompt.
         (t3-shell-ui-next-item)
         (should (equal '(2 . 2) (t3-shell-viewport-position)))
@@ -843,7 +845,7 @@
         ;; And back: the previous page's last item.
         (t3-shell-ui-previous-item)
         (should (equal '(1 . 2) (t3-shell-viewport-position)))
-        (should (equal "a.el" (get-text-property (point) 't3-shell-link)))
+        (should (looking-at-p "a\\.el"))
         ;; The last page's end and the first page's start stay put.
         (t3-shell-viewport-last-page)
         (goto-char (point-max))

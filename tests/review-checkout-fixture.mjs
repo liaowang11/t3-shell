@@ -18,7 +18,8 @@ export function reviewCheckoutFixture(template) {
           { kind: "snapshot", snapshotSequence: 3, projection }, { kind: "synchronized" }] });
         return true;
       }
-      if (!state) return false;
+      // The thread's own stream, not a request about its checkout.
+      if (!state || frame.tag === "orchestration.subscribePromptSuggestion") return false;
       reads.push(frame.tag);
       switch (frame.tag) {
         case "orchestration.getWorktreeThreadIds":
