@@ -1116,7 +1116,7 @@
     (should-not (string-search "Working ·" (buffer-string)))
     (search-forward "Review · 2")
     (t3-shell-sidebar-toggle-group)
-    (should (looking-at-p ".*Review"))
+    (should (string-search "Review" (thing-at-point 'line)))
     (should-not (string-search "Running member" (buffer-string)))
     (t3-shell-sidebar-toggle-group)
     (should (search-forward "Running member" nil t))
@@ -1742,3 +1742,32 @@
     (cl-letf (((symbol-function 't3-shell-sidebar--open-entry) (lambda (&rest _) (ert-fail "Opened a parked thread"))))
       (should (equal "No thread needs you"
                      (cadr (should-error (t3-shell-sidebar-jump-to-attention) :type 'user-error)))))))
+
+;;;; Redraws leave the windows alone
+
+(defun t3-shell-sidebar-unit--many (n)
+  (cl-loop for i below n collect (t3-shell-sidebar-unit--row (format "t%d" i) (format "Thread %d." i))))
+
+(ert-deftest t3-shell-sidebar-redraw-keeps-every-window-in-place ()
+  "A refresh, which runs on any row change, neither scrolls the list nor moves point off its column."
+  (t3-shell-sidebar-unit--with-rows (t3-shell-sidebar-unit--many 60)
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-render)
+      (let ((window (selected-window)) (list (current-buffer)))
+        (goto-char (point-min))
+        (search-forward "Thread 30.")
+        (set-window-start window (save-excursion (forward-line -4) (point)) t)
+        (set-window-point window (point))
+        (let ((start (window-start window)) (point (point)))
+          (t3-shell-sidebar--refresh-buffer)
+          (should (= start (window-start window)))
+          (should (= point (window-point window)))
+          ;; The usual case: the reader is in another window.
+          (select-window (split-window))
+          (switch-to-buffer "*scratch*")
+          (with-current-buffer list (goto-char (point-min)))
+          (t3-shell-sidebar--refresh-buffer)
+          (should (= start (window-start window)))
+          (should (= point (window-point window))))))))

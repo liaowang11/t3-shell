@@ -631,7 +631,7 @@ sets it off, and a folded header ends in \" ⋯\"."
               ""))))
 
 (defun t3-shell-sidebar--width ()
-  (let ((window (get-buffer-window (current-buffer))))
+  (let ((window (get-buffer-window (current-buffer) t)))
     (max 20 (1- (if window (window-max-chars-per-line window) t3-shell-sidebar-width)))))
 
 (defun t3-shell-sidebar--frontier ()
@@ -728,15 +728,23 @@ sets it off, and a folded header ends in \" ⋯\"."
     (insert "\n")
     (and open frontier (< listed t3-shell-sidebar--settled-limit) (> hidden 0))))
 
+(defun t3-shell-sidebar--line-key ()
+  "The row, heading or notice the line at point belongs to, for `t3-shell-redraw'."
+  (if-let* ((entry (get-text-property (point) 't3-shell-sidebar-row)))
+      (t3-shell-sidebar--key (car entry) (cdr entry))
+    (seq-some (lambda (property)
+                (when-let* ((value (get-text-property (point) property))) (cons property value)))
+              '(t3-shell-sidebar-thread-group t3-shell-sidebar-group t3-shell-connection-row t3-shell-sidebar-more))))
+
 (defun t3-shell-sidebar-render ()
-  "Redraw the sidebar buffer, keeping point on the same row."
+  "Redraw the sidebar buffer, keeping point and each window on the same row."
+  (when (t3-shell-redraw #'t3-shell-sidebar--line-key (t3-shell-sidebar--draw))
+    (cl-incf t3-shell-sidebar--older-pages)
+    (t3-shell-sidebar--fetch-older)))
+
+(defun t3-shell-sidebar--draw ()
+  "Draw the sidebar buffer; return non-nil when it needs another Settled page."
   (let* ((inhibit-read-only t)
-         (at (t3-shell-sidebar--entry-at-point))
-         (at-key (and at (t3-shell-sidebar--key (car at) (cdr at))))
-         (group-prop (if (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
-                         't3-shell-sidebar-thread-group 't3-shell-sidebar-group))
-         (at-group (get-text-property (line-beginning-position) group-prop))
-         (line (count-lines (point-min) (line-beginning-position)))
          (width (t3-shell-sidebar--width))
          (entries (t3-shell-sidebar--entries))
          (offline (t3-shell-sidebar--offline-urls))
@@ -761,27 +769,14 @@ sets it off, and a folded header ends in \" ⋯\"."
       (dolist (group (t3-shell-sidebar--groups entries))
         (when (t3-shell-sidebar--insert-group group width) (setq fetch t))))
     (setq header-line-format (t3-shell-mode-line-escape (t3-shell-sidebar--header-line entries offline)))
-    (goto-char (point-min))
-    (let ((row (and at-key (text-property-search-forward
-                            't3-shell-sidebar-row at-key
-                            (lambda (key entry) (and entry (equal key (t3-shell-sidebar--key (car entry) (cdr entry))))))))
-          (group (and (not at-key) at-group
-                      (save-excursion (text-property-search-forward group-prop at-group #'equal)))))
-      (cond (row (goto-char (prop-match-beginning row)))
-            (group (goto-char (prop-match-beginning group)))
-            (t (goto-char (point-min)) (forward-line line))))
     (t3-shell-sidebar--schedule-wake)
-    (when (and fetch (not t3-shell-sidebar--loading) (not t3-shell-sidebar--page-error))
-      (cl-incf t3-shell-sidebar--older-pages)
-      (t3-shell-sidebar--fetch-older))))
+    (and fetch (not t3-shell-sidebar--loading) (not t3-shell-sidebar--page-error))))
 
 (defun t3-shell-sidebar--refresh-buffer ()
   "Redraw every sidebar buffer, scoped ones included."
   (dolist (buffer (buffer-list))
     (when (eq (buffer-local-value 'major-mode buffer) 't3-shell-sidebar-mode)
-      (with-current-buffer buffer
-        (let ((window (get-buffer-window buffer)))
-          (if window (with-selected-window window (t3-shell-sidebar-render)) (t3-shell-sidebar-render)))))))
+      (with-current-buffer buffer (t3-shell-sidebar-render)))))
 
 (defun t3-shell-sidebar--schedule-wake ()
   "Refresh rows when the earliest snooze ends, so a woken thread moves on time."
