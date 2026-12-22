@@ -18,7 +18,7 @@
 <p align="center">
   <img alt="Emacs 30.1+" src="https://img.shields.io/badge/Emacs-30.1%2B-7F5AB6?logo=gnuemacs&logoColor=white">
   <img alt="Node 24.10+" src="https://img.shields.io/badge/Node-24.10%2B-339933?logo=nodedotjs&logoColor=white">
-  <img alt="T3 Code source pin v0.1.16" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.16-111111">
+  <img alt="T3 Code source pin v0.1.17" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.17-111111">
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
 </p>
 
@@ -34,9 +34,9 @@ The desktop app, the web app and T3 Shell read the same server, so a thread star
 
 - **A shell per thread.** Send, steer a busy run, queue behind it, stop it. Pick the model, effort, access and interaction mode from the header. Complete `@files`, `/commands` and skills. Attach files and pasted images.
 - **Requests inline.** Approve, decline or always allow a tool call with one key, or type feedback to decline. Answer agent questions with digits. A subagent's approval surfaces in its parent's shell.
-- **A shared inbox.** Named groups, pinned threads, optional Working, Snoozed and Settled across all connected servers. Switch to separate Needs input and Completed sections with `V`. Expand children with `TAB`. Mark rows for bulk pin, settle, snooze, archive or delete, and undo within 5 seconds.
+- **A shared inbox.** Named groups, pinned threads, optional Working, Snoozed and Settled across all connected servers. Switch to separate Needs input and Completed sections with `V`. Expand children with `TAB`. Mark rows for bulk pin, settle, snooze, archive or delete. Undo settling, snoozing, unpinning or archiving within 5 seconds; deleting is permanent.
 - **Thread details.** Follow tasks, context use and subagents in a side window. Open a shell, run project scripts or preview a development server from the thread’s checkout.
-- **Server dashboards.** Review Git changes, pull requests and issues. Inspect usage, manage scheduled tasks and edit provider and project defaults.
+- **Server dashboards.** Review Git changes, comment on a diff for the agent, and review pull requests and issues. Inspect usage, manage scheduled tasks and edit provider and project defaults.
 - **Thread lifecycle.** Fork at any message, open side chats and merge back, rewind (with or without file restore), switch branches and worktrees, export a checkpoint patch or plan.
 - **Projects and history.** Every project and checkout on every connected server. Add, clone (by URL or from GitHub), import Claude, Codex and ACP sessions. Search message history across threads and servers; read a thread without opening it.
 - **Emacs-native.** Org links and bookmarks to threads and messages, a page-per-interaction viewport, a jump history, Consult and Embark integration, and OSC program status for terminal hosts.
@@ -53,7 +53,7 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 ## Status
 
-This checkout builds against **T3 Code v0.1.16** (`64fe9a6`), as recorded in [`t3code.lock.json`](t3code.lock.json). CI also checks v0.1.11 and v0.1.14 sources with synthetic peers. The [parity ledger](docs/T3-SHELL-PARITY.md) distinguishes stock-server scenarios from unit tests and lists the desktop features that use Emacs equivalents. Older screenshots show the split sidebar layout.
+This checkout builds against **T3 Code v0.1.17** (`7d83e0c`), as recorded in [`t3code.lock.json`](t3code.lock.json). CI also checks v0.1.11 and v0.1.14 sources with synthetic peers. The [parity ledger](docs/T3-SHELL-PARITY.md) distinguishes stock-server scenarios from unit tests and lists the desktop features that use Emacs equivalents. Older screenshots show the split sidebar layout.
 
 Use the helper from the same checkout as the Emacs package. Available operations depend on server capabilities, account permissions and tracker access. T3 Connect relay discovery remains unsupported.
 
@@ -168,7 +168,7 @@ Or build `dist/helper.mjs` directly against any checked-out upstream directory:
 
 ```sh
 cd /path/to/t3-shell
-git clone --depth 1 --branch v0.1.16 https://github.com/pingdotgg/t3code.git /path/to/t3code
+git clone --depth 1 --branch v0.1.17 https://github.com/pingdotgg/t3code.git /path/to/t3code
 scripts/install-t3-runtime /path/to/t3code
 npm ci
 npm run typecheck -- /path/to/t3code
@@ -190,7 +190,7 @@ The build refuses any other T3 Code revision (pass `--allow-mismatch` only in a 
 If you already have a running T3 server, use that environment rather than starting another one. To start a fresh local server against the current source pin, with a provider already signed in on that machine:
 
 ```sh
-npx --yes t3@0.1.16 --no-browser --host 127.0.0.1 --port 3773 \
+npx --yes t3@0.1.17 --no-browser --host 127.0.0.1 --port 3773 \
   --auto-bootstrap-project-from-cwd /path/to/project
 ```
 
@@ -200,7 +200,7 @@ Or for bearer auth, issue a short-lived client token in another terminal on the 
 
 ```sh
 (umask 077 && mkdir -p ~/.config/t3 &&
- npx --yes t3@0.1.16 auth session issue --scope orchestration:read \
+ npx --yes t3@0.1.17 auth session issue --scope orchestration:read \
    --scope orchestration:operate --ttl 1h --token-only > ~/.config/t3/local.token)
 ```
 
@@ -226,14 +226,14 @@ Optional integrations (opt-in):
 | --- | --- |
 | `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. The picker's prompt names the server and project. When no project holds the directory, the prompt and the new draft say so; `C-c C-x t` changes the destination. |
 | `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
-| `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]`. Open details with `RET`. Confirm comments with `c` or state changes with `s`. Merging requires the reviewed head commit. |
+| `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]` or `RET` on the last line. Open details with `RET` and the web page with `b`. In details, `c` writes a comment in a buffer (`C-c C-c` posts after a confirmation, `C-c C-k` cancels) that stays until the server accepts it, and `s` changes the state after a confirmation. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |
-| `M-x t3-shell-scheduled-tasks` | List tasks and server time zone. `c` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r` or delete with `d`. |
+| `M-x t3-shell-scheduled-tasks` | List tasks, with times in the server’s time zone. `c` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r`, delete with `D` or open the task’s thread with `o`. |
 | `M-x t3-shell-project-scripts` | Add or edit scripts for the selected project. Confirm the displayed command and checkout to run a script in an Emacs compilation buffer. |
 | `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL. `C-u` skips discovery. |
 | `M-x t3-shell-terminal` | Open or reuse a Ghostel buffer bridged to T3 Code's server PTY for the current thread (`C-u` opens another terminal; `t3-shell-terminal-clear`, `-restart`, and `-close` via `M-x` or `C-c .`), falling back to an Emacs `shell` when Ghostel or bridge support is unavailable (`t3-shell-terminal-backend`). Fallback shells use `t3-shell-remote-file-name-function` with path `.`. |
 | `M-x t3-shell-settings` | Choose a server. `RET` confirms a change to one provider or preference, including default models, worktrees and automatic settling. `r` refreshes a provider, `C` opens Emacs customization. Use T3 Code for installation and sign-in. |
-| `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model, `r` changes the date range. A plus sign marks partial pricing. |
+| `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model (the costliest first), `r` changes the date range. Point at a token count for the exact number. A plus sign marks partial pricing. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. `c` starts a thread in the project at point, `f` or `/` filters, `n`/`p` move. |
 | `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
 | `M-x t3-shell-sidebar-jump-to-attention` | Open the thread that most needs you: waiting on an answer first, then an unread finished turn. Skips the thread you are in, so repeating it moves on; `C-u` shows it in another window. |
@@ -241,8 +241,8 @@ Optional integrations (opt-in):
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials after a confirmation (only paired servers are offered). |
 | `M-x t3-shell-connections` | Check each host, connect, retry, pair, disconnect, unpair or inspect diagnostics. `RET` lists the row's actions, `n`/`p` move, `g` refreshes. |
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`), grouped as This turn, This thread, Destination and model, Workspace, Copy and link, and Go elsewhere. Each entry shows the key it is bound to here. |
-| `M-x t3-shell-git` | Review Git status on the thread’s server. `d` shows the diff, `m`, `u`, `U` and `t` mark, unmark, unmark all and toggle marks as in Dired, `a` chooses an action. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |
-| `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). |
+| `M-x t3-shell-git` | Review Git status on the thread’s server. `d` or `RET` shows the diff from the file at point on, `m`, `u`, `U` and `t` mark, unmark, unmark all and toggle marks as in Dired, `b` opens the pull request in the browser, `a` chooses an action. A commit message is written in a buffer: `C-c C-c` commits, `C-c C-k` cancels. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |
+| `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). In a diff, `n`/`p` move by hunk, `N`/`P` by file and `M-g f` to a named file, `RET` opens the changed line and `g` reads the diff again. `c` puts a comment on the line or region, with its file, lines and diff, in the thread's draft; several comments add up, and nothing is sent until you send the draft. In Evil use `TAB`/`S-TAB` for hunks. |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. With several down, **All down servers** retries each of them, including ones you disconnected. |
 
 Prefix arguments mean the same thing across commands that act on a server: with several connected, a command uses the server of the current buffer (thread, sidebar row, project or dashboard) and `C-u` asks which one. Commands that open a thread (`t3-shell-switch`, the jump commands) show it in another window with `C-u`.
@@ -442,7 +442,7 @@ Press `G` on a thread to group it or the marked threads. On a named group headin
 
 With T3 Shell’s built-in Evil bindings, use `g j` for the next request, `g k` to delete, `g f` to filter and `g s` to search. Dashboards use `g r` to refresh in Evil and `g` in standard Emacs.
 
-In the standard Emacs keymap, `RET` opens a thread, `C-o` previews it, `.` opens its menu and `C-c C-a` (or `C-c .`) opens Actions. `n`/`p` move between rows. Marks work as in Dired: `m` marks, `u` unmarks, `U` unmarks all, `t` toggles. `P`/`e`/`z`/`*`/`A`/`D` pin, settle, snooze, mark unread, archive and delete the marked rows or the row at point, and `r` renames the row at point; `undo` (`C-/`) restores the last action within 5 seconds. `s` searches and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
+In the standard Emacs keymap, `RET` opens a thread, `C-o` previews it, `.` opens its menu and `C-c C-a` (or `C-c .`) opens Actions. `n`/`p` move between rows. Marks work as in Dired: `m` marks, `u` unmarks, `U` unmarks all, `t` toggles. `P`/`e`/`z`/`*`/`A`/`D` pin, settle, snooze, mark unread, archive and delete the marked rows or the row at point, and `r` renames the row at point; `undo` (`C-/`) takes back the last settle, snooze, unpin or archive within 5 seconds. Deleting is permanent. `s` searches and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
 
 With Consult installed, `(require 't3-shell-consult)` and `t3-shell-consult-setup` remap `consult-line` and `consult-imenu` in shell buffers.
 
@@ -453,7 +453,7 @@ The shipped helper uses the upstream checkout pinned in `t3code.lock.json`. The 
 | CI target | What it checks |
 |---|---|
 | Emacs 30.1 | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
-| Node 24 + pinned v0.1.16 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
+| Node 24 + pinned v0.1.17 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
 | Node 24 + v0.1.11 (`59651c1`) and v0.1.14 (`c0eed73`) sources | The same checks against each candidate in its own isolated job. This does not change the release pin. |
 
 After building `dist/helper.mjs` as above, run the helper checks with:

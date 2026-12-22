@@ -55,8 +55,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 
 - **Buffer:** `t3-shell-mode`, derived from `comint-mode`-like text mode written here (no
   shell-maker). Name `T3 <provider> @ <project>`; unique per thread. Persistent writable prompt at
-  the bottom (`T3> `, or chat badges ` Me ` / ` Claude ` as in agent-shell chat mode); output
-  renders above it while you type ahead.
+  the bottom (`T3> `); output renders above it while you type ahead.
 - **Transcript fragments:** foldable blocks with left label, right label and body, updated in place
   by T3 item id. Tool calls show `✓ Command  title  +N -M`, collapsed by default; consecutive tool
   calls and thoughts fold under an activity group header (`Ran 3 commands, read a file`); thoughts
@@ -65,15 +64,15 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   (all link forms already verified against stock), `path:line` file refs, fenced code with
   highlighting, tables with Unicode borders, details blocks. Reuses the verified link scanner.
 - **History:** T3 history is paged. A session opens on the server's bounded window; an
-  `Earlier messages` fragment at the top loads the previous page (also on `M-<` or moving past the
-  top). Search and jump page in automatically, as today.
+  `Earlier messages` fragment at the top loads the previous page (also with `C-c C-e`). Search and
+  jump page in automatically.
 - **Requests:** permission box (`╭─ ⚠ Tool Permission ⚠ … [ View (v) ] [ Allow (y) ] [ Reject
-  (C-c C-c) ] [ Always Allow (!) ] ╰─`) for T3 approvals; T3 user-input questions as an inline
+  (n) ] [ Always Allow (!) ] ╰─`) for T3 approvals (`C-c C-c` also rejects); T3 user-input questions as an inline
   form (digits pick options, `y` submits, `d` declines); secret and link cards in the same box style.
 - **Input:** `RET` submits; by default while busy `RET` steers and `M-RET` queues (T3
   `message.dispatch` delivery modes). The optional `agent-shell` busy-key profile swaps these
-  two actions in the shell and viewport composers; queued runs show as a fragment with `[Edit (e)] [Steer (s)] [Resume (r)]
-  [Remove (d)]`. `C-c C-c` stops (confirm), `M-p`/`M-n` history, `@` completes workspace files
+  two actions in the shell and viewport composers; queued runs show as a fragment with `[Edit (e)] [Steer (s)]
+  [Remove (d)]`, and a paused queue with one `[Resume queue (r)]`. `C-c C-c` stops (confirm), `M-p`/`M-n` history, `@` completes workspace files
   (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
   `yank` pastes images, drag-and-drop attaches files.
 - **Pickers:** `C-c C-m` interaction mode, `C-<tab>` cycle it, `C-c C-v` model, `C-c C-t`
@@ -90,8 +89,9 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 - **New sessions are T3 drafts:** a new shell has no T3 thread until the first submit, which
   launches the thread with the header's launch options (project/worktree/branch, model, modes,
   attachments). This keeps T3's "drafts stay local until launch" rule with agent-shell's flow.
-- **Picker (`prompt`):** New shell / New scratch shell / New worktree shell / Switch to shell
-  buffer / Show archived, then threads of this project as aligned columns (title, shelf, status,
+- **Picker (`prompt`):** New thread / New thread in a new worktree… / New thread in another
+  project… / New scratch thread (no project) / Switch to a shell buffer… / Show archived threads…,
+  then threads of this project as aligned columns (title, shelf, status,
   model, age). Backed by T3 thread search and paged older settled threads.
 - **Commands:** fork (`t3-shell-fork`, `-fork-at-point` at a completed response), side chat,
   merge back, rename, regenerate title, archive/unarchive, delete (with orphaned-worktree prompt),
@@ -103,12 +103,13 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 
 | Module | What it does here | T3 data |
 | --- | --- | --- |
-| `t3-shell-switch` | `t3-shell-switch`, `-other-window`, `-project`; candidates = titles; annotations Status · model · mode · project · environment; narrowing `r w s ! q p` + provider keys; grouping; jump history (`t3-shell-jump-back/forward/history`, vim jumplist semantics); project-scoped send commands; Embark session actions; session imenu | session layer |
+| `t3-shell-switch` | `t3-shell-switch`, `-other-window`, `-project`; candidates = titles; annotations Status · model · mode · project · environment; narrowing `! w r f n u o b p`; grouping; jump history (`t3-shell-jump-back/forward/history`, vim jumplist semantics); project-scoped send commands; Embark session actions; session imenu | session layer |
 | `t3-shell-consult` | Live previews (never create a viewport), buffer and viewport-wide `consult-line`/`consult-imenu` that unfold blocks | session buffers |
 | `t3-shell-links` | `t3-shell:THREAD?env=ENV` Org links and bookmarks; open reuses the live buffer or opens the thread on its environment; stock hosted links also accepted | thread/env ids |
 | `t3-shell-sidebar` | Pinned / Inbox / optional Working / Snoozed / Settled, with a split view for Needs input and Completed, named thread groups and a project view. Settled pages across servers by parent. Children expand with `TAB`. The sidebar offers rows with status mark, title, age, detail line (`Allow: …`, last line, error, limit); unread FIFO and jump-to-attention; jump-by-key / jump-to-N; peek window with reply/allow/reject/answer; marks, bulk actions, timed snooze, settle, pin, 5 s undo; filter DSL; dispatch prompt to a new hidden session; side chats indented under parents; mode-line "need you" count; persp follow | server shelves, runs, requests |
 | `t3-shell-details` | Optional side window following a shell or viewport, with task progress, context usage and subagents | thread details and child rows |
-| `t3-shell-dashboard` and server views | Usage, issues, pull requests, scheduled tasks, settings and Git actions for a selected host | server and checkout data |
+| `t3-shell-dashboard` and server views | Usage, issues, pull requests, scheduled tasks, settings and Git actions for a selected host. Comments and commit messages are written in a buffer that stays until the server accepts them | server and checkout data |
+| `t3-shell-diff` | One read-only `diff-mode` child for a run's recorded changes and a checkout's uncommitted ones. `RET` opens the changed line through the thread's file links; `c` adds path, lines, diff and a comment to the thread's draft and never sends. Commands that patch local files are refused: the paths are the server's | checkpoint and working-tree diffs |
 | `t3-shell-tools` and `t3-shell-voice` | Checkout shells, project scripts, browser previews and dictation into a draft | workspace mapping, project configuration and local tools |
 | `t3-shell-resume` | Thread picker annotations: Live/Resumable, provider, model, first message; narrowing | `threads`, search |
 | `t3-shell-recall` | Transcript recall without local Markdown files: browse/search all projects' threads through T3 `searchThreads`, open at the hit (pages in), reader view with clean mode (hide tools/thoughts) and `n/p N/P ] [` keys; optional Markdown export | T3 search, history pages |
