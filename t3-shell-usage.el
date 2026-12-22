@@ -8,12 +8,31 @@
 (defvar-local t3-shell-usage--summary nil)
 (defvar-local t3-shell-usage--daily nil)
 
+(defun t3-shell-usage--tokens (count)
+  "Show COUNT tokens in three digits, with the exact number in the help echo."
+  (propertize
+   (pcase-let ((`(,unit . ,size) (or (seq-find (lambda (scale) (>= count (* 0.9995 (cdr scale))))
+                                               '(("B" . 1e9) ("M" . 1e6) ("K" . 1e3)))
+                                     '("" . 1))))
+     (if (= size 1) (number-to-string count)
+       (let ((value (/ count size)))
+         (concat (format (cond ((< value 9.995) "%.2f") ((< value 99.95) "%.1f") (t "%.0f")) value) unit))))
+   'help-echo (let ((digits (number-to-string count)))
+                (while (string-match "\\`\\([0-9]+\\)\\([0-9]\\{3\\}\\)" digits)
+                  (setq digits (concat (match-string 1 digits) "," (match-string 2 digits) (substring digits (match-end 0)))))
+                (concat digits " tokens"))))
+
 (defun t3-shell-usage--render (result)
   "Show the historical RESULT, marking partial costs and incomplete sources."
-  (let ((inhibit-read-only t) (line (line-number-at-pos))
-        (rows (make-hash-table :test #'equal)) (input 0) (output 0) (cost 0) (saved 0) (unpriced 0))
-    (setq t3-shell-usage--summary result)
-    (erase-buffer)
+  (setq t3-shell-usage--summary result)
+  (let ((inhibit-read-only t))
+    (t3-shell-redraw (lambda () (get-text-property (point) 't3-shell-usage-row))
+      (erase-buffer)
+      (t3-shell-usage--insert result))))
+
+(defun t3-shell-usage--insert (result)
+  "Insert the totals, rows and limits of RESULT."
+  (let ((rows (make-hash-table :test #'equal)) (input 0) (output 0) (cost 0) (saved 0) (unpriced 0))
     (dolist (bucket (alist-get 'buckets result))
       (let* ((totals (alist-get 'totals bucket))
              (in (+ (alist-get 'uncachedInputTokens totals) (alist-get 'cachedInputTokens totals)
@@ -30,7 +49,11 @@
         (cl-incf (aref values 2) usd) (cl-incf (aref values 3) (alist-get 'unpricedRecords bucket))))
     (insert (propertize (format "%s – %s  %s\n" (alist-get 'sinceDay result) (alist-get 'untilDay result)
                                 (alist-get 'timeZone result)) 'face 'bold)
-            (format "%d input  ·  %d output  ·  $%.2f priced  ·  $%.2f cache savings\n" input output cost saved)
+            (propertize (substitute-command-keys
+                         "\\<t3-shell-usage-mode-map>\\[t3-shell-usage-toggle-days] day/model   \\[t3-shell-usage-range] date range\n\n")
+                        'face 'shadow)
+            (format "%s input  ·  %s output  ·  $%.2f priced  ·  $%.2f cache savings\n"
+                    (t3-shell-usage--tokens input) (t3-shell-usage--tokens output) cost saved)
             (format "Pricing %s  ·  %d unpriced records\n" (t3-shell-get result 'pricing 'status) unpriced))
     (dolist (request (alist-get 'accessRequests result))
       (insert (propertize (format "Usage access required for %s\n" (alist-get 'instanceId request)) 'face 'warning)))
@@ -40,9 +63,15 @@
                                     (if (t3-shell-truthy (alist-get 'refreshing source)) "refreshing" (alist-get 'status source))
                                     (or (alist-get 'message source) "")) 'face 'warning))))
     (insert (propertize (format "\n%12s  %12s  %11s   %s\n" "Input" "Output" "Cost USD" (if t3-shell-usage--daily "Day" "Provider / model")) 'face 'bold))
-    (dolist (key (sort (hash-table-keys rows) #'string<))
-      (pcase-let ((`[,in ,out ,usd ,unknown] (gethash key rows)))
-        (insert (format "%12d  %12d  %10.2f%s   %s\n" in out usd (if (> unknown 0) "+" " ") key))))
+    (dolist (key (if t3-shell-usage--daily (sort (hash-table-keys rows) #'string<)
+                   ;; Costliest first; unpriced models by their tokens.
+                   (sort (hash-table-keys rows)
+                         :key (lambda (key) (pcase-let ((`[,in ,out ,usd ,_] (gethash key rows))) (list usd (+ in out))))
+                         :reverse t)))
+      (pcase-let ((`[,in ,out ,usd ,unknown] (gethash key rows)) (start (point)))
+        (insert (format "%12s  %12s  %10.2f%s   %s\n" (t3-shell-usage--tokens in) (t3-shell-usage--tokens out)
+                        usd (if (> unknown 0) "+" " ") key))
+        (put-text-property start (point) 't3-shell-usage-row key)))
     (when (zerop (hash-table-count rows)) (insert "No usage reported for this period.\n"))
     (insert (propertize "\nAccount limits\n" 'face 'bold))
     (unless (alist-get 'limits result) (insert "No account limits reported.\n"))
@@ -55,11 +84,7 @@
       (dolist (window (alist-get 'windows account))
         (let ((percent (alist-get 'usedPercent window)) (reset (t3-shell-time (alist-get 'resetsAt window))))
           (insert (format "  %-20s  %3d%% used%s\n" (alist-get 'label window) (round percent)
-                          (if reset (format-time-string "  resets %b %d %H:%M" reset) ""))))))
-    (insert (propertize (substitute-command-keys
-                         "\n\\<t3-shell-usage-mode-map>\\[t3-shell-usage-toggle-days] day/model   \\[t3-shell-usage-range] date range\n")
-                        'face 'shadow))
-    (goto-char (point-min)) (forward-line (1- line))))
+                          (if reset (format-time-string "  resets %b %d %H:%M" reset) ""))))))))
 
 (defun t3-shell-usage-refresh ()
   "Fetch this server's historical consumption and latest account limits."
