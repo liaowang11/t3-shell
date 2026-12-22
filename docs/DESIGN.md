@@ -21,6 +21,7 @@ Package prefix: `t3-shell` (mirrors `agent-shell`).
 | Projects | `t3-shell-projects.el`, `t3-shell-acp.el` | Project index and management (add, clone, hosted clone, settings, groups, order), Claude/Codex session import, ACP registry sessions. |
 | Command output | `t3-shell-output.el` | Live output of a command (stock's output panel). |
 | Viewport | `t3-shell-viewport.el` | View/compose pages, one per interaction. |
+| Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
 | Vertico features | `t3-shell-switch.el`, `-consult.el`, `-links.el`, `-sidebar.el`, `-resume.el`, `-recall.el`, `-queue.el`, `-program-status.el` | Native versions of the agent-shell-vertico modules, reading the session layer. Vertico, Consult, Marginalia, Embark stay optional (`declare-function`, feature checks). |
 
 ### Session record and status
@@ -68,7 +69,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   jump page in automatically.
 - **Requests:** permission box (`╭─ ⚠ Tool Permission ⚠ … [ View (v) ] [ Allow (y) ] [ Reject
   (n) ] [ Always Allow (!) ] ╰─`) for T3 approvals (`C-c C-c` also rejects); T3 user-input questions as an inline
-  form (digits pick options, `y` submits, `d` declines); secret and link cards in the same box style.
+  form (digits pick options for the question at point and move to the next one, `y` submits, `d` declines); secret and link cards in the same box style.
 - **Input:** `RET` submits; by default while busy `RET` steers and `M-RET` queues (T3
   `message.dispatch` delivery modes). The optional `agent-shell` busy-key profile swaps these
   two actions in the shell and viewport composers; queued runs show as a fragment with `[Edit (e)] [Steer (s)]
@@ -121,6 +122,9 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 
 Evil bindings follow agent-shell-vertico (g-prefixed where Evil owns the key). Doom: optional
 `before-display-function` for persp switching, popup-friendly focus.
+
+The choices taken from `agent-shell` and T3 Code, and those rejected, are in
+[reports/t3-shell-design.md](reports/t3-shell-design.md).
 
 ## Migration plan
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run one stock T3 v0.1.11 scenario against a disposable server.
+# Run one scenario against a disposable stock T3 server.
 #   tests/stock/run.sh SCENARIO [PORT]
 # SCENARIO.setup.sh (optional) runs in a fresh fixture directory $FIXTURE with git
 # isolated from the user's config. It may set T3_BOOTSTRAP_DIR (project registered
@@ -9,7 +9,7 @@
 # their pids to $FIXTURE/pids; run.sh stops them on exit too. A setup may also write
 # $FIXTURE/server-env, which run.sh sources only for the main server (see below).
 # Set T3_KEEP_FIXTURE=1 to keep the directory; it is kept on failure.
-# T3_BIN overrides the stock CLI (default: npx --yes t3@0.1.11).
+# T3_BIN overrides the stock CLI (default: npx --yes t3 of the version in t3code.lock.json).
 # T3_SCREENS_DIR runs the scenario in a terminal Emacs and saves its snapshots there as PNGs
 # (tests/stock/tty-screens.py, run with uv), and the stock web client's shots beside them as
 # NAME.t3.png (tests/stock/web-screens.mjs; T3_WEB_SCREENS=0 skips them).
@@ -18,7 +18,7 @@ here=$(cd "$(dirname "$0")" && pwd -P); repo=$(cd "$here/../.." && pwd -P)
 # Keep the caller's agent session and credentials away from the server and any provider it spawns.
 for var in $(compgen -e | grep -E '^(CLAUDE|ANTHROPIC)'); do unset "$var"; done
 scenario=${1:?scenario name}; port=${2:-$((39000 + RANDOM % 900))}
-read -r -a t3 <<<"${T3_BIN:-npx --yes t3@0.1.11}"
+read -r -a t3 <<<"${T3_BIN:-npx --yes t3@$(node -p 'require(process.argv[1]).tag.replace(/^v/, "")' "$repo/t3code.lock.json")}"
 FIXTURE=$(mktemp -d "${TMPDIR:-/tmp}/t3-stock-$scenario.XXXXXX"); FIXTURE=$(cd "$FIXTURE" && pwd -P)
 # Hide the caller's source-control logins (gh, glab and the other host CLIs, tokens) from every
 # server a scenario starts; a setup that needs a host fakes it (shell-github's server-env).

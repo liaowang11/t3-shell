@@ -1,0 +1,118 @@
+# Design comparison: T3 Shell, agent-shell and T3 Code
+
+Compared in December 2026: T3 Shell 0.3.2 at `b52a4ed`, agent-shell with its companions
+agent-shell-vertico and agent-shell-side at their checkouts of that date, and T3 Code v0.1.17.
+For each difference the table names the design that serves an Emacs user best and what T3 Shell
+does now. "Kept" means T3 Shell already had the better design. The test for each change is in the
+unit file or stock scenario of its module.
+
+The rule for a judgement: prefer what fits a keyboard user who edits text in the same editor
+(plain buffers, standard keys, completion, no timers or pop-ups), then what prevents a mistake or a
+lost draft, then what takes fewer steps.
+
+## Starting and choosing a thread
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| One command for every kind of start | T3 Shell | Kept: `M-x t3-shell` covers server, project, worktree, scratch and existing threads |
+| No server connected: a message with two command names, against T3 Code's offer to connect | T3 Code | Offers to pair, connect or use saved servers, then goes on to open the shell |
+| Show or hide the last shell from a code buffer | agent-shell | `t3-shell-toggle` |
+| Move an unsent draft to another server, project or checkout | T3 Shell | Kept |
+| Reopen shells after Emacs restarts | agent-shell | `desktop-save-mode` and bookmarks restore threads by server and thread id |
+| Global keys: none in all three | none of them | `t3-shell-command-map`, bound to nothing; you choose the prefix |
+
+## Composing
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| Steer or queue while the agent works | T3 Shell: the hint says what `RET` does now | Kept |
+| `M-p` replaced the draft and knew only prompts typed in this Emacs | agent-shell and T3 Code | The thread's own prompts, earlier pages included; the draft comes back with `M-n` |
+| `M-r` across threads | T3 Shell | Kept; it now inserts at point and leaves the draft |
+| Draft lost when its buffer died | T3 Code | Saved to the stash on kill and on exit, offered when the thread opens |
+| Suggested next prompt | agent-shell: gray text taken with `M-n`, so `TAB` still completes | Same |
+| `C-y` with an image on the clipboard | agent-shell | Attaches it |
+| `@`, `/` and `$` completion | T3 Shell: standard `completion-at-point` | Kept |
+| Dictation | T3 Shell: any local program | Kept |
+| Continuing lists in the prompt | agent-shell, slightly | Not added: the gain is small beside the extra keys |
+
+## Editor context
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| Region only, against Dired marks, errors at point, region or line | agent-shell | `t3-shell-insert-context` with the list in `t3-shell-context-sources` |
+| No open shell was an error | agent-shell | Starts a draft in the project that holds the directory |
+| Several open shells | T3 Shell: it asks and never guesses | Kept; the last one used in this checkout comes first |
+| Sends at once or leaves in the draft | T3 Shell: leaves it in the draft | Kept |
+| Shell and compilation output | agent-shell | A region there is quoted and named as command output |
+| Screenshot command | agent-shell, slightly | Not added: pasting a screenshot works |
+
+## Transcript
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| Folding of tool calls | T3 Shell | Kept |
+| Single keys above the prompt | agent-shell | `n`, `p`, `TAB`, `S-TAB` move and `r` replies or quotes; in the prompt they type |
+| File names in the changed-files card and Edit rows | T3 Code and agent-shell | Links to the file's diff and to the change |
+| Long errors and requests were cut without a word | T3 Code | A line says how many more lines there are and what shows them |
+| Time of a message | T3 Code has the fact, but on every row | In the tooltip and with `C-h .` |
+| Tables | T3 Shell, with faults | Columns stay aligned with proportional fallback fonts; copying gives Markdown or CSV |
+| Long lines | T3 Code | Wrapped at words, and between CJK characters |
+
+## Approvals and questions
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| Reading the whole request | agent-shell: a buffer that also answers | `v` shows the request first, with the diff when the provider sends one; `y`, `!` and `n` answer there |
+| `a` allowed always, next to typing | agent-shell | Removed; only `!` allows always |
+| Several questions on one card | T3 Code: each answer is chosen separately | Digits choose for the question at point, then the next opens; `y` submits and asks only for what is open |
+| Answering for a child thread | T3 Shell | Kept |
+| A request that arrives while you type | none of them | Point moves to it only after two idle seconds |
+
+## Diffs and review
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| Keys in a diff: `n` and `p` did nothing | agent-shell | One `diff-mode` child for all diffs |
+| From a changed line to the file | agent-shell | `RET`, also through a remote mapping |
+| Comment on a diff line for the agent | T3 Code | `c` adds file, lines, diff and comment to the draft; you send them together |
+| A new buffer each time | agent-shell | One buffer per diff |
+| Comments on pull requests and commit messages in the minibuffer | Magit's habit | A buffer with `C-c C-c` and `C-c C-k`; it stays until the server accepts the text |
+| Git status | Magit for a local checkout; T3 Shell for a remote one | Kept, with Dired's marking keys |
+
+## Attention
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| A hidden thread that finishes or waits said nothing | agent-shell-vertico: one function that you choose | `t3-shell-notify-function`: the echo area, a desktop notification, your function or nothing |
+| Events for threads with no buffer | T3 Code | `t3-shell-thread-status-functions` |
+| Usage limit | T3 Code | A card with the reset time: resume at reset, snooze until reset, resume now |
+| Context almost full | agent-shell: color | Warning above 80 %, error above 95 % |
+| Busy animation | T3 Shell: a still glyph | Kept |
+
+## Finding things
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| Switcher with groups, notes, preview and Embark | T3 Shell and agent-shell-vertico | Kept |
+| Search in every thread, open or not | T3 Shell | Kept |
+| Inbox across servers, snooze, settle, undo, peek and answer | T3 Shell | Kept; it opens on, and marks, the thread you came from |
+| Mark for a run of more than 15 minutes | agent-shell-vertico | Not added: the row shows the age |
+| Actions with their keys | T3 Shell | Kept |
+| Menu bar and right-click menu | T3 Code | Both come from the Actions table |
+| Documented events | agent-shell | Every event is in the docstring of `t3-shell-subscribe-to`, with an example in the README |
+
+## Not taken from either
+
+These would cost more than they give in Emacs: goals, artist mode and the traffic viewer
+(agent-shell); the minimap, themes, pop-out windows, favorite models, guest links and read-aloud
+(T3 Code). Preventing sleep is left out because the server may be another machine.
+
+Returning a summary from a side chat, as agent-shell-side does, is not built. T3's own merge back
+(`C-c C-x m`) adds the whole chat to the parent.
+
+## Not checked
+
+- Desktop notifications were not sent on macOS or over D-Bus; the text and the choice of backend
+  have unit tests.
+- A diff before approval was not seen with a live Codex account. Claude sends the diff only after
+  the edit, so no client can show it earlier.

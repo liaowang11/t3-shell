@@ -419,6 +419,7 @@ The shell prompt and the viewport compose page use the same attachment controls:
 either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
+At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
 A delegated approval names the child thread and host that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit
@@ -460,7 +461,7 @@ With Evil, a card's letters stay Evil's in normal state: `g y`, `g !`, `g n` and
 
 ### Sidebar
 
-Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
+The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
 
 **Settled** combines all connected servers, most recently settled first. The displayed age measures time since the last user message or thread update. Both Settled and the project index include older threads outside the loaded page and count each family once. Settled starts with ten parents. Press `]` or `RET` on **Show 25 more** to see the next page. Expanding children keeps every parent on the page.
 
@@ -504,7 +505,7 @@ for f in tests/t3-shell*-unit.el; do
 done
 ```
 
-Scenarios under `tests/stock/` drive a real, disposable stock server. The historical runner defaults to T3 v0.1.11; for that target use a matching v0.1.11 helper. Each scenario builds its own Git fixture, starts T3 on a loopback port with its own data directory, issues a scoped one-hour token to a private file, runs `NAME.el` in `emacs -Q --batch`, and stops the server. The fixture is deleted on success and kept on failure (or with `T3_KEEP_FIXTURE=1`). Build `dist/helper.mjs` first; set `T3_BIN` to a local `t3` 0.1.11 to skip `npx`.
+Scenarios under `tests/stock/` drive a real, disposable stock server. The runner uses the T3 version pinned in `t3code.lock.json`. Each scenario builds its own Git fixture, starts T3 on a loopback port with its own data directory, issues a scoped one-hour token to a private file, runs `NAME.el` in `emacs -Q --batch`, and stops the server. The fixture is deleted on success and kept on failure (or with `T3_KEEP_FIXTURE=1`). Build `dist/helper.mjs` first; set `T3_BIN` to a local `t3` to skip `npx`, or to test another version with its helper.
 
 ```sh
 tests/stock/run.sh shell-two-threads   # one scenario

@@ -35,6 +35,12 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
 | Provider and server preferences | Settings ERT, helper fixture, `shell-git` | Inspect and refresh providers, enable or disable them and change server defaults. Installation and authentication stay in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
+| Usage limit | Limit ERT, `shell-limit` | A card shows the reset time and resumes or snoozes the thread. |
+| Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
+| Launch defaults and project list | `shell-server-config` | A draft starts with the server's model and access defaults. |
+| Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |
+| Reading in the viewport | Viewport ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. |
+| Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Emacs-only. Desktop notifications were not sent in a test. |
 
 ## Shell buffer (M2)
 
