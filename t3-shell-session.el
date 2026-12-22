@@ -64,6 +64,10 @@
 (defvar t3-shell--closes-after-reconnect (make-hash-table :test #'eq :weakness 'key)
   "Environment to thread ids closed while it was not connected.
 The helper keeps their subscriptions across a reconnect; close them then.")
+(defvar t3-shell--closing nil
+  "One (ENV . THREAD-ID) for each \"close\" the helper has not answered yet.
+Until then a frame for that thread belongs to the closed subscription, even
+when the thread has been opened again.")
 (defvar t3-shell--projects-loaded (make-hash-table :test #'equal)
   "Environment URL -> non-nil once a projects list has been loaded.")
 (defvar t3-shell--row-refresh (make-hash-table :test #'equal)
@@ -786,6 +790,14 @@ A close queued while offline reaches the helper only after replay."
           (puthash id t threads))))
     (hash-table-count threads)))
 
+(defun t3-shell--drop-subscription (env id)
+  "Close thread ID's subscription on ENV; ignore its frames until that is answered."
+  (let ((closing (cons env id)))
+    (push closing t3-shell--closing)
+    (t3-shell-request env "close" `((threadId . ,id))
+                      (lambda (_result _failure)
+                        (setq t3-shell--closing (delq closing t3-shell--closing))))))
+
 (defun t3-shell-close-session (session)
   "Forget SESSION and drop its thread subscription."
   (setq t3-shell--sessions (delq session t3-shell--sessions))
@@ -794,7 +806,7 @@ A close queued while offline reaches the helper only after replay."
     ;; Another session (a second view) may still use the subscription.
     (when (and id (not (t3-shell-find-session env id)))
       (if (eq (t3-shell-env-state env) 'connected)
-          (t3-shell-request env "close" `((threadId . ,id)) #'ignore)
+          (t3-shell--drop-subscription env id)
         (cl-pushnew id (gethash env t3-shell--closes-after-reconnect) :test #'equal))))
   (t3-shell--emit "clean-up" session))
 
@@ -861,6 +873,9 @@ Its thread was deleted."
 
 (defun t3-shell--on-event (env frame)
   (pcase (alist-get 'event frame)
+    ((and (or "thread" "thread-failed")
+          (guard (seq-some (lambda (closing) (and (eq env (car closing)) (equal (cdr closing) (alist-get 'threadId frame))))
+                           t3-shell--closing))))
     ("thread"
      (let* ((id (alist-get 'threadId frame))
             (projection (alist-get 'projection frame)))
@@ -930,7 +945,7 @@ Its thread was deleted."
       (when new-id (puthash url new-id t3-shell--last-env-ids))
       (dolist (id (gethash env t3-shell--closes-after-reconnect))
         (unless (t3-shell-find-session env id)
-          (t3-shell-request env "close" `((threadId . ,id)) #'ignore)))
+          (t3-shell--drop-subscription env id)))
       (remhash env t3-shell--closes-after-reconnect)
       (when (and new-id (not (eql (gethash url t3-shell--refreshed-generation) gen)))
         (puthash url gen t3-shell--refreshed-generation)
