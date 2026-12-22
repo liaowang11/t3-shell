@@ -15,11 +15,11 @@
 
 (ert-deftest t3-shell-util-wrapped-text-shows-no-fringe-arrows ()
   (with-temp-buffer
-    (let ((others (default-value 'fringe-indicator-alist)))
+    (let ((others (copy-tree (default-value 'fringe-indicator-alist)))) ; nil without a window system
       (t3-shell-wrap-lines)
       (should (equal '(nil nil) (alist-get 'continuation fringe-indicator-alist)))
       (should (equal (alist-get 'truncation others) (alist-get 'truncation fringe-indicator-alist)))
-      (should (alist-get 'continuation (default-value 'fringe-indicator-alist)))
+      (should (equal others (default-value 'fringe-indicator-alist)))
       (should (and word-wrap word-wrap-by-category (not truncate-lines))))))
 
 (ert-deftest t3-shell-util-redraw-keeps-each-window-on-its-row ()
