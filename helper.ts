@@ -123,6 +123,7 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
+  type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ThreadStreamItem,
   ResponseContextRecord,
   ThreadContextRecord,
@@ -151,6 +152,7 @@ import { presentThreadShell, type PendingSubagentRequest } from "@t3tools/client
 import { createInboxReturnTracker, sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/threadInbox";
 import { canSnooze, effectiveSnoozed, resolveSnoozePresets, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { executeThreadUndo, planThreadUndo, type ThreadUndoPlan, type ThreadUndoStep } from "@t3tools/client-runtime/state/thread-undo";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { workEntryHiddenByToolCallVisibility } from "@t3tools/client-runtime/work-log/presentation";
 import { htmlRenderFromToolItem, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
@@ -386,6 +388,10 @@ interface Detail {
   keep: boolean;
   publishing?: Promise<void> | undefined;
   republishing?: Promise<void> | undefined;
+  // The provider's predicted next prompt, and the text last offered for it.
+  suggestion?: OrchestrationV2PromptSuggestion;
+  suggestionWatch?: AbortController | undefined;
+  offered?: string | null;
 }
 interface SettledPageState {
   readonly project: ProjectId | undefined;
@@ -445,6 +451,7 @@ interface Session {
   focus?: ThreadId | undefined;
   // What `projects' needs of the server configuration, until something changes it.
   projectConfig?: Promise<{ scratchWorkspaceRoot?: string | undefined }> | undefined;
+  promptSuggestions?: boolean;
   watchRows?: boolean;
   rowsTimer?: ReturnType<typeof setTimeout> | undefined;
   rowsDue?: number;
@@ -981,9 +988,12 @@ function runSocket(session: Session, url: string) {
           session.groupsEnabled = session.threadGroups && "threadGroupsEnabled" in event.config.settings &&
             event.config.settings.threadGroupsEnabled === true;
           session.projectConfig = Promise.resolve({ scratchWorkspaceRoot: event.config.scratchWorkspaceRoot });
+          setPromptSuggestions(session, event.config.settings.promptSuggestionsEnabled === true);
         } else if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
           session.projectConfig = undefined;
           rowsChanged(session);
+          // The event carries no settings.  The read is shared with the next one for the projects.
+          if (session.details.size) void readProjectConfig(session).catch(() => {});
         } else if (event.type === "discoveryUpdated") session.projectConfig = undefined;
         const providers = event.type === "snapshot" ? event.config.providers
           : event.type === "providerStatuses" ? event.payload.providers : undefined;
@@ -1089,6 +1099,7 @@ async function writeDetail(session: Session, detail: Detail): Promise<void> {
       ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
   stdout.write(`${line}\n`, () => resolve());
+  offerSuggestion(session, detail);
   return promise;
 }
 
@@ -1102,6 +1113,42 @@ function publishDetail(session: Session, detail: Detail): Promise<void> {
     });
   }
   return detail.publishing = writeDetail(session, detail).finally(() => { detail.publishing = undefined; });
+}
+
+// T3's own rule: a suggestion counts while the run that produced it is the last one that ran.
+function offerSuggestion(session: Session, detail: Detail): void {
+  const run = detail.suggestion && detail.projection &&
+    latestExecutedRun(detail.projection.runs.filter((candidate) => candidate.status !== "rolled_back"));
+  const text = run && run.id === detail.suggestion?.runId && run.status === "completed" ? detail.suggestion.text : null;
+  if (text === (detail.offered ?? null) || !session.connected || session.details.get(detail.id) !== detail) return;
+  detail.offered = text;
+  emit({ event: "prompt-suggestion", threadId: detail.id, text });
+}
+
+// Older servers do not know the setting or the stream, so only the setting turns it on.
+function watchSuggestion(session: Session, detail: Detail): void {
+  if (session.promptSuggestions !== true) {
+    detail.suggestionWatch?.abort();
+    detail.suggestionWatch = undefined;
+    detail.suggestion = null;
+    offerSuggestion(session, detail);
+  } else if (detail.suggestionWatch === undefined && session.client !== undefined) {
+    const watch = detail.suggestionWatch = new AbortController();
+    void Effect.runPromise(session.client[rpc.subscribePromptSuggestion]({ threadId: detail.id }).pipe(
+      Stream.runForEach((suggestion) => Effect.sync(() => {
+        if (watch.signal.aborted) return;
+        detail.suggestion = suggestion;
+        offerSuggestion(session, detail);
+      })),
+      // A missing suggestion is no fault of the thread.
+    ), { signal: AbortSignal.any([detail.lifetime.signal, watch.signal]) }).catch(() => {});
+  }
+}
+
+function setPromptSuggestions(session: Session, enabled: boolean): void {
+  if (session.promptSuggestions === enabled) return;
+  session.promptSuggestions = enabled;
+  for (const detail of session.details.values()) watchSuggestion(session, detail);
 }
 
 function failDetail(session: Session, detail: Detail, error: unknown): void {
@@ -1160,7 +1207,10 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
         session.openings.delete(detail.id);
         savedThreads = savedThreads.filter((cursor) => cursor.projection.thread.id !== detail.id);
         return Effect.promise(() => session.connected ? publishDetail(session, detail) : Promise.resolve())
-          .pipe(Effect.andThen(Effect.sync(() => detail.initial.resolve())));
+          .pipe(Effect.andThen(Effect.sync(() => {
+            detail.initial.resolve();
+            watchSuggestion(session, detail);
+          })));
       }
       case "unknown-event":
         if (detail.projection !== undefined) detail.sequence = Math.max(detail.sequence, item.sequence);
@@ -1451,8 +1501,16 @@ async function readServerConfig(session: ConnectedSession) {
     "Could not read the T3 environment configuration.");
   session.groupsEnabled = session.threadGroups && "threadGroupsEnabled" in config.settings &&
     config.settings.threadGroupsEnabled === true;
+  setPromptSuggestions(session, config.settings.promptSuggestionsEnabled === true);
   // The pinned project/model settings functions accept full ServerSettings.
   return { ...config, settings: { ...config.settings, usageLimitSources: {} } };
+}
+
+function readProjectConfig(session: Session) {
+  return session.projectConfig ??= readServerConfig(session as ConnectedSession).catch((error: unknown) => {
+    session.projectConfig = undefined;
+    throw error;
+  });
 }
 
 function scratchProject(project: OrchestrationProjectShell, root: string | undefined): boolean {
@@ -2880,10 +2938,7 @@ async function handle(method: unknown, params: Params) {
     }
     case "projects": {
       const session = attached();
-      const { scratchWorkspaceRoot } = await (session.projectConfig ??= readServerConfig(session).catch((error: unknown) => {
-        session.projectConfig = undefined;
-        throw error;
-      }));
+      const { scratchWorkspaceRoot } = await readProjectConfig(session);
       const grouping = groupingPreferences(params);
       const environmentId = session.environmentId!;
       return Array.from(session.projects.values(), (project) => {

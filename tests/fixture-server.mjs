@@ -180,8 +180,10 @@ export function threadProjection(id, count, size = 60) {
   };
 }
 
-// Serve one environment.  RPC, when given, may answer a frame itself and return true; HISTORY is the older-history page.
-export async function startServer({ rpc, history, descriptor = environment, port = 0 } = {}) {
+// Serve one environment.  RPC, when given, may answer a frame itself and return true; HISTORY is the older-history page;
+// SETTINGS add to the server settings.
+export async function startServer({ rpc, history, settings = {}, descriptor = environment, port = 0 } = {}) {
+  const config = { ...serverConfig, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
   const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
   const server = http.createServer((req, res) => {
@@ -209,9 +211,9 @@ export async function startServer({ rpc, history, descriptor = environment, port
             snapshot: { schemaVersion: 1, snapshotSequence: 1, threads: [thread], archivedThreads: [], projects: [project] } });
         case "subscribeServerConfig":
           state.config = send;
-          return send({ version: 1, type: "snapshot", config: serverConfig });
+          return send({ version: 1, type: "snapshot", config });
         case "server.getConfig":
-          return wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: serverConfig } });
+          return wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value: config } });
         case "orchestration.subscribeThread":
           state.threads.set(frame.payload.threadId, send);
           return send(...(frame.payload.afterSequence !== undefined ? [] : [{ kind: "snapshot", snapshotSequence: 1,

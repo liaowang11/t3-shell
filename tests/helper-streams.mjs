@@ -156,3 +156,40 @@ await scenario("Projects re-read the server configuration only after it changed.
   for (let i = 0; i < 3; i++) await helper.request("projects");
   assert.equal(configReads(server), before + 1);
 });
+
+const run = (id, ordinal, status) => ({ id, threadId: "a", ordinal, providerInstanceId: "codex", modelSelection: thread.modelSelection,
+  providerThreadId: null, userMessageId: `${id}-m`, rootNodeId: null, activeAttemptId: null, status, requestedAt: "2026-12-08T01:00:00.000Z",
+  startedAt: "2026-12-08T01:00:00.000Z", completedAt: status === "running" ? null : "2026-12-08T01:00:00.000Z", checkpointId: null, contextHandoffId: null });
+for (const enabled of [true, false]) {
+  let suggest;
+  let live;
+  await scenario(enabled ? "A suggested prompt is offered while its run is the latest one." : "No suggestion is asked for when the server has them off.", {
+    settings: { promptSuggestionsEnabled: enabled },
+    rpc(frame, send) {
+      if (frame.tag === "orchestration.subscribePromptSuggestion") { suggest = send; send(null); return true; }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      live = send;
+      send({ kind: "snapshot", snapshotSequence: 1, projection: { ...threadProjection("a", 2), runs: [run("run-1", 1, "completed")] } },
+        { kind: "synchronized" });
+      return true;
+    },
+  }, async ({ server, helper }) => {
+    await helper.request("open", { threadId: "a", keep: true });
+    if (!enabled) {
+      await sleep(100);
+      assert.equal(server.calls.some((call) => call.tag === "orchestration.subscribePromptSuggestion"), false);
+      return;
+    }
+    for (let i = 0; suggest === undefined && i < 200; i++) await sleep(5);
+    assert.ok(suggest, "The helper never asked for suggestions");
+    const offered = (event) => event.event === "prompt-suggestion";
+    let mark = helper.events.length;
+    suggest({ runId: "run-0", text: "from an older run" });
+    suggest({ runId: "run-1", text: "Run the tests" });
+    assert.deepEqual(await helper.event(offered, mark), { event: "prompt-suggestion", threadId: "a", text: "Run the tests" });
+    mark = helper.events.length;
+    live({ kind: "event", sequence: 2, event: { id: "e2", threadId: "a", type: "run.created", occurredAt: "2026-12-08T01:00:00.000Z",
+      payload: run("run-2", 2, "running") } });
+    assert.equal((await helper.event(offered, mark)).text, null);
+  });
+}
