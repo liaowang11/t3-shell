@@ -2355,28 +2355,31 @@ Otherwise ask; never infer a destination from shell buffer order or its
 
 (defun t3-shell--put-editor-context (beg end region target &optional send prompt)
   "Stage BEG..END in TARGET, or SEND it with PROMPT.  REGION includes text."
-  (let* ((shell (t3-shell--target-shell target))
-         (payload (t3-shell--editor-context shell beg end region)))
-    (with-current-buffer shell
-      (let ((owner (t3-shell-session-env-id t3-shell--session))
-            (now (t3-shell-env-id (t3-shell-session-env t3-shell--session))))
-        (when (and owner now (not (equal owner now)))
-          (user-error "Target shell belongs to the previous environment at this URL")))
-      (when (or t3-shell-compose--editing t3-shell-compose--opening-edit)
-        (user-error "Finish editing the queued prompt first; nothing changed"))
-      (when (and send (or (not (string-empty-p (t3-shell--input))) t3-shell-compose--files
-                          t3-shell-compose--fresh (t3-shell--context-viewport-draft-p shell)))
-        (user-error "Target already has a draft; use t3-shell-stage-region to append without sending"))
-      (when (and send (or (t3-shell--pending-question t3-shell--session)
-                          (t3-shell--pending-approvals t3-shell--session)))
-        (user-error "Resolve the pending request first; nothing sent"))
-      (goto-char (point-max))
-      (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
-      (when (and send prompt (not (string-blank-p prompt))) (insert (string-trim prompt) "\n"))
-      (insert payload)
-      (when send (t3-shell-send-input)))
+  (let ((shell (t3-shell--target-shell target)))
+    (t3-shell--stage-text shell (t3-shell--editor-context shell beg end region) send prompt)
     (t3-shell--display-buffer shell)
     shell))
+
+(defun t3-shell--stage-text (shell text &optional send prompt)
+  "Append TEXT to SHELL's draft without showing it, or SEND it after PROMPT."
+  (with-current-buffer shell
+    (let ((owner (t3-shell-session-env-id t3-shell--session))
+          (now (t3-shell-env-id (t3-shell-session-env t3-shell--session))))
+      (when (and owner now (not (equal owner now)))
+        (user-error "Target shell belongs to the previous environment at this URL")))
+    (when (or t3-shell-compose--editing t3-shell-compose--opening-edit)
+      (user-error "Finish editing the queued prompt first; nothing changed"))
+    (when (and send (or (not (string-empty-p (t3-shell--input))) t3-shell-compose--files
+                        t3-shell-compose--fresh (t3-shell--context-viewport-draft-p shell)))
+      (user-error "Target already has a draft; use t3-shell-stage-region to append without sending"))
+    (when (and send (or (t3-shell--pending-question t3-shell--session)
+                        (t3-shell--pending-approvals t3-shell--session)))
+      (user-error "Resolve the pending request first; nothing sent"))
+    (goto-char (point-max))
+    (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
+    (when (and send prompt (not (string-blank-p prompt))) (insert (string-trim prompt) "\n"))
+    (insert text)
+    (when send (t3-shell-send-input))))
 
 ;;;###autoload
 (defun t3-shell-insert-context (&optional target)
