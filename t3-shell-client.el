@@ -102,6 +102,10 @@ manually."
 (defvar t3-shell--helper-update-declined nil
   "Non-nil after the user kept an existing stale helper during this session.")
 
+(defvar t3-shell--helper-answer nil
+  "Nil, or a list that holds the answer to the missing or stale helper prompt.
+Bound around connects that must share one prompt, or show none.")
+
 (defvar t3-shell--helper-stale-warned nil
   "Non-nil once a stale-helper warning was shown during this session.")
 
@@ -970,6 +974,18 @@ up-to-date local or cached helper exists."
   (when (process-live-p (t3-shell-env-process env))
     (delete-process (t3-shell-env-process env))))
 
+(defun t3-shell--go-offline (env &optional reason)
+  "Stop ENV's helper and its retries, for REASON if given, and tell listeners.
+They are told even if ENV was already disconnected: it no longer retries."
+  (let ((down (eq (t3-shell-env-state env) 'disconnected)))
+    (setf (t3-shell-env-wanted env) nil
+          (t3-shell-env-handshake-in-flight env) nil)
+    (t3-shell--stop-helper env)
+    ;; Without a process to stop, no sentinel has changed the state.
+    (when (or reason (not (eq (t3-shell-env-state env) 'disconnected)))
+      (t3-shell--set-state env 'disconnected reason))
+    (when down (run-hook-with-args 't3-shell-client-state-functions env))))
+
 (defun t3-shell--set-state (env state &optional message code)
   (let ((changed (not (eq state (t3-shell-env-state env))))
         (stop-helper nil)
@@ -1165,7 +1181,9 @@ flight, enqueue ON-READY to run with (PROCESS ERROR) and return `updating'."
            (t
             (let ((mode (t3-shell--normalize-auto-install-mode)))
               (when (eq mode 'ask)
-                (setq mode (t3-shell--ask-helper-action fallback staleness)))
+                (setq mode (or (car t3-shell--helper-answer)
+                               (t3-shell--ask-helper-action fallback staleness)))
+                (when t3-shell--helper-answer (setcar t3-shell--helper-answer mode)))
               (pcase mode
                 ((or 'download 'build 'auto)
                  (setq t3-shell--helper-update-in-flight t)
@@ -1400,7 +1418,9 @@ PARAMS is an alist (or nil).  Returns the request id."
                            (setf (t3-shell-env-reconnect-timer env) nil)
                            (when (and (t3-shell-env-wanted env)
                                       (eq (t3-shell-env-state env) 'disconnected))
-                             (t3-shell--connect env nil))))))))
+                             ;; Nobody asked for this attempt just now: never prompt.
+                             (let ((t3-shell--helper-answer (list 'skip)))
+                               (t3-shell--connect env nil)))))))))
 
 (defvar t3-shell--supplied-token-env nil
   "Environment whose immediate bearer handshake already has its explicit token.")
@@ -1503,20 +1523,37 @@ A newer attempt supersedes this one: GENERATION tells their replies apart."
        (run-hook-with-args 't3-shell-client-state-functions env))
      (when callback (funcall callback (and (not failure) env) failure)))))
 
+(defun t3-shell--helper-start-failure (err)
+  "Say why ERR kept the helper from starting."
+  (if (eq (car err) 'file-missing)
+      (format "Cannot run %s; install it or add its directory to `exec-path'" (car (last err)))
+    (error-message-string err)))
+
 (defun t3-shell--connect (env callback)
   (when (and (eq (t3-shell-env-auth-mode env) 'bearer)
              (not (eq env t3-shell--supplied-token-env)))
     (t3-shell--refresh-token env))
-  (let ((start (t3-shell--start-helper
-                env
-                (lambda (_proc failure)
-                  (if failure
-                      (progn
+  (let ((start (condition-case err
+                   (t3-shell--start-helper
+                    env
+                    (lambda (_proc failure)
+                      (cond
+                       ((not (t3-shell-env-wanted env))
+                        (t3-shell--go-offline env)
+                        (when callback (funcall callback nil "Disconnected before the helper was ready")))
+                       (failure
                         (setf (t3-shell-env-handshake-in-flight env) nil)
                         (t3-shell--set-state env 'disconnected failure)
                         (when callback (funcall callback nil failure)))
-                    (t3-shell--send-connect env callback))))))
-    (unless (eq start 'updating)
+                       (t (t3-shell--send-connect env callback)))))
+                 ;; Trying again changes nothing here; the user has to act.
+                 (error
+                  (let ((failure (t3-shell--helper-start-failure err)))
+                    (t3-shell--go-offline env failure)
+                    (message "T3 Shell (%s): %s" (t3-shell-env-label env) failure)
+                    (when callback (funcall callback nil failure))
+                    'failed)))))
+    (unless (memq start '(updating failed))
       (t3-shell--send-connect env callback))))
 
 (defun t3-shell--forget-typed-secret (command)
@@ -1775,9 +1812,9 @@ confirm first; answering no does nothing."
                 (t3-shell--pairing-request
                  env "unpair" `((url . ,url) (authDir . ,(expand-file-name t3-shell-auth-directory)))
                  (lambda (result failure)
-                   (t3-shell--stop-helper env)
                    (when (and (not failure) (eq (t3-shell-env-auth-mode env) 'pairing))
                      (setf (t3-shell-env-auth-failed env) 'unpaired))
+                   (t3-shell--go-offline env)
                    (let ((removed (t3-shell-truthy (alist-get 'removed result))))
                      (if callback
                          (funcall callback removed failure)
@@ -1902,7 +1939,8 @@ CALLBACK receives the connected environments when this batch settles."
                   (cl-remove-duplicates t3-shell-servers :test #'equal :from-end t
                                         :key (lambda (server)
                                                (t3-shell--environment-key (plist-get server :url))))))
-        (left 0))
+        (left 0)
+        (t3-shell--helper-answer (list nil)))
     (if (null servers)
         (when callback (funcall callback (t3-shell-connected-environments)))
       (setq left (length servers))
@@ -1951,8 +1989,7 @@ choose among the servers that are connected, connecting or retrying."
           (or (t3-shell--environments-on) (user-error "No T3 server is connected"))
           "All servers")))
   (dolist (env (if (eq env 'all) (t3-shell--environments-on) (list env)))
-    (setf (t3-shell-env-wanted env) nil)
-    (t3-shell--stop-helper env)))
+    (t3-shell--go-offline env)))
 
 ;;;###autoload
 (defun t3-shell-reconnect-now (env)

@@ -244,6 +244,7 @@
       (should-not (or (t3-shell-env-wanted one) (t3-shell-env-wanted two)))
       ;; One server: no prompt and no "all" choice.
       (remhash (t3-shell-env-url two) t3-shell--environments)
+      (setf (t3-shell-env-state one) 'connected)
       (setq offered nil stopped nil)
       (call-interactively #'t3-shell-disconnect)
       (should-not offered)
