@@ -32,6 +32,8 @@
        (t3-shell-test-wait "rows at rest" (lambda () (eq 'done (car (t3-shell-row-status (t3-shell-row env (t3-shell-session-thread-id (t3-shell-test-session shell))))))) 60))
      (switch-to-buffer alpha)
      (setq t3-recall-test-reads nil)
+     ;; The picker opens before slow first prompts arrive; here they are compared.
+     (setq t3-shell-resume-fetch-wait 20)
      ;; The picker: actions, then the project's threads annotated, then the archive entry.
      (t3-recall-test-show-picker "01-resume-picker" (list :path "/" :settle 3000)
                                  (lambda () (t3-shell--pick env project))

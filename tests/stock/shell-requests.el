@@ -5,7 +5,7 @@
   "Press the last button LABEL in SHELL (the newest card)."
   (with-current-buffer shell
     (goto-char (point-max))
-    (unless (search-backward (concat "[ " label " ]") nil t) (error "No %s button" label))
+    (unless (search-backward (concat "[ " label) nil t) (error "No %s button" label))
     (forward-char 2)
     (t3-shell-ui-press)))
 
