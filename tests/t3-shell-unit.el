@@ -268,6 +268,26 @@
       (when buffer (kill-buffer buffer))
       (delete-directory dir t))))
 
+;; Times stay out of the text: the first line of a message tells its own.
+(ert-deftest t3-shell-messages-tell-their-time-as-help ()
+  (with-environment-variables (("TZ" "UTC"))
+    (let* ((blocks (lambda (status)
+                     (t3-shell-ui-blocks
+                      `((visibleTurnItems
+                         . (((item . ((id . "u") (type . "user_message") (text . "go on") (status . "completed")
+                                      (startedAt . "2026-12-23T10:00:00.500Z") (updatedAt . "2026-12-23T10:00:09.000Z"))))
+                            ((item . ((id . "a") (type . "assistant_message") (text . "Done, see [log](log.txt).\n\nMore.") (status . ,status)
+                                      (startedAt . "2026-12-23T10:01:00.000Z") (updatedAt . "2026-12-23T10:02:03.000Z")))))))
+                      nil)))
+           (help (lambda (text found) (get-text-property (string-search found text) 'help-echo text)))
+           (done (funcall blocks "completed")) (answer (cdr (assoc "a" done))))
+      (should (equal "Sent Wed 2026-12-23 10:00:00" (funcall help (cdr (assoc "u" done)) "go on")))
+      (should (equal "Answered Wed 2026-12-23 10:02:03" (funcall help answer "Done")))
+      (should (equal "log.txt" (funcall help answer "log")))
+      (should-not (funcall help answer "More"))
+      (should-not (string-search "10:0" (mapconcat #'cdr done)))
+      (should-not (funcall help (cdr (assoc "a" (funcall blocks "running"))) "Done")))))
+
 ;; Stock marks a steer: "Steer · waiting to be read" until the agent reads it, then "Steer".
 (ert-deftest t3-shell-ui-steer-marker ()
   (let ((block (lambda (status)

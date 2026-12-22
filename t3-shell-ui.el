@@ -865,6 +865,20 @@ This is stock's stripAttachmentOnlyBootstrapPrompt."
 `t3-shell-viewport' binds this to nil on view pages so prompts appear without
 a shell prefix, matching `agent-shell' viewports.")
 
+(defun t3-shell-ui--with-time (text label time)
+  "TEXT whose first line says in its help LABEL and TIME, an ISO 8601 time.
+\\[display-local-help] shows it at point.  Links and buttons keep their own help."
+  (if-let* ((time (t3-shell-time time)))
+      (let ((help (concat label (format-time-string " %a %F %T" time)))
+            (end (or (string-search "\n" text) (length text)))
+            (pos 0))
+        (while (< pos end)
+          (let ((next (next-single-property-change pos 'help-echo text end)))
+            (unless (get-text-property pos 'help-echo text) (put-text-property pos next 'help-echo help text))
+            (setq pos next)))
+        text)
+    text))
+
 (defun t3-shell-ui--user-block (item)
   (let* ((text (t3-shell-ui-strip-bootstrap (or (alist-get 'text item) "")))
          (records (append (alist-get 'records (alist-get 'context item)) nil))
@@ -890,7 +904,9 @@ a shell prefix, matching `agent-shell' viewports.")
                 ;; Stock FreshSessionRow: /clear started a new provider session here.
                 (propertize "  ── New session ──\n" 'face 't3-shell-dim)
               "")
-            (propertize (concat prompt body "\n") 't3-shell-turn t)
+            (propertize (t3-shell-ui--with-time (concat prompt body "\n") "Sent"
+                                                (or (alist-get 'startedAt item) (alist-get 'updatedAt item)))
+                        't3-shell-turn t)
             (if files (concat (propertize (concat meta-pad "◈ ") 'face 't3-shell-dim) (string-join files ", ") "\n") "")
             ;; Stock UserMessageIntentMarker.
             (if (member (alist-get 'inputIntent item) '("steer" "promoted_queued_to_steer"))
@@ -1395,7 +1411,12 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                            ("user_message" (t3-shell-ui--cached-prompt item previous-markdown next-markdown))
                            ("assistant_message"
                             (let ((text (alist-get 'text item)))
-                              (and (t3-shell-string text) (concat (t3-shell-ui--cached-markdown id text previous-markdown next-markdown) "\n"))))
+                              (when (t3-shell-string text)
+                                (let ((block (concat (t3-shell-ui--cached-markdown id text previous-markdown next-markdown) "\n")))
+                                  ;; A growing answer's time would change with every chunk.
+                                  (if (equal (alist-get 'status item) "completed")
+                                      (t3-shell-ui--with-time block "Answered" (alist-get 'updatedAt item))
+                                    block)))))
                            ("proposed_plan"
                             (concat (propertize "  ☰ Proposed plan" 'face 't3-shell-fragment-label)
                                     "  "

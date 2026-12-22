@@ -387,7 +387,7 @@ The shell prompt and the viewport compose page use the same attachment controls:
 `C-c C-d` removes a staged attachment. You can also drop local files onto
 either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
-Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss).
+Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 A delegated approval names the child thread and host that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit
