@@ -797,7 +797,7 @@
             (should (string-prefix-p "please explain\n" text))
             (should-not (string-match-p "^[ \t]+[^ \t\n]" text))
             (kill-ring-save (point-min) (point-max))
-            (should (equal text (current-kill 0)))))
+            (should (equal-including-properties text (current-kill 0)))))
         ;; The shell keeps its own column.
         (with-current-buffer shell
           (goto-char (point-min))

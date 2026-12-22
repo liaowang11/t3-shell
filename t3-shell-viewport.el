@@ -628,6 +628,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   (setq-local word-wrap t)
   (setq-local t3-shell-ui--inset "  ")
   (setq-local font-lock-defaults '(nil t))
+  (setq-local filter-buffer-substring-function #'t3-shell-ui-filter-substring)
   (setq-local mode-line-process (t3-shell-viewport--actions-hint 't3-shell-viewport-view-mode-map))
   (setq-local header-line-format
               '((:eval (t3-shell-viewport--header-line-format))))

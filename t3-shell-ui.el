@@ -1721,6 +1721,16 @@ Each is (OLD-POS NEW-POS LENGTH).  This is a patience diff's anchor step."
     (add-text-properties 0 (length string) '(read-only t front-sticky (read-only) rear-nonsticky nil) string)
     string))
 
+(defun t3-shell-ui-filter-substring (beg end &optional delete)
+  "The text from BEG to END for a kill or copy, deleting it when DELETE.
+Transcript text is plain, so it takes no faces, links or indentation to
+another buffer.  Input text keeps its properties: they hold references."
+  (let* ((input (bound-and-true-p t3-shell--input-start))
+         (plain (if input (max 0 (- (min end input) beg)) (- end beg)))
+         (text (if delete (delete-and-extract-region beg end) (buffer-substring beg end))))
+    (set-text-properties 0 plain nil text)
+    text))
+
 (defvar t3-shell-ui--places nil
   "Markers for point, mark and each window during `t3-shell-ui-update'.")
 
