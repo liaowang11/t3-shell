@@ -20,6 +20,21 @@
   (should-not (t3-shell-lifecycle-check-side-command (t3-lifecycle-unit--draft) "an ordinary prompt"))
   (should-error (t3-shell-lifecycle-check-side-command (t3-lifecycle-unit--draft) "/btw why") :type 'user-error))
 
+;; The viewport loads only when first used; two open shells used to be enough for `void-variable'.
+(ert-deftest t3-shell-lifecycle-mention-count-without-the-viewport ()
+  (should-not (featurep 't3-shell-viewport))
+  (let* ((session (t3-lifecycle-unit--draft))
+         (buffer (t3-shell--session-buffer session))
+         (other (t3-shell--session-buffer (t3-lifecycle-unit--draft))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (should (= 0 (t3-shell-lifecycle--mention-count session)))
+          (goto-char (point-max))
+          (insert (propertize "@a.el" 't3-shell-mention "a.el" 't3-shell-mention-cwd "/w"))
+          (should (= 1 (t3-shell-lifecycle--mention-count session))))
+      (kill-buffer buffer)
+      (kill-buffer other))))
+
 ;; Bare /side and /side QUESTION on a draft say why and keep the prompt; nothing is sent or launched.
 (ert-deftest t3-shell-lifecycle-side-on-draft-keeps-prompt ()
   (let* ((session (t3-lifecycle-unit--draft))

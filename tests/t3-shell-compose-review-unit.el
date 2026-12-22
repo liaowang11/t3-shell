@@ -151,6 +151,20 @@
                                           (buffer-string))))))
         (delete-directory dir t)))))
 
+;; "Paste with references" already did this; plain yank said "Text is read-only".
+(ert-deftest t3-shell-yank-in-the-transcript-goes-to-the-prompt ()
+  (t3-shell-compose-review--with-shell "t"
+    (let ((kill-ring nil) (interprogram-paste-function nil))
+      (kill-new "pasted")
+      (t3-shell--set-input "draft ")
+      (goto-char (point-min))
+      (call-interactively #'t3-shell-yank)
+      (should (equal "draft pasted" (t3-shell--input)))
+      ;; Inside the prompt it goes where point is.
+      (goto-char t3-shell--input-start)
+      (call-interactively #'t3-shell-yank)
+      (should (equal "pasteddraft pasted" (t3-shell--input))))))
+
 ;; T3 can start a queued prompt while it is being edited; saving it could then only fail.
 (ert-deftest t3-shell-compose-review-edited-prompt-starts ()
   (dolist (changed '(nil t))

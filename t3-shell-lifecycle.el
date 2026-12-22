@@ -40,6 +40,7 @@
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
 (defvar t3-shell-viewport--session)
+(defvar t3-shell-viewport--compose-snapshot)
 
 ;;;; Helpers
 
@@ -648,7 +649,7 @@ given, receives (REF FAILURE); interactively a failure is shown."
          ,@(and base '((base . t)))
          ,@(when-let* ((path (alist-get 'worktreePath strategy))) `((worktreePath . ,path)))
          ;; Mentions were searched in the current checkout; T3 refuses to move them elsewhere.
-         ,@(and (t3-shell-compose-mentions) '((keepCheckout . t))))
+         ,@(and (> (t3-shell-lifecycle--mention-count session) 0) '((keepCheckout . t))))
        (lambda (result failure)
          (if failure (funcall done nil failure)
            (let ((name (alist-get 'refName result)))
@@ -736,15 +737,22 @@ CHOOSE-BRANCH means a branch is chosen next, as `t3-shell-choose-branch' does."
         (plist-get (t3-shell-session-draft session) :workspace-strategy)))
 
 (defun t3-shell-lifecycle--mention-count (session)
-  "How many `@' mentions SESSION's composers hold: its shell and its compose page."
-  (let ((count 0))
-    (dolist (buffer (buffer-list))
-      (when (and (buffer-local-value 't3-shell--input-start buffer)
-                 (or (eq buffer (t3-shell-session-buffer session))
-                     (eq session (buffer-local-value 't3-shell-viewport--session buffer))))
-        (with-current-buffer buffer
-          (cl-incf count (length (cdr (ignore-errors (t3-shell-compose-mentions))))))))
-    count))
+  "How many `@' mentions SESSION's drafts hold.
+They are in its shell, on its compose page or parked behind its view page."
+  (let ((count 0)
+        (add (lambda () (length (cdr (ignore-errors (t3-shell-compose-mentions)))))))
+    (dolist (buffer (buffer-list) count)
+      ;; The viewport may not be loaded.
+      (let ((page (and (featurep 't3-shell-viewport)
+                       (eq session (buffer-local-value 't3-shell-viewport--session buffer)))))
+        (when (and (buffer-local-value 't3-shell--input-start buffer)
+                   (or page (eq buffer (t3-shell-session-buffer session))))
+          (cl-incf count (with-current-buffer buffer (funcall add))))
+        (when-let* ((page)
+                    (parked (plist-get (buffer-local-value 't3-shell-viewport--compose-snapshot buffer) :string)))
+          (with-temp-buffer
+            (insert parked)
+            (let ((t3-shell--input-start (point-min))) (cl-incf count (funcall add)))))))))
 
 (defun t3-shell-lifecycle--destination-message (session before)
   "Say where SESSION's draft goes now; BEFORE is its checkout before the change."

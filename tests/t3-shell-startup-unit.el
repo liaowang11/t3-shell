@@ -453,3 +453,15 @@
       (should (member "Connect to T3 server (default All configured servers): " prompts))
       (should (equal '(("T3 server URL (default http://127.0.0.1:3773): " nil "http://127.0.0.1:3773"))
                      strings)))))
+
+(ert-deftest t3-shell-autoloads-are-the-commands-they-claim-to-be ()
+  (let (claimed (seen 0))
+    (mapatoms (lambda (symbol)
+                (when (and (string-prefix-p "t3-shell" (symbol-name symbol)) (autoloadp (symbol-function symbol)))
+                  (push (cons symbol (and (commandp symbol) t)) claimed))))
+    (dolist (claim claimed)
+      (autoload-do-load (symbol-function (car claim)) (car claim))
+      (cl-incf seen)
+      (should (equal claim (cons (car claim) (and (commandp (car claim)) t)))))
+    (should (> seen 20))))
+

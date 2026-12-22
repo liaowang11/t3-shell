@@ -1322,14 +1322,14 @@ PARAMS is an alist (or nil).  Returns the request id."
     id))
 
 (defun t3-shell-request-sync (env method &optional params timeout)
-  "Call METHOD on ENV and wait for its result; signal an error on failure."
+  "Call METHOD on ENV and wait for its result; signal a `user-error' on failure."
   (let (done result failure)
     (t3-shell-request env method params (lambda (value err) (setq result value failure err done t)) timeout)
     (let ((deadline (+ (float-time) (or timeout (t3-shell--request-seconds env method params)))))
       (while (and (not done) (< (float-time) deadline))
         (accept-process-output nil 0.05)))
-    (cond ((not done) (error "T3 did not answer %s" method))
-          (failure (error "%s" failure))
+    (cond ((not done) (user-error "T3 did not answer %s" method))
+          (failure (user-error "%s" failure))
           (t result))))
 
 ;;;; Connecting

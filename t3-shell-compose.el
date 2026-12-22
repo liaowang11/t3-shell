@@ -490,10 +490,11 @@ Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
 
 (defun t3-shell-yank (&optional arg)
   "Attach the image on the clipboard, or `yank' when it holds text or no image.
-ARG is as in `yank'."
-  (interactive "*P" t3-shell-mode t3-shell-viewport-compose-mode)
+ARG is as in `yank'.  From the transcript it goes to the end of the prompt."
+  (interactive "P" t3-shell-mode t3-shell-viewport-compose-mode)
   (unless (and (null arg) (display-graphic-p) (not (t3-shell-compose--clipboard-text-p))
                (condition-case nil (progn (t3-shell-paste-image) t) (user-error nil)))
+    (when (and t3-shell--input-start (< (point) t3-shell--input-start)) (goto-char (point-max)))
     (yank arg)))
 (put 't3-shell-yank 'delete-selection 'yank)
 

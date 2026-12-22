@@ -1055,7 +1055,8 @@ Point goes to the thread you came from, if the sidebar lists it."
   (interactive)
   (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
     (if (eq (window-buffer) buffer)
-        (delete-window)
+        ;; As the only window it cannot go, so it shows what was there before.
+        (if (eq t (window-deletable-p)) (delete-window) (quit-window))
       (with-current-buffer buffer
         (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
       (t3-shell-sidebar--watch)

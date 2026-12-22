@@ -2270,3 +2270,15 @@
           (should (eq command (or (lookup-key map (kbd key)) 'quit-window)))))
       (dolist (key (append '("j" "k" "h" "l" "/" "G" "v") (unless (eq map t3-shell-sidebar-peek-mode-map) '("y"))))
         (should-not (alist-get (cons map key) bound nil nil #'equal))))))
+
+(ert-deftest t3-shell-sidebar-toggle-leaves-the-only-window ()
+  "Hiding a sidebar that fills the frame shows another buffer instead of failing."
+  (save-window-excursion
+    (let ((ignore-window-parameters t)) (delete-other-windows))
+    (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
+      (unwind-protect
+          (progn (switch-to-buffer buffer)
+                 (t3-shell-sidebar)
+                 (should (= 1 (length (window-list))))
+                 (should-not (eq buffer (window-buffer))))
+        (kill-buffer buffer)))))

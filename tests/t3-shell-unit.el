@@ -2039,6 +2039,13 @@ deadline per open thread it replays."
         (should (= (+ 5 (string-width (car lines)))
                    (string-width (car (split-string (t3-shell-ui--box "T" lines) "\n")))))))))
 
+;; T3 refusing is not a bug here: `debug-on-error' must not open the debugger for it.
+(ert-deftest t3-shell-request-sync-reports-a-refusal-as-a-user-error ()
+  (cl-letf (((symbol-function 't3-shell-request)
+             (lambda (_env _method _params callback &rest _) (funcall callback nil "T3 said no 100%"))))
+    (should (equal '(user-error "T3 said no 100%")
+                   (condition-case err (t3-shell-request-sync 'env "projects" nil 1) (error err))))))
+
 ;; A long notice or card line used to continue at the window's left edge.
 (ert-deftest t3-shell-ui-indented-lines-wrap-under-themselves ()
   (dolist (text (list (string-trim-right (t3-shell-ui--notice "Could not rename the branch"))

@@ -65,7 +65,7 @@
 (with-eval-after-load 'ol
   (org-link-set-parameters "t3-shell" :follow #'t3-shell-links-org-follow :store #'t3-shell-links-org-store))
 (autoload 't3-shell-viewport-toggle "t3-shell-viewport" nil t)
-(autoload 't3-shell-consult-setup "t3-shell-consult" nil t)
+(autoload 't3-shell-consult-setup "t3-shell-consult")
 (declare-function evil-define-key* "evil-core")
 (declare-function t3-shell-viewport--show-request-page "t3-shell-viewport" ())
 (declare-function t3-shell-viewport-next-page "t3-shell-viewport")

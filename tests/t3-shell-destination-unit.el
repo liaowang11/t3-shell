@@ -421,6 +421,26 @@ is non-nil, replies wait in PENDING as functions of no arguments."
           (should (equal "topic" (alist-get 'refName params)))
           (should (equal "/trees/w" (alist-get 'worktreePath params))))))))
 
+;; The view page has no prompt: this used to signal `wrong-type-argument'.
+(ert-deftest t3-shell-choose-branch-from-the-viewport-counts-every-draft ()
+  (t3-destination-test--with-draft
+    (let ((mention (propertize "@a.el" 't3-shell-mention "a.el" 't3-shell-mention-cwd "/w"))
+          (view (t3-shell-viewport-buffer (current-buffer))))
+      (unwind-protect
+          (cl-letf (((symbol-function 'completing-read) (lambda (_p table &rest _) (car (all-completions "" table))))
+                    ((symbol-function 't3-shell-request-sync) (lambda (&rest _) [((name . "topic"))])))
+            (with-current-buffer view
+              (t3-shell-viewport-view-mode)
+              (setq t3-shell-viewport--session session)
+              (dolist (parked (list nil (list :string (concat "see " mention) :files nil :point 0)))
+                (setq calls nil t3-shell-viewport--compose-snapshot parked)
+                (t3-shell-choose-branch)
+                (let ((params (nth 2 (seq-find (lambda (call) (equal "draft-switch-ref" (nth 1 call))) calls))))
+                  (should (equal "topic" (alist-get 'refName params)))
+                  ;; T3 must not move a draft whose mentions name files of its checkout.
+                  (should (eq (and parked t) (alist-get 'keepCheckout params)))))))
+        (kill-buffer view)))))
+
 (ert-deftest t3-shell-destination-warns-about-mentions-only-when-the-checkout-changes ()
   (t3-destination-test--with-draft
     (t3-destination-test--compose)
