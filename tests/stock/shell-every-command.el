@@ -12,8 +12,9 @@
     (unless (string-match-p "autoloads\\|-pkg" file) (require (intern (file-name-sans-extension file))))))
 
 (defconst t3-sweep-skipped
-  ;; They install software, replace the helper, read the pasteboard or record sound.
-  '(t3-shell-install-helper t3-shell-build-helper t3-shell-restart-helpers t3-shell-paste-image t3-shell-dictate
+  ;; They install software, replace the helper, read the pasteboard, or record the screen or sound.
+  '(t3-shell-install-helper t3-shell-build-helper t3-shell-restart-helpers t3-shell-paste-image
+    t3-shell-attach-screenshot t3-shell-dictate
     ;; They end or replace the connection the sweep runs on.
     t3-shell-disconnect t3-shell-unpair t3-shell-update-token t3-shell-pair t3-shell-connect
     t3-shell-connect-configured t3-shell-setup

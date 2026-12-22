@@ -1,5 +1,7 @@
 ;;; shell-output.el --- T3 Shell: follow a running command's output (stock's output panel) -*- lexical-binding: t; -*-
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
+(require 't3-shell-sidebar)
+(require 't3-shell-switch)
 
 (t3-shell-test-run
  (lambda ()
@@ -109,4 +111,28 @@
            (t3-stock-snap snap))))
      (princ (format "A picture that the agent read, and one that a tool returned, are %s.\n"
                     (if (display-graphic-p) "drawn" "named, and there to draw")))
+     ;; A thread that works longer than `t3-shell-long-step-after' on one step shows for how
+     ;; long, in the sidebar and the switcher, until the next step.
+     (let* ((t3-shell-long-step-after 4) (session (t3-shell-test-session shell)) labels
+            (label (lambda ()
+                     (let ((label (t3-shell-sidebar-status-label (t3-shell-session-row session))))
+                       (unless (equal label (car labels)) (push label labels))
+                       label))))
+       (switch-to-buffer shell)
+       (delete-other-windows)
+       (t3-shell-test-type shell "output: silent")
+       (t3-shell-test-wait "the time of the step" (lambda () (equal "Working now" (funcall label))) 60)
+       (with-current-buffer (save-window-excursion (t3-shell-sidebar) (current-buffer))
+         (t3-shell-sidebar-render)
+         (unless (t3-shell-test-text (current-buffer) "Working now") (error "The sidebar does not show it")))
+       (unless (seq-some (lambda (target) (string-search "working now" (t3-shell-switch--annotate (t3-shell-switch--candidate target))))
+                         (t3-shell-switch--targets))
+         (error "The switcher does not show it"))
+       (t3-shell-sidebar)
+       (t3-stock-snap "07-long-step")
+       (t3-shell-test-wait "SILENT-DONE" (lambda () (funcall label) (t3-shell-test-text shell "SILENT-DONE")) 60)
+       (t3-shell-test-wait "the end of the turn" (lambda () (eq 'done (t3-shell-test-status shell))) 30)
+       (unless (member "Working" labels) (error "It was never just working: %S" labels))
+       (when (equal "Working now" (funcall label)) (error "Still working after the turn"))
+       (princ (format "A thread in one long step showed it: %s.\n" (string-join (reverse (delq nil labels)) ", then "))))
      (princ "PASS shell-output\n"))))

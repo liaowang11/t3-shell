@@ -95,6 +95,24 @@
            (unless (string-match-p "Side chats cannot start side chats" (t3-lc-user-error side "C-c C-x s"))
              (error "C-c C-x s in a side chat was not refused"))
            (unless (equal before (t3-shell-buffers)) (error "C-c C-x s in a side chat opened a draft")))
+         ;; C-c C-x M asks for a summary, which lands unsent in the parent's draft.
+         (t3-shell-test-wait "the side turn over" (lambda () (eq 'done (t3-shell-test-status side))) 30)
+         (let ((sent (length (alist-get 'messages (t3-shell-session-projection (t3-shell-test-session source))))))
+           (with-current-buffer source (t3-shell--set-input "Then:"))
+           (switch-to-buffer side)
+           (t3-shell-test-in side "C-c C-x M")
+           (t3-shell-test-wait "the summary in the parent's draft"
+                               (lambda () (with-current-buffer source
+                                            (string-match-p "\\`Then:\nFrom the side chat \".+\":\n\nSUMMARY-ANSWER the side chat found the cause\\.\n\\'"
+                                                            (t3-shell--input))))
+                               60)
+           (unless (eq (window-buffer (selected-window)) source) (error "The parent's draft is not shown"))
+           (t3-lc-snap "08-summary" :path (t3-shell-test-web-path side))
+           (unless (= sent (length (alist-get 'messages (t3-shell-session-projection (t3-shell-test-session source)))))
+             (error "The summary was sent to the parent")))
+         (with-current-buffer source (t3-shell--set-input ""))
+         (princ "C-c C-x M put the side chat's summary in the parent's draft and sent nothing there.\n")
+         (switch-to-buffer side)
          (t3-shell-test-in side "C-c C-x p")
          (unless (eq (window-buffer (selected-window)) source) (error "C-c C-x p did not show the parent shell"))
          (kill-buffer side))

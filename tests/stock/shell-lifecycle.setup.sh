@@ -9,6 +9,8 @@ printf 'side attachment bytes\n' > side-attachment.txt
 cat > fake-script.json <<'JSON'
 { "default": "LIFECYCLE-ANSWER from the scripted model.",
   "rules": [ { "match": "lifecycle: fork work", "text": "FORK-RESULT the fork finished its work." },
+             { "match": "Summarize this conversation for the thread it came from",
+               "text": "SUMMARY-ANSWER the side chat found the cause." },
              { "match": "lifecycle: side question", "text": "SIDE-ANSWER for the side chat." },
              { "match": "Regenerate the title for an existing T3 Code thread",
                "toolUse": { "name": "StructuredOutput", "input": { "title": "Lifecycle Retitled", "needsRefinement": false } },

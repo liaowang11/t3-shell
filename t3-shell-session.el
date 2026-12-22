@@ -694,6 +694,23 @@ background; BLOCKED-KIND is permission or question when STATUS is blocked."
      ((alist-get 'pendingBackgroundTasks row) (cons 'background nil))
      (t (cons 'done nil)))))
 
+(defcustom t3-shell-long-step-after 900
+  "Seconds in one step after which a working thread shows how long it took so far.
+It may be stuck, or in one long command.  Nil never shows it."
+  :type '(choice (const :tag "Never" nil) natnum) :group 't3-shell)
+
+(defun t3-shell-row-long-step (row)
+  "How long working ROW has been in one step, such as 16m, or nil if not long.
+T3 dates a row at each step; the output of a running command does not count.
+A thread whose subagents or awaited threads do the work is not in a long step."
+  (when-let* ((t3-shell-long-step-after)
+              ((eq 'working (car (t3-shell-row-status row))))
+              ((not (t3-shell-truthy (alist-get 'blockedOnThreadWait row))))
+              ((zerop (or (alist-get 'runningSubagentCount row) 0)))
+              (heard (t3-shell-time (alist-get 'updatedAt row)))
+              ((> (float-time (time-subtract nil heard)) t3-shell-long-step-after)))
+    (t3-shell-age (alist-get 'updatedAt row))))
+
 (defun t3-shell-session-row (session)
   "SESSION's current row."
   (t3-shell-row (t3-shell-session-env session) (t3-shell-session-thread-id session)))

@@ -129,11 +129,12 @@ A pinned thread can."
 
 (defun t3-shell-sidebar-status-label (row)
   "Stock's status label for ROW (SidebarThreadRow), or nil.
-The label is Working, Waiting, Approval, Input, Limited, Failed, Woke or Done;
-nil when it has nothing to report."
+The label is Working (with the time of a long step), Waiting, Approval, Input,
+Limited, Failed, Woke or Done; nil when it has nothing to report."
   (pcase-let ((`(,status . ,kind) (t3-shell-row-status row))
               (attention (alist-get 'attention row)))
-    (cond ((eq status 'working) "Working")
+    (cond ((eq status 'working)
+           (string-join (delq nil (list "Working" (t3-shell-row-long-step row))) " "))
           ((eq status 'blocked) (if (eq kind 'question) "Input" "Approval"))
           ((equal attention "approval") "Approval")
           (attention "Input")
@@ -146,7 +147,7 @@ nil when it has nothing to report."
 (defun t3-shell-sidebar--label-face (label)
   (pcase label
     ((or "Working" "Waiting") 't3-shell-running)
-    ((or "Approval" "Input" "Limited" "Woke") 'warning)
+    ((or "Approval" "Input" "Limited" "Woke" (pred (string-prefix-p "Working "))) 'warning)
     ("Failed" 't3-shell-failed)
     (_ 't3-shell-ok)))
 

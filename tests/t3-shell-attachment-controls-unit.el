@@ -158,3 +158,46 @@ A viewport composer's \\`C-c C-x' runs the command in its shell."
         (should (file-exists-p source))))))
 
 ;;; t3-shell-attachment-controls-unit.el ends here
+
+(ert-deftest t3-shell-newline-continues-a-list ()
+  (t3-shell-attachment-test--each-composer
+    (pcase-dolist (`(,typed ,expected)
+                   '(("- first" "- first\n- ") ("* a" "* a\n* ") ("9. nine" "9. nine\n10. ") ("2) two" "2) two\n3) ")
+                     ("intro\n  - deep" "intro\n  - deep\n  - ")
+                     ;; A newline after an empty item ends the list.
+                     ("- first\n- " "- first\n\n") ("1. " "\n")
+                     ("plain" "plain\n") ("-5 degrees" "-5 degrees\n") ("1.5 times" "1.5 times\n")))
+      (let ((start (or t3-shell--input-start (point-min))))
+        (delete-region start (point-max))
+        (goto-char (point-max))
+        (insert typed)
+        (call-interactively #'newline)
+        (should (equal expected (buffer-substring-no-properties start (point-max))))
+        (should (eobp))))
+    ;; Text that arrives whole is left alone.
+    (let ((start (or t3-shell--input-start (point-min))))
+      (delete-region start (point-max))
+      (insert-for-yank "- pasted\n")
+      (should (equal "- pasted\n" (buffer-substring-no-properties start (point-max)))))))
+
+(ert-deftest t3-shell-screenshot-is-attached-when-taken ()
+  (t3-shell-attachment-test--each-composer
+    (cl-flet ((shoot (script)
+                (let ((t3-shell-screenshot-command (list "sh" "-c" script)) messages)
+                  (cl-letf (((symbol-function 'message)
+                             (lambda (format &rest args) (when format (push (apply #'format-message format args) messages)))))
+                    (t3-shell-attachment-test--key "C-c M-p" 't3-shell-attach-screenshot)
+                    (with-timeout (5 (ert-fail "No outcome"))
+                      (while (null messages) (accept-process-output nil 0.01))))
+                  (car messages))))
+      (let ((files (lambda () (with-current-buffer shell t3-shell-compose--files))) staged)
+        ;; Escape leaves no picture: nothing is attached, and nothing fails.
+        (should (equal "No screenshot attached" (shoot "exit 1")))
+        (should (equal "No screenshot attached: no permission" (shoot "echo no permission >&2; exit 1")))
+        (should-not (or (funcall files) t3-shell-compose--files))
+        (should (string-prefix-p "Attached screenshot-" (shoot "printf PNG > \"$0\"")))
+        (setq staged (car (or t3-shell-compose--files (funcall files))))
+        (should (equal "image/png" (plist-get staged :mime)))
+        (should (equal "PNG" (with-temp-buffer (insert-file-contents (plist-get staged :path)) (buffer-string)))))
+      (let ((t3-shell-screenshot-command '("t3-no-such-program")))
+        (should-error (t3-shell-attach-screenshot) :type 'user-error)))))

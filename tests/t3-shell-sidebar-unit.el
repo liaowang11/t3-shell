@@ -2282,3 +2282,18 @@
                  (should (= 1 (length (window-list))))
                  (should-not (eq buffer (window-buffer))))
         (kill-buffer buffer)))))
+
+(ert-deftest t3-shell-sidebar-shows-the-time-of-a-long-step ()
+  (let* ((ago (lambda (seconds) (format-time-string "%FT%T.000Z" (time-subtract nil seconds) t)))
+         (label (lambda (seconds &rest fields)
+                  (t3-shell-sidebar-status-label
+                   `(,@fields (id . "t") (status . "running") (latestRunId . "r") (activityRunStatus . "running")
+                     (updatedAt . ,(funcall ago seconds)))))))
+    (should (equal "Working" (funcall label 60)))
+    (should (equal "Working 16m" (funcall label 970)))
+    (should (eq 'warning (t3-shell-sidebar--label-face "Working 16m")))
+    ;; Its subagents or another thread do the work meanwhile.
+    (should (equal "Working" (funcall label 970 '(runningSubagentCount . 1))))
+    (should (equal "Working" (funcall label 970 '(blockedOnThreadWait . t))))
+    (should (equal "Input" (funcall label 970 '(pendingRuntimeRequest . ((kind . "user_input"))))))
+    (let ((t3-shell-long-step-after nil)) (should (equal "Working" (funcall label 970))))))

@@ -82,7 +82,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Feature | Scenario / test | Shots | Status | Note |
 | --- | --- | --- | --- | --- |
 | Fork (latest, at point), merge back, fork row | shell-lifecycle | 01 | done | fork row shows the item title ("Forked from conversation"), as stock; stock's source thread has no row for the fork; Lineage panel ≈ `C-c C-x p` |
-| Side chat (`/side`, draft, mentions, references, attachment, refusals) | shell-lifecycle | 02, 04 | done | 04 Emacs-only (stock shows a toast) |
+| Side chat (`/side`, draft, mentions, references, attachment, refusals) | shell-lifecycle | 02, 04 | done | 04 Emacs-only (stock shows a toast); `C-c C-x M` puts a summary in the parent's draft (no stock equivalent) |
 | Worktree and scratch drafts, branch picker (existing, remote, linked worktree, create, remote base) | shell-lifecycle, shell-lifecycle-branches | 03, 07; branches 01–04 | done | draft shots Emacs-only (stock drafts have no route to shoot) |
 | Rename, archive/restore, delete (+ shared and last worktree, declined) | shell-lifecycle, shell-lifecycle-branches | 06 | done | header shows "archived"; 06 pair is weak (the Emacs archived list is a minibuffer prompt, asserted not shot; web side is Settings › Archive) |
 | Regenerate title | shell-lifecycle | 05 | done | |

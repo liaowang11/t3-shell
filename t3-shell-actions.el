@@ -105,9 +105,9 @@
               '(("Inspect queued prompts" t3-shell-viewport-queue))))))
 
 (defconst t3-shell-actions--shell-commands
-  '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-rename
-    t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-delete t3-shell-links-copy-thread-link
-    t3-shell-new-on-branch t3-shell-choose-branch t3-shell-create-branch)
+  '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
+    t3-shell-summarize-to-parent t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive
+    t3-shell-delete t3-shell-links-copy-thread-link t3-shell-new-on-branch t3-shell-choose-branch t3-shell-create-branch)
   "Thread commands that read the shell's session; a viewport runs them there.")
 
 (defun t3-shell-actions--settings-choices (s)
@@ -148,7 +148,8 @@ Commands at point are offered only in the shell, where point is on a row."
                    (car (t3-shell-row-delegator (t3-shell-session-env s) thread)))
            '(("Open the parent thread" t3-shell-parent)))
          (when (equal "fork" (alist-get 'relationshipToParent lineage))
-           '(("Merge this fork back into its source" t3-shell-merge-back)))
+           '(("Merge this fork back into its source" t3-shell-merge-back)
+             ("Put a summary of this fork in its source's draft" t3-shell-summarize-to-parent)))
          '(("Rename this thread" t3-shell-rename)
            ("Regenerate this thread's title" t3-shell-regenerate-title))
          (if (t3-shell-string (alist-get 'archivedAt thread))
@@ -190,9 +191,9 @@ Commands at point are offered only in the shell, where point is on a row."
      t3-shell-queue t3-shell-viewport-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
      t3-shell-viewport-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
-     t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-rename t3-shell-regenerate-title
-     t3-shell-archive t3-shell-unarchive t3-shell-delete t3-shell-rewind-at-point t3-shell-checkpoint-patch
-     t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
+     t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
+     t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-delete
+     t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
     ("Destination and model" t3-shell-set-destination t3-shell-choose-branch t3-shell-create-branch t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts

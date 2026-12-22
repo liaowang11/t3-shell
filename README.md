@@ -378,7 +378,7 @@ the text under it.
 | `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue (steer, edit, start, remove). |
 | `C-c C-c` | Stop the run. |
 | `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
-| `C-c C-f`, `C-c C-y`, `C-c C-d` | Attach a file, paste an image, remove an attachment. `C-y` also pastes an image when the clipboard holds no text. `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. |
+| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text. `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c C-x V` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. When the agent suggests a next prompt, it shows as gray text at the empty prompt and `M-n` takes it. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. An unsent prompt also goes to the stash when its shell or viewport is killed or Emacs exits; the thread says so when you open it again. |
@@ -391,7 +391,7 @@ the text under it.
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. Above the prompt, `r` replies to the response at point or quotes the region. |
 | `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its host, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), draft destination (`t`), checkpoint patch (`c`), export plan (`e`), dictation (`V`). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), draft destination (`t`), checkpoint patch (`c`), export plan (`e`), dictation (`V`). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
 
 An unsent draft can still change where it goes. `C-c C-x t`
 (`t3-shell-set-destination`), a click on the header's `To:` segment, or the
@@ -416,8 +416,10 @@ while it loads the models of a destination it just moved to; if that load
 failed, the next send asks for them again.
 
 The shell prompt and the viewport compose page use the same attachment controls:
-`C-c C-f` attaches a local file, `C-c C-y` pastes a clipboard image, and
-`C-c C-d` removes a staged attachment. You can also drop local files onto
+`C-c C-f` attaches a local file, `C-c C-y` pastes a clipboard image, `C-c M-p`
+attaches a picture of the part of the screen that you select, and `C-c C-d`
+removes a staged attachment. A newline (`C-j`) after a list item starts the
+next one; after an empty item it ends the list. You can also drop local files onto
 either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.

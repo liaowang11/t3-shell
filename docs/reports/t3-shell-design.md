@@ -33,7 +33,7 @@ lost draft, then what takes fewer steps.
 | `C-y` with an image on the clipboard | agent-shell | Attaches it |
 | `@`, `/` and `$` completion | T3 Shell: standard `completion-at-point` | Kept |
 | Dictation | T3 Shell: any local program | Kept |
-| Continuing lists in the prompt | agent-shell, slightly | Not added: the gain is small beside the extra keys |
+| Continuing lists in the prompt | agent-shell | A newline (`C-j`) starts the next item; a second one ends the list. No extra keys |
 
 ## Editor context
 
@@ -44,7 +44,7 @@ lost draft, then what takes fewer steps.
 | Several open shells | T3 Shell: it asks and never guesses | Kept; the last one used in this checkout comes first |
 | Sends at once or leaves in the draft | T3 Shell: leaves it in the draft | Kept |
 | Shell and compilation output | agent-shell | A region there is quoted and named as command output |
-| Screenshot command | agent-shell, slightly | Not added: pasting a screenshot works |
+| Screenshot command | agent-shell | `C-c M-p`, and Emacs stays usable while you select; `t3-shell-screenshot-command` names the program |
 
 ## Transcript
 
@@ -61,6 +61,13 @@ lost draft, then what takes fewer steps.
 | Time of a message | T3 Code has the fact, but on every row | In the tooltip and with `C-h .` |
 | Tables | T3 Shell, with faults | Columns stay aligned with proportional fallback fonts; copying gives Markdown or CSV |
 | Long lines | T3 Code | Wrapped at words, and between CJK characters |
+
+## Side chats
+
+| Difference | Best for Emacs users | T3 Shell now |
+| --- | --- | --- |
+| What a side chat gives back: its whole latest run at once, or a summary that you read first | agent-shell-side: the summary | `C-c C-x M` puts the summary in the parent's draft, unsent; T3's merge back stays on `C-c C-x m` |
+| After that | T3 Code: the side chat stays | Kept |
 
 ## Approvals and questions
 
@@ -100,7 +107,7 @@ lost draft, then what takes fewer steps.
 | Switcher with groups, notes, preview and Embark | T3 Shell and agent-shell-vertico | Kept |
 | Search in every thread, open or not | T3 Shell | Kept |
 | Inbox across servers, snooze, settle, undo, peek and answer | T3 Shell | Kept; it opens on, and marks, the thread you came from |
-| Mark for a run of more than 15 minutes | agent-shell-vertico | Not added: the row shows the age |
+| Mark for a thread that may be stuck | agent-shell-vertico | "Working 16m" in the warning color after 15 minutes in one step. It does not claim silence: T3 does not date a row while a command prints |
 | Actions with their keys | T3 Shell | Kept |
 | Menu bar and right-click menu | T3 Code | Both come from the Actions table |
 | Documented events | agent-shell | Every event is in the docstring of `t3-shell-subscribe-to`, with an example in the README |
@@ -110,9 +117,6 @@ lost draft, then what takes fewer steps.
 These would cost more than they give in Emacs: goals, artist mode and the traffic viewer
 (agent-shell); the minimap, themes, pop-out windows, favorite models, guest links and read-aloud
 (T3 Code). Preventing sleep is left out because the server may be another machine.
-
-Returning a summary from a side chat, as agent-shell-side does, is not built. T3's own merge back
-(`C-c C-x m`) adds the whole chat to the parent.
 
 ## Not checked
 

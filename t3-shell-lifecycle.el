@@ -204,6 +204,86 @@ This transfers conversation context, not Git commits or files."
   (let ((session (t3-shell-lifecycle--live-session)))
     (t3-shell-session-call session "merge-back" nil (t3-shell-lifecycle--open-result session))))
 
+(defcustom t3-shell-summary-prompt
+  "Summarize this conversation for the thread it came from: what was asked, what you found, and \
+what that thread should act on. State facts and name files. Leave out any preamble."
+  "Prompt with which `t3-shell-summarize-to-parent' asks a side chat for a summary."
+  :type 'string :group 't3-shell)
+
+(defvar-local t3-shell-lifecycle--summary-token nil
+  "Subscription that waits for this shell's summary, or nil.")
+
+(defun t3-shell-summarize-to-parent ()
+  "Ask this side chat or fork for a summary and put it in its source's draft.
+Only the summary goes there, and you send it; `t3-shell-merge-back' gives the
+source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let* ((session (t3-shell-lifecycle--live-session))
+         (shell (t3-shell-session-buffer session))
+         (thread (t3-shell-session-thread session))
+         (origin (alist-get 'forkedFrom thread))
+         ;; The same source as `t3-shell-merge-back'.
+         (parent (and (equal "fork" (t3-shell-get thread 'lineage 'relationshipToParent))
+                      (t3-shell-string (if (equal "run" (alist-get 'type origin)) (alist-get 'threadId origin)
+                                         (t3-shell-get thread 'lineage 'parentThreadId)))))
+         (known (mapcar (lambda (run) (alist-get 'id run)) (alist-get 'runs (t3-shell-session-projection session)))))
+    (unless parent (user-error "Only a side chat or a fork has a source to summarize for"))
+    (when (memq (t3-shell-session-status session) '(working blocked))
+      (user-error "Wait until this thread has finished its turn"))
+    (with-current-buffer shell
+      (when t3-shell-lifecycle--summary-token (user-error "A summary is already on its way"))
+      (setq t3-shell-lifecycle--summary-token
+            (t3-shell-subscribe-to
+             :session session
+             :on-event (lambda (event)
+                         (pcase (plist-get event :event)
+                           ((or "projection" "turn-complete")
+                            (t3-shell-lifecycle--take-summary session parent known))
+                           ((or "clean-up" "thread-deleted") (t3-shell-lifecycle--end-summary shell)))))))
+    (t3-shell-session-call session "send" `((text . ,t3-shell-summary-prompt))
+                           (lambda (_result failure)
+                             (if (not failure) (message "Summarizing for the source thread…")
+                               (t3-shell-lifecycle--end-summary shell)
+                               (message "T3: %s" failure))))))
+
+(defun t3-shell-lifecycle--end-summary (shell)
+  "Stop waiting for the summary of SHELL's thread."
+  (when (buffer-live-p shell)
+    (with-current-buffer shell
+      (t3-shell-unsubscribe t3-shell-lifecycle--summary-token)
+      (setq t3-shell-lifecycle--summary-token nil))))
+
+(defun t3-shell-lifecycle--take-summary (session parent known)
+  "Put SESSION's summary in the draft of thread PARENT once its run has ended.
+The run is the first one not in KNOWN, the ids of those before the request."
+  (when-let* ((projection (t3-shell-session-projection session))
+              (run (seq-find (lambda (run) (not (member (alist-get 'id run) known))) (alist-get 'runs projection)))
+              ((not (member (alist-get 'status run) t3-shell--live-statuses))))
+    (t3-shell-lifecycle--end-summary (t3-shell-session-buffer session))
+    (let ((text (cl-loop for row in (reverse (append (alist-get 'visibleTurnItems projection) nil))
+                         for item = (alist-get 'item row)
+                         when (and (equal (alist-get 'type item) "assistant_message")
+                                   (equal (alist-get 'runId item) (alist-get 'id run)))
+                         return (t3-shell-string (alist-get 'text item)))))
+      (if (not (and text (equal "completed" (alist-get 'status run))))
+          (message "No summary: the turn ended without one")
+        ;; Not from this handler: showing a shell may read from the minibuffer.
+        (t3-shell--continue-later #'t3-shell-lifecycle--deliver-summary session parent text)))))
+
+(defun t3-shell-lifecycle--deliver-summary (session parent text)
+  "Append summary TEXT of SESSION to the draft of thread PARENT.
+Show that draft if the user is still at SESSION's thread."
+  (let* ((here (eq session (t3-shell-buffer-session (window-buffer))))
+         (shell (t3-shell-open-thread (t3-shell-session-env session) parent)))
+    (t3-shell--stage-text shell (format "From the %s \"%s\":\n\n%s\n"
+                                         (if (t3-shell-truthy (t3-shell-get (t3-shell-session-thread session) 'lineage 'sideChat))
+                                             "side chat" "fork")
+                                         (t3-shell-session-title session) (string-trim text)))
+    (if (not here) (message "The summary is in the draft of %s" (buffer-name shell))
+      (t3-shell--display-buffer shell)
+      (dolist (window (get-buffer-window-list shell nil t))
+        (set-window-point window (with-current-buffer shell (point-max)))))))
+
 ;;;; Title, archive, delete
 
 (defun t3-shell-confirm-delete-threads (titles)
@@ -843,6 +923,7 @@ current buffer's server when it has one; with a prefix argument, choose it."
   "S" #'t3-shell-side-chats
   "p" #'t3-shell-parent
   "m" #'t3-shell-merge-back
+  "M" #'t3-shell-summarize-to-parent
   "r" #'t3-shell-rename
   "R" #'t3-shell-regenerate-title
   "a" #'t3-shell-archive

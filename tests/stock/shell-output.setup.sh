@@ -11,6 +11,9 @@ cat > fake-script.json <<JSON
       "toolUse": { "name": "Bash", "input": { "command": "for i in 1 2 3 4 5 6; do printf 'out-step%s\\\\n' \\"\$i\\"; sleep 1; done; printf 'out-after\\\\n'",
                                               "description": "Print slowly" } },
       "afterTool": "OUTPUT-DONE" },
+    { "match": "output: silent",
+      "toolUse": { "name": "Bash", "input": { "command": "sleep 9", "description": "Say nothing" } },
+      "afterTool": "SILENT-DONE" },
     { "match": "output: picture",
       "toolUse": { "name": "Read", "input": { "file_path": "$FIXTURE/project/shot.png" } },
       "afterTool": "PICTURE-DONE" } ] }

@@ -251,8 +251,10 @@ keeps only that project's threads.  CURRENT defaults to
                  (sep (propertize " · " 'face 't3-shell-dim))
                  (fields (delq nil
                                (list (concat (t3-shell-status-glyph status kind unread) " "
-                                             (propertize (t3-shell-switch--status-label status kind)
-                                                         'face (if (eq status 'blocked) 'warning 't3-shell-dim)))
+                                             (if-let* ((time (t3-shell-row-long-step (plist-get info :row))))
+                                                 (propertize (concat "working " time) 'face 'warning)
+                                               (propertize (t3-shell-switch--status-label status kind)
+                                                           'face (if (eq status 'blocked) 'warning 't3-shell-dim))))
                                      (when-let* ((model (t3-shell-switch--model info))) (propertize model 'face 't3-shell-dim))
                                      (when-let* ((project (t3-shell-switch--project-label info))) (propertize project 'face 't3-shell-dim))
                                      (and env (cdr (t3-shell-connected-environments))

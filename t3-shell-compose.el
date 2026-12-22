@@ -65,6 +65,14 @@ This is like the stock composer's default."
   "Seconds a completion table waits for T3 before giving up."
   :type 'number)
 
+(defcustom t3-shell-screenshot-command
+  (cond ((eq system-type 'darwin) '("screencapture" "-i"))
+        ((getenv "WAYLAND_DISPLAY") '("sh" "-c" "grim -g \"$(slurp)\" \"$0\""))
+        (t '("import")))
+  "Program and arguments that save a picture of a part of the screen you select.
+The name of the PNG file to write is added as the last argument."
+  :type '(repeat string))
+
 (defface t3-shell-command-token '((t :inherit font-lock-keyword-face))
   "Face for a slash command or skill token in the prompt.")
 
@@ -415,8 +423,36 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
   (define-key map (kbd "C-c C-f") #'t3-shell-attach-file)
   (define-key map (kbd "C-c C-y") #'t3-shell-paste-image)
+  (define-key map (kbd "C-c M-p") #'t3-shell-attach-screenshot)
   (define-key map (kbd "C-c C-d") #'t3-shell-detach)
   (define-key map [remap yank] #'t3-shell-yank))
+
+;;;; Lists in the prompt
+
+(defun t3-shell-compose--continue-list ()
+  "Start the next item when a newline is typed in a Markdown list.
+After an empty item, end the list instead.  Pasted text is left alone."
+  (when (and (eq last-command-event ?\n) (> (point) t3-shell--input-start))
+    (save-restriction
+      (narrow-to-region t3-shell--input-start (point-max))
+      (when (save-excursion
+              (forward-line -1)
+              (looking-at "\\([ \t]*\\)\\(?:\\([-*+]\\)\\|\\([0-9]+\\)\\([.)]\\)\\)\\(?: \\(.*\\)\\)?$"))
+        ;; `newline' may have trimmed the space after an empty item's marker.
+        (if (string-blank-p (or (match-string 5) "")) (delete-region (match-beginning 0) (match-end 0))
+          (let ((marker (concat (match-string-no-properties 1)
+                                (or (match-string-no-properties 2)
+                                    (format "%d%s" (1+ (string-to-number (match-string 3))) (match-string-no-properties 4)))
+                                " ")))
+            ;; `electric-indent-mode' may have indented the line already.
+            (delete-region (pos-bol) (point))
+            (insert marker)))))))
+
+(defun t3-shell-compose-continue-lists ()
+  "Continue lists in this composer buffer when a newline is typed."
+  (add-hook 'post-self-insert-hook #'t3-shell-compose--continue-list 90 t))
+
+;;;; Staging files
 
 (defun t3-shell-compose-setup-attachments ()
   "Stage dropped files and pasted images in this composer buffer only."
@@ -448,13 +484,13 @@ Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
                t3-shell-mode t3-shell-viewport-compose-mode)
   (t3-shell-compose--stage file))
 
-(defun t3-shell-compose--temp-file (suffix)
+(defun t3-shell-compose--temp-file (suffix &optional prefix)
   ;; Stage in the buffer that will actually send: a viewport may be closed
   ;; before the helper reads the file or before an upload failure is retried.
   (with-current-buffer (or t3-shell-compose--clipboard-owner (current-buffer))
     (unless (and t3-shell-compose--temp-dir (file-directory-p t3-shell-compose--temp-dir))
       (setq t3-shell-compose--temp-dir (make-temp-file "t3-shell-attach-" t)))
-    (make-temp-file (expand-file-name "clipboard-" t3-shell-compose--temp-dir) nil suffix)))
+    (make-temp-file (expand-file-name (or prefix "clipboard-") t3-shell-compose--temp-dir) nil suffix)))
 
 (defun t3-shell-compose--temp-dir-for (prefix)
   "A new directory under this buffer's clipboard directory, named from PREFIX."
@@ -480,6 +516,31 @@ Dictation is a thread command: \\<t3-shell-mode-map>\\[t3-shell-dictate]."
           (user-error "No image on the clipboard"))
         (t3-shell-compose--stage file t))
     (yank-media)))
+
+(defun t3-shell-attach-screenshot ()
+  "Select a part of the screen and attach a picture of it to the next prompt.
+`t3-shell-screenshot-command' takes it.  Emacs stays usable meanwhile."
+  (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
+  (t3-shell-compose--require-composer)
+  (unless (executable-find (car t3-shell-screenshot-command))
+    (user-error "No program %s; see `t3-shell-screenshot-command'" (car t3-shell-screenshot-command)))
+  (let ((composer (current-buffer))
+        (file (t3-shell-compose--temp-file ".png" "screenshot-"))
+        (output (generate-new-buffer " *t3-shell-screenshot*" t)))
+    (make-process
+     :name "t3-shell-screenshot" :command (append t3-shell-screenshot-command (list file))
+     :buffer output :connection-type 'pipe :noquery t
+     :sentinel
+     (lambda (process _event)
+       (unless (process-live-p process)
+         (let ((said (with-current-buffer output (string-trim (buffer-string)))))
+           (kill-buffer output)
+           (if (and (buffer-live-p composer) (eq 0 (process-exit-status process))
+                    (> (or (file-attribute-size (file-attributes file)) 0) 0))
+               (with-current-buffer composer (t3-shell-compose--stage file t))
+             (ignore-errors (delete-file file))
+             ;; Leaving the selection with Escape is no failure.
+             (message "No screenshot attached%s" (if (string-empty-p said) "" (concat ": " said))))))))))
 
 (defun t3-shell-compose--clipboard-text-p ()
   "Whether the clipboard holds text."
