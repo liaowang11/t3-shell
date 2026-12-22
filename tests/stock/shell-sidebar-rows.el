@@ -104,7 +104,7 @@
                            30)
        (t3-shell-test-wait "Findable listed" (lambda () (funcall listed "Findable")) 20)
        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) phrase)))
-         (t3-sidebar-test-in sidebar "Findable" (lambda () (t3-shell-test-key sidebar "/"))))
+         (t3-sidebar-test-in sidebar "Findable" (lambda () (t3-shell-test-key sidebar "C-c /"))))
        (let (buffer)
          (t3-shell-test-wait "the match shown"
                              (lambda () (and (setq buffer (window-buffer (funcall main)))
@@ -115,7 +115,7 @@
                                                     (with-current-buffer buffer
                                                       (string-match-p phrase (buffer-substring-no-properties (overlay-start overlay) (overlay-end overlay))))))))
                              60)
-         (princ "/ on a row found a phrase older than the open history window and opened the thread at it, highlighted.\n")
+         (princ "C-c / on a row found a phrase older than the open history window and opened the thread at it, highlighted.\n")
          (t3-stock-snap "02-find" :path "/")
          (kill-buffer buffer)))
      ;;;; Fork rows open from the list (fork-rows).

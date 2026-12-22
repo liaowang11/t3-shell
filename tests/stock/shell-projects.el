@@ -35,6 +35,7 @@
     (assoc row (buffer-local-value 'tabulated-list-entries index))))
 
 (defun t3-projects-test-cells (index row-id)
+  (t3-projects-test-settle (t3-shell-test-shown index))
   (with-current-buffer index (cadr (assoc row-id tabulated-list-entries))))
 
 (defun t3-projects-test-goto (index row-id)
@@ -45,6 +46,7 @@
     (when-let* ((window (get-buffer-window index))) (set-window-point window (point)))))
 
 (defun t3-projects-test-in (index row-id fn)
+  (t3-projects-test-settle (t3-shell-test-shown index))
   (t3-projects-test-goto index row-id)
   (with-current-buffer index (funcall fn)))
 
@@ -231,7 +233,7 @@
          (with-current-buffer index (t3-shell-projects-toggle-checkouts))
          ;; The filter matches a member checkout's name: the group row stays, with its count and
          ;; activity; the unrelated project goes.
-         (with-current-buffer index (t3-shell-projects-filter "^sub "))
+         (with-current-buffer index (t3-shell-projects-filter "name:sub"))
          (let ((cells (t3-projects-test-cells index group)))
            (unless (and cells (equal "4" (aref cells 1)) (equal "Unread" (substring-no-properties (aref cells 3)))
                         (not (t3-projects-test-group-of-listed index first-url unrelated-id)))

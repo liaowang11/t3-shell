@@ -685,4 +685,18 @@
             (t3-shell-projects--on-rows-changed)
             (should (= 2 syncs))))))))
 
+(ert-deftest t3-shell-projects-reload-keeps-rows-until-the-reply ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((t3-shell--projects (make-hash-table :test #'equal)) (answer t))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env _method _params &optional callback _timeout)
+                   (when answer
+                     (funcall callback (list (t3-shell-projects-unit--project "p1" "Alpha" "/w/a" "k1")) nil)))))
+        (t3-shell-projects--fetch)
+        (should (string-search "Alpha" (buffer-string)))
+        (setq answer nil)
+        (t3-shell-projects--fetch)
+        (should (string-search "Alpha" (buffer-string)))
+        (should t3-shell-projects--loading)))))
+
 ;;; t3-shell-projects-unit.el ends here

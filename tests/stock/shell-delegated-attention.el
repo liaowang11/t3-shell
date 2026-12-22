@@ -105,7 +105,7 @@
          (let* ((index (save-window-excursion (t3-shell-projects-index)))
                 (activity (lambda ()
                             (when-let* ((entry (seq-find (lambda (e) (string-prefix-p "project" (substring-no-properties (aref (cadr e) 0))))
-                                                         (buffer-local-value 'tabulated-list-entries index))))
+                                                         (buffer-local-value 'tabulated-list-entries (t3-shell-test-shown index)))))
                               (substring-no-properties (aref (cadr entry) 3))))))
            (t3-shell-test-wait "Attention in the project index" (lambda () (equal "Attention" (funcall activity))) 30)
            (princ "The project index shows Attention for the delegator's project, as the sidebar does.\n")

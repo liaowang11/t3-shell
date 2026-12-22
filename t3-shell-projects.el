@@ -105,7 +105,11 @@ order, whichever server answered first."
                (old (cl-find env t3-shell-projects--hosts :key #'t3-shell-projects--host-env))
                (host (if (and (not (eq force t)) (not (eq force env)) old (equal signature (t3-shell-projects--host-signature old)))
                          old
-                       (car (push (t3-shell-projects--host-create :env env :signature signature) fresh)))))
+                       ;; Keep showing the known projects until the new list arrives.
+                       (car (push (t3-shell-projects--host-create
+                                   :env env :signature signature
+                                   :entries (and old (t3-shell-projects--host-entries old)))
+                                  fresh)))))
           (push host hosts))))
     ;; Register ALL targets before the first (possibly synchronous) callback.
     (setq t3-shell-projects--hosts (nreverse hosts))

@@ -84,6 +84,12 @@ client marks it visited, as the desktop does; take such shots after any unread a
   (with-current-buffer buffer
     (save-excursion (goto-char (point-min)) (let ((n 0)) (while (search-forward text nil t) (cl-incf n)) n))))
 
+(defun t3-shell-test-shown (buffer)
+  "Bring the list in BUFFER up to date and return BUFFER.
+A hidden list waits for redisplay to show it, which batch Emacs never runs."
+  (with-current-buffer buffer (run-hook-with-args 'window-buffer-change-functions (selected-window)))
+  buffer)
+
 (defun t3-shell-test-open-folds (buffer prefix)
   "Toggle open every closed fold of BUFFER whose key starts with PREFIX.
 \"t:\" is a finished turn's \"Worked for\" row, \"g:\" a group of tool calls."

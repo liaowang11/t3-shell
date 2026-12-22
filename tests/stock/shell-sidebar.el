@@ -106,7 +106,7 @@
          (t3-sidebar-test-in sidebar "Alpha" (lambda () (call-interactively #'t3-shell-sidebar-rename))))
        (t3-shell-test-wait "the renamed row" (lambda () (t3-sidebar-test-goto sidebar "Alpha renamed")) 30)
        (t3-shell-test-wait "the shell title" (lambda () (equal "Alpha renamed" (funcall title a))) 30)
-       (princ "C renamed Alpha from the sidebar; its shell followed.\n")
+       (princ "r renamed Alpha from the sidebar; its shell followed.\n")
        ;; Views and filter.
        (with-current-buffer sidebar (t3-shell-sidebar-toggle-view))
        (unless (equal (t3-shell-project-name env project) (car (split-string (with-current-buffer sidebar (buffer-substring-no-properties (point-min) (line-end-position 1))))))

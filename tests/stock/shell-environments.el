@@ -43,7 +43,7 @@
        (t3-shell-test-wait
         "both stock servers in the open project index"
         (lambda ()
-          (with-current-buffer index
+          (with-current-buffer (t3-shell-test-shown index)
             (let ((urls (mapcar (lambda (entry) (t3-shell-env-url (car entry))) t3-shell-projects--data)))
               (and (member first-url urls) (member second-url urls)))))
         10))

@@ -114,15 +114,16 @@
        (t3-shell-test-wait "Woke cleared by the visit" (lambda () (not (t3-shell-sidebar-woke-p (funcall row quick)))) 30)
        (princ "Opening Quick (read before its snooze) from the sidebar cleared Woke.\n")
        (select-window (get-buffer-window sidebar))
-       ;; Bulk unpin touches only the pinned thread among the marked ones.
+       ;; Bulk P pins until every marked thread is pinned, then unpins them all.
        (t3-sidebar-test-in sidebar "Quick" #'t3-shell-sidebar-pin)
        (t3-sidebar-test-wait-section sidebar "Quick" 'pinned)
-       (t3-sidebar-test-in sidebar "Quick" #'t3-shell-sidebar-mark)
-       (t3-sidebar-test-in sidebar "Slow" #'t3-shell-sidebar-mark)
-       (with-current-buffer sidebar (t3-shell-sidebar-pin))
-       (t3-sidebar-test-wait-section sidebar "Quick" 'idle)
-       (when (equal "pinned" (alist-get 'shelf (funcall row slow))) (error "Bulk unpin pinned Slow"))
-       (princ "P on Quick (pinned) and Slow unpinned Quick and left Slow alone.\n")
+       (dolist (section '(pinned idle))
+         (t3-sidebar-test-in sidebar "Quick" #'t3-shell-sidebar-mark)
+         (t3-sidebar-test-in sidebar "Slow" #'t3-shell-sidebar-mark)
+         (with-current-buffer sidebar (t3-shell-sidebar-pin))
+         (t3-sidebar-test-wait-section sidebar "Slow" section)
+         (t3-sidebar-test-wait-section sidebar "Quick" section))
+       (princ "P on Quick (pinned) and Slow pinned both; P again unpinned both.\n")
        ;; Bulk title regeneration.
        (t3-sidebar-test-in sidebar "Quick" #'t3-shell-sidebar-mark)
        (t3-sidebar-test-in sidebar "Slow" #'t3-shell-sidebar-mark)
@@ -130,7 +131,8 @@
        (t3-shell-test-wait "both retitled" (lambda () (and (equal "Bulk Retitled" (alist-get 'title (funcall row quick)))
                                                           (equal "Bulk Retitled" (alist-get 'title (funcall row slow)))))
                            90)
-       (unless (= 2 (t3-shell-test-count sidebar "Bulk Retitled")) (error "The sidebar does not show both new titles"))
+       (t3-shell-test-wait "both new titles in the sidebar"
+                           (lambda () (= 2 (t3-shell-test-count sidebar "Bulk Retitled"))) 10)
        (princ "R on two marked threads regenerated both titles.\n")
        (t3-stock-snap "04-retitled" :path "/")
        (princ "PASS shell-sidebar-shelf\n")))))
