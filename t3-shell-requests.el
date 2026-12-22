@@ -90,6 +90,8 @@ Report the outcome with DONE's text."
 KEY is the exact (ORIGIN ENVIRONMENT-ID THREAD-ID REQUEST-ID), since labels
 and readable buffer names need not be unique.")
 
+(defvar-local t3-shell-requests--shown nil "The `t3-shell-requests--change-state' this buffer shows.")
+
 (defvar-keymap t3-shell-request-view-mode-map
   :doc "Keymap for `t3-shell-request-view-mode'."
   "y" #'t3-shell-request-view-allow
@@ -139,7 +141,7 @@ and readable buffer names need not be unique.")
             (substitute-command-keys "\\[quit-window] Close"))))
 
 (defun t3-shell-requests--view-answer (command)
-  "Answer this buffer's request as COMMAND does, and close the window."
+  "Answer this buffer's request as COMMAND does, and close the buffer."
   (let* ((options (or (t3-shell-requests--view-options) (user-error "This request was already answered")))
          (decision (or (seq-find (lambda (d) (assoc d options)) (alist-get command t3-shell-requests--view-decisions))
                        (user-error "This request does not offer that")))
@@ -151,7 +153,7 @@ and readable buffer names need not be unique.")
         (when (equal request-id (get-text-property (window-point window) 't3-shell-request))
           (set-window-point window (point-max))))
       (t3-shell-respond request-id decision))
-    (quit-window)))
+    (quit-window t)))
 
 (defun t3-shell-request-view-allow ()
   "Allow the request shown here."
@@ -168,16 +170,36 @@ and readable buffer names need not be unique.")
   (interactive nil t3-shell-request-view-mode)
   (t3-shell-requests--view-answer 't3-shell-request-view-reject))
 
-(defun t3-shell-requests--diff (session item)
-  "The change approval ITEM of SESSION asks about as a unified diff, or nil.
-The provider names both by the same reference."
-  (when-let* ((ref (alist-get 'nativeItemRef item)))
-    (seq-some (lambda (row)
+(defun t3-shell-requests--change (session item)
+  "The row of the change that approval ITEM of SESSION asks about, or nil.
+The provider names both by the same id.  ACP agents send the change first;
+T3 0.1.17 has none from Codex or Claude until the answer."
+  (when-let* ((id (t3-shell-get item 'nativeItemRef 'nativeId)))
+    (seq-find (lambda (row)
                 (let ((other (alist-get 'item row)))
                   (and (equal (alist-get 'type other) "file_change")
-                       (equal (alist-get 'nativeItemRef other) ref)
-                       (t3-shell-string (alist-get 'diffStr other)))))
+                       (equal (t3-shell-get other 'nativeItemRef 'nativeId) id))))
               (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
+
+(defun t3-shell-requests--change-state (session item)
+  "What the view of approval ITEM of SESSION shows of the change.
+It tells when the view is out of date."
+  (when-let* ((change (alist-get 'item (t3-shell-requests--change session item))))
+    (list (alist-get 'id change) (t3-shell-env-ready-p (t3-shell-session-env session))
+          (t3-shell-ui--detail session change))))
+
+(defun t3-shell-requests--insert-change (session item)
+  "Insert the change that ITEM of SESSION asks about, or why there is none."
+  (let ((row (t3-shell-requests--change session item)))
+    (if (null row)
+        (when (equal "file-change" (alist-get 'requestKind item))
+          (insert "\n" (propertize "The agent sent no diff with this request.\n" 'face 'warning)))
+      (pcase-let ((`(,change ,note) (t3-shell-ui--with-detail session (alist-get 'item row)))
+                  (t3-shell-tool-output-limit most-positive-fixnum))
+        (insert "\n" (or (t3-shell-ui--diff change) "") (or note ""))
+        (unless (bolp) (insert "\n"))
+        (t3-shell-ui-load-detail session row)))
+    (setq t3-shell-requests--shown (t3-shell-requests--change-state session item))))
 
 (defun t3-shell-requests--draw-view ()
   (pcase-let* ((`(,session ,origin ,env-id ,thread-id ,request-id) t3-shell-requests--view)
@@ -187,14 +209,25 @@ The provider names both by the same reference."
     (erase-buffer)
     (insert (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) "") "\n")
     (when-let* ((reason (t3-shell-string (alist-get 'reason item)))) (insert "\n" reason "\n"))
-    (when-let* ((diff (t3-shell-requests--diff session item)))
-      (insert "\n" (t3-shell-markdown-fontify diff "diff") (if (string-suffix-p "\n" diff) "" "\n")))
+    (t3-shell-requests--insert-change session item)
     (insert "\n" (propertize (concat (format "Environment: %s\nOrigin: %s\n" (t3-shell-env-label (t3-shell-session-env session)) origin)
                                      (if env-id (format "Environment ID: %s\n" env-id) "")
                                      (format "Thread: %s\nRequest: %s\n" thread-id request-id))
                              'face 't3-shell-dim))
     (goto-char (point-min))
     (set-buffer-modified-p nil)))
+
+(defun t3-shell-requests--update-view ()
+  "Redraw this buffer if the change it asks about, or its diff, just arrived."
+  (pcase-let ((`(,session ,_ ,_ ,_ ,request-id) t3-shell-requests--view))
+    (when-let* ((item (t3-shell-requests--item session request-id))
+                ((not (equal t3-shell-requests--shown (t3-shell-requests--change-state session item))))
+                (places (mapcar (lambda (window) (cons window (window-point window)))
+                                (get-buffer-window-list nil nil t)))
+                (point (point)))
+      (t3-shell-requests--draw-view)
+      (goto-char (min point (point-max)))
+      (pcase-dolist (`(,window . ,pos) places) (set-window-point window (min pos (point-max)))))))
 
 (defun t3-shell-requests-view (session request-id)
   "Show SESSION's approval REQUEST-ID in a buffer of its own; return the window."
@@ -214,7 +247,9 @@ The provider names both by the same reference."
                      (t3-shell-subscribe-to :session session
                                             :on-event (lambda (_)
                                                         (when (buffer-live-p buffer)
-                                                          (with-current-buffer buffer (force-mode-line-update))))))))
+                                                          (with-current-buffer buffer
+                                                            (t3-shell-requests--update-view)
+                                                            (force-mode-line-update))))))))
         (add-hook 'kill-buffer-hook (lambda () (t3-shell-unsubscribe token)) nil t)))
     (setq t3-shell-requests--view view)
     (t3-shell-requests--draw-view)

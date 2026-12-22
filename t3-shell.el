@@ -439,7 +439,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
           ("projection" (t3-shell-schedule-render session #'t3-shell--refresh))
           ((or "connection" "thread-deleted" "error" "provider-banners")
            (t3-shell--refresh))
-          ("answers-picked" (t3-shell-rerender))
+          ((or "answers-picked" "item-detail") (t3-shell-rerender))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
            (t3-shell-rerender)

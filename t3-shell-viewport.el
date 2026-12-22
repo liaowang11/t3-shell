@@ -153,7 +153,8 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
      (force-mode-line-update))
     ("projection"
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
-    ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked")
+    ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked"
+         "item-detail")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
      (force-mode-line-update))))
@@ -249,7 +250,8 @@ when following the newest page, or when the shown page cannot be found."
                 (alist-get 'htmlRenders projection) (alist-get 'displayToolFailures projection)
                 (t3-shell-session-history session) (t3-shell-session-status session)
                 (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
-                (gethash session t3-shell--child-approval-keys) (t3-shell-session-picks session) view
+                (gethash session t3-shell--child-approval-keys) (t3-shell-session-picks session)
+                (t3-shell-session-details session) view
                 (t3-shell-ui--fold-settings) (t3-shell-viewport--page-style)))))))
 
 (defun t3-shell-viewport--compute-pages (session)
@@ -296,6 +298,7 @@ queue and, while the agent works, a working line."
              (children (gethash session t3-shell--child-approval-keys))
              (view (t3-shell-viewport--shell-view session))
              (picks (t3-shell-session-picks session))
+             (details (t3-shell-session-details session))
              (style (t3-shell-viewport--page-style))
              (cached-key (car t3-shell-viewport--pages-cache)))
         (if (and t3-shell-viewport--pages-cache
@@ -307,6 +310,7 @@ queue and, while the agent works, a working line."
                  (equal (nth 5 cached-key) style)
                  (equal (nth 6 cached-key) view)
                  (eq (nth 7 cached-key) picks)
+                 (eq (nth 8 cached-key) details)
                  t3-shell-ui--turn-cache
                  (catch 'stale
                    (maphash (lambda (_id turn)
@@ -316,7 +320,7 @@ queue and, while the agent works, a working line."
                    t))
             (cdr t3-shell-viewport--pages-cache)
           (let ((pages (t3-shell-viewport--compute-pages session)))
-            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view picks) pages))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view picks details) pages))
             pages)))
     (t3-shell-viewport--compute-pages session)))
 
@@ -953,6 +957,7 @@ Return non-nil after moving, nil while waiting for history."
     (let* ((default (let ((pos (or (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key) (point))))
                       (get-text-property pos 't3-shell-fold-default)))
            (closed (t3-shell-ui--folded-p key default)))
+      (when closed (t3-shell-ui-forget-failed-detail t3-shell-viewport--session key))
       (puthash key (if closed 'open 'closed) t3-shell-ui--folds)
       (setq t3-shell-viewport--pages-cache nil))
     (t3-shell-viewport--render)

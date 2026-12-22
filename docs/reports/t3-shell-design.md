@@ -51,6 +51,9 @@ lost draft, then what takes fewer steps.
 | Difference | Best for Emacs users | T3 Shell now |
 | --- | --- | --- |
 | Folding of tool calls | T3 Shell | Kept |
+| Output of a finished command, diff of an edit | T3 Code: loaded when you open the row | The same, in the row itself. T3 streams neither; before, an opened row showed only the command |
+| Paths of files | both: relative to the project | Relative to the checkout; the link still opens the exact file |
+| An answered permission | T3 Shell | The row says "Allowed" or "Not allowed" and names the file or command |
 | Single keys above the prompt | agent-shell | `n`, `p`, `TAB`, `S-TAB` move and `r` replies or quotes; in the prompt they type |
 | File names in the changed-files card and Edit rows | T3 Code and agent-shell | Links to the file's diff and to the change |
 | Long errors and requests were cut without a word | T3 Code | A line says how many more lines there are and what shows them |
@@ -62,7 +65,7 @@ lost draft, then what takes fewer steps.
 
 | Difference | Best for Emacs users | T3 Shell now |
 | --- | --- | --- |
-| Reading the whole request | agent-shell: a buffer that also answers | `v` shows the request first, with the diff when the provider sends one; `y`, `!` and `n` answer there |
+| Reading the whole request | agent-shell: a buffer that also answers | `v` shows the request first, with the diff if the agent sent one, else a line that says it did not; `y`, `!` and `n` answer there |
 | `a` allowed always, next to typing | agent-shell | Removed; only `!` allows always |
 | Several questions on one card | T3 Code: each answer is chosen separately | Digits choose for the question at point, then the next opens; `y` submits and asks only for what is open |
 | Answering for a child thread | T3 Shell | Kept |
@@ -114,5 +117,7 @@ Returning a summary from a side chat, as agent-shell-side does, is not built. T3
 
 - Desktop notifications were not sent on macOS or over D-Bus; the text and the choice of backend
   have unit tests.
-- A diff before approval was not seen with a live Codex account. Claude sends the diff only after
-  the edit, so no client can show it earlier.
+- No live provider account was used; agents are local fakes that speak the real protocols. In T3
+  0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
+  agents send it first, and `shell-file-approval` reads it in the request view.
+- Images in a tool's output show as `[image]`; T3 Code shows the picture.

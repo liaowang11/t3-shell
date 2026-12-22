@@ -44,4 +44,22 @@
      (kill-buffer output)
      (when (> (hash-table-count t3-shell-output--views) 0) (error "The subscription outlived its buffer"))
      (t3-shell-test-wait "OUTPUT-DONE" (lambda () (t3-shell-test-text shell "OUTPUT-DONE")) 60)
+     ;; T3 streams the finished command without its output; opening it loads the output, in the
+     ;; shell and in the reader, which show the same thread with folds of their own.
+     (t3-shell-test-wait "the end of the turn" (lambda () (eq 'done (t3-shell-test-status shell))) 30)
+     (dolist (reader '(nil t))
+       (switch-to-buffer shell)
+       (delete-other-windows)
+       (when reader (t3-shell-viewport-toggle))
+       (with-current-buffer (window-buffer)
+         (goto-char (point-min))
+         (dolist (row '("Worked for" "Command  "))
+           (search-forward row)
+           (goto-char (match-beginning 0))
+           (call-interactively (key-binding (kbd "RET"))))
+         (t3-shell-test-wait "the command's output in its fragment"
+                             (lambda () (t3-shell-test-text (current-buffer) "out-step6\nout-after")) 20)
+         (when (string-search "Loading" (buffer-string)) (error "It still says that it loads"))
+         (t3-stock-snap (if reader "04-reader-loaded" "03-loaded"))))
+     (princ "Opening the finished command loaded its output, in the shell and in the reader.\n")
      (princ "PASS shell-output\n"))))

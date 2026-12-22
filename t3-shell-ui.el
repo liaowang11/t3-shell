@@ -349,6 +349,26 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
 (defconst t3-shell-ui--tool-types
   '("command_execution" "file_change" "file_search" "web_search" "dynamic_tool" "subagent" "reasoning"))
 
+(defun t3-shell-ui--tool-text (value)
+  "The text of a tool's output VALUE, or nil when it holds more than text.
+Providers wrap it in content blocks; this is stock's textFromBlocks."
+  (cond
+   ((stringp value) value)
+   ((vectorp value) (t3-shell-ui--tool-text (append value nil)))
+   ((and (consp value) (consp (car value)) (symbolp (caar value)))
+    (let ((type (alist-get 'type value)) (content (alist-get 'content value)))
+      (cond
+       ((equal type "text") (let ((text (alist-get 'text value))) (and (stringp text) text)))
+       ((equal type "content") (and content (t3-shell-ui--tool-text content)))
+       ((equal type "image") "[image]")
+       ((equal type "resource_link") (alist-get 'uri value))
+       ((and content (null (seq-remove (lambda (cell) (memq (car cell) '(content isError is_error _meta structuredContent)))
+                                       value)))
+        (t3-shell-ui--tool-text content)))))
+   ((consp value)
+    (let ((parts (mapcar #'t3-shell-ui--tool-text value)))
+      (and (not (memq nil parts)) (string-join (remove "" parts) "\n"))))))
+
 (defun t3-shell-ui--json-preview (value)
   (cond ((stringp value) value)
         ((null value) "")
@@ -357,13 +377,26 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
                  (if (> (length json) 2000) (concat (substring json 0 2000) "…") json))
              (error (format "%S" value))))))
 
+(defun t3-shell-ui--checkout-root ()
+  "This buffer's checkout as its own host names it, with a final slash."
+  (file-local-name (file-name-as-directory (expand-file-name default-directory))))
+
+(defun t3-shell-ui--short-path (path)
+  "PATH relative to this buffer's checkout when it is a file in there."
+  (let ((root (t3-shell-ui--checkout-root)))
+    (if (and (string-prefix-p root path) (> (length path) (length root)))
+        (substring path (length root))
+      path)))
+
 (defun t3-shell-ui--file-link (path &optional line)
-  "PATH, a file of the thread, as a link that opens it, at LINE if given."
+  "PATH, a file of the thread, as a link that opens it, at LINE if given.
+A file in the checkout shows its path in there."
   (let ((dest (concat (replace-regexp-in-string
                        ;; A link's path is percent-decoded, and may end in a position.
                        "[%#]\\|:[0-9]+" (lambda (text) (format "%%%02X%s" (aref text 0) (substring text 1))) path t t)
                       (if line (format ":%d" line) ""))))
-    (propertize path 'face 't3-shell-markdown-link 't3-shell-link dest 'mouse-face 'highlight 'follow-link t
+    (propertize (t3-shell-ui--short-path path)
+                'face 't3-shell-markdown-link 't3-shell-link dest 'mouse-face 'highlight 'follow-link t
                 'keymap t3-shell-markdown-link-map 'help-echo (format "Open %s" path))))
 
 (defun t3-shell-ui--patch-link (path)
@@ -371,6 +404,104 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
   (propertize path 'face 't3-shell-markdown-link 'mouse-face 'highlight 'follow-link t
               'keymap t3-shell-ui-button-map 'help-echo (format "Show the changes in %s" path)
               't3-shell-action (lambda () (t3-shell-checkpoint-patch nil nil path))))
+
+;;;; Tool results on demand
+
+;; T3 streams tool items without their output or diff and says so (`outputOmitted'; for an
+;; edit it does not say).  As stock's inspector does, ask for them once somebody opens the item.
+
+(defvar t3-shell-ui--wanted-details nil
+  "Rows whose results an open fragment of the render in progress lacks.")
+
+(defun t3-shell-ui--detail-omitted-p (item)
+  "Non-nil when T3 has more of tool ITEM than it streamed."
+  (pcase (alist-get 'type item)
+    ("command_execution" (t3-shell-truthy (alist-get 'outputOmitted item)))
+    ("dynamic_tool" (or (t3-shell-truthy (alist-get 'outputOmitted item))
+                        (let ((input (alist-get 'input item)))
+                          (and (consp input) (stringp (alist-get 'summary input))
+                               (t3-shell-truthy (alist-get 'truncated input))))))
+    ("file_change" (not (or (alist-get 'diffStr item) (alist-get 'oldStr item) (alist-get 'newStr item))))))
+
+(defun t3-shell-ui--detail-revision (item)
+  "What tells one version of ITEM's results from the next.
+A running tool's are asked for once, since each of its updates is a new version;
+\\[t3-shell-command-output] follows a command."
+  (if (and (member (alist-get 'status item) '("running" "pending" "waiting"))
+           (not (equal (alist-get 'type item) "file_change")))
+      "live"
+    (or (alist-get 'updatedAt item) "")))
+
+(defun t3-shell-ui--detail (session item)
+  "What SESSION knows of ITEM's results, as (STATE ITEM).
+STATE is `loaded', `loading', `failed' or nil, and ITEM what T3 last sent; the
+results of an earlier version stay until the new ones arrive.  A failure or a
+lost reply counts until the server reconnects."
+  (pcase (cdr (assoc (alist-get 'id item) (t3-shell-session-details session)))
+    (`(,revision ,generation ,state ,full)
+     (list (and (equal revision (t3-shell-ui--detail-revision item))
+                (or (eq state 'loaded)
+                    (eql generation (t3-shell-env-connect-generation (t3-shell-session-env session))))
+                state)
+           full))))
+
+(defun t3-shell-ui--set-detail (session item state full)
+  "Record STATE and FULL for ITEM of SESSION.
+The list is new each time, for the caches to compare."
+  (let ((id (alist-get 'id item)))
+    (setf (t3-shell-session-details session)
+          (cons (list id (t3-shell-ui--detail-revision item)
+                      (t3-shell-env-connect-generation (t3-shell-session-env session)) state full)
+                (assoc-delete-all id (copy-sequence (t3-shell-session-details session)))))))
+
+(defun t3-shell-ui-load-detail (session row)
+  "Ask T3 for the full item of SESSION's ROW, unless it is known or on its way.
+Subscribers hear \"item-detail\" when it arrives."
+  (let* ((item (alist-get 'item row))
+         (known (t3-shell-ui--detail session item)))
+    (when (and (null (car known)) (t3-shell-env-ready-p (t3-shell-session-env session)))
+      (t3-shell-ui--set-detail session item 'loading (cadr known))
+      (t3-shell-request
+       (t3-shell-session-env session) "turn-item"
+       `((threadId . ,(or (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session)))
+         (openThreadId . ,(t3-shell-session-thread-id session))
+         (itemId . ,(or (alist-get 'sourceItemId row) (alist-get 'id item))))
+       (lambda (result failure)
+         (t3-shell-ui--set-detail session item (if failure 'failed 'loaded)
+                                  (if failure (cadr known) (alist-get 'item result)))
+         (t3-shell--emit "item-detail" session))))))
+
+(defun t3-shell-ui-forget-failed-detail (session key)
+  "Let the fragment KEY of SESSION, just opened, ask again for its results.
+Only results that failed to load are asked for again."
+  (when (and session (string-prefix-p "i:" key))
+    (let ((entry (assoc (substring key 2) (t3-shell-session-details session))))
+      (when (eq 'failed (nth 3 entry))
+        (setf (t3-shell-session-details session) (remq entry (t3-shell-session-details session)))))))
+
+(defun t3-shell-ui--with-detail (session item)
+  "ITEM with the results T3 sent SESSION on demand, and a note in their place.
+Return (ITEM NOTE)."
+  (if (not (and session (t3-shell-ui--detail-omitted-p item))) (list item nil)
+    (pcase-let* ((`(,state ,full) (t3-shell-ui--detail session item))
+                 (parts (seq-filter (lambda (cell) (memq (car cell) '(input output diffStr oldStr newStr))) full))
+                 (edit (equal (alist-get 'type item) "file_change"))
+                 (omits-output (t3-shell-truthy (alist-get 'outputOmitted item)))
+                 (complete (cond (edit (or (assq 'diffStr parts) (assq 'oldStr parts) (assq 'newStr parts)))
+                                 (omits-output (assq 'output parts))
+                                 (t (assq 'input parts)))))
+      ;; What T3 streams of a tool's output is a summary for programs.
+      (list (append parts (and omits-output (not complete) '((output))) item)
+            (cond
+             ((or complete t3-shell-ui-all-open) nil)
+             (t (propertize (concat (pcase state
+                                      ('failed (if edit "Could not load the change; close and open this to try again"
+                                                 "Could not load the output; close and open this to try again"))
+                                      ('loaded (if edit "The agent reported no diff for this change"
+                                                 "The output is no longer available"))
+                                      (_ (if edit "Loading the change…" "Loading the output…")))
+                                    "\n")
+                            'face (if (eq state 'failed) 'warning 't3-shell-dim))))))))
 
 (defun t3-shell-ui--diff (item)
   (let ((diff (or (alist-get 'diffStr item)
@@ -498,7 +629,8 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
       ((guard (t3-shell-ui--t3-tool (alist-get 'toolName item)))
        (list "T3" (t3-shell-ui--t3-tool-sentence (t3-shell-ui--t3-tool (alist-get 'toolName item)) (alist-get 'status item)) nil
              (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--output (t3-shell-ui--json-preview (alist-get 'output item))))))
+                     (t3-shell-ui--output (let ((output (alist-get 'output item)))
+                       (or (t3-shell-ui--tool-text output) (t3-shell-ui--json-preview output)))))))
       (_
        (list (or title (alist-get 'toolName item) "Tool")
              (let ((input (alist-get 'input item)))
@@ -509,7 +641,8 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                                         80))
              nil
              (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--output (t3-shell-ui--json-preview (alist-get 'output item)))))))))
+                     (t3-shell-ui--output (let ((output (alist-get 'output item)))
+                       (or (t3-shell-ui--tool-text output) (t3-shell-ui--json-preview output))))))))))
 
 (defun t3-shell-ui-activity-summary (items)
   "Summarize tool ITEMS as agent-shell does: \"Ran 2 commands, edited a file\"."
@@ -607,9 +740,19 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                  ("command" "Run command") ("file-read" "Read file") ("file-change" "Change files")
                  ("mcp-elicitation" "Answer a tool request") (_ (or kind "Tool request"))))
          (detail (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
+         ;; Files show their path in the checkout, as elsewhere; View has it all.
+         (detail (if (member kind '("file-read" "file-change"))
+                     (string-replace (t3-shell-ui--checkout-root) "" detail)
+                   detail))
          (request-id (alist-get 'requestId item)))
     (if (not pending)
-        (t3-shell-ui--notice (format "⚠ %s: %s" what (t3-shell-ui--first-line detail 90)))
+        (t3-shell-ui--notice (format "%s: %s"
+                                     (pcase (alist-get 'status item)
+                                       ("completed" (concat "✓ Allowed · " what))
+                                       ;; Declined, or withdrawn with its turn.
+                                       ("cancelled" (concat "✗ Not allowed · " what))
+                                       (_ (concat "⚠ " what)))
+                                     (t3-shell-ui--first-line detail 90)))
       (let* ((options (t3-shell-ui--approval-options item))
              (respond (lambda (decision) (t3-shell-respond request-id decision)))
              (view (lambda () (t3-shell-view-request request-id)))
@@ -1368,7 +1511,9 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
          (timed (plist-get context :timed))
          (previous-markdown (plist-get context :previous))
          (next-markdown (plist-get context :next))
+         (session (plist-get context :session))
          (parents (make-hash-table :test #'equal))
+         (rows-by-id (make-hash-table :test #'equal))
          (blocks '())
          (group '()))
     (cl-labels
@@ -1385,7 +1530,14 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                     (default-closed (not (and last working running t3-shell-expand-running-activity)))
                     (children (mapconcat
                                (lambda (item)
-                                 (pcase-let ((`(,label ,title ,right ,body) (t3-shell-ui-tool-label item)))
+                                 (pcase-let* ((`(,item ,note) (t3-shell-ui--with-detail session item))
+                                              (`(,label ,title ,right ,body) (t3-shell-ui-tool-label item)))
+                                   (when note
+                                     (setq body (concat body note))
+                                     (unless (or t3-shell-ui-all-open
+                                                 (and (> (length items) 1) (t3-shell-ui--folded-p key default-closed))
+                                                 (t3-shell-ui--folded-p (concat "i:" (alist-get 'id item)) t))
+                                       (push (gethash (alist-get 'id item) rows-by-id) t3-shell-ui--wanted-details)))
                                    (t3-shell-ui-fragment (concat "i:" (alist-get 'id item))
                                                          (t3-shell-ui--icon (alist-get 'status item))
                                                          label title right body t
@@ -1457,6 +1609,7 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
             (flush))
            ((member type t3-shell-ui--tool-types)
             (when (and group (not (equal run-id (alist-get 'runId (car group))))) (flush))
+            (puthash id row rows-by-id)
             (push item group))
            (t
             (flush)
@@ -1492,11 +1645,16 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                            ("run_interrupt_request" (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item))))
                            ("run_interrupt_result" (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item))))
                            ("notification"
-                            ;; Stock's work row for a background outcome: its summary.
-                            (t3-shell-ui--notice (concat (pcase (alist-get 'outcome item)
-                                                           ("completed" "✓ ") ("failed" "✗ ") (_ "– "))
-                                                         (or (t3-shell-string (alist-get 'summary item))
-                                                             (alist-get 'message item) ""))))
+                            ;; Stock's work row for a background outcome: its summary, and what it
+                            ;; reported when opened.
+                            (let ((icon (pcase (alist-get 'outcome item) ("completed" "✓") ("failed" "✗") (_ "–")))
+                                  (summary (or (t3-shell-string (alist-get 'summary item)) (alist-get 'message item) ""))
+                                  (detail (t3-shell-string (alist-get 'detail item))))
+                              (if (and detail (not (equal (string-trim detail) (string-trim summary))))
+                                  (concat (t3-shell-ui-fragment (concat "i:" id) icon (t3-shell-ui--first-line summary 90) nil nil
+                                                                (t3-shell-ui--output detail) t 't3-shell-dim)
+                                          "\n")
+                                (t3-shell-ui--notice (concat icon " " summary)))))
                            ("system_notice"
                             (t3-shell-ui--notice (or (alist-get 'message item) (alist-get 'title item) "")))
                            ("compaction" (t3-shell-ui--notice "⇣ Conversation compacted"))
@@ -1571,11 +1729,13 @@ PAGES and SENT are the projection's html pages and sent messages by source."
 
 (defun t3-shell-ui--turn-key (rows context)
   "Everything the blocks of turn ROWS read from CONTEXT besides render settings."
-  (let ((runs '()) (sources '()) (requests '()))
+  (let ((runs '()) (sources '()) (requests '()) (details '()) (session (plist-get context :session)))
     (dolist (row rows)
       (let* ((item (alist-get 'item row))
              (run (alist-get 'runId item))
              (source (alist-get 'sourceItemId row)))
+        (when (and session (t3-shell-ui--detail-omitted-p item))
+          (push (cons (t3-shell-env-ready-p (t3-shell-session-env session)) (t3-shell-ui--detail session item)) details))
         (when (and run (not (member run runs))) (push run runs))
         (when (stringp source)
           (when-let* ((entry (or (assoc-string source (plist-get context :pages))
@@ -1593,7 +1753,7 @@ PAGES and SENT are the projection's html pages and sent messages by source."
                           (gethash run (plist-get context :worked))
                           (gethash run (plist-get context :timed))))
                   runs)
-          sources requests (and requests (plist-get context :owner))
+          sources requests details (and requests (plist-get context :owner))
           (plist-get context :working) (plist-get context :final))))
 
 (defun t3-shell-ui--fold-settings ()
@@ -1649,13 +1809,14 @@ reuse their blocks."
                          ht))
          (latest-run (alist-get 'id (car (last (seq-filter (lambda (r) (t3-shell-string (alist-get 'startedAt r))) runs)))))
          (timed (make-hash-table :test #'equal))
-         (context (list :projection projection :owner owner :pages pages :sent sent
+         (t3-shell-ui--wanted-details nil)
+         (context (list :projection projection :session session :owner owner :pages pages :sent sent
                         :picks (and session (t3-shell-session-picks session))
                         :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
                         :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
                         :previous previous-markdown))
          ;; Render settings a turn's blocks depend on beyond its own rows.
-         (settings (list style (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
+         (settings (list style default-directory (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
                          t3-shell-ui-tool-visibility t3-shell-expand-running-activity
                          t3-shell-tool-output-limit t3-shell-ui-checkpoint-files-shown
                          t3-shell-ui-t3-tool-labels t3-shell-ui-prompt-chips-function
@@ -1706,7 +1867,8 @@ reuse their blocks."
     (dolist (card (t3-shell-ui--child-approval-blocks projection session)) (push card blocks))
     (when caching
       (setq t3-shell-ui--markdown-style style t3-shell-ui--markdown-cache next-markdown
-            t3-shell-ui--turn-cache (cons settings (cons next-markdown table))))
+            t3-shell-ui--turn-cache (cons settings (cons next-markdown table)))
+      (dolist (row t3-shell-ui--wanted-details) (t3-shell-ui-load-detail session row)))
     (t3-shell-ui--space-notices (t3-shell-ui--drop-repeated-notices (nreverse blocks)))))
 
 (defun t3-shell-ui--drop-repeated-notices (blocks)
@@ -1994,6 +2156,7 @@ stay on the text they are on; one after the last line stays there."
                       (let ((pos (or (t3-shell-ui--fold-pos key) (point))))
                         (get-text-property pos 't3-shell-fold-default))))
            (closed (t3-shell-ui--folded-p key default)))
+      (when closed (t3-shell-ui-forget-failed-detail t3-shell--session key))
       (puthash key (if closed 'open 'closed) t3-shell-ui--folds))
     (t3-shell-rerender)
     (when-let* ((pos (t3-shell-ui--fold-pos key)))

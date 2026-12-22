@@ -262,7 +262,9 @@ Prefix arguments mean the same thing across commands that act on a server: with 
 
 In the shell or viewport, press `RET` on **Worked for…** to see a completed
 turn's tool calls, plan updates and progress messages. Use `RET` again on a
-group or command for more detail. A `◐` marks mixed outcomes. For example,
+group or command for more detail. T3 sends a command's output or an edit's
+diff only when you open it, so a line says so until it arrives; searches in the
+buffer cover what has arrived. A `◐` marks mixed outcomes. For example,
 a failed command and a successful retry show both exit codes when expanded.
 Markdown `<details>` sections use the same controls. Completed activity rows
 use the dim `t3-shell-activity-settled` face; failures keep their emphasis.
@@ -382,7 +384,7 @@ the text under it.
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. An unsent prompt also goes to the stash when its shell or viewport is killed or Emacs exits; the thread says so when you open it again. |
 | `C-c C-e` | Load earlier history. |
 | `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item (prompt, start of a response, fold or expanded output, link, button, code block, figure, request); jump to a pending request. Above the prompt, `p`/`S-TAB` and `n`/`TAB` move too. |
-| `v` on a permission | Read the whole request, with the diff when the provider sends one. `y`, `!` and `n` answer it there. |
+| `v` on a permission | Read the whole request, with the diff if the agent sent one (ACP agents do; Codex and Claude send it after your answer). `y`, `!` and `n` answer it there. |
 | `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |

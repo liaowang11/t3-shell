@@ -1094,6 +1094,130 @@
         (should (= calls 1))
         (should (looking-at-p "first"))))))
 
+(ert-deftest t3-shell-ui-loads-results-of-opened-tools ()
+  "T3 streams tools without output or diff (outputOmitted); opening one asks for it."
+  (let* ((session (t3-shell-unit--session
+                   '(((id . "u") (type . "user_message") (text . "go") (status . "completed"))
+                     ((id . "c1") (type . "command_execution") (input . "make") (outputOmitted . t)
+                      (updatedAt . "t1") (status . "completed"))
+                     ((id . "f1") (type . "file_change") (fileName . "a.el") (updatedAt . "t1") (status . "completed"))
+                     ((id . "d1") (type . "dynamic_tool") (title . "Lookup") (input . ((summary . "big") (truncated . t)))
+                      (output . ((created . t))) (outputOmitted . t) (updatedAt . "t1") (status . "completed"))
+                     ((id . "m") (type . "assistant_message") (text . "done") (status . "completed")))))
+         (env (t3-shell-session-env session))
+         (buffer (t3-shell--session-buffer session))
+         asked)
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell-request)
+                   (lambda (_env method params &optional callback)
+                     (when (equal method "turn-item") (push (cons (alist-get 'itemId params) callback) asked)))))
+          (with-current-buffer buffer
+            (cl-flet ((open (key) (goto-char (t3-shell-ui--fold-pos key)) (t3-shell-ui-toggle))
+                      (text () (buffer-substring-no-properties (point-min) t3-shell-ui--end)))
+              (open "g:c1")
+              ;; Rows still folded ask for nothing.
+              (should-not asked)
+              (open "i:c1")
+              (should (string-search "Loading the output…" (text)))
+              (t3-shell-rerender)
+              (should (equal '("s1") (mapcar #'car asked)))
+              (funcall (cdar asked) '((item . ((id . "c1") (output . "built in 3s\n")))) nil)
+              (should (string-search "$ make\nbuilt in 3s" (text)))
+              (should-not (string-search "Loading" (text)))
+              ;; Closing and opening again asks nothing: it is known.
+              (open "i:c1") (open "i:c1")
+              (should (= 1 (length asked)))
+              ;; A failure says so, and opening again tries again.
+              (open "i:f1")
+              (should (equal "s2" (caar asked)))
+              (funcall (cdar asked) nil "timeout")
+              (should (string-search "Could not load the change" (text)))
+              (t3-shell-rerender)
+              (should (= 2 (length asked)))
+              (open "i:f1") (open "i:f1")
+              (should (= 3 (length asked)))
+              ;; The reply was lost with the connection: ask the new one.
+              (cl-incf (t3-shell-env-connect-generation env))
+              (t3-shell-rerender)
+              (should (= 4 (length asked)))
+              (funcall (cdar asked) '((item . ((diffStr . "@@ -4,1 +4,1 @@\n-old\n+new\n")))) nil)
+              (should (string-search "+new" (text)))
+              ;; A tool's output is its text, not the envelope, and never T3's summary of it.
+              (open "i:d1")
+              (should-not (string-search "created" (text)))
+              (funcall (cdar asked) '((item . ((input . ((query . "whole"))) (output . ((content . [((type . "text") (text . "two rows"))])))))) nil)
+              (should (string-search "two rows" (text)))
+              (should (string-search "whole" (text)))
+              (should-not (string-search "\"type\"" (text)))
+              ;; T3 no longer has it.
+              (setf (alist-get 'updatedAt (alist-get 'item (nth 1 (alist-get 'visibleTurnItems (t3-shell-session-projection session))))) "t2")
+              (t3-shell-rerender)
+              ;; Meanwhile the older output stays.
+              (should (string-search "built in 3s" (text)))
+              (funcall (cdar asked) '((item)) nil)
+              (should (string-search "The output is no longer available" (text))))))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-ui-names-files-from-the-checkout ()
+  (dolist (case '(("/work/app/" "/work/app/src/a.el" "src/a.el")
+                  ("/work/app" "/work/app/src/a.el" "src/a.el")
+                  ("/ssh:host:/work/app/" "/work/app/src/a.el" "src/a.el")
+                  ("/work/app/" "/work/apple/a.el" "/work/apple/a.el")
+                  ("/work/app/" "src/a.el" "src/a.el")))
+    (pcase-let ((`(,default-directory ,path ,shown) case))
+      (let ((link (t3-shell-ui--file-link path)))
+        (should (equal shown (substring-no-properties link)))
+        ;; It still opens the file T3 named.
+        (should (equal path (get-text-property 0 't3-shell-link link)))))))
+
+(ert-deftest t3-shell-ui-background-outcome-opens-its-detail ()
+  (let* ((session (t3-shell-unit--session
+                   '(((id . "n1") (type . "notification") (outcome . "failed") (summary . "Build stopped") (detail . "exit code 2"))
+                     ((id . "n2") (type . "notification") (outcome . "completed") (summary . "Lint finished") (detail . "Lint finished")))))
+         (buffer (t3-shell--session-buffer session)))
+    (unwind-protect
+        (with-current-buffer buffer
+          (should (string-search "▶ ✗ Build stopped" (buffer-string)))
+          (should-not (string-search "exit code 2" (buffer-string)))
+          (goto-char (t3-shell-ui--fold-pos "i:n1"))
+          (t3-shell-ui-toggle)
+          (should (string-search "exit code 2" (buffer-string)))
+          ;; Nothing more to read: a plain line.
+          (should (string-search "✓ Lint finished" (buffer-string)))
+          (should-not (t3-shell-ui--fold-pos "i:n2")))
+      (kill-buffer buffer))))
+
+(ert-deftest t3-shell-ui-answered-approval-says-what-was-decided ()
+  (let ((default-directory "/work/app/"))
+    (pcase-dolist (`(,status ,kind ,prompt ,shown)
+                   '(("completed" "file-change" "update /work/app/src/a.el" "✓ Allowed · Change files: update src/a.el")
+                     ("cancelled" "file-change" "/work/app/src/a.el" "✗ Not allowed · Change files: src/a.el")
+                     ;; A command is shown as it ran.
+                     ("completed" "command" "ls /work/app/src" "✓ Allowed · Run command: ls /work/app/src")))
+      (should (string-search shown (substring-no-properties
+                                    (t3-shell-ui-approval-block `((status . ,status) (requestKind . ,kind) (prompt . ,prompt)
+                                                                  (requestId . "r"))
+                                                                nil)))))))
+
+(ert-deftest t3-shell-ui-waits-for-the-server-before-loading-results ()
+  (let* ((session (t3-shell-unit--session
+                   '(((id . "c1") (type . "command_execution") (input . "make") (outputOmitted . t)
+                      (updatedAt . "t1") (status . "completed")))))
+         (env (t3-shell-session-env session))
+         (buffer (t3-shell--session-buffer session))
+         (asked 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell-request) (lambda (&rest _) (cl-incf asked))))
+          (setf (t3-shell-env-state env) 'disconnected)
+          (with-current-buffer buffer
+            (goto-char (t3-shell-ui--fold-pos "i:c1"))
+            (t3-shell-ui-toggle)
+            (should (= 0 asked))
+            (setf (t3-shell-env-state env) 'connected)
+            (t3-shell--emit "connection" session)
+            (should (= 1 asked))))
+      (kill-buffer buffer))))
+
 (ert-deftest t3-shell-ui-item-navigation-visits-grouped-output ()
   (with-temp-buffer
     (let* ((session (t3-shell-unit--session

@@ -46,7 +46,10 @@
   ;; The agent's guess at the next prompt; see `t3-shell-suggest'.
   suggestion
   ;; Options chosen on question cards but not sent: request id -> question id -> labels.
-  picks)
+  picks
+  ;; What T3 sent on demand of tool items: item id -> (REVISION GENERATION STATE ITEM),
+  ;; see `t3-shell-ui--detail'.
+  details)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 

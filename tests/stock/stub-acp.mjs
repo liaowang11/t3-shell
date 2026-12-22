@@ -5,8 +5,11 @@
 // re-read per request and rewritten on session/delete, because T3 spawns a fresh agent process
 // for each management call. session/list reports every session in the requested cwd;
 // session/load replays a session's history as session/update notifications. Each request is
-// appended to LOG (method and params) so a scenario can see what T3 sent.
+// appended to LOG (method and params) so a scenario can see what T3 sent. A prompt starts a turn
+// that reports a change to src/a.el with its diff, asks permission and does as it is told
+// (tests/stock/shell-file-approval.el).
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { createInterface } from "node:readline";
 
 const [statePath, logPath] = process.argv.slice(2);
@@ -15,6 +18,32 @@ const readState = () => JSON.parse(readFileSync(statePath, "utf8"));
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
 const update = (sessionId, update) => send({ method: "session/update", params: { sessionId, update } });
 let probeSessions = 0;
+const folders = new Map(); // session id → its directory
+
+const answers = new Map(); // our request id → function of the client's result
+const ask = (method, params) => new Promise((resolve) => {
+  const id = `ask-${answers.size + 1}-${Date.now()}`;
+  answers.set(id, resolve);
+  send({ id, method, params });
+});
+
+const changeFile = async (sessionId) => {
+  const file = path.join(folders.get(sessionId) ?? process.cwd(), "src/a.el");
+  const oldText = readFileSync(file, "utf8"), newText = oldText.replace("  1)", '  "One, as a word.")');
+  const toolCallId = `edit-${Date.now()}`;
+  const call = { toolCallId, title: "Edit src/a.el", kind: "edit", locations: [{ path: file }],
+    content: [{ type: "diff", path: file, oldText, newText }] };
+  update(sessionId, { sessionUpdate: "tool_call", ...call, status: "pending" });
+  const { outcome } = await ask("session/request_permission", { sessionId, toolCall: call, options: [
+    { optionId: "yes", name: "Allow", kind: "allow_once" }, { optionId: "always", name: "Always allow", kind: "allow_always" },
+    { optionId: "no", name: "Reject", kind: "reject_once" }] });
+  const accepted = outcome?.outcome === "selected" && outcome.optionId !== "no";
+  if (accepted) writeFileSync(file, newText);
+  update(sessionId, { sessionUpdate: "tool_call_update", toolCallId, status: accepted ? "completed" : "failed" });
+  update(sessionId, { sessionUpdate: "agent_message_chunk", messageId: `m-${Date.now()}`,
+    content: { type: "text", text: accepted ? "AGENT-CHANGED the file." : "AGENT-LEFT the file alone." } });
+  return { stopReason: "end_turn" };
+};
 
 const handlers = {
   initialize: () => ({
@@ -23,10 +52,13 @@ const handlers = {
     agentCapabilities: { loadSession: true, sessionCapabilities: { list: {}, delete: {} } },
     authMethods: [],
   }),
-  "session/new": () => {
+  "session/prompt": ({ sessionId }) => changeFile(sessionId),
+  "session/new": ({ cwd }) => {
     const { models, modes, configOptions } = readState();
+    const sessionId = `stub-probe-${process.pid}-${++probeSessions}`;
+    folders.set(sessionId, cwd);
     return {
-      sessionId: `stub-probe-${process.pid}-${++probeSessions}`,
+      sessionId,
       ...(models ? { models } : {}),
       ...(modes ? { modes } : {}),
       ...(configOptions ? { configOptions } : {}),
@@ -55,16 +87,20 @@ const handlers = {
   "session/cancel": () => undefined,
 };
 
-createInterface({ input: process.stdin }).on("line", (line) => {
+createInterface({ input: process.stdin }).on("line", async (line) => {
   if (!line.trim()) return;
   let message;
   try { message = JSON.parse(line); } catch { return; }
   if (logPath) appendFileSync(logPath, JSON.stringify({ pid: process.pid, method: message.method,
     id: message.id, params: message.params }) + "\n");
-  if (message.method === undefined) return; // a response to a request we never send
+  if (message.method === undefined) {
+    answers.get(message.id)?.(message.result ?? {});
+    answers.delete(message.id);
+    return;
+  }
   const handler = handlers[message.method];
   if (message.id === undefined) { if (handler) try { handler(message.params ?? {}); } catch { /* notification */ } return; }
   if (!handler) { send({ id: message.id, error: { code: -32601, message: `Method not found: ${message.method}` } }); return; }
-  try { send({ id: message.id, result: handler(message.params ?? {}) ?? null }); }
+  try { send({ id: message.id, result: (await handler(message.params ?? {})) ?? null }); }
   catch (error) { send({ id: message.id, error: error.code ? error : { code: -32603, message: String(error) } }); }
 });

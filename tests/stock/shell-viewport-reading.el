@@ -66,17 +66,26 @@
        (princ "The page showed the prompt and reply in one inset column; the header named the position and keys.\n")
        (t3-stock-snap "01-reading-column")
 
-       ;; The Mermaid block becomes text art in a terminal (omp), else stays source.
-       (let ((mermaid (t3-reading-test-at viewport "graph TD")))
-         (if (not (executable-find "omp"))
-             (princ "omp is not installed: the Mermaid block stayed source.\n")
+       ;; The Mermaid block becomes an image in a graphic frame (pele-native), text art in a
+       ;; terminal (omp), else stays source.
+       (let ((mermaid (t3-reading-test-at viewport "graph TD"))
+             (drawing (lambda () (with-current-buffer viewport
+                                   (get-char-property (t3-reading-test-at viewport "graph TD") 'display)))))
+         (when (display-images-p)
+           (t3-shell-test-wait "the Mermaid drawing" drawing 40))
+         (cond
+          ((eq 'image (car-safe (funcall drawing)))
+           (princ "Mermaid drew as an image; the source stays underneath.\n"))
+          ((not (executable-find "omp"))
+             (princ "omp is not installed: the Mermaid block stayed source.\n"))
+          (t
            (t3-shell-test-wait "the Mermaid text art"
                                (lambda () (with-current-buffer viewport
                                             (stringp (get-char-property (t3-reading-test-at viewport "graph TD") 'display))))
                                40)
            (let ((art (with-current-buffer viewport (get-char-property (t3-reading-test-at viewport "graph TD") 'display))))
              (unless (and (string-match-p "Ask" art) (string-match-p "Answer" art)) (error "Text art %S" art))
-             (princ (format "Mermaid drew as %d lines of text art; the source stays underneath.\n" (length (split-string art "\n"))))))
+             (princ (format "Mermaid drew as %d lines of text art; the source stays underneath.\n" (length (split-string art "\n")))))))
          (ignore mermaid))
        ;; The image cannot be drawn in a terminal: its label is a link to the file.
        (let ((label (t3-reading-test-at viewport "🖼 shot")))

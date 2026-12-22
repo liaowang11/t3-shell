@@ -96,7 +96,8 @@
     (let* ((shell (t3-shell-request-test--shell "https://one" "env1" "th1" '("rq1" "rq2")))
            (session (t3-shell-buffer-session shell))
            (rows (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
-           (ref '((nativeId . "call_1") (strength . "strong")))
+           ;; As ACP agents name them: the same id, a different strength.
+           (ref '((nativeId . "call_1") (strength . "weak")))
            answered)
       (unwind-protect
           (cl-letf (((symbol-function 't3-shell-session-call)
@@ -105,7 +106,8 @@
             (push '(options . (((decision . "accept") (label . "Yes")) ((decision . "decline") (label . "No"))))
                   (alist-get 'item (nth 0 rows)))
             (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session))
-                  (append rows `(((sourceItemId . "f") (item (id . "f") (type . "file_change") (nativeItemRef . ,ref)
+                  (append rows `(((sourceItemId . "f") (item (id . "f") (type . "file_change")
+                                                             (nativeItemRef . ((nativeId . "call_1") (strength . "strong")))
                                                              (diffStr . "@@ -1 +1 @@\n-old line\n+new line\n"))))))
             (switch-to-buffer shell)
             (goto-char (point-min))
@@ -127,7 +129,11 @@
               (should (eq shell (window-buffer (selected-window))))
               ;; Back at the prompt, as after answering on the card.
               (should (= (point-max) (window-point)))
+              (should-not (buffer-live-p view))
               ;; Answered meanwhile: say so, and do not answer twice.
+              (goto-char (point-min))
+              (while (not (equal "rq1" (get-text-property (point) 't3-shell-request))) (forward-line 1))
+              (setq view (window-buffer (t3-shell-view-request "rq1")))
               (setf (alist-get 'status (car (alist-get 'runtimeRequests (t3-shell-session-projection session)))) "resolved")
               (switch-to-buffer view)
               (should (string-search "Already answered" (t3-shell-requests--view-header)))
@@ -136,6 +142,43 @@
               (let ((before (length t3-shell--subscriptions)))
                 (kill-buffer view)
                 (should (= (1- before) (length t3-shell--subscriptions))))))
+        (kill-buffer shell)))))
+
+(ert-deftest t3-shell-request-view-loads-the-change ()
+  "T3 streams an edit without its diff, and sends the whole item on demand."
+  (save-window-excursion
+    (let* ((shell (t3-shell-request-test--shell "https://one" "env1" "th1" '("rq1")))
+           (session (t3-shell-buffer-session shell))
+           (rows (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
+           (change '((id . "f") (type . "file_change") (status . "pending") (updatedAt . "t1")
+                     (nativeItemRef . ((nativeId . "call_1") (strength . "strong")))))
+           asked view)
+      (setf (t3-shell-env-state (t3-shell-session-env session)) 'connected
+            (alist-get 'requestKind (alist-get 'item (car rows))) "file-change")
+      (unwind-protect
+          (cl-letf (((symbol-function 't3-shell-request)
+                     (lambda (_env method params &optional callback) (push (list method params callback) asked))))
+            (setq view (window-buffer (with-current-buffer shell (t3-shell-view-request "rq1"))))
+            (with-current-buffer view
+              ;; Codex and Claude: T3 has no change to show yet.
+              (should (string-search "The agent sent no diff with this request." (buffer-string)))
+              (should-not asked)
+              ;; It arrives: ask for its diff, once.
+              (push '(nativeItemRef . ((nativeId . "call_1") (strength . "weak"))) (alist-get 'item (car rows)))
+              (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session))
+                    (append rows `(((sourceItemId . "sf") (sourceThreadId . "th0") (item . ,change)))))
+              (dotimes (_ 2) (t3-shell--emit "projection" session))
+              (should (string-search "Loading the change…" (buffer-string)))
+              (should-not (string-search "sent no diff" (buffer-string)))
+              (should (equal '("turn-item") (mapcar #'car asked)))
+              (should (equal "sf" (alist-get 'itemId (nth 1 (car asked)))))
+              (should (equal "th0" (alist-get 'threadId (nth 1 (car asked)))))
+              (search-forward "Thread: ")
+              (funcall (nth 2 (car asked)) `((item . ((diffStr . "@@ -1 +1 @@\n-old line\n+new line\n") ,@change))) nil)
+              (goto-char (point-min))
+              (should (search-forward "+new line\n\nEnvironment:" nil t))
+              (should-not (string-search "Loading" (buffer-string)))))
+        (when view (kill-buffer view))
         (kill-buffer shell)))))
 
 (provide 't3-shell-request-details-unit)
