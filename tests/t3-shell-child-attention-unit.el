@@ -66,6 +66,25 @@
     (should (equal "stay here" (with-current-buffer shell (t3-shell--input))))
     (should-not calls)))
 
+(ert-deftest t3-shell-subagents-starts-on-the-first-agent-and-stays-there ()
+  "The list opens where RET works, and a projection update moves neither point nor a window."
+  (t3-attn--with-hosts
+    (t3-shell-subagents)
+    (should (get-text-property (point) 't3-shell-agent))
+    (let ((panel (current-buffer)) (window (selected-window)) agent)
+      (search-forward "https://beta.invalid" nil t)
+      (setq agent (get-text-property (point) 't3-shell-agent))
+      (should agent)
+      (select-window (seq-find (lambda (w) (not (eq w window))) (window-list)))
+      (setf (alist-get 'tasks (t3-shell-session-projection p))
+            '(((status . "running") (text . "Step one")) ((status . "pending") (text . "Step two"))))
+      (with-current-buffer panel (t3-shell-details--render))
+      (should (string-search "Step two" (with-current-buffer panel (buffer-string))))
+      (should (equal (nth 1 agent)
+                     (nth 1 (get-text-property (window-point window) 't3-shell-agent panel))))
+      (should (equal (nth 0 agent)
+                     (nth 0 (get-text-property (window-point window) 't3-shell-agent panel)))))))
+
 (ert-deftest t3-shell-child-attention-names-owners-and-keeps-parent-draft ()
   (t3-attn--with-hosts
     (t3-shell--set-input "parent draft")

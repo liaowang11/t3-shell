@@ -18,18 +18,27 @@
 (defvar-local t3-shell-details--subscription nil)
 (defvar-local t3-shell-details--content nil)
 
+(defun t3-shell-details--row-key ()
+  "What the line at point shows, so a redraw can find it again."
+  (pcase (get-text-property (point) 't3-shell-agent)
+    (`(,host ,child ,agent ,_) (list host child (alist-get 'id agent)))
+    (_ (get-text-property (point) 't3-shell-details-row))))
+
 (defun t3-shell-details--field (name value)
   (when value
-    (insert (propertize (concat name "  ") 'face 'shadow) (t3-shell--one-line (format "%s" value)) "\n")))
+    (insert (propertize (concat name "  ") 'face 'shadow 't3-shell-details-row name)
+            (t3-shell--one-line (format "%s" value)) "\n")))
 
 (defun t3-shell-details--heading (label)
-  (insert "\n" (propertize label 'face '(bold font-lock-function-name-face)) "\n"))
+  (insert "\n" (propertize label 'face '(bold font-lock-function-name-face)
+                           't3-shell-details-row (car (split-string label " · ")))
+          "\n"))
 
 (defun t3-shell-details--button (label command)
   "Insert LABEL invoking COMMAND in the shell this panel represents."
   (let ((session t3-shell-details--session))
     (insert-text-button
-     label 'follow-link t
+     label 'follow-link t 't3-shell-details-row command
      'action (lambda (_button)
                (unless (and (eq session t3-shell-details--session) (t3-shell-session-live-p session))
                  (user-error "The thread changed. Reopen details"))
@@ -60,7 +69,9 @@
   (let ((start (point)))
     (t3-shell-details--heading (format "Subagents & children · %d" (length agents)))
     (put-text-property start (point) 't3-shell-agents-heading t))
-  (when agents (insert (propertize "RET inspect   s stop agent\n" 'face 'shadow)))
+  (when agents (insert (propertize (substitute-command-keys
+                                      "\\<t3-shell-details-mode-map>\\[t3-shell-details-open-child] inspect   \\[t3-shell-details-stop-agent] stop agent\n")
+                                     'face 'shadow)))
   (dolist (record agents)
     (pcase-let* ((`(,host ,child ,agent ,row) record)
                  (owner (and host (t3-shell-env-by-id host)))
@@ -114,7 +125,7 @@
                              `((subagentId . ,(alist-get 'id agent)) (runId . ,(alist-get 'runId agent)))))))
 
 (defun t3-shell-details--render ()
-  "Update this panel, keeping point stable across streaming updates."
+  "Update this panel, leaving each window on the line it shows."
   (let* ((session t3-shell-details--session)
          (env (t3-shell-session-env session))
          (thread (t3-shell-session-thread session))
@@ -131,46 +142,46 @@
          (state (list title project workspace (t3-shell-env-state env) (t3-shell-session-status session)
                       (alist-get 'branch thread) model group steps usage pr agents (t3-shell-session-thread-id session))))
     (unless (equal state t3-shell-details--content)
-      (let ((inhibit-read-only t) (line (line-number-at-pos)))
-        (erase-buffer)
-        (insert (propertize (t3-shell--one-line title) 'face 'bold) "\n")
-        (t3-shell-details--field "Host" (t3-shell-env-label env))
-        (t3-shell-details--field "Project" project)
-        (t3-shell-details--field "Group" group)
-        (t3-shell-details--field "Checkout" workspace)
-        (t3-shell-details--field "Branch" (alist-get 'branch thread))
-        (t3-shell-details--field "Status" (if (eq (t3-shell-env-state env) 'connected)
-                                             (t3-shell-session-status session) (t3-shell-env-state env)))
-        (when model
-          (t3-shell-details--field "Provider" (t3-shell--provider-label model))
-          (t3-shell-details--field "Model" (t3-shell--model-label model)))
-        (when (t3-shell-session-project-id session)
-          (t3-shell-details--button "Project scripts" #'t3-shell-project-scripts))
-        (when workspace (t3-shell-details--button "Terminal" #'t3-shell-terminal))
-        (t3-shell-details--button "Browser preview" #'t3-shell-browser)
-        (when pr (t3-shell-details--button (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request))
-        (when (t3-shell-session-thread-id session)
-          (t3-shell-details--button "Review changes" #'t3-shell-review-work))
-        (when usage
-          (t3-shell-details--heading "Context")
-          (t3-shell-details--field "Used" (alist-get 'usedTokens usage))
-          (t3-shell-details--field "Capacity" (alist-get 'maxTokens usage))
-          (t3-shell-details--field "Remaining" (alist-get 'remainingTokens usage))
-          (t3-shell-details--field "Auto-compact at" (alist-get 'autoCompactThreshold usage)))
-        (when steps
-          (t3-shell-details--heading (format "Tasks · %d/%d"
-                                             (seq-count (lambda (s) (equal "completed" (alist-get 'status s))) steps)
-                                             (length steps)))
-          (seq-doseq (step steps)
-            (insert (pcase (alist-get 'status step)
-                      ("completed" (propertize "[x] " 'face 'success))
-                      ("running" (propertize "[>] " 'face 'warning))
-                      (_ "[ ] "))
-                    (t3-shell--one-line (alist-get 'text step)) "\n")))
-        (t3-shell-details--insert-agents agents)
-        (goto-char (point-min))
-        (forward-line (1- line))
-        (setq t3-shell-details--content state)))))
+      (let ((inhibit-read-only t))
+        (t3-shell-redraw #'t3-shell-details--row-key
+          (erase-buffer)
+          (insert (propertize (t3-shell--one-line title) 'face 'bold) "\n")
+          (t3-shell-details--field "Host" (t3-shell-env-label env))
+          (t3-shell-details--field "Project" project)
+          (t3-shell-details--field "Group" group)
+          (t3-shell-details--field "Checkout" workspace)
+          (t3-shell-details--field "Branch" (alist-get 'branch thread))
+          (t3-shell-details--field "Status" (if (eq (t3-shell-env-state env) 'connected)
+                                               (t3-shell-session-status session) (t3-shell-env-state env)))
+          (when model
+            (t3-shell-details--field "Provider" (t3-shell--provider-label model))
+            (t3-shell-details--field "Model" (t3-shell--model-label model)))
+          (when (t3-shell-session-project-id session)
+            (t3-shell-details--button "Project scripts" #'t3-shell-project-scripts))
+          (when workspace (t3-shell-details--button "Terminal" #'t3-shell-terminal))
+          (t3-shell-details--button "Browser preview" #'t3-shell-browser)
+          (when pr (t3-shell-details--button (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request))
+          (when (t3-shell-session-thread-id session)
+            (t3-shell-details--button "Review changes" #'t3-shell-review-work))
+          (when usage
+            (t3-shell-details--heading "Context")
+            (t3-shell-details--field "Used" (alist-get 'usedTokens usage))
+            (t3-shell-details--field "Capacity" (alist-get 'maxTokens usage))
+            (t3-shell-details--field "Remaining" (alist-get 'remainingTokens usage))
+            (t3-shell-details--field "Auto-compact at" (alist-get 'autoCompactThreshold usage)))
+          (when steps
+            (t3-shell-details--heading (format "Tasks · %d/%d"
+                                               (seq-count (lambda (s) (equal "completed" (alist-get 'status s))) steps)
+                                               (length steps)))
+            (seq-doseq (step steps)
+              (insert (pcase (alist-get 'status step)
+                        ("completed" (propertize "[x] " 'face 'success))
+                        ("running" (propertize "[>] " 'face 'warning))
+                        (_ "[ ] "))
+                      (t3-shell--one-line (alist-get 'text step)) "\n")
+              (put-text-property (pos-bol 0) (point) 't3-shell-details-row (alist-get 'text step))))
+          (t3-shell-details--insert-agents agents)))
+      (setq t3-shell-details--content state))))
 
 (defun t3-shell-details--update (&optional event)
   (when-let* ((buffer (get-buffer t3-shell-details--name)))
@@ -239,15 +250,18 @@
       (display-buffer-in-side-window panel '((side . right) (slot . 0) (window-width . 38))))))
 
 (defun t3-shell-subagents ()
-  "Focus the subagent list in the live thread panel."
+  "Focus the first subagent in the live thread panel."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((panel (get-buffer t3-shell-details--name)))
     (unless (and panel (get-buffer-window panel)
                  (eq (buffer-local-value 't3-shell-details--session panel) (t3-shell-current-session)))
       (t3-shell-details))
     (select-window (get-buffer-window t3-shell-details--name))
-    (goto-char (or (text-property-any (point-min) (point-max) 't3-shell-agents-heading t) (point-min)))
-    (forward-line 1)))
+    (goto-char (or (text-property-not-all (point-min) (point-max) 't3-shell-agent nil)
+                   ;; The heading follows a blank line of its own.
+                   (when-let* ((heading (text-property-any (point-min) (point-max) 't3-shell-agents-heading t)))
+                     (1+ heading))
+                   (point-min)))))
 
 (provide 't3-shell-details)
 ;;; t3-shell-details.el ends here
