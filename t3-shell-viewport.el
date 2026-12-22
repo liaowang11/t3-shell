@@ -1270,11 +1270,15 @@ On a view page with an active region, quote the region in the draft."
   (let ((text (if (use-region-p)
                   (buffer-substring-no-properties (region-beginning) (region-end))
                 (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
-                       (page (nth (t3-shell-viewport--index pages) pages)))
-                  (mapconcat #'substring-no-properties
-                             (mapcar #'cdr (seq-filter (lambda (b) (equal (t3-shell-viewport--block-type (cdr b)) "assistant_message"))
-                                                       (cdr page)))
-                             "\n")))))
+                       (ids (mapcar #'car (cdr (nth (t3-shell-viewport--index pages) pages)))))
+                  ;; The Markdown as written: links, tables and code keep their markup.
+                  (mapconcat (lambda (row)
+                               (let ((item (alist-get 'item row)))
+                                 (if (and (equal (alist-get 'type item) "assistant_message")
+                                          (member (alist-get 'id item) ids))
+                                     (concat (string-trim (or (t3-shell-string (alist-get 'text item)) "")) "\n\n")
+                                   "")))
+                             (alist-get 'visibleTurnItems (t3-shell-session-projection t3-shell-viewport--session)))))))
     (when (string-blank-p text) (user-error "Nothing to quote"))
     (t3-shell-viewport--enter-compose nil nil text)))
 

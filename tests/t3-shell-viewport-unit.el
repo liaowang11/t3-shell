@@ -965,6 +965,13 @@
         (should (derived-mode-p 't3-shell-viewport-compose-mode))
         (should (equal "> first reply\n\n" (buffer-string)))))))
 
+(ert-deftest t3-shell-viewport-quotes-a-response-as-written ()
+  (let ((reply "See [guide](https://example.invalid) and `src/main.ts:12`.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```sh\nls\n```"))
+    (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items (list 1 "ask" reply)))
+      (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
+        (t3-shell-viewport-quote-reply)
+        (should (equal (concat (replace-regexp-in-string "^" "> " reply) "\n\n") (buffer-string)))))))
+
 (defmacro t3-viewport-unit--reading (input &rest body)
   "Run BODY with minibuffer reads answering INPUT; record prompts in PROMPTS."
   (declare (indent 1))
