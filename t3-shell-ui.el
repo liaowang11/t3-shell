@@ -124,6 +124,15 @@ and operator states, which holds `v', `n' and `e')."
     (dolist (key t3-shell-ui--card-keys)
       (let ((vec (kbd key)))
         (define-key map vec (or (t3-shell-ui--evil-state-binding state vec) #'ignore))))
+    ;; This map hides the card's own; hand a question its digits.
+    (dotimes (i 9)
+      (let ((key (kbd (number-to-string (1+ i)))))
+        (define-key map key
+                    `(menu-item "" ignore
+                                :filter ,(lambda (_)
+                                           (when-let* ((card (get-text-property (point) 'keymap))
+                                                       (command (lookup-key card key)))
+                                             (and (commandp command) command)))))))
     map))
 
 (defun t3-shell-ui--delete-evil-overlay ()
@@ -777,7 +786,8 @@ SINGLE means its card asks nothing else and takes one answer, so choosing an
 option sends it.  Else an option is marked, and PICKED lists those that are."
   (let* ((id (alist-get 'id question))
          (marks (if (t3-shell-truthy (alist-get 'multiSelect question)) '("☑ " . "☐ ") '("● " . "○ ")))
-         (lines (list (concat (propertize (alist-get 'header question) 'face 'bold) "  " (alist-get 'question question)))))
+         (header (t3-shell-string (alist-get 'header question)))
+         (lines (list (concat (and header (concat (propertize header 'face 'bold) "  ")) (alist-get 'question question)))))
     (cl-loop for option in (alist-get 'options question)
              for n from 1
              do (let* ((n n) (label (alist-get 'label option)) (on (member label picked)))
