@@ -4,6 +4,8 @@
 (require 't3-shell-sidebar)
 (require 't3-shell-groups)
 
+(setq t3-shell-sidebar--redraw-interval 0) ; no timer runs between the steps of a test
+
 (defun t3-shell-sidebar-unit--row (id title &rest fields)
   ;; FIELDS come first, so they win over the defaults in `alist-get'.
   `(,@(cl-loop for (k v) on fields by #'cddr collect (cons k v))
@@ -1774,14 +1776,14 @@
         (set-window-start window (save-excursion (forward-line -4) (point)) t)
         (set-window-point window (point))
         (let ((start (window-start window)) (point (point)))
-          (t3-shell-sidebar--refresh-buffer)
+          (t3-shell-sidebar--changed)
           (should (= start (window-start window)))
           (should (= point (window-point window)))
           ;; The usual case: the reader is in another window.
           (select-window (split-window))
           (switch-to-buffer "*scratch*")
           (with-current-buffer list (goto-char (point-min)))
-          (t3-shell-sidebar--refresh-buffer)
+          (t3-shell-sidebar--changed)
           (should (= start (window-start window)))
           (should (= point (window-point window))))))))
 
@@ -2033,3 +2035,110 @@
             (with-current-buffer sidebar (t3-shell-sidebar-jump-to-attention))
             (setq-local t3-shell--session (t3-shell-session--make :env env :thread-id (car opened)))))
         (should (equal '("a" "b" "c" "a") (nreverse opened)))))))
+
+;;;; When lists are drawn
+
+(defmacro t3-shell-sidebar-unit--counting-draws (draws &rest body)
+  "Run BODY with DRAWS counting sidebar draws and no timer or throttle left from other tests."
+  (declare (indent 1))
+  `(let ((,draws 0) (draw (symbol-function 't3-shell-sidebar--draw))
+         (t3-shell-sidebar--redraw-interval 0) (t3-shell-sidebar--redraw-timer nil)
+         (t3-shell-sidebar--age-timer nil) (t3-shell-sidebar--wake-timer nil))
+     (unwind-protect
+         (cl-letf (((symbol-function 't3-shell-sidebar--draw) (lambda () (cl-incf ,draws) (funcall draw))))
+           ,@body)
+       (mapc (lambda (timer) (when (timerp timer) (cancel-timer timer)))
+             (list t3-shell-sidebar--redraw-timer t3-shell-sidebar--age-timer t3-shell-sidebar--wake-timer)))))
+
+(ert-deftest t3-shell-sidebar-hidden-lists-are-drawn-when-shown ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "Before"))
+    (save-window-excursion
+      (set-window-buffer (selected-window) "*scratch*")
+      (t3-shell-sidebar-render)
+      (t3-shell-sidebar-unit--counting-draws draws
+        (t3-shell--apply-rows
+         env (list (t3-shell-sidebar-unit--row "a" "After")
+                   (t3-shell-sidebar-unit--row "z" "Asleep" 'shelf "snoozed" 'snoozedUntil "2999-01-01T00:00:00Z")))
+        (t3-shell-sidebar--on-rows-changed)
+        (should (= 0 draws))
+        ;; A snoozed thread still wakes on time.
+        (should (timerp t3-shell-sidebar--wake-timer))
+        (set-window-buffer (selected-window) (current-buffer))
+        ;; Redisplay runs this; batch Emacs has none.
+        (run-hook-with-args 'window-buffer-change-functions (selected-window))
+        (should (= 1 draws))
+        (should (string-search "After" (buffer-string)))
+        ;; Nothing changed since: showing it again draws nothing.
+        (run-hook-with-args 'window-buffer-change-functions (selected-window))
+        (should (= 1 draws))))))
+
+(ert-deftest t3-shell-sidebar-bursts-are-drawn-once ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "One"))
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-unit--counting-draws draws
+        (setq t3-shell-sidebar--redraw-interval 100 t3-shell-sidebar--redrawn-at 0)
+        ;; The first change shows at once; the rest wait for one more draw.
+        (dotimes (_ 5) (t3-shell-sidebar--on-state env))
+        (should (= 1 draws))
+        (should (timerp t3-shell-sidebar--redraw-timer))
+        (t3-shell-sidebar--redraw-stale)
+        (should (= 2 draws))
+        (should-not t3-shell-sidebar--redraw-timer)))))
+
+(ert-deftest t3-shell-sidebar-jump-labels-survive-a-refresh ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "One") (t3-shell-sidebar-unit--row "b" "Two"))
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-render)
+      (t3-shell-sidebar-unit--counting-draws draws
+        (let (labels)
+          (cl-letf (((symbol-function 't3-shell-sidebar--open-entry) #'ignore)
+                    ((symbol-function 'read-key)
+                     (lambda (&rest _)
+                       (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "a" "Renamed") (t3-shell-sidebar-unit--row "b" "Two")))
+                       (t3-shell-sidebar--on-rows-changed)
+                       ;; An erased buffer leaves empty overlays.
+                       (setq labels (seq-filter (lambda (o) (< (overlay-start o) (overlay-end o)))
+                                                (overlays-in (point-min) (point-max))))
+                       (car t3-shell-sidebar-jump-keys))))
+            (t3-shell-sidebar-jump-by-key))
+          (should (= 2 (length labels)))
+          ;; The change it held back shows once the labels are gone.
+          (should (= 1 draws))
+          (should (string-search "Renamed" (buffer-string))))))))
+
+(ert-deftest t3-shell-sidebar-ages-move-while-shown ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One" 'updatedAt (format-time-string "%FT%TZ" (time-add nil -300) t)))
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-unit--counting-draws draws
+        (t3-shell-sidebar-render)
+        (should (timerp t3-shell-sidebar--age-timer))
+        (should (string-match-p "5m$" (buffer-string)))
+        (cl-letf (((symbol-function 't3-shell-sidebar--age) (lambda (&rest _) "6m")))
+          (funcall (timer--function t3-shell-sidebar--age-timer))
+          (should (string-match-p "6m$" (buffer-string)))
+          (should (= 2 draws))
+          ;; Hidden, it stops; shown again after a while, it is brought up to date.
+          (cancel-timer t3-shell-sidebar--age-timer)
+          (let ((tick (timer--function t3-shell-sidebar--age-timer)))
+            (set-window-buffer (selected-window) "*scratch*")
+            (funcall tick))
+          (should-not t3-shell-sidebar--age-timer)
+          (should (= 2 draws)))))))
+
+(ert-deftest t3-shell-sidebar-render-names-each-project-once ()
+  (t3-shell-sidebar-unit--with-rows (t3-shell-sidebar-unit--many 20)
+    (let ((label (symbol-function 't3-shell-sidebar-group-label)) (calls 0))
+      (cl-letf (((symbol-function 't3-shell-sidebar-group-label)
+                 (lambda (&rest args) (cl-incf calls) (apply label args))))
+        (setq t3-shell-sidebar--filter "a")
+        (t3-shell-sidebar-render)
+        (should (= 1 calls))
+        ;; A later render sees a new name.
+        (puthash "unit" '(((id . "p1") (title . "renamed"))) t3-shell--projects)
+        (setq t3-shell-sidebar--filter nil)
+        (t3-shell-sidebar-render)
+        (should (string-search "renamed" (buffer-string)))))))

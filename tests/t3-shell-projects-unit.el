@@ -3,6 +3,8 @@
 (require 'ert)
 (require 't3-shell-projects)
 
+(setq t3-shell-sidebar--redraw-interval 0) ; no timer runs between the steps of a test
+
 (defmacro t3-shell-projects-unit--with (projects rows &rest body)
   "BODY in an index buffer over two servers: PROJECTS as (URL . PROJECT), ROWS as (URL . ROW)."
   (declare (indent 2))
@@ -372,6 +374,7 @@
               (t3-shell-projects-mode)
               (t3-shell-projects--fetch))
             (should (= 2 fetch-rpcs))
+            (set-window-buffer (selected-window) buf) ; a hidden index waits until it is shown
             ;; Unchanged projects -> re-renders without issuing any "projects" RPC.
             (t3-shell-projects--on-rows-changed)
             (should (= 2 fetch-rpcs))
@@ -664,5 +667,22 @@
                    (or default ""))))
         (call-interactively #'t3-shell-projects-filter))
       (should-not t3-shell-projects--filter))))
+
+(ert-deftest t3-shell-projects-hidden-index-is-drawn-when-shown ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "p1" "alpha" "/a" "k"))) nil
+    (save-window-excursion
+      (set-window-buffer (selected-window) "*scratch*")
+      (rename-buffer t3-shell-projects--buffer-name t)
+      (let ((syncs 0))
+        (cl-letf (((symbol-function 't3-shell-projects--sync) (lambda (&rest _) (cl-incf syncs))))
+          (with-current-buffer t3-shell-projects--buffer-name
+            (t3-shell-projects--on-rows-changed)
+            (should (= 0 syncs))
+            (set-window-buffer (selected-window) (current-buffer))
+            (run-hook-with-args 'window-buffer-change-functions (selected-window))
+            (should (= 1 syncs))
+            (t3-shell-projects--on-rows-changed)
+            (should (= 2 syncs))))))))
 
 ;;; t3-shell-projects-unit.el ends here

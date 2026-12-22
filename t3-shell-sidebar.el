@@ -243,9 +243,17 @@ repository's display name, then its name, then the first title."
     (if (or (null project) (t3-shell-truthy (alist-get 'scratch project))) fallback
       (or (t3-shell--group-title members) fallback))))
 
+(defvar t3-shell-sidebar--labels nil
+  "Project labels by (URL . PROJECT-ID) while a list is drawn; else nil.")
+
 (defun t3-shell-sidebar--project-label (env row)
-  (let ((name (t3-shell-sidebar-group-label env (alist-get 'projectId row))))
-    (if (cdr (t3-shell-connected-environments)) (format "%s @ %s" name (t3-shell-env-label env)) name)))
+  (let* ((id (alist-get 'projectId row)) (key (cons (t3-shell-env-url env) id)))
+    (or (and t3-shell-sidebar--labels (gethash key t3-shell-sidebar--labels))
+        (let* ((name (t3-shell-sidebar-group-label env id))
+               (label (if (cdr (t3-shell-connected-environments)) (format "%s @ %s" name (t3-shell-env-label env))
+                        name)))
+          (when t3-shell-sidebar--labels (puthash key label t3-shell-sidebar--labels))
+          label))))
 
 (defun t3-shell-sidebar--pull-request (row)
   "The pull request ROW is linked to, as stock's row badge shows it; or nil.
@@ -753,10 +761,84 @@ sets it off, and a folded header ends in \" ⋯\"."
               '(t3-shell-sidebar-thread-group t3-shell-sidebar-group t3-shell-connection-row t3-shell-sidebar-more))))
 
 (defun t3-shell-sidebar-render ()
-  "Redraw the sidebar buffer, keeping point and each window on the same row."
-  (when (t3-shell-redraw #'t3-shell-sidebar--line-key (t3-shell-sidebar--draw))
-    (cl-incf t3-shell-sidebar--older-pages)
-    (t3-shell-sidebar--fetch-older)))
+  "Redraw the sidebar buffer, keeping point and each window on the same row.
+While `t3-shell-sidebar-jump-by-key' shows its labels, wait until they go."
+  (if (eq t3-shell-sidebar--held (current-buffer))
+      (setq t3-shell-sidebar--stale t)
+    (setq t3-shell-sidebar--stale nil
+          t3-shell-sidebar--drawn-at (float-time))
+    (when (let ((t3-shell-sidebar--labels (make-hash-table :test #'equal)))
+            (t3-shell-redraw #'t3-shell-sidebar--line-key (t3-shell-sidebar--draw)))
+      (cl-incf t3-shell-sidebar--older-pages)
+      (t3-shell-sidebar--fetch-older))
+    (t3-shell-sidebar--keep-ages)))
+
+;;;; When lists are drawn
+;;
+;; Rows change all the time while agents run.  A change marks every list stale; the
+;; ones in a window are drawn at most every `t3-shell-sidebar--redraw-interval', and
+;; the others when they are next shown.  The project index takes part too.
+
+(defvar t3-shell-sidebar--redraw-interval 0.2
+  "Least number of seconds between redraws that changes on a server cause.")
+(defvar t3-shell-sidebar--redrawn-at 0 "When such a redraw last ended, as `float-time'.")
+(defvar t3-shell-sidebar--redraw-timer nil "Timer of the next such redraw.")
+(defvar t3-shell-sidebar--age-timer nil "Timer that moves the row ages on, while a sidebar is shown.")
+(defvar t3-shell-sidebar--held nil "Sidebar buffer that must not be redrawn now, or nil.")
+(defvar-local t3-shell-sidebar--stale nil "Non-nil when this list no longer shows the current rows.")
+(defvar-local t3-shell-sidebar--drawn-at 0 "When this sidebar was last drawn, as `float-time'.")
+(defvar-local t3-shell-sidebar--draw-function nil "Function that brings this list up to date.")
+
+(defun t3-shell-sidebar--track (function)
+  "Let FUNCTION bring this list up to date when rows change or it is shown."
+  (setq t3-shell-sidebar--draw-function function)
+  (add-hook 'window-buffer-change-functions #'t3-shell-sidebar--shown nil t))
+
+(defun t3-shell-sidebar--shown (_window)
+  "Bring this list up to date as a window starts to show it."
+  (cond ((or t3-shell-sidebar--stale
+             (and (derived-mode-p 't3-shell-sidebar-mode)
+                  (> (- (float-time) t3-shell-sidebar--drawn-at) 60)))
+         (setq t3-shell-sidebar--stale nil)
+         (funcall t3-shell-sidebar--draw-function))
+        (t (t3-shell-sidebar--keep-ages))))
+
+(defun t3-shell-sidebar--changed (&optional buffers)
+  "Mark BUFFERS, or every sidebar, as stale and draw the shown ones soon."
+  (dolist (buffer (or buffers (t3-shell-sidebar--buffers)))
+    (with-current-buffer buffer (setq t3-shell-sidebar--stale t)))
+  (unless (timerp t3-shell-sidebar--redraw-timer)
+    (let ((wait (- t3-shell-sidebar--redraw-interval (- (float-time) t3-shell-sidebar--redrawn-at))))
+      (if (> wait 0)
+          (setq t3-shell-sidebar--redraw-timer (run-at-time wait nil #'t3-shell-sidebar--redraw-stale))
+        (t3-shell-sidebar--redraw-stale)))))
+
+(defun t3-shell-sidebar--redraw-stale ()
+  "Draw the stale lists that a window shows."
+  (when (timerp t3-shell-sidebar--redraw-timer) (cancel-timer t3-shell-sidebar--redraw-timer))
+  (setq t3-shell-sidebar--redraw-timer nil)
+  (dolist (buffer (buffer-list))
+    (when (and (buffer-local-value 't3-shell-sidebar--stale buffer) (get-buffer-window buffer t)
+               (not (eq buffer t3-shell-sidebar--held)))
+      (with-current-buffer buffer
+        (setq t3-shell-sidebar--stale nil)
+        (funcall t3-shell-sidebar--draw-function))))
+  (setq t3-shell-sidebar--redrawn-at (float-time)))
+
+(defun t3-shell-sidebar--keep-ages ()
+  "Redraw the shown sidebars in a minute, so that their ages move on."
+  (when (and (not (timerp t3-shell-sidebar--age-timer)) (get-buffer-window (current-buffer) t))
+    (setq t3-shell-sidebar--age-timer
+          (run-at-time 60 nil (lambda ()
+                                (setq t3-shell-sidebar--age-timer nil)
+                                (dolist (buffer (t3-shell-sidebar--buffers))
+                                  (when (get-buffer-window buffer t)
+                                    (with-current-buffer buffer (t3-shell-sidebar-render)))))))))
+
+(defun t3-shell-sidebar--buffers ()
+  "Every sidebar buffer, scoped ones included."
+  (seq-filter (lambda (buffer) (eq (buffer-local-value 'major-mode buffer) 't3-shell-sidebar-mode))
+              (buffer-list)))
 
 (defun t3-shell-sidebar--draw ()
   "Draw the sidebar buffer; return non-nil when it needs another Settled page."
@@ -785,14 +867,8 @@ sets it off, and a folded header ends in \" ⋯\"."
       (dolist (group (t3-shell-sidebar--groups entries))
         (when (t3-shell-sidebar--insert-group group width) (setq fetch t))))
     (setq header-line-format (t3-shell-mode-line-escape (t3-shell-sidebar--header-line entries offline)))
-    (t3-shell-sidebar--schedule-wake)
     (and fetch (not t3-shell-sidebar--loading) (not t3-shell-sidebar--page-error))))
 
-(defun t3-shell-sidebar--refresh-buffer ()
-  "Redraw every sidebar buffer, scoped ones included."
-  (dolist (buffer (buffer-list))
-    (when (eq (buffer-local-value 'major-mode buffer) 't3-shell-sidebar-mode)
-      (with-current-buffer buffer (t3-shell-sidebar-render)))))
 
 (defun t3-shell-sidebar--schedule-wake ()
   "Refresh rows when the earliest snooze ends, so a woken thread moves on time."
@@ -885,6 +961,7 @@ sets it off, and a folded header ends in \" ⋯\"."
   (setq truncate-lines t
         buffer-read-only t
         cursor-type 'bar)
+  (t3-shell-sidebar--track #'t3-shell-sidebar-render)
   (setq-local t3-shell-context-environment-function #'t3-shell-sidebar--context-environment)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-sidebar-refresh))))
 
@@ -901,19 +978,25 @@ sets it off, and a folded header ends in \" ⋯\"."
     (user-error "Not in a T3 sidebar buffer")))
 
 (defun t3-shell-sidebar--on-rows-changed ()
-  (dolist (buffer (buffer-list))
-    (when (eq (buffer-local-value 'major-mode buffer) 't3-shell-sidebar-mode)
-      (with-current-buffer buffer
-        (when (and (> t3-shell-sidebar--older-pages 0)
-                   (not (equal t3-shell-sidebar--page-snapshot (t3-shell-sidebar--snapshot))))
-          (let ((limit t3-shell-sidebar--settled-limit))
-            (t3-shell-sidebar--reset-pages)
-            (setq t3-shell-sidebar--settled-limit limit))))))
-  (t3-shell-sidebar--refresh-buffer))
+  (dolist (buffer (t3-shell-sidebar--buffers))
+    (with-current-buffer buffer
+      (when (and (> t3-shell-sidebar--older-pages 0)
+                 (not (equal t3-shell-sidebar--page-snapshot (t3-shell-sidebar--snapshot))))
+        (let ((limit t3-shell-sidebar--settled-limit))
+          (t3-shell-sidebar--reset-pages)
+          (setq t3-shell-sidebar--settled-limit limit)))))
+  (t3-shell-sidebar--schedule-wake)
+  (t3-shell-sidebar--changed))
 
 (defun t3-shell-sidebar--on-state (_env)
   "Redraw so a host's state shows even when its rows did not change."
-  (t3-shell-sidebar--refresh-buffer))
+  (t3-shell-sidebar--changed))
+
+(defun t3-shell-sidebar--watch ()
+  "Keep every sidebar up to date from now on."
+  (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
+  (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--on-state t)
+  (t3-shell-sidebar--schedule-wake))
 
 ;;;###autoload
 (defun t3-shell-sidebar ()
@@ -924,8 +1007,7 @@ sets it off, and a folded header ends in \" ⋯\"."
         (delete-window)
       (with-current-buffer buffer
         (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
-      (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
-      (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--on-state t)
+      (t3-shell-sidebar--watch)
       (let ((window (display-buffer-in-side-window
                      buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
                               (preserve-size . (t . nil))
@@ -1319,8 +1401,7 @@ SCOPE is ((URL . PROJECT-ID) ...)."
       (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode))
       (setq t3-shell-sidebar--scope scope)
       (t3-shell-sidebar--reset-pages)
-      (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--on-rows-changed)
-      (add-hook 't3-shell-client-state-functions #'t3-shell-sidebar--on-state t)
+      (t3-shell-sidebar--watch)
       (t3-shell-sidebar-render))
     buffer))
 
@@ -1399,7 +1480,7 @@ no change.  Marks go from the entries that end as asked; the others keep theirs.
                (when (member action '("settle" "snooze" "unpin" "archive"))
                  (setq t3-shell-sidebar--undo-envs (cl-delete-duplicates (mapcar #'car targets) :test #'eq)))
                (unless row-menu (t3-shell-sidebar--drop-marks done))
-               (t3-shell-sidebar--refresh-buffer)))))))))
+               (t3-shell-sidebar--changed)))))))))
 
 (defun t3-shell-sidebar--pinned-p (entry)
   "Whether (ENV . ROW) ENTRY is pinned."
@@ -1527,8 +1608,8 @@ then closes."
 
 (defun t3-shell-sidebar--delete-worktrees (targets)
   "Ask which worktrees go with TARGETS; return ((ENTRY . PATH) ...) for those.
-A worktree several targets share goes with the last of them.  T3 checks again when
-it deletes, and keeps a worktree another thread uses."
+A worktree several targets share goes with the last of them.  T3 checks again
+when it deletes, and keeps a worktree another thread uses."
   (cl-loop for (entry . rest) on targets
            for (env . row) = entry
            for root = (alist-get 'workspaceRoot (t3-shell-project env (alist-get 'projectId row)))
@@ -1779,7 +1860,7 @@ With a click EVENT, the thread at the click."
   (add-hook 'kill-buffer-hook #'t3-shell-sidebar--peek-unsubscribe nil t))
 
 (defun t3-shell-sidebar--peek-release (shell)
-  "Kill SHELL, opened by a peek, unless the user has shown it or left a draft in it."
+  "Kill SHELL, opened by a peek, unless the user has shown it or typed in it."
   (when (and (buffer-live-p shell) (zerop (buffer-local-value 'buffer-display-count shell)))
     (with-current-buffer shell
       (unless (or (not (string-blank-p (t3-shell--input))) (bound-and-true-p t3-shell-compose--files))
@@ -2121,7 +2202,8 @@ avy style: the first key narrows the labels to the rows it starts."
          (keyed nil) (overlays nil))
     (with-current-buffer buffer
       (unwind-protect
-          (let* ((starts (t3-shell-sidebar--row-starts))
+          (let* ((t3-shell-sidebar--held buffer)
+                 (starts (t3-shell-sidebar--row-starts))
                  (two (> (length starts) n)))
             (cl-loop for pos in starts for i from 0
                      while (< i (if two (* n n) n))
@@ -2150,7 +2232,8 @@ avy style: the first key narrows the labels to the rows it starts."
               (let ((entry (cdr (assoc label keyed))))
                 (unless entry (user-error "No thread on that key"))
                 (setq keyed entry))))
-        (mapc #'delete-overlay overlays)))
+        (mapc #'delete-overlay overlays)
+        (when t3-shell-sidebar--stale (t3-shell-sidebar-render))))
     (t3-shell-sidebar--open-entry keyed (and other-window t))))
 
 ;;;; Dispatch

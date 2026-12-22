@@ -214,7 +214,7 @@ Older Settled counts exclude live rows, so no page fetch is needed."
 
 (defun t3-shell-projects--filter-match-p (filter row)
   "Whether ROW, (TABULATED-ENTRY . CHECKOUTS), satisfies every part of FILTER.
-The parts mean what they mean in the sidebar (`t3-shell-sidebar--filter-match-p').
+The parts are the sidebar's (`t3-shell-sidebar--filter-match-p').
 `:name' and `:project' are in the row's or a checkout's name, `:state' starts
 the activity, Pinned or Archived, and each `:text' word is in a name, folder or
 server.  A project has no `:output' or `:agent'."
@@ -289,7 +289,7 @@ server.  A project has no `:output' or `:agent'."
 
 (defun t3-shell-projects--on-rows-changed (&rest _)
   (when-let* ((buffer (get-buffer t3-shell-projects--buffer-name)))
-    (with-current-buffer buffer (t3-shell-projects--sync))))
+    (t3-shell-sidebar--changed (list buffer))))
 
 ;;;; Mode
 
@@ -337,6 +337,7 @@ server.  A project has no `:output' or `:agent'."
         tabulated-list-padding 2
         tabulated-list-sort-key nil)
   (setq-local truncate-lines t)
+  (t3-shell-sidebar--track #'t3-shell-projects--sync)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-projects-refresh)))
   (setq-local t3-shell-context-environment-function #'t3-shell-projects--context-environment)
   (setq-local mode-line-process
