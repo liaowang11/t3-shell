@@ -5,7 +5,14 @@
 
 (defvar-local t3-shell-scheduled--busy nil)
 
-(defun t3-shell-scheduled--schedule (schedule)
+(defun t3-shell-scheduled--time (iso zone)
+  "Show the time ISO in ZONE, or as it is when the server reports no zone."
+  (if-let* ((zone (t3-shell-string zone)) (time (t3-shell-time iso)))
+      (format-time-string "%a %Y-%m-%d %H:%M" time zone)
+    iso))
+
+(defun t3-shell-scheduled--schedule (schedule &optional zone)
+  "Describe SCHEDULE, with a one-time run's time in ZONE."
   (pcase (alist-get 'type schedule)
     ("interval" (format "Every %g minutes" (/ (alist-get 'everyMs schedule) 60000.0)))
     ("fixed_time"
@@ -13,7 +20,7 @@
                              (mapconcat (lambda (day) (aref ["Sun" "Mon" "Tue" "Wed" "Thu" "Fri" "Sat"] day)) days ", ")
                            "Daily")
              (alist-get 'timeOfDay schedule)))
-    ("once" (concat "Once at " (alist-get 'runAt schedule)))
+    ("once" (concat "Once at " (t3-shell-scheduled--time (alist-get 'runAt schedule) zone)))
     ("webhook" "Webhook")
     (type (format "%s" (or type "unknown schedule")))))
 
@@ -21,9 +28,13 @@
   (or (get-text-property (point) 't3-shell-task) (user-error "Select a scheduled task")))
 
 (defun t3-shell-scheduled--render (result)
-  (let ((inhibit-read-only t) (id (t3-shell-get (get-text-property (point) 't3-shell-task) 'id)) selected)
-    (erase-buffer)
-    (insert (propertize (format "Server time zone  %s\n" (or (alist-get 'timeZone result) "not reported")) 'face 'bold)
+  (t3-shell-dashboard-redraw 't3-shell-task (lambda (task) (alist-get 'id task))
+                             (lambda () (t3-shell-scheduled--insert result))))
+
+(defun t3-shell-scheduled--insert (result)
+  "Insert the tasks of RESULT with times in the server's zone."
+  (let ((zone (t3-shell-string (alist-get 'timeZone result))))
+    (insert (propertize (format "Server time zone  %s\n" (or zone "not reported")) 'face 'bold)
             (propertize (substitute-command-keys
                          (concat "\\<t3-shell-scheduled-mode-map>\\[t3-shell-scheduled-new] new   "
                                  "\\[t3-shell-scheduled-edit] edit   \\[t3-shell-scheduled-toggle] enable/disable   "
@@ -32,21 +43,20 @@
                         'face 'shadow))
     (dolist (task (alist-get 'tasks result))
       (let ((start (point)) (enabled (t3-shell-truthy (alist-get 'enabled task))))
-        (when (equal id (alist-get 'id task)) (setq selected start))
         (insert (propertize (if enabled "On   " "Off  ") 'face (if enabled 'success 'shadow))
                 (propertize (t3-shell--one-line (alist-get 'title task)) 'face 'bold)
-                "  ·  " (t3-shell-scheduled--schedule (alist-get 'schedule task)) "\n     "
+                "  ·  " (t3-shell-scheduled--schedule (alist-get 'schedule task) zone) "\n     "
                 (t3-shell-project-name t3-shell-dashboard--env (alist-get 'projectId task))
                 "  ·  " (or (alist-get 'lastRunStatus task) "never"))
-        (when-let* ((next (alist-get 'nextRunAt task))) (insert "  ·  Next " next))
+        (when-let* ((next (alist-get 'nextRunAt task)))
+          (insert "  ·  Next " (t3-shell-scheduled--time next zone)))
         (insert "\n")
         (when-let* ((problem (or (alist-get 'blockedByPolicy task) (alist-get 'lastRunError task))))
           (insert "     " (propertize (t3-shell--one-line problem) 'face 'warning) "\n"))
         (put-text-property start (point) 't3-shell-task task)))
     (unless (alist-get 'tasks result)
       (insert (substitute-command-keys
-               "No scheduled tasks. Press \\<t3-shell-scheduled-mode-map>\\[t3-shell-scheduled-new] to create one.\n")))
-    (goto-char (or selected (text-property-not-all (point-min) (point-max) 't3-shell-task nil) (point-min)))))
+               "No scheduled tasks. Press \\<t3-shell-scheduled-mode-map>\\[t3-shell-scheduled-new] to create one.\n")))))
 
 (defun t3-shell-scheduled--refresh ()
   (t3-shell-dashboard-read "scheduled-tasks" nil #'t3-shell-scheduled--render))
@@ -74,14 +84,15 @@ The project of the task at point is the default."
          (project (or (alist-get 'id (t3-shell-read-project
                                       env (alist-get 'projectId (get-text-property (point) 't3-shell-task))))
                       (user-error "Choose a project")))
+         ;; Before any typing: a server that cannot start a task must not cost the text.
+         (defaults (alist-get 'defaults (t3-shell-request-sync env "launch-options" `((projectId . ,project)) 30)))
+         (model (or (alist-get 'modelSelection defaults) (user-error "Configure a provider first")))
          (title (read-string "Task title: ")) (prompt (read-string "Prompt: "))
-         (kind (completing-read "Schedule: " '("fixed_time" "interval" "once" "webhook") nil t))
+         (kind (t3-shell-read-choice "Schedule: " '("fixed_time" "interval" "once" "webhook")))
          (schedule (pcase kind
                      ("fixed_time" `((timeOfDay . ,(read-string "Server time (HH:MM): " "09:00"))))
                      ("interval" `((everyMs . ,(* 60000 (read-number "Minutes: " 60)))))
-                     ("once" `((runAt . ,(read-string "ISO date/time with offset: "))))))
-         (defaults (alist-get 'defaults (t3-shell-request-sync env "launch-options" `((projectId . ,project)) 30)))
-         (model (or (alist-get 'modelSelection defaults) (user-error "Configure a provider first"))))
+                     ("once" `((runAt . ,(read-string "ISO date/time with offset: ")))))))
     (t3-shell-scheduled--edit
      (json-serialize `((title . ,title) (prompt . ,prompt) (enabled . :false) (projectId . ,project)
                        (schedule . ((type . ,kind) ,@schedule)) (workspaceStrategy . ((type . "root")))
@@ -136,14 +147,14 @@ A REVERSIBLE change asks with `y-or-n-p', any other with `yes-or-no-p'."
   :parent special-mode-map
   "c" #'t3-shell-scheduled-new "RET" #'t3-shell-scheduled-edit
   "o" #'t3-shell-scheduled-open "r" #'t3-shell-scheduled-run "e" #'t3-shell-scheduled-toggle
-  "d" #'t3-shell-scheduled-delete
+  "D" #'t3-shell-scheduled-delete
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
 (define-derived-mode t3-shell-scheduled-mode special-mode "T3 Tasks"
   "Manage scheduled tasks for one T3 server.
 
 \\{t3-shell-scheduled-mode-map}"
   (setq-local t3-shell-dashboard-row-property 't3-shell-task))
-(t3-shell--evil-panel-keys t3-shell-scheduled-mode-map "RET" "c" "e" "r" "d" "o")
+(t3-shell--evil-panel-keys t3-shell-scheduled-mode-map "RET" "c" "e" "r" "D" "o")
 
 ;;;###autoload
 (defun t3-shell-scheduled-tasks (env)

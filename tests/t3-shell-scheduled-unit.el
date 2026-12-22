@@ -125,3 +125,38 @@
                  (lambda (_env &optional preset) (setq default preset) (throw 'read nil))))
         (catch 'read (call-interactively #'t3-shell-scheduled-new)))
       (should (equal "p-b" default)))))
+
+(ert-deftest t3-shell-scheduled-shows-times-in-the-servers-zone ()
+  (with-temp-buffer
+    (t3-shell-scheduled-mode)
+    (setq t3-shell-dashboard--env (t3-shell-env--make :url "unit" :name "Builder" :id "host" :state 'connected))
+    (let ((tasks '(((id . "a") (title . "Nightly") (enabled . t) (nextRunAt . "2026-12-24T01:00:00.000Z")
+                    (schedule (type . "fixed_time") (timeOfDay . "09:00")))
+                   ((id . "b") (title . "Later") (enabled . t)
+                    (schedule (type . "once") (runAt . "2026-12-31T23:30:00-08:00"))))))
+      (t3-shell-scheduled--render `((timeZone . "Asia/Shanghai") (tasks . ,tasks)))
+      (should (string-search "Next Thu 2026-12-24 09:00\n" (buffer-string)))
+      (should (string-search "Once at Fri 2027-01-01 15:30\n" (buffer-string)))
+      ;; Without the server's zone the raw time, which names its own offset, is the honest one.
+      (t3-shell-scheduled--render `((tasks . ,tasks)))
+      (should (string-search "Next 2026-12-24T01:00:00.000Z" (buffer-string))))))
+
+(ert-deftest t3-shell-scheduled-new-checks-the-server-before-asking-for-text ()
+  "A server that cannot supply defaults says so before a title and prompt are typed."
+  (with-temp-buffer
+    (t3-shell-scheduled-mode)
+    (setq t3-shell-dashboard--env (t3-shell-env--make :url "unit" :name "Builder" :id "host" :state 'connected)
+          t3-shell-dashboard--id "host")
+    (let ((answer (lambda () (user-error "Timed out"))))
+      (cl-letf (((symbol-function 't3-shell-read-project) (lambda (&rest _) '((id . "p"))))
+                ((symbol-function 't3-shell-request-sync) (lambda (&rest _) (funcall answer)))
+                ((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Asked for text"))))
+        (should-error (t3-shell-scheduled-new) :type 'user-error)
+        (setq answer (lambda () '((defaults (modelSelection (instanceId . "i") (model . "m"))))))
+        ;; An empty schedule choice opens no editor.
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "text"))
+                  ((symbol-function 'completing-read) (lambda (&rest _) ""))
+                  ((symbol-function 't3-shell-dashboard-edit) (lambda (&rest _) (ert-fail "Opened an editor"))))
+          (should-error (t3-shell-scheduled-new) :type 'user-error))))
+    (should (eq 't3-shell-scheduled-delete (key-binding "D")))
+    (should-not (commandp (lookup-key t3-shell-scheduled-mode-map "d")))))
