@@ -1445,9 +1445,9 @@ Old release bundles may report the same version as development Elisp."
                   "This T3 helper lacks renewable pairing. Build the helper from the same checkout as the Emacs package and select it with t3-shell-helper-command."))
         (t (t3-shell-request env method params callback)))))))
 
-(defun t3-shell--send-connect (env callback)
-  "Perform the helper `connect' RPC for ENV and invoke CALLBACK."
-  (cl-incf (t3-shell-env-connect-generation env))
+(cl-defun t3-shell--send-connect (env callback &aux (generation (cl-incf (t3-shell-env-connect-generation env))))
+  "Perform the helper `connect' RPC for ENV and invoke CALLBACK.
+A newer attempt supersedes this one: GENERATION tells their replies apart."
   ;; Only an established connection or an explicit user reconnect resets the
   ;; one-shot authentication retry budget, not the start of its handshake.
   (setf (t3-shell-env-handshake-in-flight env) t
@@ -1466,9 +1466,13 @@ Old release bundles may report the same version as development Elisp."
        ,@(when (eq t (plist-get configured :allow-http))
            '((allowHttp . t)))))
    (lambda (result failure)
-     (setf (t3-shell-env-handshake-in-flight env) nil)
+     ;; A newer attempt owns the state now, whatever became of this one.
+     (if (= generation (t3-shell-env-connect-generation env))
+         (setf (t3-shell-env-handshake-in-flight env) nil)
+       (setq failure (or failure "The connection attempt was superseded.")))
      (if failure
-         (when (memq (t3-shell-env-state env) '(connecting connected))
+         (when (and (= generation (t3-shell-env-connect-generation env))
+                    (memq (t3-shell-env-state env) '(connecting connected)))
            (t3-shell--set-state env 'disconnected failure (t3-shell-env-last-error-code env)))
        (setf (t3-shell-env-id env) (alist-get 'environmentId result))
        (setf (t3-shell-env-capabilities env) (alist-get 'capabilities result))
