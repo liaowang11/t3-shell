@@ -15,6 +15,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 't3-shell-util)
 (require 't3-shell-compose)
 
 (defvar t3-shell--input-start)
@@ -33,12 +34,17 @@
 (defun t3-shell-stash--index-file () (expand-file-name "index.eld" t3-shell-stash-directory))
 
 (defun t3-shell-stash-entries ()
-  "Stashed prompts, newest first: plists (:id :created :string :files)."
+  "Stashed prompts, newest first: plists (:id :created :string :files :thread).
+THREAD is the id of the thread whose shell died with the prompt unsent."
   (let ((file (t3-shell-stash--index-file)))
     (when (file-readable-p file)
       (with-temp-buffer
         (insert-file-contents file)
         (ignore-errors (read (current-buffer)))))))
+
+(defun t3-shell-stash-entry-for-thread (thread-id)
+  "The newest entry holding an unsent prompt of THREAD-ID, or nil."
+  (seq-find (lambda (entry) (equal thread-id (plist-get entry :thread))) (t3-shell-stash-entries)))
 
 (defun t3-shell-stash--save (entries)
   (make-directory t3-shell-stash-directory t)
@@ -100,8 +106,8 @@ Those are mentions and references."
              (list :name name :mime (plist-get f :mime) :file copy))))
 
 (defun t3-shell-stash-save-composition (composition)
-  "Save COMPOSITION (:string :files) to the stash without altering the prompt.
-Returns the saved entries count."
+  "Save COMPOSITION (:string :files :thread) to the stash.
+The prompt stays as it is.  Returns the saved entries count."
   (let ((string (or (plist-get composition :string) ""))
         (files (plist-get composition :files)))
     (when (and (string-blank-p string) (null files))
@@ -110,7 +116,8 @@ Returns the saved entries count."
            (dir (t3-shell-stash--entry-dir id))
            (entry (list :id id :created (format-time-string "%FT%T%z")
                         :string (t3-shell-stash--printable string)
-                        :files (t3-shell-stash--copy-files dir files)))
+                        :files (t3-shell-stash--copy-files dir files)
+                        :thread (plist-get composition :thread)))
            (entries (cons entry (t3-shell-stash-entries))))
       (mapc #'t3-shell-stash--drop (nthcdr t3-shell-stash-max-entries entries))
       (t3-shell-stash--save (seq-take entries t3-shell-stash-max-entries))
@@ -144,6 +151,7 @@ This is stock's composer stash."
             (if files (format "  [%s]" (mapconcat (lambda (f) (plist-get f :name)) files ", ")) ""))))
 
 (defun t3-shell-stash--read (prompt)
+  "Read a stash entry with PROMPT; this thread's unsent prompt is the default."
   (let* ((entries (or (t3-shell-stash-entries) (user-error "Nothing stashed yet")))
          (choices (cl-loop for e in entries
                            for i from 0
@@ -154,8 +162,12 @@ This is stock's composer stash."
          (table (lambda (string pred action)
                   (if (eq action 'metadata)
                       '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
-                    (complete-with-action action choices string pred)))))
-    (cdr (assoc (completing-read prompt table nil t) choices))))
+                    (complete-with-action action choices string pred))))
+         (default (car (seq-find (lambda (choice) (and t3-shell-compose--stashed
+                                                       (equal t3-shell-compose--stashed (plist-get (cdr choice) :id))))
+                                 choices))))
+    (cdr (assoc (t3-shell-read-choice (concat prompt (if default " (default this thread's): " ": ")) table nil default)
+                choices))))
 
 (defun t3-shell-stash--decorate (start end)
   "Reapply visual mention faces and link chips on restored text in START..END."
@@ -177,7 +189,7 @@ This is stock's composer stash."
 (defun t3-shell-stash-restore (entry)
   "Restore stashed ENTRY into the prompt and take it out of the stash."
   (interactive (progn (t3-shell-stash--require-empty-prompt)
-                      (list (t3-shell-stash--read "Restore stashed prompt: ")))
+                      (list (t3-shell-stash--read "Restore stashed prompt")))
                t3-shell-mode)
   (t3-shell-stash--require-empty-prompt)
   (let ((missing (seq-remove (lambda (f) (file-readable-p (plist-get f :file))) (plist-get entry :files))))
@@ -199,15 +211,22 @@ This is stock's composer stash."
   (t3-shell-stash--save (seq-remove (lambda (e) (equal (plist-get e :id) (plist-get entry :id))) (t3-shell-stash-entries)))
   (unless (plist-get entry :files)
     (t3-shell-stash--drop entry))
+  (when (equal t3-shell-compose--stashed (plist-get entry :id)) (setq t3-shell-compose--stashed nil))
   (t3-shell-rerender)
   (goto-char (point-max))
   (message "Restored the stashed prompt"))
 
 (defun t3-shell-stash-delete (entry)
-  "Delete stashed ENTRY."
-  (interactive (list (t3-shell-stash--read "Delete stashed prompt: ")))
+  "Delete stashed ENTRY and its copies of files; interactively, ask first."
+  (interactive (let ((entry (t3-shell-stash--read "Delete stashed prompt")))
+                 (unless (yes-or-no-p (format "Delete stashed prompt \"%s\"? " (t3-shell-stash--label entry)))
+                   (user-error "Not deleted"))
+                 (list entry)))
   (t3-shell-stash--save (seq-remove (lambda (e) (equal (plist-get e :id) (plist-get entry :id))) (t3-shell-stash-entries)))
   (t3-shell-stash--drop entry)
+  (when (equal t3-shell-compose--stashed (plist-get entry :id))
+    (setq t3-shell-compose--stashed nil)
+    (t3-shell-rerender))
   (message "Deleted the stashed prompt"))
 
 (defun t3-shell-stash (&optional restore)

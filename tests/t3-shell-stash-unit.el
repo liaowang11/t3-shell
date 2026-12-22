@@ -136,3 +136,17 @@
        (should (equal "new follow-up" (t3-shell--input)))
        (should (= 1 (length (t3-shell-stash-entries))))
        (should (equal "failed message" (substring-no-properties (plist-get (car (t3-shell-stash-entries)) :string))))))))
+
+(ert-deftest t3-shell-stash-delete-asks-first-and-needs-a-choice ()
+  (t3-shell-stash-unit--with-shell
+   (t3-shell-stash-save-composition (list :string "keep me"))
+   (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "")))
+     (should-error (call-interactively #'t3-shell-stash-delete) :type 'user-error))
+   (let (asked)
+     (cl-letf (((symbol-function 'completing-read) (lambda (_p table &rest _) (car (all-completions "" table))))
+               ((symbol-function 'yes-or-no-p) (lambda (prompt) (setq asked prompt) nil)))
+       (should-error (call-interactively #'t3-shell-stash-delete) :type 'user-error)
+       (should (string-search "keep me" asked))
+       (should (= 1 (length (t3-shell-stash-entries))))))
+   (t3-shell-stash-delete (car (t3-shell-stash-entries)))
+   (should-not (t3-shell-stash-entries))))

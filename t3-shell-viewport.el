@@ -135,6 +135,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
   (when t3-shell-viewport--subscription
     (t3-shell-unsubscribe t3-shell-viewport--subscription)
     (setq t3-shell-viewport--subscription nil))
+  (t3-shell-compose-keep-drafts t3-shell-viewport--session t3-shell-viewport--compose-snapshot)
   (dolist (file (plist-get t3-shell-viewport--compose-snapshot :files))
     (t3-shell-compose--cleanup-temp-file file))
   (setq t3-shell-viewport--compose-snapshot nil t3-shell-compose--history nil)

@@ -230,6 +230,8 @@ This is the shell's `t3-shell-context-environment-function'."
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (add-hook 'kill-buffer-hook #'t3-shell--kill-buffer nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t)
+  ;; Before the cleanup, which deletes the staged files.
+  (add-hook 'kill-buffer-hook #'t3-shell--keep-drafts -50 t)
   (add-hook 'completion-at-point-functions #'t3-shell-compose-completion-at-point nil t)
   (t3-shell-compose-setup-attachments)
   (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
@@ -292,6 +294,7 @@ This is the shell's `t3-shell-context-environment-function'."
         (setf (t3-shell-session-buffer session) buffer)
         (setq t3-shell--buffer-subscriptions
               (list (t3-shell-subscribe-to :session session :on-event #'t3-shell--on-session-event)))
+        (t3-shell-compose-offer-stashed session)
         (t3-shell-rerender))
       buffer)))
 
@@ -301,6 +304,21 @@ This is the shell's `t3-shell-context-environment-function'."
          (project (t3-shell-project env (t3-shell-session-project-id session)))
          (dir (or (alist-get 'worktreePath thread) (alist-get 'workspaceRoot project))))
     (file-name-as-directory (if (and (t3-shell-env-local-p env) dir (file-directory-p dir)) dir default-directory))))
+
+(defun t3-shell--keep-drafts ()
+  "Save this shell's unsent drafts to the stash; the buffer is about to die."
+  (t3-shell-compose-keep-drafts t3-shell--session))
+
+(defun t3-shell--keep-all-drafts ()
+  "Save the unsent drafts of every shell and viewport; Emacs is about to exit."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (cond ((derived-mode-p 't3-shell-mode) (t3-shell--keep-drafts))
+            ((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+             (t3-shell-compose-keep-drafts (bound-and-true-p t3-shell-viewport--session)
+                                           (bound-and-true-p t3-shell-viewport--compose-snapshot)))))))
+
+(add-hook 'kill-emacs-hook #'t3-shell--keep-all-drafts)
 
 (defun t3-shell--kill-buffer ()
   (t3-shell--working-timer nil)

@@ -1,0 +1,117 @@
+;;; t3-shell-kept-draft-unit.el --- Unsent drafts outlive their buffers -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 't3-shell)
+(require 't3-shell-stash)
+(require 't3-shell-viewport)
+
+(defmacro t3-shell-kept-draft-test--with-shell (&rest body)
+  "Run BODY in a new shell of SESSION's thread t1, with an empty stash."
+  (declare (indent 0) (debug t))
+  `(let* ((t3-shell-stash-directory (make-temp-file "t3-kept-" t))
+          (t3-shell-compose-keep-drafts t)
+          (t3-shell--sessions nil)
+          (session (t3-shell-make-session (t3-shell-env--make :url "unit" :state 'connected) "t1"))
+          (shell (t3-shell--session-buffer session)))
+     (cl-letf (((symbol-function 't3-shell-request) #'ignore))
+       (unwind-protect (with-current-buffer shell ,@body)
+         (let ((t3-shell-compose-keep-drafts nil))
+           (when (buffer-live-p shell) (kill-buffer shell)))
+         (delete-directory t3-shell-stash-directory t)))))
+
+(defun t3-shell-kept-draft-test--texts ()
+  "The stashed prompts, newest first."
+  (mapcar (lambda (entry) (substring-no-properties (plist-get entry :string))) (t3-shell-stash-entries)))
+
+(defun t3-shell-kept-draft-test--open (session thread)
+  "A new shell of THREAD on SESSION's server."
+  (t3-shell--session-buffer (t3-shell-make-session (t3-shell-session-env session) thread)))
+
+(ert-deftest t3-shell-kept-draft-of-a-killed-shell-is-offered-when-its-thread-reopens ()
+  (t3-shell-kept-draft-test--with-shell
+    ;; A clipboard image dies with the buffer; its stash copy does not.
+    (let ((image (t3-shell-compose--temp-file ".png")) messages)
+      (write-region "pixels" nil image nil 'silent)
+      (setq t3-shell-compose--files (list (list :path image :mime "image/png" :temp t)))
+      (t3-shell--set-input "a long unsent prompt")
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest args) (when format (push (apply #'format-message format args) messages)))))
+        (kill-buffer shell))
+      (should (= 1 (length messages)))
+      (should (string-search "stash" (car messages)))
+      (should-not (file-exists-p image)))
+    (should (equal '("a long unsent prompt") (t3-shell-kept-draft-test--texts)))
+    (t3-shell-stash-save-composition (list :string "elsewhere"))
+    ;; Another thread is offered nothing.
+    (with-current-buffer (t3-shell-kept-draft-test--open session "t2")
+      (should-not (string-search "stash" (buffer-string)))
+      (kill-buffer))
+    (with-current-buffer (t3-shell-kept-draft-test--open session "t1")
+      (unwind-protect
+          (progn
+            (should (string-match-p "unsent prompt.*C-c M-s" (buffer-string)))
+            ;; RET takes this thread's entry, not the newest.
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_prompt _table _pred _match _initial _history default) default)))
+              (t3-shell-stash))
+            (should (equal "a long unsent prompt" (t3-shell--input)))
+            (let ((copy (plist-get (car t3-shell-compose--files) :path)))
+              (should (equal "pixels" (with-temp-buffer (insert-file-contents copy) (buffer-string)))))
+            (should-not (string-search "unsent prompt of this thread" (buffer-string))))
+        (kill-buffer)))
+    ;; The restored prompt was still unsent.
+    (should (equal '("a long unsent prompt" "elsewhere") (t3-shell-kept-draft-test--texts)))
+    (should (file-readable-p (plist-get (car (plist-get (car (t3-shell-stash-entries)) :files)) :file)))))
+
+(ert-deftest t3-shell-kept-draft-saves-every-draft-once ()
+  (t3-shell-kept-draft-test--with-shell
+    ;; The draft parked by a queue edit, the changed edit and the compose page's draft.
+    (setq t3-shell-compose--editing (list :run-id "q" :text "queued" :stash "before the edit" :stash-files nil))
+    (t3-shell--set-input "queued, changed")
+    (with-current-buffer (save-window-excursion (t3-shell-viewport-compose)) (insert "on the compose page"))
+    (kill-buffer shell)
+    (should (equal '("before the edit" "on the compose page" "queued, changed")
+                   (sort (t3-shell-kept-draft-test--texts) #'string<)))))
+
+(ert-deftest t3-shell-kept-draft-skips-what-is-not-a-draft ()
+  (dolist (state '(blank unchanged-edit recalled moved))
+    (ert-info ((format "%s" state))
+      (t3-shell-kept-draft-test--with-shell
+        (pcase state
+          ('blank (t3-shell--set-input "  \n"))
+          ('unchanged-edit
+           (setq t3-shell-compose--editing (list :run-id "q" :text "queued" :stash "" :stash-files nil))
+           (t3-shell--set-input "queued"))
+          ('recalled (ring-insert t3-shell--input-ring "sent before") (t3-shell-previous-input 1))
+          ;; The toggle moved the draft to the compose page: it is saved from there, once.
+          ('moved (t3-shell--set-input "moved") (save-window-excursion (t3-shell-viewport-toggle))))
+        (kill-buffer shell)
+        (should (equal (and (eq state 'moved) '("moved")) (t3-shell-kept-draft-test--texts)))))))
+
+(ert-deftest t3-shell-kept-draft-covers-parked-hidden-and-exiting ()
+  (t3-shell-kept-draft-test--with-shell
+    (t3-shell--set-input "hidden by M-p")
+    (ring-insert t3-shell--input-ring "sent before")
+    (t3-shell-previous-input 1)
+    (with-current-buffer (save-window-excursion (t3-shell-viewport-compose))
+      (insert "parked")
+      (t3-shell-viewport-previous-page)
+      ;; Killing the viewport alone keeps its draft as well.
+      (kill-buffer))
+    (should (equal '("parked") (t3-shell-kept-draft-test--texts)))
+    ;; Emacs exits without killing its buffers.
+    (run-hooks 'kill-emacs-hook)
+    (should (equal '("hidden by M-p" "parked") (t3-shell-kept-draft-test--texts)))))
+
+(ert-deftest t3-shell-kept-draft-that-cannot-be-stashed-waits-for-a-retry ()
+  (t3-shell-kept-draft-test--with-shell
+    (let ((t3-shell-compose--unsaved nil))
+      (t3-shell--set-input "do not lose me")
+      (cl-letf (((symbol-function 't3-shell-stash--save) (lambda (_) (error "Disk full"))))
+        (kill-buffer shell))
+      (should-not (t3-shell-stash-entries))
+      (t3-shell-retry-unsent-stash)
+      (should (equal '("do not lose me") (t3-shell-kept-draft-test--texts))))))
+
+(provide 't3-shell-kept-draft-unit)
+;;; t3-shell-kept-draft-unit.el ends here
