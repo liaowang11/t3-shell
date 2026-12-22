@@ -21,7 +21,7 @@
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-compose)
-(require 'diff-mode)
+(require 't3-shell-diff)
 
 (autoload 't3-shell-review-work "t3-shell-review" nil t)
 (declare-function t3-shell-open-thread "t3-shell")
@@ -424,61 +424,6 @@ The worktree branches off a chosen branch."
 
 ;;;; Checkpoint patch
 
-(defvar-local t3-shell-checkpoint-files nil
-  "Alist of server paths and their file-header positions in a checkpoint patch.")
-
-(defun t3-shell-lifecycle--patch-path (name &optional side)
-  "Git's file NAME from a patch header, unquoted, without the SIDE prefix."
-  (let* ((name (string-trim-right name "\t+"))
-         (name (if (string-prefix-p "\"" name)
-                   (ignore-errors (decode-coding-string (string-to-unibyte (car (read-from-string name))) 'utf-8))
-                 name)))
-    (when (and name (not (string-empty-p name)) (not (equal name "/dev/null")))
-      (if (and side (string-prefix-p side name)) (substring name (length side)) name))))
-
-(defun t3-shell-checkpoint-index ()
-  "Each file section of the Git patch in this buffer as (PATH . START)."
-  (save-excursion
-    (goto-char (point-min))
-    (let (files)
-      (while (re-search-forward "^diff --git \\(.*\\)$" nil t)
-        (let ((start (match-beginning 0))
-              (header (match-string-no-properties 1))
-              (next (save-excursion (if (re-search-forward "^diff --git " nil t) (match-beginning 0) (point-max))))
-              old new)
-          (forward-line 1)
-          (while (and (< (point) next) (not (looking-at-p "^@@")))
-            (cond ((looking-at "^\\(?:rename to\\|copy to\\) \\(.*\\)$")
-                   (setq new (t3-shell-lifecycle--patch-path (match-string-no-properties 1))))
-                  ((looking-at "^[+][+][+] \\(.*\\)$")
-                   (setq new (t3-shell-lifecycle--patch-path (match-string-no-properties 1) "b/")))
-                  ((looking-at "^--- \\(.*\\)$")
-                   (setq old (t3-shell-lifecycle--patch-path (match-string-no-properties 1) "a/"))))
-            (forward-line 1))
-          (when-let* ((name (or new old
-                                (and (string-match "\\`a/\\(.+\\) b/\\1\\'" header) (match-string 1 header)))))
-            (push (cons name start) files))
-          (goto-char next)))
-      (nreverse files))))
-
-(defun t3-shell-checkpoint-goto-file (path)
-  "Move to PATH's section of this checkpoint patch."
-  (interactive
-   (progn (unless (derived-mode-p 't3-shell-checkpoint-mode) (user-error "Not in a T3 checkpoint patch"))
-          (unless t3-shell-checkpoint-files (user-error "No files in this checkpoint patch"))
-          (list (completing-read "File in checkpoint: " t3-shell-checkpoint-files nil t)))
-   t3-shell-checkpoint-mode)
-  (goto-char (or (cdr (assoc path t3-shell-checkpoint-files)) (user-error "No recorded patch for %s" path))))
-
-(defvar-keymap t3-shell-checkpoint-mode-map
-  "M-g f" #'t3-shell-checkpoint-goto-file
-  "q" #'quit-window)
-
-(define-derived-mode t3-shell-checkpoint-mode diff-mode "T3 Checkpoint"
-  "A recorded T3 checkpoint patch; its paths are the server's, not local files."
-  (setq-local t3-shell-checkpoint-files (t3-shell-checkpoint-index))
-  (setq buffer-read-only t))
-
 (defun t3-shell-lifecycle--row-source (session row)
   "ROW's thread: the shell's own, or the parent a fork shows rows from."
   (or (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session)))
@@ -497,28 +442,23 @@ shown."
 
 (defun t3-shell-lifecycle--checkpoint-diff (session source run &optional ignore-whitespace callback)
   "Show the recorded diff of RUN from SOURCE in SESSION."
-  (t3-shell-request
-   (t3-shell-session-env session) "checkpoint-diff"
-   `((threadId . ,source) (runId . ,run)
-     (openThreadId . ,(t3-shell-session-thread-id session))
-     ,@(and ignore-whitespace '((ignoreWhitespace . t))))
-   (lambda (result failure)
-     (if failure
-         (if callback (funcall callback nil failure) (message "T3: %s" failure))
-       (let ((buffer (generate-new-buffer "*T3 Checkpoint*"))
-             (patch (or (alist-get 'diff result) "")))
-         (with-current-buffer buffer
-           (setq default-directory temporary-file-directory)
-           (insert patch)
-           (t3-shell-checkpoint-mode)
-           (setq header-line-format
-                 (format "T3 recorded changes · turn %s · %s  (%s: go to file)" (alist-get 'toTurnCount result)
-                         (pcase (length t3-shell-checkpoint-files)
-                           (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n)))
-                         (substitute-command-keys "\\<t3-shell-checkpoint-mode-map>\\[t3-shell-checkpoint-goto-file]")))
-           (goto-char (point-min))
-           (set-buffer-modified-p nil))
-         (if callback (funcall callback buffer nil) (pop-to-buffer buffer)))))))
+  (t3-shell-diff-open
+   (list 'checkpoint (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session))
+   (format "*T3 Checkpoint · %s*" (t3-shell-session-title session)) session source
+   (lambda (show)
+     (t3-shell-request
+      (t3-shell-session-env session) "checkpoint-diff"
+      `((threadId . ,source) (runId . ,run)
+        (openThreadId . ,(t3-shell-session-thread-id session))
+        ,@(and ignore-whitespace '((ignoreWhitespace . t))))
+      (lambda (result failure)
+        (let ((patch (or (alist-get 'diff result) "")))
+          (funcall show patch
+                   (format "Recorded changes · turn %s · %s" (alist-get 'toTurnCount result)
+                           (pcase (t3-shell-diff-count patch)
+                             (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n))))
+                   failure)))))
+   callback))
 
 ;;;; Plan export
 
