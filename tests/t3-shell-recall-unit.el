@@ -496,6 +496,27 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
                                              (cons (alist-get 'id d) (alist-get 'state d))))
                                (reverse sent))))))))
 
+;; Seen in a stock run: T3 moved the failed row after the user had looked at it, and the error came back.
+(ert-deftest t3-shell-program-status-a-seen-error-stays-seen ()
+  (t3-shell-recall-unit--with-envs '("a")
+    (t3-shell-recall-unit--with-status
+      (let* ((session (t3-shell-make-session (car envs) "t-failed"))
+             (buffer (t3-shell--session-buffer session))
+             (states (lambda () (mapcar (lambda (r) (alist-get 'state (t3-shell-recall-unit--decode r))) (reverse sent)))))
+        (t3-shell--set-status session 'working nil)
+        (t3-shell--set-status session 'failed nil)
+        (switch-to-buffer buffer)
+        (setq sent nil)
+        (t3-shell-program-status--seen)
+        (t3-shell--emit "projection" session)
+        (t3-shell--emit "title-changed" session '(:title "Later"))
+        (should (equal '("idle") (funcall states)))
+        ;; The next failure is news, even when no working state was seen before it.
+        (setq sent nil)
+        (t3-shell--set-status session 'done nil)
+        (t3-shell--set-status session 'failed nil)
+        (should (equal "error" (car (last (funcall states)))))))))
+
 (ert-deftest t3-shell-program-status-slugs-stay-unique ()
   (t3-shell-recall-unit--with-envs '("a")
     (t3-shell-recall-unit--with-status

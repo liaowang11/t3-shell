@@ -180,16 +180,18 @@ export function threadProjection(id, count, size = 60) {
   };
 }
 
-// Serve one environment.  RPC, when given, may answer a frame itself and return true; HISTORY is the older-history page;
+// Serve one environment.  RPC, when given, may answer a frame itself (SEND streams, REPLY ends it) and return true;
+// HISTORY is the older-history page; READ-THREAD, when given, returns the body of a whole-thread read;
 // SETTINGS add to the server settings.
-export async function startServer({ rpc, history, settings = {}, descriptor = environment, port = 0 } = {}) {
+export async function startServer({ rpc, history, readThread, settings = {}, descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
   const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
-      : req.url.includes("/history") ? history : undefined;
+      : req.url.includes("/history") ? history
+      : /^\/api\/orchestration\/threads\/[^/]+$/.test(req.url) ? await readThread?.() : undefined;
     if (body === undefined) return res.writeHead(404).end();
     res.writeHead(200, { "Content-Type": "application/json", Connection: "close" }).end(JSON.stringify(body));
   });
@@ -203,7 +205,8 @@ export async function startServer({ rpc, history, settings = {}, descriptor = en
       if (frame._tag !== "Request") return;
       state.calls.push(frame);
       const send = (...values) => wsSend(socket, { _tag: "Chunk", requestId: frame.id, values });
-      if (rpc?.(frame, send)) return;
+      const reply = (value) => wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value } });
+      if (rpc?.(frame, send, reply)) return;
       switch (frame.tag) {
         case "orchestration.subscribeShell":
           state.shell = send;

@@ -2547,7 +2547,6 @@ function rewindSettled(run: OrchestrationV2ThreadProjection["runs"][number]) {
 
 async function rewindTarget(session: ConnectedSession, detail: Detail & { projection: OrchestrationV2ThreadProjection }, params: Params) {
   const stale = "The T3 thread changed. Select the prompt to rewind again.";
-  const sequence = detail.sequence;
   const itemId = TurnItemId.make(stringParam(params, "sourceItemId"));
   if (params.threadId !== detail.id) throw new HelperError(stale);
   const row = detail.projection.visibleTurnItems.find((row) => row.sourceThreadId === detail.id &&
@@ -2563,7 +2562,7 @@ async function rewindTarget(session: ConnectedSession, detail: Detail & { projec
   const prior = runOrdinal === undefined ? undefined : projection.runs.find(({ ordinal }) => ordinal === runOrdinal - 1);
   const checkpointFor = (ordinal: number) => checkpointBefore(projection.checkpoints, projection.checkpointScopes, ordinal);
   // Timeline pages carry rows, not the runs and checkpoints to which they refer.
-  if (!run || (run.ordinal > 1 && (!prior || !rewindSettled(prior))) || !checkpointFor(run.ordinal - 1) ||
+  if (!run || !rewindSettled(run) || (run.ordinal > 1 && (!prior || !rewindSettled(prior))) || !checkpointFor(run.ordinal - 1) ||
       projection.checkpointScopes.some((scope) => scope.kind === "manual" && !("repositoryPath" in scope))) {
     try {
       const url = new URL(`/api/orchestration/threads/${encodeURIComponent(detail.id)}`, session.origin);
@@ -2578,7 +2577,7 @@ async function rewindTarget(session: ConnectedSession, detail: Detail & { projec
       if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
       throw new HelperError("T3 could not read the run and checkpoint for this prompt.");
     }
-    if (projection.thread.id !== detail.id || session.details.get(detail.id) !== detail || detail.sequence !== sequence) {
+    if (projection.thread.id !== detail.id || session.details.get(detail.id) !== detail) {
       throw new HelperError(stale);
     }
     run = projection.runs.find(({ id }) => id === item.runId);
@@ -2604,7 +2603,7 @@ async function rewindTarget(session: ConnectedSession, detail: Detail & { projec
   const checkpoint = checkpointFor(before);
   if (!checkpoint) throw new HelperError("There is no T3 checkpoint before this prompt.");
   const worktree = checkpoint.status === "ready" ? projection.thread.worktreePath : null;
-  return { itemId, checkpoint, before, witness, provider, worktree, sequence,
+  return { itemId, checkpoint, before, witness, provider, worktree,
     plan: { checkpointId: checkpoint.id, witnessId: witness.id, providerId: provider.id, ...(worktree ? { worktree } : {}) } };
 }
 
@@ -2679,17 +2678,23 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
       (ref) => {
         if (supported.has(ref.kind + ":" + ref.contextId)) return ref.source;
         if (ref.kind === "image" || ref.kind === "file") return ""; // restored as staged attachments
-        throw new HelperError("This prompt contains context T3 Shell cannot restore. Nothing was rewound.");
+        throw new HelperError("This prompt contains context T3 Shell cannot restore.");
       }).trim();
     const draft = { text, files, records, mentionWorkspace };
-    const assertCurrent = () => {
-      if (session.details.get(detail.id) !== detail || detail.sequence !== target.sequence) {
-        throw new HelperError("The T3 thread changed while preparing the draft. Nothing was rewound.");
+    // Events that leave the target alone, such as our own read marker after a turn, do not count as a change.
+    const assertCurrent = async () => {
+      if (session.details.get(detail.id) !== detail ||
+          !isDeepStrictEqual((await rewindTarget(session, detail, params)).plan, target.plan)) {
+        throw new HelperError("The T3 thread changed while preparing the draft.");
       }
     };
-    assertCurrent();
+    await assertCurrent();
     const commit = async (commitOwner: symbol) => {
-      assertCurrent();
+      try { await assertCurrent(); }
+      catch (error) {
+        // Emacs says this itself when preparing fails, but cannot know it of a failed commit.
+        throw error instanceof HelperError ? new HelperError(`${error.message} Nothing was rewound.`) : error;
+      }
       const commandId = CommandId.make(randomUUID());
       const providerIds = new Set(detail.projection.providerThreads.map(({ id }) => id));
       await dispatch(session, { type: "checkpoint.rollback", commandId, threadId: detail.id,

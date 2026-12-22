@@ -117,7 +117,9 @@ PREVIOUS is the record's last one, or nil."
   (pcase status
     ((or 'working 'background) "working")
     ('blocked "blocked")
-    ((or 'failed 'limited) "error")
+    ;; `idle' after a failure means the user has seen it: `t3-shell-program-status--on-event'
+    ;; forgets that when a new failure arrives.
+    ((or 'failed 'limited) (if (equal previous "idle") "idle" "error"))
     ('done (if (member previous '("working" "blocked")) "done" (or previous "idle")))
     ('stopped "idle")
     (_ (and previous "idle"))))
@@ -296,6 +298,10 @@ It comes from its open transcript, else its row."
          ;; Reconcile on every event: a launch sets `working' without a state-changed event.
          ;; A killed shell's late events must not bring its cleared record back.
          (when (and (t3-shell-session-thread-id session) (t3-shell-session-live-p session))
+           (when-let* (((equal name "state-changed"))
+                       ((memq (t3-shell-session-status session) '(failed limited)))
+                       (record (gethash session t3-shell-program-status--records)))
+             (setf (t3-shell-program-status--record-state record) nil))
            (t3-shell-program-status--sync session)
            (when (equal name "tool-call-update")
              (t3-shell-program-status--tool-detail session (plist-get (plist-get event :data) :item)))))))))

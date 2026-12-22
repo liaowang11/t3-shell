@@ -113,7 +113,7 @@ Still open in my rows:
 ## Other findings (not fixed)
 
 - "T3 Shell callback error: Selecting deleted buffer" is printed when the scenario kills a side-chat shell; it is in the baseline run before my changes too. Not investigated.
-- Rewinding right after a turn finishes can fail with "The T3 thread changed. Select the prompt to rewind again." until stock captures the run's checkpoint; the rewind scenario waits for settled runs and ready checkpoints (`t3-lc-wait-settled`). A user hitting it just retries.
+- Rewinding right after a turn finished could fail with "The T3 thread changed. Select the prompt to rewind again." Fixed later: the helper refused when any event arrived during its check, including T3 Shell's own read marker. It now compares the rewind target (checkpoint, last run, provider).
 - `tests/t3-shell-consult-unit.el` (another agent's) failed once in batch (`end-of-file "Error reading from stdin"`) and passed on the final rerun; unrelated to this work.
 
 ## Commands run (final state)

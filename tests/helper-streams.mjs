@@ -195,6 +195,58 @@ for (const enabled of [true, false]) {
 }
 
 {
+  // The history page has the rows but not the runs, so every check of the target reads the whole thread.
+  const base = threadProjection("a", 2);
+  const at = "2026-12-08T01:00:00.000Z";
+  const [prompt] = base.turnItems;
+  const item = { ...prompt, type: "user_message", messageId: "run-1-m", runId: "run-1", inputIntent: "turn_start", text: "again", attachments: [] };
+  const rows = { turnItems: [item], visibleTurnItems: [{ ...base.visibleTurnItems[0], item }] };
+  const provider = { id: "p1", driver: "codex", providerInstanceId: "codex", providerSessionId: "s1", appThreadId: "a", ownerNodeId: null,
+    nativeThreadRef: null, nativeConversationHeadRef: null, status: "idle", firstRunOrdinal: 1, lastRunOrdinal: 1, handoffIds: [],
+    forkedFrom: null, contextUsage: null, createdAt: at, updatedAt: at };
+  const whole = { ...base, ...rows, thread: { ...base.thread, activeProviderThreadId: "p1" }, runs: [run("run-1", 1, "completed")],
+    providerThreads: [provider], checkpoints: [{ id: "baseline", threadId: "a", scopeId: "scope", runId: "run-1", nodeId: "node",
+      parentCheckpointId: null, ordinalWithinScope: 0, appRunOrdinal: null, ref: "refs/t3/a", status: "ready", files: [], capturedAt: at }] };
+  let live, sequence = 1, runs = whole.runs;
+  // What T3 records when T3 Shell reports the thread as read: nothing that a rewind depends on.
+  const visit = () => { sequence++; live({ kind: "event", sequence, event: { id: `v${sequence}`, threadId: "a", type: "thread.visit-recorded",
+    occurredAt: at, payload: { lastVisitedAt: at } } }); };
+  const commands = [];
+  await scenario("A read marker does not refuse a rewind; a new turn does.", {
+    readThread: async () => { visit(); await sleep(30); return { snapshotSequence: sequence, projection: { ...whole, runs } }; },
+    rpc(frame, send, reply) {
+      if (frame.tag === "orchestration.dispatchCommand") { commands.push(frame.payload); return false; }
+      if (frame.tag === "orchestration.getTurnItem") { visit(); setTimeout(reply, 30, { item }); return true; }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      live = send;
+      send({ kind: "snapshot", snapshotSequence: 1, historyCursor: "c1", hasMoreHistory: true, latestLocalTurnOrdinal: 1,
+        projection: { ...base, ...rows, thread: whole.thread } }, { kind: "synchronized" });
+      return true;
+    },
+  }, async ({ helper }) => {
+    await helper.request("open", { threadId: "a", keep: true });
+    const target = { threadId: "a", sourceItemId: item.id };
+    const planned = await helper.request("rewind-plan", target);
+    assert.equal(planned.error, undefined, planned.error);
+    const prepare = () => helper.request("rewind-prepare", { ...target, plan: planned.result, attachmentCount: 0, directory: "/tmp" });
+    let prepared = await prepare();
+    assert.equal(prepared.error, undefined, prepared.error);
+    assert.equal(prepared.result.text, "again");
+    visit();
+    await sleep(30);
+    runs = [...whole.runs, run("run-2", 2, "completed")];
+    assert.match((await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce })).error, /changed.*Nothing was rewound/);
+    assert.deepEqual(commands, []);
+    runs = whole.runs;
+    prepared = await prepare();
+    visit();
+    await sleep(30);
+    await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce });
+    assert.deepEqual(commands.map(({ type, checkpointId }) => [type, checkpointId]), [["checkpoint.rollback", "baseline"]]);
+  });
+}
+
+{
   const projection = threadProjection("a", 4);
   const [question, answer, queued, reply] = projection.visibleTurnItems.map((row) => row.item);
   const asked = { ...question, type: "user_input_request", requestId: "q1", questions: [],
