@@ -516,3 +516,31 @@ Shell buffers made in BODY are killed afterwards."
 (ert-deftest t3-shell-switch-embark-renames-with-the-sidebar-key ()
   (should (eq #'t3-shell-switch-rename-thread (lookup-key t3-shell-switch-embark-map "r")))
   (should-not (lookup-key t3-shell-switch-embark-map "C")))
+
+(ert-deftest t3-shell-switch-viewport-counts-as-its-shell ()
+  (t3-shell-switch-unit--with-rows
+      (list (t3-shell-switch-unit--row "a" "A") (t3-shell-switch-unit--row "b" "B"))
+    (let ((a (t3-shell-switch-unit--shell env "a"))
+          (b (t3-shell-switch-unit--shell env "b"))
+          (visit (lambda (buffer) (switch-to-buffer buffer) (t3-shell-switch--jump-track)))
+          (default-directory temporary-file-directory)
+          viewport)
+      (unwind-protect
+          (progn
+            (funcall visit a)
+            (funcall visit b)
+            (setq viewport (generate-new-buffer "viewport"))
+            (with-current-buffer viewport
+              ;; A viewport's own mode and links, without drawing its pages.
+              (setq major-mode 't3-shell-viewport-view-mode
+                    t3-shell-viewport--shell b
+                    t3-shell-viewport--session (buffer-local-value 't3-shell--session b)))
+            (funcall visit viewport)
+            ;; The thread in view is offered last.
+            (should (equal (mapcar #'t3-shell-switch--buffer-target (list a b))
+                           (seq-take (t3-shell-switch--targets) 2)))
+            (with-current-buffer viewport
+              (should (equal (cons env "p1") (t3-shell-switch--current-project))))
+            (t3-shell-jump-back)
+            (should (eq a (window-buffer))))
+        (when viewport (kill-buffer viewport))))))

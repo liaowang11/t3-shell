@@ -191,10 +191,21 @@ shells are live; this caps it for a reader who keeps more than that."
 
 ;;;; Candidate set
 
+(defun t3-shell-switch--shell-of (buffer)
+  "The shell buffer BUFFER is, or is a viewport of; else nil."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (if (derived-mode-p 't3-shell-mode) buffer
+        (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+             (when-let* ((session (ignore-errors (t3-shell-current-session)))
+                         (shell (t3-shell-session-buffer session)))
+               (and (buffer-live-p shell) shell)))))))
+
 (defun t3-shell-switch--origin ()
-  "The buffer the reader is in.
+  "The buffer the reader is in, a viewport counting as its shell.
 That is the selected window's, or the one a minibuffer was entered from."
-  (window-buffer (or (minibuffer-selected-window) (selected-window))))
+  (let ((buffer (window-buffer (or (minibuffer-selected-window) (selected-window)))))
+    (or (t3-shell-switch--shell-of buffer) buffer)))
 
 (defun t3-shell-switch--targets (&optional scope current)
   "Targets to offer: open shells, then threads T3 lists without a buffer.
@@ -399,7 +410,8 @@ Returns the chosen candidate string."
 (defun t3-shell-switch--current-project ()
   "(ENV . PROJECT-ID) of the current buffer.
 That is its shell's, or `t3-shell-project-for-directory' of its directory."
-  (if-let* ((session (and (derived-mode-p 't3-shell-mode) (t3-shell-switch--buffer-session (current-buffer)))))
+  (if-let* ((shell (t3-shell-switch--shell-of (current-buffer)))
+            (session (t3-shell-switch--buffer-session shell)))
       (cons (t3-shell-session-env session) (t3-shell-session-project-id session))
     (when-let* ((found (t3-shell-project-for-directory default-directory)))
       (cons (car found) (alist-get 'id (cdr found))))))
@@ -480,9 +492,8 @@ A buffer rather than an index, since entries drop out as shells are killed.")
   "The shell the reader was last seen in, or nil.")
 
 (defun t3-shell-switch--current-shell ()
-  "The T3 Shell buffer in the selected window, or nil."
-  (let ((buffer (window-buffer (selected-window))))
-    (and (buffer-live-p buffer) (eq (buffer-local-value 'major-mode buffer) 't3-shell-mode) buffer)))
+  "The T3 Shell buffer in the selected window, by itself or as a viewport, or nil."
+  (t3-shell-switch--shell-of (window-buffer (selected-window))))
 
 (defun t3-shell-switch--jump-track (&optional _frame)
   "Record the shell the reader has left, if the selected window shows so.
