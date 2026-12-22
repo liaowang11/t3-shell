@@ -2225,6 +2225,7 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
   (require 't3-shell-recall)
   (require 't3-shell-queue)
   (require 't3-shell-desktop)
+  (require 't3-shell-menu)
   (when (fboundp 'evil-define-key*)
     (t3-shell-evil-setup))
   (with-eval-after-load 'consult
