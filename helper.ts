@@ -4582,6 +4582,15 @@ async function handle(method: unknown, params: Params) {
         case "dismiss-wake": return dispatch(session, { ...target, type: "thread.visit", visitedAt: stringParam(params, "wokeAt") });
         case "visit": return dispatch(session, { ...target, type: "thread.visit", visitedAt: new Date().toISOString(), opened: true,
           ...(typeof params.searchQuery === "string" && params.searchQuery ? { searchQuery: params.searchQuery.slice(0, 200) } : {}) });
+        case "limit-recovery": {
+          // Stock's usage-limit notice: resume the run at the provider's reset, or snooze until then.
+          const flag = (value: unknown) => typeof value === "boolean" ? value : undefined;
+          const autoResume = flag(params.autoResume), snooze = flag(params.snooze);
+          const command = Schema.decodeUnknownSync(OrchestrationV2Command)({ ...target, type: "thread.metadata.update",
+            limitRecovery: { runId: params.runId, resetAt: params.resetAt,
+              ...(autoResume === undefined ? {} : { autoResume }), ...(snooze === undefined ? {} : { snooze }) } });
+          return dispatch(session, command);
+        }
         case "rename": return dispatch(session, { ...target, type: "thread.metadata.update", title: stringParam(params, "title").trim() });
         case "regenerate-title": return dispatch(session, { ...target, type: "thread.metadata.update", regenerateTitle: true });
         default: throw new HelperError("Unknown T3 thread action.");

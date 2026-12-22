@@ -35,6 +35,7 @@
 (require 't3-shell-compose)
 (require 't3-shell-lifecycle)
 (require 't3-shell-requests)
+(require 't3-shell-limit)
 
 (autoload 't3-shell-actions "t3-shell-actions" nil t)
 (autoload 't3-shell-queue "t3-shell-queue" nil t)
@@ -486,6 +487,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
             blocks))
     (when (and (t3-shell-session-projection session) (t3-shell-session-failure session))
       (push (cons "failure" (propertize (format "  ✗ %s\n\n" (t3-shell-session-failure session)) 'face 't3-shell-failed)) blocks))
+    (when-let* ((limit (t3-shell-limit-block session)))
+      (push (cons "limit" limit) blocks))
     (when-let* ((compose (t3-shell-compose-block)))
       (push (cons "compose" compose) blocks))
     ;; Stock keeps counting while the run waits on a request.

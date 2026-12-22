@@ -7,7 +7,8 @@
 //   "toolUse":  { "name": "Bash", "input": {...} } sent first, then "afterTool" text once the
 //               matching tool_result comes back (its content is also logged), or
 //   "error":    { "status": 400, "type": "invalid_request_error", "message": "..." } returned as an
-//               HTTP error instead of a reply (use a non-retryable 4xx to make the run fail).
+//               HTTP error instead of a reply (use a non-retryable 4xx to make the run fail, or
+//               "retry": false to stop the client from retrying a 429 or 5xx).
 //   "noTools":  true limits the rule to requests that offer no tools (titles, summaries); "match"
 //               is then optional, so { "noTools": true, "error": {...} } fails every side request.
 //   "toolUse" may also be an array, sent as several tool_use blocks in one reply.
@@ -127,8 +128,8 @@ function stream(res, body, content) {
   res.end();
 }
 
-const json = (res, status, value) => {
-  res.writeHead(status, { "content-type": "application/json", "request-id": `req_fake_${randomUUID()}` });
+const json = (res, status, value, headers = {}) => {
+  res.writeHead(status, { ...headers, "content-type": "application/json", "request-id": `req_fake_${randomUUID()}` });
   res.end(JSON.stringify(value));
 };
 
@@ -156,7 +157,8 @@ const server = createServer((req, res) => {
         reply: choice.content, error: choice.error });
       if (choice.error) {
         return json(res, choice.error.status ?? 400, { type: "error", error: {
-          type: choice.error.type ?? "invalid_request_error", message: choice.error.message ?? "fake-anthropic scripted error" } });
+          type: choice.error.type ?? "invalid_request_error", message: choice.error.message ?? "fake-anthropic scripted error" } },
+          choice.error.retry === false ? { "x-should-retry": "false" } : {});
       }
       return body.stream ? stream(res, body, choice.content) : json(res, 200, message(body, choice.content));
     }
