@@ -305,8 +305,8 @@ Paste the secret, or a provider reference."
      session "secret-request-options" `((itemId . ,item-id))
      (lambda (options failure)
        (if failure (message "T3: %s" failure)
-         (run-at-time 0 nil #'t3-shell-requests--read-secret session item-id
-                      (append (alist-get 'sources options) nil)))))))
+         (t3-shell--continue-later #'t3-shell-requests--read-secret session item-id
+                                   (append (alist-get 'sources options) nil)))))))
 
 (defun t3-shell-requests--read-secret (session item-id sources)
   (let* ((item (alist-get 'item (seq-find (lambda (row) (equal (alist-get 'id (alist-get 'item row)) item-id))
@@ -408,7 +408,7 @@ Choose a linked machine, a connected server, or an address."
        session "link-request-peers" nil
        (lambda (links failure)
          (if failure (message "T3: %s" failure)
-           (run-at-time 0 nil #'t3-shell-requests--choose-machine session item (append links nil))))))))
+           (t3-shell--continue-later #'t3-shell-requests--choose-machine session item (append links nil))))))))
 
 (defun t3-shell-requests--choose-machine (session item links)
   (let* ((item-id (alist-get 'id item))

@@ -1039,6 +1039,16 @@ They are told even if ENV was already disconnected: it no longer retries."
     (when notify-msg (message "%s" notify-msg))
     (when schedule-reconnect (t3-shell--schedule-reconnect env))))
 
+(defun t3-shell--continue-later (function &rest args)
+  "Call FUNCTION with ARGS once the current process filter has returned.
+A command goes on this way after a reply, where it may prompt or switch
+buffers.  Its refusals are shown as in the command itself, not as a
+timer's error."
+  (run-at-time 0 nil (lambda ()
+                       (condition-case err
+                           (apply function args)
+                         (user-error (message "%s" (error-message-string err)))))))
+
 (defun t3-shell--finish (env entry result failure)
   (cancel-timer (car entry))
   (when-let* ((callback (cdr entry)))

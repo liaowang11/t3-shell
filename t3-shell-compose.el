@@ -343,10 +343,10 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                        (t3-shell-compose--replace-token start end (concat "/" name " "))
                      (t3-shell-compose--replace-token start end "")
                      (let ((buffer (current-buffer)))
-                              (run-at-time 0 nil (lambda ()
-                                                   (when (buffer-live-p buffer)
-                                                     (with-current-buffer buffer
-                                                       (t3-shell-compose-run-builtin name))))))))
+                              (t3-shell--continue-later (lambda ()
+                                                          (when (buffer-live-p buffer)
+                                                            (with-current-buffer buffer
+                                                              (t3-shell-compose-run-builtin name))))))))
                   (_ (t3-shell-compose--replace-token start end (concat "/" name " "))))))))))
 
 (defun t3-shell-compose--skill-capf (session start)

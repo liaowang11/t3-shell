@@ -1708,14 +1708,14 @@ answer comes after the user went elsewhere, only say that it is there."
                                 ;; The draft moved meanwhile: these are another project's models.
                                 ((not (t3-shell--destination-p session env project))
                                  ;; Not from this handler: CALLBACK may read from the minibuffer.
-                                 (run-at-time 0 nil (lambda ()
-                                                      (when (buffer-live-p buffer)
-                                                        (with-current-buffer buffer (t3-shell--options callback background))))))
+                                 (t3-shell--continue-later (lambda ()
+                                                             (when (buffer-live-p buffer)
+                                                               (with-current-buffer buffer (t3-shell--options callback background))))))
                                 (t
                                  (with-current-buffer buffer
                                    (setq t3-shell--launch-options result)
-                                   (run-at-time 0 nil #'t3-shell--options-ready buffer callback result
-                                                (unless background (list shown command)))))))))))
+                                   (t3-shell--continue-later #'t3-shell--options-ready buffer callback result
+                                                             (unless background (list shown command)))))))))))
 
 (defun t3-shell--options-ready (buffer callback result origin)
   "Call CALLBACK in BUFFER with the launch options RESULT.
@@ -2254,7 +2254,7 @@ Never initiate connections."
          (changed (&optional _env)
            ;; Run outside the process filter, rechecking membership at delivery.
            (unless (or finished timer)
-             (setq timer (run-at-time 0 nil (lambda () (setq timer nil) (check)))))))
+             (setq timer (t3-shell--continue-later (lambda () (setq timer nil) (check)))))))
       (unless (check)
         (add-hook 't3-shell-client-state-functions #'changed t)
         (add-hook 't3-shell--row-refresh-finished-hook #'changed)
@@ -2274,7 +2274,7 @@ It is used when the directory is in none; it may return nil.
          (choice (t3-shell-read-choice (format-prompt "No T3 server is connected" (car choices)) choices nil (car choices)))
          (settled (lambda (env failure)
                     ;; Not from this handler: CONTINUE may read from the minibuffer.
-                    (if env (run-at-time 0 nil continue)
+                    (if env (t3-shell--continue-later continue)
                       (message "T3 Shell: %s" (or failure "could not connect; M-x t3-shell-connections says why")))))
          (done (lambda (env failure) (funcall settled (and (null failure) env) failure))))
     (pcase choice

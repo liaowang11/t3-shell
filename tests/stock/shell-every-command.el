@@ -61,7 +61,7 @@
       (with-timeout (15 (t3-sweep-fail "no return within 15 s"))
         (t3-sweep-with-answers
          (let ((last-command-event ?1) (this-command command)) (call-interactively command))))
-    ;; `end-of-file' is an interactive "s" prompt in batch.
+    ;; `end-of-file' is a prompt nobody answers.
     ((quit user-error end-of-file beginning-of-buffer end-of-buffer) nil)
     (error (unless (string-match-p "mark is not set now" (error-message-string err)) (t3-sweep-fail (prin1-to-string err)))))
   (accept-process-output nil 0.01))
@@ -89,6 +89,9 @@
    (setenv "HOME" (getenv "FIXTURE"))
    (setq auth-sources nil)
    (kill-new "swept text")
+   ;; An interactive "s" reads from C, past the replaced readers.  Batch ends it with
+   ;; `end-of-file'; do the same where there is a keyboard to wait for.
+   (add-hook 'minibuffer-setup-hook (lambda () (signal 'end-of-file nil)))
    (advice-add 'message :before
                (lambda (format-string &rest args)
                  (let ((text (and (stringp format-string) (ignore-errors (apply #'format format-string args)))))

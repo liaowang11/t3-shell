@@ -173,8 +173,7 @@ toast does; nothing is sent and the prompt stays."
      (lambda (rows failure)
        (cond (failure (message "T3: %s" failure))
              ((null rows) (message "No side chats on this thread"))
-             (t (run-at-time
-                 0 nil
+             (t (t3-shell--continue-later
                  (lambda ()
                    (let* ((choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)
                                                                        (propertize (alist-get 'threadId row) 'face 't3-shell-dim))
@@ -276,12 +275,12 @@ The sidebar and the shell ask with the same words."
          session "thread-delete-worktree" nil
          (lambda (path failure)
            (if failure (message "T3: %s" failure)
-             (run-at-time 0 nil
-                          (lambda ()
-                            (funcall delete
-                                     (and (stringp path)
-                                          (t3-shell-confirm-delete-worktree (t3-shell-session-title session) path)
-                                          path)))))))))))
+             (t3-shell--continue-later
+              (lambda ()
+                (funcall delete
+                         (and (stringp path)
+                              (t3-shell-confirm-delete-worktree (t3-shell-session-title session) path)
+                              path)))))))))))
 
 ;;;; Rewind
 
@@ -334,8 +333,7 @@ restore the recorded checkpoint."
      session "rewind-plan" params
      (lambda (plan failure)
        (if failure (message "T3: %s" failure)
-         (run-at-time
-          0 nil
+         (t3-shell--continue-later
           (lambda ()
             (when (buffer-live-p buffer)
               (with-current-buffer buffer
@@ -344,7 +342,7 @@ restore the recorded checkpoint."
                        (worktree (alist-get 'worktree plan))
                        (excerpt (truncate-string-to-width
                                  (string-trim (replace-regexp-in-string "[[:space:]]+" " "
-                                                                       (or (t3-shell-get row 'item 'text) "")))
+                                                                        (or (t3-shell-get row 'item 'text) "")))
                                  64 nil nil "…"))
                        (choice (completing-read
                                 (format "Rewind %s on %s to before %s? This prompt and later turns leave this conversation. The prompt returns unsent.%s\nAction: "
@@ -507,8 +505,7 @@ ACTION is one of `t3-shell-plan-actions'.  CALLBACK, when given, receives
      (lambda (result failure)
        (if failure (funcall done nil failure)
          ;; Prompts must not run inside the helper's process filter.
-         (run-at-time
-          0 nil
+         (t3-shell--continue-later
           (lambda ()
             (condition-case err
                 (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))

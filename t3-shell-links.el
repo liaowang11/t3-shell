@@ -114,7 +114,7 @@ Either is offered only when its `t3-shell-links-link-kind' is one of KINDS."
 (defun t3-shell-links--deferred (function)
   "FUNCTION wrapped to run its arguments after the current helper callback returns.
 Minibuffer reads and buffer switches stay out of process filters this way."
-  (lambda (&rest args) (run-at-time 0 nil (lambda () (apply function args)))))
+  (lambda (&rest args) (apply #'t3-shell--continue-later function args)))
 
 (defun t3-shell-links--report (failure)
   (message "T3: %s" failure))

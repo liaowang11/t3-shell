@@ -544,3 +544,21 @@ Shell buffers made in BODY are killed afterwards."
             (t3-shell-jump-back)
             (should (eq a (window-buffer))))
         (when viewport (kill-buffer viewport))))))
+
+(ert-deftest t3-shell-switch-project-refuses-plainly-once-connected ()
+  "A refusal after the wait for a server reads like one before it."
+  (let* ((env (t3-shell-env--make :url "http://127.0.0.1:3773" :state 'connecting))
+         (t3-shell--environments (make-hash-table :test #'equal))
+         (t3-shell-client-state-functions nil) (t3-shell--row-refresh-finished-hook nil)
+         (default-directory temporary-file-directory)
+         messages)
+    (puthash (t3-shell-env-url env) env t3-shell--environments)
+    (cl-letf (((symbol-function 'message)
+               (lambda (format-string &rest args) (when format-string (push (apply #'format format-string args) messages)))))
+      (with-temp-buffer
+        (t3-shell-switch-project)
+        (should-not messages)
+        (setf (t3-shell-env-state env) 'disconnected)
+        (run-hook-with-args 't3-shell-client-state-functions env)
+        (sleep-for 0.05)
+        (should (equal '("Not in a T3 project") messages))))))
