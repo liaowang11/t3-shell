@@ -163,3 +163,17 @@
                  (when (eq map t3-shell-connections-mode-map) (push (list states key command) bound)))))
       (provide 'evil))
     (should (member (list '(normal motion) (kbd "RET") #'t3-shell-connections-act-at-point) bound))))
+
+;; The rows light up under the mouse, so a click must do what RET does.
+(ert-deftest t3-shell-connections-click-acts-on-the-clicked-row ()
+  (let ((t3-shell-servers '((:url "https://h1.example" :name "h1") (:url "https://h2.example" :name "h2")))
+        (t3-shell--environments (make-hash-table :test #'equal)) acted)
+    (save-window-excursion
+      (t3-shell-connections)
+      (unwind-protect
+          (let ((command (keymap-lookup (current-local-map) "<mouse-1>")))
+            (goto-char (point-min))
+            (cl-letf (((symbol-function 't3-shell-connections--act) (lambda (url) (setq acted url))))
+              (funcall command (list 'mouse-1 (list (selected-window) (pos-bol 2) '(0 . 1) 0))))
+            (should (equal acted "https://h2.example")))
+        (kill-buffer)))))

@@ -18,6 +18,9 @@
 
 (declare-function auth-source-search "auth-source" (&rest spec &key &allow-other-keys))
 (declare-function url-retrieve "url" (url callback &optional cbargs silent inhibit-cookies))
+(defvar url-proxy-services)
+(declare-function url-scheme-get-property "url-methods" (scheme property))
+(declare-function url-do-setup "url" ())
 (declare-function url-retrieve-synchronously "url" (url &optional silent inhibit-cookies timeout))
 (defvar url-http-response-status)
 (defvar url-http-end-of-headers)
@@ -1638,11 +1641,17 @@ fails before starting a helper or scheduling reconnects."
          (permitted (or (eq allow-http t) (eq t (plist-get configured :allow-http)))))
     (if (not (t3-shell--http-allowed-p url permitted))
         "Use HTTPS for a non-loopback T3 server; add :allow-http t in `t3-shell-servers' for a trusted route."
-      (unless (fboundp 'url-retrieve-synchronously) (require 'url))
+      (require 'url)
       (let* ((origin (string-trim-right (or url "") "/"))
              (probe (concat origin "/.well-known/t3/environment"))
              (buffer (condition-case nil
-                         (url-retrieve-synchronously probe t t (or timeout 3))
+                         (progn
+                           ;; url reads the proxy variables on first use, once and aloud.
+                           (let ((inhibit-message t))
+                             (url-do-setup)
+                             (url-scheme-get-property (if (string-prefix-p "https:" probe) "https" "http") 'name))
+                           ;; The helper connects directly, whatever the proxy settings say.
+                           (let ((url-proxy-services nil)) (url-retrieve-synchronously probe t t (or timeout 3))))
                        (error nil))))
         (cond
          ((not (buffer-live-p buffer))

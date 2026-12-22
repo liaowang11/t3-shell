@@ -87,9 +87,10 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
   (unless hosts-only
     (insert (propertize "  Connect or pair…  [RET]\n" 't3-shell-connection-row '(nil) 'mouse-face 'highlight))))
 
-(defun t3-shell-connections-act-at-point ()
-  "Choose an action for the server on the current line."
-  (interactive nil t3-shell-connections-mode)
+(defun t3-shell-connections-act-at-point (&optional event)
+  "Choose an action for the server on the current line, or at mouse EVENT."
+  (interactive (list last-nonmenu-event) t3-shell-connections-mode)
+  (when (mouse-event-p event) (posn-set-point (event-end event)))
   (if-let* ((row (get-text-property (line-beginning-position) 't3-shell-connection-row)))
       (t3-shell-connections--act (car row))
     (user-error "No T3 server on this line")))
@@ -106,6 +107,7 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
 (defvar-keymap t3-shell-connections-mode-map
   :parent special-mode-map
   "RET" #'t3-shell-connections-act-at-point
+  "<mouse-1>" #'t3-shell-connections-act-at-point
   "n" #'next-line
   "p" #'previous-line)
 (t3-shell--evil-panel-keys t3-shell-connections-mode-map "RET")

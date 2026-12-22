@@ -74,6 +74,7 @@
                 :type 'user-error))
 
 (ert-deftest t3-shell-auth-configured-server-and-probe-strict-origin ()
+  (require 'url-http)
   (let ((t3-shell-servers '((:url "http://100.64.0.1:3773" :auth pairing :allow-http t)))
         (retrieved nil))
     (should (t3-shell--configured-server "http://100.64.0.1:3773"))
@@ -87,6 +88,27 @@
       ;; Opted-in exact origin and loopback URLs proceed to probe.
       (should (string-match-p "Could not reach" (t3-shell--probe-server "http://100.64.0.1:3773")))
       (should retrieved))))
+
+;; The helper connects directly, so a proxy that cannot reach the server must not fail the check.
+(ert-deftest t3-shell-probe-ignores-the-proxy ()
+  (require 'url)
+  (url-do-setup)                         ; both read this machine's own proxy settings
+  (url-scheme-get-property "http" 'name)
+  (let* ((asked nil)
+         (server (make-network-process :name "t3-proxy" :server t :host 'local :service t :family 'ipv4 :noquery t
+                                       :filter (lambda (process text)
+                                                 (push (car (split-string text "\r\n")) asked)
+                                                 (process-send-string process "HTTP/1.1 404 No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                                                 (delete-process process))))
+         (port (process-contact server :service))
+         (url-proxy-services `(("http" . ,(format "127.0.0.1:%d" port)))))
+    (unwind-protect
+        (progn
+          (should (string-search "404" (t3-shell--probe-server (format "http://127.0.0.1:%d" port))))
+          ;; A proxied request names the whole URL.
+          (should (equal asked '("GET /.well-known/t3/environment HTTP/1.1")))
+          (should url-proxy-services))
+      (delete-process server))))
 
 (ert-deftest t3-shell-equivalent-origins-share-one-connection ()
   (let* ((url "https://box.example")
