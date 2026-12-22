@@ -988,21 +988,67 @@ A table copies as Markdown; with a prefix argument, as comma-separated values."
 
 ;;;; Blocks
 
-(defconst t3-shell-markdown--fence-regexp
-  "\\`\\( \\{0,3\\}\\)\\(```+\\|~~~+\\)[ \t]*\\(.*\\)\\'"
-  "An opening code fence: indent, fence, info string.")
+(defun t3-shell-markdown--columns (line)
+  "The width of LINE's indentation; a tab reaches the next multiple of four."
+  (let ((column 0) (i 0) (n (length line)))
+    (while (and (< i n) (memq (aref line i) '(?\s ?\t)))
+      (setq column (if (eq (aref line i) ?\t) (* 4 (1+ (/ column 4))) (1+ column)))
+      (cl-incf i))
+    column))
 
-(defun t3-shell-markdown--fence (line)
-  "(INDENT FENCE LANGUAGE) when LINE opens a fenced code block, else nil.
+(defun t3-shell-markdown--dedent (line columns)
+  "LINE without the first COLUMNS columns of its indentation."
+  (let ((width (t3-shell-markdown--columns line)))
+    (concat (make-string (max 0 (- width columns)) ?\s) (string-trim-left line "[ \t]+"))))
+
+(defconst t3-shell-markdown--rule-regexp "\\`[ \t]*\\([-*_]\\)[ \t]*\\(\\1[ \t]*\\)\\{2,\\}\\'"
+  "A horizontal rule.")
+
+(defun t3-shell-markdown--item (line)
+  "(INDENT MARKER TEXT CONTENT HANG) when LINE starts a list item, else nil.
+CONTENT is the source column of TEXT, HANG its column once rendered."
+  (when (and (not (string-match-p t3-shell-markdown--rule-regexp line))
+             (string-match "\\`\\([ \t]*\\)\\([-*+]\\|[0-9]+[.)]\\)\\([ \t]+\\)\\(.*\\)\\'" line))
+    (let* ((indent (match-string 1 line)) (marker (match-string 2 line)) (text (match-string 4 line))
+           (gap (length (match-string 3 line)))
+           (end (+ (t3-shell-markdown--columns indent) (length marker))))
+      (list indent marker text (+ end (if (> gap 4) 1 gap)) (+ end 1)))))
+
+(defun t3-shell-markdown--open-items (items line after-blank)
+  "The list items open at LINE, innermost first, given ITEMS open before it.
+Each is (CONTENT . HANG), see `t3-shell-markdown--item'.  AFTER-BLANK is
+non-nil when a blank line precedes LINE: only then does text left of an
+item's own end it."
+  (if (string-blank-p line) items
+    (let* ((item (t3-shell-markdown--item line))
+           (column (t3-shell-markdown--columns line))
+           (outer (if (or item after-blank)
+                      (seq-drop-while (lambda (open) (> (car open) column)) items)
+                    items)))
+      (if item (cons (cons (nth 3 item) (nth 4 item)) outer) outer))))
+
+(defun t3-shell-markdown--fence (line &optional items)
+  "(INDENT FENCE LANGUAGE CONTENT HANG ITEM) when LINE opens a code fence.
+ITEMS are the list items open at LINE.  Inside one the fence may be indented
+to any depth, or follow the marker on the item's own line, ITEM.  INDENT
+columns come off each code line; CONTENT and HANG are the item's, or 0.
 A backtick fence's info string may not contain a backtick."
-  (when (and (string-match t3-shell-markdown--fence-regexp line)
-             (not (and (eq (aref (match-string 2 line) 0) ?`) (string-search "`" (match-string 3 line)))))
-    (list (length (match-string 1 line)) (match-string 2 line)
-          (car (split-string (match-string 3 line) "[ \t]+" t)))))
+  (let* ((item (t3-shell-markdown--item line))
+         (text (if item (nth 2 item) line))
+         (indent (if item (nth 3 item) (t3-shell-markdown--columns line))))
+    (when (and (or item items (<= indent 3))
+               (string-match "\\`[ \t]*\\(```+\\|~~~+\\)[ \t]*\\(.*\\)\\'" text)
+               (not (and (eq (aref (match-string 1 text) 0) ?`) (string-search "`" (match-string 2 text)))))
+      (let ((fence (match-string 1 text)) (info (match-string 2 text))
+            (open (seq-find (lambda (open) (<= (car open) indent)) items '(0 . 0))))
+        (list indent fence (car (split-string info "[ \t]+" t)) (car open) (cdr open) item)))))
 
-(defun t3-shell-markdown--fence-close-p (fence line)
-  "Non-nil when LINE closes a block opened by FENCE."
-  (string-match-p (format "\\` \\{0,3\\}%s\\{%d,\\}[ \t]*\\'" (regexp-quote (substring fence 0 1)) (length fence)) line))
+(defun t3-shell-markdown--fence-close-p (open line)
+  "Non-nil when LINE closes the block OPEN, from `t3-shell-markdown--fence'."
+  (let ((fence (nth 1 open)))
+    (and (string-match-p (format "\\`[ \t]*%s\\{%d,\\}[ \t]*\\'" (regexp-quote (substring fence 0 1)) (length fence))
+                         line)
+         (<= (t3-shell-markdown--columns line) (+ (nth 3 open) 3)))))
 
 (defconst t3-shell-markdown--definition-regexp
   (rx bos (repeat 0 3 " ") "["
@@ -1021,11 +1067,14 @@ A backtick fence's info string may not contain a backtick."
 LINKS maps folded labels to destinations (first wins), FOOTNOTES lists folded
 footnote labels, SKIP the indexes of definition lines, which render as nothing.
 A link definition cannot interrupt a paragraph."
-  (let ((i 0) (fence nil) (previous-blank t) links footnotes skip closed)
+  (let ((i 0) (fence nil) (previous-blank t) (after-blank t) items links footnotes skip closed)
     (dolist (line lines)
+      (unless fence
+        (setq items (t3-shell-markdown--open-items items line after-blank)
+              after-blank (string-blank-p line)))
       (cond
        (fence (when (t3-shell-markdown--fence-close-p fence line) (setq fence nil closed t)))
-       ((setq fence (nth 1 (t3-shell-markdown--fence line))))
+       ((setq fence (t3-shell-markdown--fence line items)))
        ((string-match t3-shell-markdown--footnote-regexp line)
         (cl-pushnew (downcase (match-string 1 line)) footnotes :test #'equal))
        ((and previous-blank (string-match t3-shell-markdown--definition-regexp line))
@@ -1072,11 +1121,14 @@ A link definition cannot interrupt a paragraph."
 Return (RENDERED . CONSUMED) or nil for incomplete streamed markup."
   (when (string-match t3-shell-markdown--details-start first)
     (let ((open (not (string-empty-p (match-string 1 first))))
-          (line (match-string 2 first)) (depth 1) (consumed 0) fence body)
+          (line (match-string 2 first)) (depth 1) (consumed 0) (after-blank t) items fence body)
       (while (and line (> depth 0))
+        (unless fence
+          (setq items (t3-shell-markdown--open-items items line after-blank)
+                after-blank (string-blank-p line)))
         (cond
          (fence (when (t3-shell-markdown--fence-close-p fence line) (setq fence nil)))
-         ((setq fence (nth 1 (t3-shell-markdown--fence line))))
+         ((setq fence (t3-shell-markdown--fence line items)))
          (t
           (when (string-match-p t3-shell-markdown--details-start line) (cl-incf depth))
           (when (and (string-match (rx "</details>" (* blank) eos) line)
@@ -1108,6 +1160,20 @@ Wrapped lines hang under TEXT through `wrap-prefix', a display property."
                                't3-shell-markdown-list t)
                          item)
     (concat item "\n")))
+
+(defun t3-shell-markdown--bullet (indent marker)
+  "The bullet or number shown for a list item with MARKER at INDENT."
+  (propertize (if (member marker '("-" "*" "+"))
+                  (nth (mod (/ (length indent) 2) 3) '("•" "◦" "▪"))
+                marker)
+              'face 't3-shell-markdown-bullet))
+
+(defun t3-shell-markdown--hang (chunk columns)
+  "Show the rendered block CHUNK COLUMNS further in; its text stays flush left."
+  (when (> columns 0)
+    (let ((prefix (make-string columns ?\s)))
+      (add-text-properties 0 (length chunk) (list 'line-prefix prefix 'wrap-prefix prefix) chunk)))
+  chunk)
 
 (defun t3-shell-markdown--block-kind (chunk)
   "The kind of rendered block CHUNK: `code', `table', `list' or `prose'.
@@ -1166,6 +1232,8 @@ the whole result carries one `t3-shell-markdown-doc' value."
          (slugs (if t3-shell-markdown--footnotes (list "footnote-label") nil))
          (slug-counts (make-hash-table :test #'equal))
          (index -1)
+         (after-blank t)
+         items fence
          (out '())
          (para '()))
     (cl-flet ((flush ()
@@ -1181,21 +1249,31 @@ the whole result carries one `t3-shell-markdown-doc' value."
                   (push id slugs)
                   id)))
       (while lines
-        (let ((line (pop lines)) details)
+        (let ((line (pop lines)) details item)
           (cl-incf index)
+          (setq items (t3-shell-markdown--open-items items line after-blank)
+                after-blank (string-blank-p line))
           (cond
            ((memq index skip) (flush))
            ;; Fenced code: runs to the closing fence, or to the end while streaming.
-           ((t3-shell-markdown--fence line)
+           ((setq fence (t3-shell-markdown--fence line items))
             (flush)
-            (pcase-let ((`(,indent ,fence ,language) (t3-shell-markdown--fence line)) (code '()))
+            (pcase-let ((`(,indent ,_ ,language ,_ ,hang ,item) fence) (code '()) (closed nil))
               (while (and lines (not (t3-shell-markdown--fence-close-p fence (car lines))))
-                (let ((l (pop lines)))
-                  (cl-incf index)
-                  (push (substring l (min indent (or (string-match "[^ ]" l) (length l)))) code)))
-              (let ((closed nil))
-                (when lines (pop lines) (cl-incf index) (setq closed t))
-                (push (t3-shell-markdown--code-block language (nreverse code) closed) out))))
+                (cl-incf index)
+                (push (t3-shell-markdown--dedent (pop lines) indent) code))
+              (when lines (pop lines) (cl-incf index) (setq closed t))
+              (let ((block (t3-shell-markdown--hang
+                            (t3-shell-markdown--code-block language (nreverse code) closed) hang)))
+                ;; A block on the item's own line: its language label is the item's text.
+                (when item
+                  (setq block (concat (string-remove-suffix
+                                       "\n" (t3-shell-markdown--list-item
+                                             (nth 0 item) (t3-shell-markdown--bullet (nth 0 item) (nth 1 item)) ""))
+                                      (unless language "\n")
+                                      block))
+                  (when language (remove-text-properties 0 (string-search "\n" block) '(line-prefix nil) block)))
+                (push block out))))
            ((and (< (length t3-shell-markdown--parents) 16)
                  (setq details (t3-shell-markdown--details line lines index)))
             (flush)
@@ -1224,7 +1302,11 @@ the whole result carries one `t3-shell-markdown-doc' value."
               (while (and lines (string-match-p "|" (car lines)) (not (string-blank-p (car lines))))
                 (push (pop lines) rows)
                 (cl-incf index))
-              (push (t3-shell-markdown--table (nreverse rows)) out)))
+              (let* ((column (t3-shell-markdown--columns line))
+                     (hang (cdr (seq-find (lambda (open) (<= (car open) column)) items '(0 . 0))))
+                     (t3-shell-markdown-table-width (and t3-shell-markdown-table-width
+                                                         (max 1 (- t3-shell-markdown-table-width hang)))))
+                (push (t3-shell-markdown--hang (t3-shell-markdown--table (nreverse rows)) hang) out))))
            ((string-match (rx bos (repeat 0 3 " ") (group (repeat 1 6 "#"))
                               (+ blank) (group (*? nonl)) (? (+ blank) (+ "#")) (* blank) eos)
                           line)
@@ -1244,26 +1326,17 @@ the whole result carries one `t3-shell-markdown-doc' value."
                                 't3-shell-markdown-anchor (concat "fn-" (downcase label))
                                 (t3-shell-markdown--link-props (concat "#fnref-" (downcase label))))))
               (push (concat mark ": " note "\n") out)))
-           ((string-match-p "\\`[ \t]*\\([-*_]\\)[ \t]*\\(\\1[ \t]*\\)\\{2,\\}\\'" line)
+           ((string-match-p t3-shell-markdown--rule-regexp line)
             (flush)
             (push (propertize (concat (make-string 40 ?─) "\n") 'face 't3-shell-markdown-rule) out))
-           ((string-match "\\`\\([ \t]*\\)\\([-*+]\\)[ \t]+\\(\\[[ xX]\\][ \t]+\\)?\\(.*\\)\\'" line)
+           ((setq item (t3-shell-markdown--item line))
             (flush)
-            (let* ((depth (/ (length (match-string 1 line)) 2))
-                   (task (match-string 3 line))
-                   (bullet (cond ((null task) (nth (mod depth 3) '("•" "◦" "▪")))
-                                 ((string-match-p "[xX]" task) "☑")
-                                 (t "☐"))))
+            (pcase-let ((`(,indent ,marker ,text) item) (task nil))
+              (when (and (memq (aref marker 0) '(?- ?* ?+)) (string-match "\\`\\[\\([ xX]\\)\\][ \t]+" text))
+                (setq task (if (equal (match-string 1 text) " ") "☐" "☑") text (substring text (match-end 0))))
               (push (t3-shell-markdown--list-item
-                     (match-string 1 line) (propertize bullet 'face 't3-shell-markdown-bullet)
-                     (t3-shell-markdown-inline (match-string 4 line)))
+                     indent (t3-shell-markdown--bullet indent (or task marker)) (t3-shell-markdown-inline text))
                     out)))
-           ((string-match "\\`\\([ \t]*\\)\\([0-9]+[.)]\\)[ \t]+\\(.*\\)\\'" line)
-            (flush)
-            (push (t3-shell-markdown--list-item
-                   (match-string 1 line) (propertize (match-string 2 line) 'face 't3-shell-markdown-bullet)
-                   (t3-shell-markdown-inline (match-string 3 line)))
-                  out))
            ((string-blank-p line)
             (flush)
             (unless (or (null out) (equal (car out) "\n")) (push "\n" out)))

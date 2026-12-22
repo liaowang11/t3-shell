@@ -239,6 +239,43 @@
       (should-not called)
       (should (eq 'emacs-lisp-mode (t3-shell-markdown--mode "elisp"))))))
 
+;; Code and tables belong to the list item their indentation names.  They show
+;; under its text through `line-prefix', so copied code has no indentation.
+(ert-deftest t3-shell-markdown-code-and-tables-inside-list-items ()
+  (dolist (case '(("1. Edit:\n\n    ```ini\n    [Service]\n      a = *b*\n    ```\n\n2. Reload" 3)
+                  ("- a\n  1. b\n     ```ini\n     [Service]\n       a = *b*\n     ```\n- c" 5)
+                  ("- a\n\n\t```ini\n\t[Service]\n\t  a = *b*\n\t```\n- c" 2)))
+    (let* ((out (t3-shell-markdown-render (car case)))
+           (at (string-search "[Service]" out))
+           (prefix (make-string (cadr case) ?\s)))
+      (should (string-search "\n\nini\n[Service]\n  a = *b*\n\n" out))
+      (should (equal "[Service]\n  a = *b*" (get-text-property at 't3-shell-code out)))
+      (should (equal prefix (get-text-property at 'line-prefix out)))
+      (should (equal prefix (get-text-property at 'wrap-prefix out)))))
+  (let* ((t3-shell-markdown-table-width 20)
+         (out (t3-shell-markdown-render "- a\n\n  | one | two |\n  |---|---|\n  | word word word | x |\n"))
+         (at (string-search "┌" out)))
+    (should (equal "  " (get-text-property at 'line-prefix out)))
+    (should (= 18 (string-width (substring out at (string-search "\n" out at))))))
+  ;; Text left of the item ends it, so this is no fence.
+  (should-not (text-property-any 0 5 't3-shell-code-block t
+                                 (t3-shell-markdown-render "- a\n\ntext\n\n    ```\n    x\n    ```"))))
+
+(ert-deftest t3-shell-markdown-fence-on-the-item-line ()
+  (let ((out (t3-shell-markdown-render "- ```bash\n  npm ci\n    x\n  ```\n- **next**\n\n1. ```\n   y\n   ```\n\n## End")))
+    (should (equal "• bash\nnpm ci\n  x\n\n• next\n\n1.\ny\n\nEnd\n" (replace-regexp-in-string " +$" "" out)))
+    (should (equal "npm ci\n  x" (get-text-property (string-search "npm" out) 't3-shell-code out)))
+    (should (equal "  " (get-text-property (string-search "npm" out) 'line-prefix out)))
+    (should-not (get-text-property 0 'line-prefix out))
+    (should (memq 'bold (ensure-list (get-text-property (string-search "next" out) 'face out))))))
+
+;; What a nested block hides from the definition and details scans.
+(ert-deftest t3-shell-markdown-nested-fences-hide-definitions-and-details ()
+  (let ((out (t3-shell-markdown-render "1. a\n\n    ```\n    [d]: x.md\n    ```\n\n[d]")))
+    (should (string-suffix-p "\n[d]\n" out)))
+  (should (equal "Details\n• a\n\n</details>\n\nb\n"
+                 (t3-shell-markdown-render "<details>\n- a\n\n    ```\n    </details>\n    ```\n\nb\n</details>"))))
+
 (ert-deftest t3-shell-markdown-definition-after-code ()
   (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
     (should (equal "doc\n\nx\n" out))
