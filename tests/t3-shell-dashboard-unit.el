@@ -108,8 +108,8 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
     (should-error (t3-shell-dashboard-save) :type 'user-error)
     (setq confirm t)
     (goto-char (point-max)) (insert "garbage")
-    (should (equal "Invalid JSON. Correct it before saving"
-                   (cadr (should-error (t3-shell-dashboard-save) :type 'user-error))))
+    (should (string-prefix-p "Invalid JSON"
+                             (cadr (should-error (t3-shell-dashboard-save) :type 'user-error))))
     (delete-region (- (point-max) 7) (point-max))
     ;; An edit made while the confirmation was up is not what was confirmed.
     (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (goto-char (point-max)) (insert " ") t)))
@@ -120,6 +120,95 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
     (should-not requests)
     (should (buffer-live-p editor))))
 
+;;;; Editor and composer buffers
+
+(defun t3-shell-dashboard-unit--in-other-window (function)
+  "Call FUNCTION from a frame of one window; return its buffer list afterwards."
+  (save-window-excursion
+    (delete-other-windows)
+    (switch-to-buffer (get-buffer-create "*t3-unit-home*"))
+    (let ((split-height-threshold 4) (window-min-height 2) (split-width-threshold nil))
+      (unwind-protect
+          (progn (funcall function) (mapcar (lambda (w) (buffer-name (window-buffer w))) (window-list)))
+        (kill-buffer "*t3-unit-home*")))))
+
+(ert-deftest t3-shell-dashboard-editor-gives-its-window-back ()
+  "Closing the editor removes the window it opened instead of leaving another buffer there."
+  (let ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)) reply)
+    (cl-letf (((symbol-function 't3-shell-request) (lambda (_e _m _p callback &rest _) (setq reply callback)))
+              ((symbol-function 'yes-or-no-p) (lambda (_) t))
+              ((symbol-function 'message) #'ignore))
+      (dolist (close (list #'t3-shell-dashboard-cancel
+                           (lambda () (t3-shell-dashboard-save) (funcall reply nil nil))))
+        (should (equal '("*t3-unit-home*")
+                       (t3-shell-dashboard-unit--in-other-window
+                        (lambda ()
+                          (t3-shell-dashboard-edit env "Thing" "{}" "thing-save" nil)
+                          (should (= 2 (length (window-list))))
+                          (funcall close)))))))))
+
+(ert-deftest t3-shell-dashboard-save-points-at-the-json-error ()
+  (t3-shell-dashboard-unit--with-editor "{\"a\":1}"
+    (erase-buffer) (insert "{\n  \"a\": 1,\n  \"b\" 2\n}\n") (goto-char (point-min))
+    (should (string-search "line 3" (cadr (should-error (t3-shell-dashboard-save) :type 'user-error))))
+    (should (= 3 (line-number-at-pos)))
+    (should-not requests)
+    (should (eq 't3-shell-dashboard-save (key-binding (kbd "C-x C-s"))))
+    (should (string-search "\\[t3-shell-dashboard-save]" (documentation 't3-shell-dashboard-edit-mode t)))))
+
+(ert-deftest t3-shell-dashboard-editor-asks-before-losing-edits-to-kill-buffer ()
+  (t3-shell-dashboard-unit--with-editor "{\"a\":1}"
+    (goto-char (point-max)) (insert " ")
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) nil))) (kill-buffer editor))
+    (should (buffer-live-p editor))))
+
+(ert-deftest t3-shell-dashboard-compose-keeps-the-text-until-it-is-accepted ()
+  (let ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+        (answer nil) sent done said)
+    (cl-letf (((symbol-function 'message) (lambda (&rest args) (setq said (and (car args) (apply #'format args))))))
+      (save-window-excursion
+        (let* ((submit (lambda (text finish)
+                         (unless answer (user-error "Not sent"))
+                         (push text sent) (setq done finish)))
+               (buffer (t3-shell-dashboard-compose env "Comment · one#1" "post" submit)))
+          (with-current-buffer buffer
+            (should (derived-mode-p 'text-mode))
+            (should (string-search "C-c C-c post" (car header-line-format)))
+            (should-error (t3-shell-dashboard-send) :type 'user-error) ; nothing written
+            (insert "First line\n\nBody\n")
+            (should-error (t3-shell-dashboard-send) :type 'user-error) ; answered no
+            (should-not buffer-read-only)
+            (setf (t3-shell-env-state env) 'disconnected)
+            (should-error (t3-shell-dashboard-send) :type 'user-error)
+            (setf (t3-shell-env-state env) 'connected)
+            (setq answer t)
+            (call-interactively (key-binding (kbd "C-c C-c")))
+            (should (equal '("First line\n\nBody") sent))
+            (should-error (t3-shell-dashboard-send) :type 'user-error) ; still sending
+            (funcall done "Comment not acknowledged")
+            (should (string-search "not acknowledged" said))
+            (should-not buffer-read-only)
+            ;; Asking again returns to the draft instead of starting an empty one.
+            (should (eq buffer (t3-shell-dashboard-compose env "Comment · one#1" "post" submit)))
+            (should (string-search "First line" (buffer-string)))
+            (t3-shell-dashboard-send)
+            (funcall done nil))
+          (should-not (buffer-live-p buffer)))))))
+
+(ert-deftest t3-shell-dashboard-read-shows-the-latest-error-of-an-empty-view ()
+  (t3-shell-dashboard-unit--with-view
+    (cl-letf (((symbol-function 'message) #'ignore))
+      (dolist (failure '("First" "Second"))
+        (t3-shell-dashboard-read "usage" nil #'ignore)
+        (funcall (nth 2 (car requests)) nil failure))
+      (should (equal "Second\n" (buffer-string)))
+      ;; Once something was shown it stays.
+      (t3-shell-dashboard-read "usage" nil (lambda (_) (let ((inhibit-read-only t)) (erase-buffer) (insert "Rows\n"))))
+      (funcall (nth 2 (car requests)) nil nil)
+      (t3-shell-dashboard-read "usage" nil #'ignore)
+      (funcall (nth 2 (car requests)) nil "Third")
+      (should (equal "Rows\n" (buffer-string))))))
+
 ;;;; Ergonomics: mode restriction, context server, keys
 
 (require 't3-shell-usage)
@@ -129,6 +218,7 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
 
 (defconst t3-shell-dashboard-unit--commands
   '(t3-shell-dashboard-refresh t3-shell-dashboard-save t3-shell-dashboard-cancel
+    t3-shell-dashboard-send
     t3-shell-dashboard-next-row t3-shell-dashboard-previous-row
     t3-shell-usage-refresh t3-shell-usage-range t3-shell-usage-toggle-days
     t3-shell-settings-edit t3-shell-settings-refresh-provider

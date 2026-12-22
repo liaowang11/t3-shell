@@ -7,6 +7,8 @@
 (defvar-local t3-shell-dashboard--id nil)
 (defvar-local t3-shell-dashboard--generation 0)
 (defvar-local t3-shell-dashboard--refresh nil)
+(defvar-local t3-shell-dashboard--failed nil
+  "The error text this view shows in place of rows, if any.")
 
 (defun t3-shell-dashboard-host ()
   "Return the original connected host, rejecting an environment replacement."
@@ -108,24 +110,110 @@ With a prefix argument N, move N rows back."
              (force-mode-line-update)
              (if-let* ((error-text (or failure (unless (equal id (t3-shell-env-id env)) "Server identity changed"))))
                  (progn (setq mode-line-process " Refresh failed")
-                        (when (= (point-min) (point-max))
-                          (let ((inhibit-read-only t)) (insert error-text "\n")))
+                        ;; With no rows to keep, show the latest reason rather than the first.
+                        (when (member (buffer-string) (list "" t3-shell-dashboard--failed))
+                          (let ((inhibit-read-only t)) (erase-buffer) (insert error-text "\n"))
+                          (setq t3-shell-dashboard--failed (buffer-string)))
                         (message "T3: %s" error-text))
                (funcall render result)))))) 60)))
+
+;;;; Editors
 
 (defvar-local t3-shell-dashboard--save nil)
 (defvar-local t3-shell-dashboard--saving nil)
 
+(defun t3-shell-dashboard--confirm-discard ()
+  "Non-nil when this editor has no unsent edits or the user gives them up."
+  (or (not (buffer-modified-p))
+      (y-or-n-p (format "Discard your edits to %s? " (or (car t3-shell-dashboard--save) "this view")))))
+
+(defun t3-shell-dashboard--editor (env title &rest submit)
+  "Set the current buffer up to edit TITLE for ENV; SUBMIT says how to send it."
+  (setq t3-shell-dashboard--env env t3-shell-dashboard--id (t3-shell-env-id env)
+        t3-shell-dashboard--save (cons title submit))
+  (setq-local buffer-auto-save-file-name nil)
+  (setq-local t3-shell-context-environment-function #'t3-shell-dashboard--context-env)
+  (add-hook 'kill-buffer-query-functions #'t3-shell-dashboard--confirm-discard nil t))
+
+(defun t3-shell-dashboard--close ()
+  "Kill this editor and give back the window it opened, keeping the user's focus."
+  (set-buffer-modified-p nil)
+  (let ((window (get-buffer-window nil t)))
+    (cond ((null window) (kill-buffer))
+          ((eq window (selected-window)) (quit-window t window))
+          (t (save-selected-window (quit-window t window))))))
+
+(defun t3-shell-dashboard-cancel ()
+  "Close this editor, asking first when it has unsaved edits."
+  (interactive nil t3-shell-dashboard-edit-mode t3-shell-dashboard-compose-mode)
+  (t3-shell-dashboard-ensure "a T3 edit buffer" 't3-shell-dashboard-edit-mode 't3-shell-dashboard-compose-mode)
+  (when (t3-shell-dashboard--confirm-discard) (t3-shell-dashboard--close)))
+
+;;;; Writing text
+
+(defvar-keymap t3-shell-dashboard-compose-mode-map
+  "C-c C-c" #'t3-shell-dashboard-send
+  "C-c C-k" #'t3-shell-dashboard-cancel)
+
+(define-derived-mode t3-shell-dashboard-compose-mode text-mode "T3 Compose"
+  "Write text to send to a server.
+\\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] sends it and \
+\\[t3-shell-dashboard-cancel] discards it.  The text stays until the server accepts it.")
+
+(defun t3-shell-dashboard-compose (env title verb submit)
+  "Write TITLE for ENV in a buffer; a draft already started for it is kept.
+VERB names what sending does.  Sending calls SUBMIT there with the text
+and a function to call with nil once accepted, or with an error message.
+A signal from SUBMIT leaves the text as it was.  Return the buffer."
+  (let ((buffer (get-buffer-create (format "*T3 %s · %s*" title (t3-shell-env-display-label env t)))))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 't3-shell-dashboard-compose-mode) (t3-shell-dashboard-compose-mode))
+      (t3-shell-dashboard--editor env title submit)
+      (setq header-line-format
+            (list (concat (format " %s   " title)
+                          (substitute-command-keys
+                           (format "\\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] %s   \
+\\[t3-shell-dashboard-cancel] cancel" verb))))))
+    (pop-to-buffer buffer)
+    buffer))
+
+(defun t3-shell-dashboard-send ()
+  "Send the text written in this buffer, keeping it until it is accepted."
+  (interactive nil t3-shell-dashboard-compose-mode)
+  (t3-shell-dashboard-ensure "a T3 compose buffer" 't3-shell-dashboard-compose-mode)
+  (when t3-shell-dashboard--saving (user-error "Already sending"))
+  (let ((text (string-trim (buffer-substring-no-properties (point-min) (point-max)) "\\(?:[ \t]*\n\\)+"))
+        (buffer (current-buffer)) sent)
+    (when (string-blank-p text) (user-error "Write something first"))
+    (t3-shell-dashboard-host)
+    (setq t3-shell-dashboard--saving t buffer-read-only t mode-line-process " Sending…")
+    (unwind-protect
+        (progn
+          (funcall (nth 1 t3-shell-dashboard--save) text
+                   (lambda (failure)
+                     (when failure (message "T3: %s" failure))
+                     (when (buffer-live-p buffer)
+                       (with-current-buffer buffer
+                         (if failure (t3-shell-dashboard--unlock) (t3-shell-dashboard--close))))))
+          (setq sent t))
+      (unless sent (t3-shell-dashboard--unlock)))))
+
+(defun t3-shell-dashboard--unlock ()
+  "Let the user edit again after a save that was refused or not started."
+  (setq t3-shell-dashboard--saving nil buffer-read-only nil mode-line-process nil)
+  (force-mode-line-update))
+
+;;;; Editing JSON
+
 (defvar-keymap t3-shell-dashboard-edit-mode-map
   "C-c C-c" #'t3-shell-dashboard-save
+  "C-x C-s" #'t3-shell-dashboard-save
   "C-c C-k" #'t3-shell-dashboard-cancel)
 
 (define-derived-mode t3-shell-dashboard-edit-mode text-mode "T3 Edit"
   "Review JSON and save it on the named host.
 \\<t3-shell-dashboard-edit-mode-map>\\[t3-shell-dashboard-save] validates and saves it; \
-\\[t3-shell-dashboard-cancel] discards the edits."
-  (setq-local buffer-auto-save-file-name nil)
-  (setq-local t3-shell-context-environment-function #'t3-shell-dashboard--context-env))
+\\[t3-shell-dashboard-cancel] discards the edits.")
 
 (defun t3-shell-dashboard-edit (env title text method params &optional success)
   "Edit TEXT for TITLE. Save with METHOD and PARAMS on ENV, then call SUCCESS."
@@ -133,9 +221,8 @@ With a prefix argument N, move N rows back."
   (let ((buffer (generate-new-buffer (format "*T3 Edit · %s*" title))))
     (with-current-buffer buffer
       (t3-shell-dashboard-edit-mode)
-      (setq t3-shell-dashboard--env env t3-shell-dashboard--id (t3-shell-env-id env)
-            t3-shell-dashboard--save (list title method params success)
-            header-line-format
+      (t3-shell-dashboard--editor env title method params success)
+      (setq header-line-format
             (concat (format " %s · %s   " title (t3-shell-env-display-label env))
                     (substitute-command-keys
                      "\\<t3-shell-dashboard-edit-mode-map>\\[t3-shell-dashboard-save] save   \
@@ -146,14 +233,15 @@ With a prefix argument N, move N rows back."
       (goto-char (point-min)))
     (pop-to-buffer buffer)))
 
-(defun t3-shell-dashboard-cancel ()
-  "Close this editor, asking first when it has unsaved edits."
-  (interactive nil t3-shell-dashboard-edit-mode)
-  (t3-shell-dashboard-ensure "a T3 edit buffer" 't3-shell-dashboard-edit-mode)
-  (when (or (not (buffer-modified-p))
-            (y-or-n-p (format "Discard your edits to %s? " (or (car t3-shell-dashboard--save) "this view"))))
-    (set-buffer-modified-p nil)
-    (kill-buffer (current-buffer))))
+(defun t3-shell-dashboard--json ()
+  "The JSON value this buffer shows; on an error, go to it and name its line."
+  (condition-case failure (json-parse-string (buffer-string))
+    (json-error
+     ;; (json-parse-error LINE nil POSITION); the position is past the last character read.
+     (let ((at (car (last failure))))
+       (when (natnump at) (goto-char (min (point-max) (+ (point-min) (max 0 (1- at)))))))
+     (user-error "Invalid JSON at line %d, column %d. Correct it before saving"
+                 (line-number-at-pos) (current-column)))))
 
 (defun t3-shell-dashboard-save ()
   "Confirm and submit the displayed JSON, preserving edits on failure."
@@ -163,8 +251,7 @@ With a prefix argument N, move N rows back."
   (pcase-let* ((`(,title ,method ,params ,success) t3-shell-dashboard--save)
                (buffer (current-buffer)) (tick (buffer-chars-modified-tick))
                (env (t3-shell-dashboard-host))
-               (value (condition-case nil (json-parse-string (buffer-string))
-                        (json-error (user-error "Invalid JSON. Correct it before saving")))))
+               (value (t3-shell-dashboard--json)))
     (unless (yes-or-no-p (format "Save the displayed %s on %s? " title (t3-shell-env-display-label env t)))
       (user-error "Not saved"))
     (unless (and (= tick (buffer-chars-modified-tick)) (eq env (t3-shell-dashboard-host)))
@@ -175,9 +262,9 @@ With a prefix argument N, move N rows back."
      (lambda (result failure)
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
-           (setq t3-shell-dashboard--saving nil buffer-read-only nil)
+           (t3-shell-dashboard--unlock)
            (when (and (not failure) (= tick (buffer-chars-modified-tick)))
-             (set-buffer-modified-p nil) (kill-buffer buffer))))
+             (t3-shell-dashboard--close))))
        (if failure (message "T3: %s" failure)
          (message "T3: Saved %s" title)
          (when success (funcall success result)))) 60)))
