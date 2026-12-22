@@ -1474,6 +1474,23 @@ QUIET skips the message."
     (t3-shell--send-answers request-id
                             `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option)))))))
 
+(defun t3-shell--read-answers (prompt labels multiple)
+  "Read an answer to a question with PROMPT and option LABELS, or your own.
+With MULTIPLE, read answers one at a time, since a label may hold a comma,
+and return the list of them.  Refuse to answer with nothing."
+  (let ((read (lambda (prompt labels &optional default)
+                (let ((answer (completing-read prompt labels nil nil nil nil default)))
+                  (if (string-blank-p answer) (user-error "Nothing chosen; the question is still open") answer)))))
+    (if (not multiple) (funcall read (concat prompt ": ") labels)
+      (let* ((done "[Done]")
+             (answers (list (funcall read (concat prompt " (one at a time): ") labels)))
+             answer)
+        (while (not (equal answer done))
+          (when answer (push answer answers))
+          (setq answer (funcall read (format "%s (%s; RET when done): " prompt (string-join (reverse answers) ", "))
+                                (cons done (seq-difference labels answers)) done)))
+        (delete-dups (nreverse answers))))))
+
 (defun t3-shell-answer (request-id)
   "Answer every question of REQUEST-ID in the minibuffer."
   (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
@@ -1481,15 +1498,14 @@ QUIET skips the message."
           (mapcar (lambda (question)
                     (let* ((options (alist-get 'options question))
                            (labels (mapcar (lambda (o) (alist-get 'label o)) options))
-                           (prompt (format "%s: " (alist-get 'question question)))
                            (value (lambda (label)
                                     (if-let* ((o (seq-find (lambda (o) (equal (alist-get 'label o) label)) options)))
                                         (or (alist-get 'value o) label)
                                       label))))
                       (cons (intern (alist-get 'id question))
-                            (if (t3-shell-truthy (alist-get 'multiSelect question))
-                                (vconcat (mapcar value (completing-read-multiple prompt labels)))
-                              (funcall value (completing-read prompt labels))))))
+                            (let* ((multiple (t3-shell-truthy (alist-get 'multiSelect question)))
+                                   (answer (t3-shell--read-answers (alist-get 'question question) labels multiple)))
+                              (if multiple (vconcat (mapcar value answer)) (funcall value answer))))))
                   questions)))
     (t3-shell--send-answers request-id answers)))
 
@@ -1628,7 +1644,7 @@ session and launch options live in its shell."
 CHOICES is an alist (LABEL . VALUE).  DEFAULT, a value or nil, is offered
 through its label."
   (let ((label (car (rassoc default choices))))
-    (cdr (assoc (completing-read (format-prompt prompt label) choices nil t nil nil label) choices))))
+    (cdr (assoc (t3-shell-read-choice (format-prompt prompt label) choices nil label) choices))))
 
 (defun t3-shell-set-model ()
   "Choose this thread's model."
@@ -1644,9 +1660,13 @@ through its label."
                       (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model current))
                                                  (equal (alist-get 'instanceId m) (alist-get 'instanceId current))))
                                 models)))
-              (selection `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model)))))
+              ;; As stock's picker: choosing the model shown keeps its effort and other options.
+              (selection (if (seq-every-p (lambda (key) (equal (alist-get key model) (alist-get key current)))
+                                          '(instanceId model))
+                             current
+                           `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))))))
          (t3-shell--apply-setting :model-selection selection "set-model-selection"
-                                  `((modelSelection . ,selection))))))))
+                                  `((modelSelection . ,(t3-shell--json-selection selection)))))))))
 
 (defun t3-shell--descriptors (options)
   (pcase-let* ((`(,selection ,_ ,_) (t3-shell--settings t3-shell--session))
@@ -1705,7 +1725,7 @@ Plan agent stays hidden unless SELECTION already uses it."
        (pcase-let ((`(,selection . ,descriptors) (t3-shell--descriptors options)))
          (unless descriptors (user-error "This model has no options"))
          (let* ((choices (mapcar (lambda (d) (cons (alist-get 'label d) d)) descriptors))
-                (descriptor (cdr (assoc (completing-read "Option: " choices nil t) choices))))
+                (descriptor (cdr (assoc (t3-shell-read-choice "Option: " choices) choices))))
            (t3-shell--choose-option descriptor selection)))))))
 
 (defun t3-shell-set-interaction-mode (mode)
@@ -2085,9 +2105,9 @@ and says when DRAFT's directory is in no project."
                          (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env))))
          (preset (car (seq-find (lambda (choice) (equal default (alist-get 'id (cdr choice)))) choices))))
     (unless choices (user-error "%s has no project" (t3-shell-env-label env)))
-    (cdr (assoc (completing-read (if preset (format "Project (default %s): " (t3-shell-project-name env default))
-                                   "Project: ")
-                                 choices nil t nil nil preset)
+    (cdr (assoc (t3-shell-read-choice (if preset (format "Project (default %s): " (t3-shell-project-name env default))
+                                        "Project: ")
+                                      choices nil preset)
                 choices))))
 
 (defun t3-shell--ensure-connected (callback &optional directory)

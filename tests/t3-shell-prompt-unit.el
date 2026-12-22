@@ -130,5 +130,84 @@
       (should (equal "again" (alist-get 'text (cdar calls))))
       (should (equal '("half a thought") kill-ring)))))
 
+;;;; Pickers
+
+(defmacro t3-shell-prompt-test--choosing (answers &rest body)
+  "Run BODY with each completion read answered from ANSWERS, in turn.
+An answer is the text to return, or `default' for what RET would take."
+  (declare (indent 1) (debug t))
+  `(let ((answers ,answers))
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (_prompt _table &optional _pred _match _initial _history default &rest _)
+                  (let ((answer (if answers (pop answers) (ert-fail "One question too many"))))
+                    (if (eq answer 'default) (or default "") answer)))))
+       ,@body)))
+
+(defconst t3-shell-prompt-test--models
+  '((models . (((label . "Opus") (instanceId . "claude") (model . "opus"))
+               ((label . "Haiku") (instanceId . "claude") (model . "haiku"))))))
+
+(ert-deftest t3-shell-prompt-answer-keeps-labels-whole-and-refuses-nothing ()
+  (t3-shell-prompt-test--with-shell
+    (let ((ask (lambda (multi)
+                 (t3-shell-prompt-test--items
+                  session `((id . "i1") (requestId . "q1") (type . "user_input_request")
+                            (questions . (((id . "what") (question . "Add what?") (multiSelect . ,multi)
+                                           (options . (((label . "Tests, docs") (value . "both"))
+                                                       ((label . "Lint")) ((label . "Types"))))))))))))
+      (funcall ask t)
+      ;; RET at the second question takes its default: no more.
+      (t3-shell-prompt-test--choosing (list "Tests, docs" "Types" 'default)
+        (t3-shell-answer "q1"))
+      (should (equal '((what . ["both" "Types"])) (alist-get 'answers (cdar calls))))
+      (setq calls nil)
+      (t3-shell-prompt-test--choosing (list 'default)
+        (should-error (t3-shell-answer "q1") :type 'user-error))
+      (funcall ask :false)
+      (t3-shell-prompt-test--choosing (list 'default)
+        (should-error (t3-shell-answer "q1") :type 'user-error))
+      (should-not calls)
+      ;; Your own answer is allowed, as in stock.
+      (t3-shell-prompt-test--choosing (list "Something else")
+        (t3-shell-answer "q1"))
+      (should (equal '((what . "Something else")) (alist-get 'answers (cdar calls)))))))
+
+(ert-deftest t3-shell-prompt-choosing-the-current-model-keeps-its-options ()
+  (t3-shell-prompt-test--with-shell
+    (setq t3-shell--launch-options t3-shell-prompt-test--models)
+    (setf (alist-get 'modelSelection (alist-get 'thread (t3-shell-session-projection session)))
+          '((instanceId . "claude") (model . "opus") (options . (((id . "effort") (value . "high"))))))
+    (t3-shell-prompt-test--choosing (list 'default)
+      (t3-shell-set-model))
+    (should (equal [((id . "effort") (value . "high"))]
+                   (alist-get 'options (alist-get 'modelSelection (cdar calls)))))
+    (t3-shell-prompt-test--choosing (list "Haiku")
+      (t3-shell-set-model))
+    (should (equal '((instanceId . "claude") (model . "haiku")) (alist-get 'modelSelection (cdar calls))))))
+
+;; Default completion returns "" for a bare RET even when it requires a match.
+(ert-deftest t3-shell-prompt-pickers-refuse-an-empty-choice ()
+  (t3-shell-prompt-test--with-shell
+    (setq t3-shell--launch-options t3-shell-prompt-test--models
+          t3-shell-compose--files (list (list :path "/tmp/a") (list :path "/tmp/b")))
+    (setf (alist-get 'modelSelection (alist-get 'thread (t3-shell-session-projection session)))
+          '((instanceId . "claude") (model . "gone")))
+    (cl-letf (((symbol-function 't3-shell-env-peer-address) #'ignore)
+              ((symbol-function 't3-shell-lifecycle-archived-rows) (lambda (&rest _) '(((id . "x") (title . "Old"))))))
+      (dolist (command (list #'t3-shell-detach #'t3-shell-set-model
+                             (lambda () (t3-shell-show-archived env))
+                             (lambda ()
+                               (cl-letf (((symbol-function 'run-at-time) (lambda (_time _repeat function &rest args)
+                                                                           (apply function args)))
+                                         ((symbol-function 't3-shell-session-call)
+                                          (lambda (_session _method _params callback)
+                                            (funcall callback '(((threadId . "s1") (title . "Side"))) nil))))
+                                 (t3-shell-side-chats)))))
+        (t3-shell-prompt-test--choosing (list "")
+          (should-error (funcall command) :type 'user-error))))
+    (should (= 2 (length t3-shell-compose--files)))
+    (should-not calls)
+    (should (equal (list shell) (t3-shell-buffers)))))
+
 (provide 't3-shell-prompt-unit)
 ;;; t3-shell-prompt-unit.el ends here

@@ -79,7 +79,7 @@ shell or viewport, else read both, offering the current buffer's server."
                           instances)))
     (cond ((null choices) (user-error "No ready ACP agent on %s lists sessions" (t3-shell-env-label env)))
           ((null (cdr choices)) (cdar choices))
-          (t (cdr (assoc (completing-read "ACP agent: " choices nil t) choices))))))
+          (t (cdr (assoc (t3-shell-read-choice "ACP agent: " choices) choices))))))
 
 (defun t3-shell-acp--read-session (env params deletable)
   "List ENV's ACP sessions for PARAMS page by page and read one; return it.
@@ -95,9 +95,8 @@ DELETABLE restricts the choice as `t3-shell-acp--choices' does."
           (user-error (if deletable "No native ACP session can be deleted" "The ACP agent lists no session here")))
         (let ((completion-extra-properties
                (list :annotation-function (lambda (label) (when-let* ((c (assoc label choices))) (t3-shell-acp--annotate c))))))
-          (setq choice (completing-read (if deletable "Delete ACP session: " "Import ACP session: ")
-                                        (append (mapcar #'car choices) (and cursor (list t3-shell-acp--more)))
-                                        nil t)))
+          (setq choice (t3-shell-read-choice (if deletable "Delete ACP session: " "Import ACP session: ")
+                                             (append (mapcar #'car choices) (and cursor (list t3-shell-acp--more))))))
         (unless (equal choice t3-shell-acp--more)
           (setq choice (cdr (assoc choice choices))))))
     choice))

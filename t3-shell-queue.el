@@ -107,7 +107,7 @@
       (pcase (length queued)
         (0 (user-error "No T3 Shell has queued prompts"))
         (1 (car queued))
-        (_ (get-buffer (completing-read "Shell: " (mapcar #'buffer-name queued) nil t)))))))
+        (_ (get-buffer (t3-shell-read-choice "Shell: " (mapcar #'buffer-name queued))))))))
 
 (defun t3-shell-queue--live-run (buffer run-id)
   "RUN-ID when it is still queued in BUFFER's shell; signal otherwise."
@@ -173,7 +173,7 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
       (unless run-id (user-error "No queued prompt chosen"))
       (t3-shell-queue-act buffer run-id
                           (and (stringp run-id)
-                               (cdr (assoc (completing-read "Action: " t3-shell-queue--actions nil t)
+                               (cdr (assoc (t3-shell-read-choice "Action: " t3-shell-queue--actions)
                                            t3-shell-queue--actions)))))))
 
 ;;;; Embark

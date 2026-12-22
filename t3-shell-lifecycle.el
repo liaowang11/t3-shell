@@ -18,6 +18,7 @@
 (require 'cl-lib)
 (require 'seq)
 (require 'subr-x)
+(require 't3-shell-util)
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-compose)
@@ -162,7 +163,7 @@ toast does; nothing is sent and the prompt stays."
                                                                        (propertize (alist-get 'threadId row) 'face 't3-shell-dim))
                                                                (alist-get 'threadId row)))
                                            rows))
-                          (id (cdr (assoc (completing-read "Side chat: " choices nil t) choices))))
+                          (id (cdr (assoc (t3-shell-read-choice "Side chat: " choices) choices))))
                      (t3-shell-open-thread (t3-shell-session-env session) id t))))))))))
 
 (defun t3-shell-parent ()
@@ -471,7 +472,7 @@ ACTION is one of `t3-shell-plan-actions'.  CALLBACK, when given, receives
 \(RESULT FAILURE): the text, the local file or the saved workspace path."
   (interactive (progn (t3-shell-lifecycle--live-session)
                       (t3-shell-lifecycle--plan-row)
-                      (list (completing-read "Plan: " t3-shell-plan-actions nil t)))
+                      (list (t3-shell-read-choice "Plan: " t3-shell-plan-actions)))
                t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
          (row (t3-shell-lifecycle--plan-row))
@@ -619,8 +620,8 @@ given, receives (REF FAILURE); interactively a failure is shown."
     (let* ((chosen (or (alist-get 'baseRef strategy) (alist-get 'branch strategy)))
            (default (car (or (seq-find (lambda (c) (equal chosen (alist-get 'name (cdr c)))) choices)
                              (seq-find (lambda (c) (t3-shell-truthy (alist-get 'current (cdr c)))) choices))))
-           (ref (cdr (assoc (completing-read (format-prompt (if base "New worktree from" "Branch") default)
-                                             choices nil t nil nil default)
+           (ref (cdr (assoc (t3-shell-read-choice (format-prompt (if base "New worktree from" "Branch") default)
+                                                  choices nil default)
                             choices))))
       (t3-shell-request
        env "draft-switch-ref"
@@ -807,7 +808,7 @@ current buffer's server when it has one; with a prefix argument, choose it."
                                                       (propertize (alist-get 'id row) 'face 't3-shell-dim))
                                               (alist-get 'id row)))
                           rows)))
-    (t3-shell-open-thread env (cdr (assoc (completing-read "Archived thread: " choices nil t) choices)) t)))
+    (t3-shell-open-thread env (cdr (assoc (t3-shell-read-choice "Archived thread: " choices) choices)) t)))
 
 ;;;; Keys
 

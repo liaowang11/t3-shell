@@ -24,6 +24,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'mailcap)
+(require 't3-shell-util)
 (require 't3-shell-client)
 (require 't3-shell-session)
 
@@ -532,10 +533,9 @@ A lone attachment goes without asking; with several, one choice removes all."
                            collect (cons (format "%d. %s" n label) item))))
     (unless choices (user-error "No attachments"))
     (let ((chosen (cond ((null (cdr all)) (list (cdar all)))
-                        (t (let ((choice (completing-read
+                        (t (let ((choice (t3-shell-read-choice
                                           "Remove attachment: "
-                                          (append choices (list (cons (format "All attachments (%d)" (length all)) 'all)))
-                                          nil t)))
+                                          (append choices (list (cons (format "All attachments (%d)" (length all)) 'all))))))
                              (if (assoc choice choices) (list (cdr (assoc choice choices))) (mapcar #'cdr all)))))))
       (dolist (item chosen)
         (if (memq item (mapcar #'cdr staged))

@@ -295,7 +295,7 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
                           (t3-shell-actions--waiting-children)))
          (key (cond ((null choices) (user-error "No connected child of this thread is waiting"))
                     ((not (cdr choices)) (cdar choices))
-                    (t (cdr (assoc (completing-read "Open waiting child (no response sent): " choices nil t)
+                    (t (cdr (assoc (t3-shell-read-choice "Open waiting child (no response sent): " choices)
                                    choices)))))
          (now (t3-shell-actions--child-parent))
          (entry (and now (equal parent-key (list (t3-shell-env-url (car now)) (t3-shell-env-id (car now)) (cdr now)))
