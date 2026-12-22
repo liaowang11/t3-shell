@@ -356,6 +356,12 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
     (propertize path 'face 't3-shell-markdown-link 't3-shell-link dest 'mouse-face 'highlight 'follow-link t
                 'keymap t3-shell-markdown-link-map 'help-echo (format "Open %s" path))))
 
+(defun t3-shell-ui--patch-link (path)
+  "PATH on a changed-files card, as a link to its part of the turn's diff."
+  (propertize path 'face 't3-shell-markdown-link 'mouse-face 'highlight 'follow-link t
+              'keymap t3-shell-ui-button-map 'help-echo (format "Show the changes in %s" path)
+              't3-shell-action (lambda () (t3-shell-checkpoint-patch nil nil path))))
+
 (defun t3-shell-ui--diff (item)
   (let ((diff (or (alist-get 'diffStr item)
                   (let ((old (alist-get 'oldStr item)) (new (alist-get 'newStr item)))
@@ -981,7 +987,7 @@ a shell prefix, matching `agent-shell' viewports.")
          (counts (lambda (a d) (concat (propertize (format "+%d" a) 'face 't3-shell-added) " "
                                        (propertize (format "−%d" d) 'face 't3-shell-removed))))
          (lines (mapcar (lambda (f)
-                          (concat (t3-shell-ui--file-link (alist-get 'path f)) " "
+                          (concat (t3-shell-ui--patch-link (alist-get 'path f)) " "
                                   (funcall counts (or (alist-get 'additions f) 0) (or (alist-get 'deletions f) 0)) "\n"))
                         files))
          (hidden (- (length files) t3-shell-ui-checkpoint-files-shown)))

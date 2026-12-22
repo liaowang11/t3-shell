@@ -428,20 +428,20 @@ The worktree branches off a chosen branch."
   "ROW's thread: the shell's own, or the parent a fork shows rows from."
   (or (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session)))
 
-(defun t3-shell-checkpoint-patch (&optional ignore-whitespace callback)
+(defun t3-shell-checkpoint-patch (&optional ignore-whitespace callback path)
   "Show the file changes T3 recorded for the run of the response at point.
 With a prefix argument (IGNORE-WHITESPACE), ask T3 to ignore whitespace.
 CALLBACK, when given, receives (BUFFER FAILURE) instead of the buffer being
-shown."
+shown.  Start at PATH's changes, if given."
   (interactive "P" t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
          (row (t3-shell-row-at-point))
          (run (alist-get 'runId (alist-get 'item row))))
     (unless (t3-shell-string run) (user-error "Move to a response of a run with recorded changes"))
-    (t3-shell-lifecycle--checkpoint-diff session (t3-shell-lifecycle--row-source session row) run ignore-whitespace callback)))
+    (t3-shell-lifecycle--checkpoint-diff session (t3-shell-lifecycle--row-source session row) run ignore-whitespace callback path)))
 
-(defun t3-shell-lifecycle--checkpoint-diff (session source run &optional ignore-whitespace callback)
-  "Show the recorded diff of RUN from SOURCE in SESSION."
+(defun t3-shell-lifecycle--checkpoint-diff (session source run &optional ignore-whitespace callback path)
+  "Show the recorded diff of RUN from SOURCE in SESSION, at PATH if given."
   (t3-shell-diff-open
    (list 'checkpoint (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session))
    (format "*T3 Checkpoint · %s*" (t3-shell-session-title session)) session source
@@ -458,7 +458,7 @@ shown."
                            (pcase (t3-shell-diff-count patch)
                              (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n))))
                    failure)))))
-   callback))
+   callback path))
 
 ;;;; Plan export
 

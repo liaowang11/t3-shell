@@ -215,24 +215,26 @@
     (should (string-search "src/a.ts +3 −1" text))
     (should (string-search "b.md +1 −0" text))))
 
-;; Paths on the card and in Edit rows open the file; the rest of an Edit row folds it.
-(ert-deftest t3-shell-changed-files-and-edits-open-the-file ()
+;; An Edit row's path opens the file and the rest folds it; a path on the card opens its patch.
+(ert-deftest t3-shell-edits-open-the-file-and-changed-files-their-patch ()
   (let* ((dir (file-name-as-directory (make-temp-file "t3-paths" t)))
          (name "50% done #2.txt")
          (env (t3-shell-env--make :url "unit-paths" :state 'connected))
          (session (t3-shell-make-session env "t1"))
          (files (append `(((path . ,name) (additions . 1) (deletions . 0)))
                         (cl-loop for n from 2 to 10 collect `((path . ,(format "f%d.el" n)) (additions . 1) (deletions . 0)))))
-         (configuration (current-window-configuration)) buffer opened)
+         (configuration (current-window-configuration)) buffer opened shown)
     (unwind-protect
-        (cl-letf (((symbol-function 't3-shell--link-context) (lambda (&rest _) (list dir dir))))
+        (cl-letf (((symbol-function 't3-shell--link-context) (lambda (&rest _) (list dir dir)))
+                  ((symbol-function 't3-shell-diff-open)
+                   (lambda (_key _name _session _source _read &optional _callback path) (setq shown path))))
           (with-temp-file (expand-file-name name dir) (insert "1\n2\n3\n4\n"))
           (setf (t3-shell-session-projection session)
                 `((thread . ((id . "t1")))
                   (visibleTurnItems
                    . (((item . ((id . "e") (type . "file_change") (status . "completed") (fileName . ,name)
                                 (diffStr . "--- a\n+++ b\n@@ -1,2 +3,2 @@\n-old\n+new\n"))))
-                      ((item . ((id . "k") (type . "checkpoint") (files . ,files))))))))
+                      ((item . ((id . "k") (type . "checkpoint") (runId . "r") (files . ,files))))))))
           (setq buffer (t3-shell--session-buffer session))
           (cl-flet ((press (text &optional from-start)
                       (switch-to-buffer buffer)
@@ -258,7 +260,7 @@
             (t3-shell-ui-next-item)
             (should (looking-at-p "50%"))
             (call-interactively (key-binding (kbd "RET")))
-            (should (eq opened (current-buffer)))
+            (should (equal shown name))
             ;; The files past the first eight are a fold.
             (should-not (t3-shell-unit--shows buffer "f10.el"))
             (press "2 more files")

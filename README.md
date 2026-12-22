@@ -301,8 +301,9 @@ use `(keymap-set prog-mode-map "C-c t" #'t3-shell-stage-region)`; T3 Shell
 doesn't install a global editor key. For immediate submission to an empty
 draft, explicitly run `M-x t3-shell-send-region`.
 
-`RET` or a click on a file link, on a file name in an Edit row or on the
-changed-files card opens that file; an Edit row opens it at the change.
+`RET` or a click on a file link opens that file; a file name in an Edit row
+opens it at the change, and one on the changed-files card opens its part of
+the turn's diff, where `RET` goes on to the source line.
 On a remote server, strict in-workspace absolute links (including `file:///`
 URLs) are relativized against the thread's workspace before checking your
 local mapping. Set `t3-shell-remote-file-name-function` to a function of
