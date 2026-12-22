@@ -320,7 +320,17 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
           (should (equal '("typed just now" "second prompt" "first prompt" "other shell prompt")
                          (mapcar (lambda (c) (substring-no-properties c 0 (1- (length c)))) candidates)))
           (should (string-match-p "Thread one" (funcall (alist-get 'annotation-function metadata) (nth 3 candidates))))
-          (should-not (funcall (alist-get 'annotation-function metadata) (nth 1 candidates))))))))
+          (should-not (funcall (alist-get 'annotation-function metadata) (nth 1 candidates))))
+        ;; A draft is added to at point, never replaced.
+        (t3-shell--set-input "before  after")
+        (goto-char (+ t3-shell--input-start 7))
+        (cl-letf (((symbol-function 'completing-read) (t3-shell-recall-unit--pick "second")))
+          (t3-shell-recall-input))
+        (should (equal "before second prompt after" (t3-shell--input)))
+        (goto-char (point-min))
+        (cl-letf (((symbol-function 'completing-read) (t3-shell-recall-unit--pick "first")))
+          (t3-shell-recall-input))
+        (should (equal "before second prompt afterfirst prompt" (t3-shell--input)))))))
 
 ;;;; Queue picker
 

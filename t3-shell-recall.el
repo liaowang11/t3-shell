@@ -674,7 +674,8 @@ This shell's come first, with no repeats."
 
 ;;;###autoload
 (defun t3-shell-recall-input ()
-  "Replace the prompt with an earlier prompt from this or another open shell."
+  "Insert an earlier prompt from this or another open shell at point.
+A draft in the prompt stays; with point above the prompt, insert at its end."
   (interactive nil t3-shell-mode)
   (unless (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell"))
   (let* ((prompts (t3-shell-recall--prompts (current-buffer)))
@@ -696,7 +697,8 @@ This shell's come first, with no repeats."
          (choice (completing-read "Recall prompt: " table nil t))
          (index (and (> (length choice) 0) (- (aref choice (1- (length choice))) t3-shell-recall--key-char))))
     (unless (and index (<= 0 index) (< index (length prompts))) (user-error "No prompt chosen"))
-    (t3-shell--set-input (car (nth index prompts)))))
+    (unless (t3-shell--in-input-p) (goto-char (point-max)))
+    (insert (car (nth index prompts)))))
 
 ;;;; In-thread find
 

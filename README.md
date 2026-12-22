@@ -349,7 +349,7 @@ In a shell buffer (`C-c .` opens Actions; `C-c ?` opens help):
 | `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
 | `C-c C-f`, `C-c C-y`, `C-c C-d` | Attach a file, paste an image, remove an attachment. `@` completes workspace files; `/` completes commands and skills. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c C-x V` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
-| `M-p`, `M-n`, `M-r` | Previous or next sent prompt; search them. |
+| `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. |
 | `C-c C-e` | Load earlier history. |
 | `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item (prompt, start of a response, fold or expanded output, link, button, code block, figure, request); jump to a pending request. |
