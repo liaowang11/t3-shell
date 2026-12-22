@@ -255,14 +255,17 @@ With no such frame, ask the selected frame."
 
 (defun t3-shell-figures--underline (start end show)
   "Let the faces between START and END underline the text when SHOW is non-nil.
-Emacs draws a link's underline across an image that covers it."
-  (while (< start end)
-    (let* ((next (next-single-property-change start 'face nil end))
-           (face (get-text-property start 'face))
-           (faces (remove '(:underline nil) (if (and (listp face) (not (keywordp (car face)))) face (list face)))))
-      (when face
-        (put-text-property start next 'face (if show faces (cons '(:underline nil) faces))))
-      (setq start next))))
+Emacs draws a link's underline across an image that covers it.
+Font Lock can drop `face', which leaves `font-lock-face' to show."
+  (dolist (property '(face font-lock-face))
+    (let ((pos start))
+      (while (< pos end)
+        (let* ((next (next-single-property-change pos property nil end))
+               (face (get-text-property pos property))
+               (faces (remove '(:underline nil) (if (and (listp face) (not (keywordp (car face)))) face (list face)))))
+          (when face
+            (put-text-property pos next property (if show faces (cons '(:underline nil) faces))))
+          (setq pos next))))))
 
 (defun t3-shell-figures-apply (start end &optional waiting-only)
   "Draw the figures marked between START and END from the figure cache.

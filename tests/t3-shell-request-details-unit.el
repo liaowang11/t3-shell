@@ -108,6 +108,8 @@
                   (append rows `(((sourceItemId . "f") (item (id . "f") (type . "file_change") (nativeItemRef . ,ref)
                                                              (diffStr . "@@ -1 +1 @@\n-old line\n+new line\n"))))))
             (switch-to-buffer shell)
+            (goto-char (point-min))
+            (while (not (equal "rq1" (get-text-property (point) 't3-shell-request))) (forward-line 1))
             (t3-shell-view-request "rq1")
             (let ((view (current-buffer)))
               (should (eq view (window-buffer (selected-window))))
@@ -123,6 +125,8 @@
               (call-interactively (key-binding "y"))
               (should (equal '(("respond" "accept")) answered))
               (should (eq shell (window-buffer (selected-window))))
+              ;; Back at the prompt, as after answering on the card.
+              (should (= (point-max) (window-point)))
               ;; Answered meanwhile: say so, and do not answer twice.
               (setf (alist-get 'status (car (alist-get 'runtimeRequests (t3-shell-session-projection session)))) "resolved")
               (switch-to-buffer view)

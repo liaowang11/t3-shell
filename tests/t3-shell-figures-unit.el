@@ -247,7 +247,8 @@ CALLS, a cons, counts fetches in its car."
 
 (defun t3-shell-figures-unit--underline-at (pos)
   "The underline that the face at POS gives: the first one named wins."
-  (let ((face (get-text-property pos 'face)))
+  (let ((face (get-text-property pos 'font-lock-face)))
+    (should (equal face (get-text-property pos 'face)))
     (cl-loop for f in (if (and (listp face) (not (keywordp (car face)))) face (list face))
              if (and (consp f) (plist-member f :underline)) return (plist-get f :underline)
              else if (and (symbolp f) (not (eq 'unspecified (face-attribute f :underline nil t))))

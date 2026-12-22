@@ -145,7 +145,12 @@ and readable buffer names need not be unique.")
                        (user-error "This request does not offer that")))
          (request-id (car (last t3-shell-requests--view)))
          (shell (t3-shell-session-buffer (car t3-shell-requests--view))))
-    (with-current-buffer shell (t3-shell-respond request-id decision))
+    (with-current-buffer shell
+      ;; As after an answer on the card, go on at the prompt.
+      (dolist (window (get-buffer-window-list shell nil t))
+        (when (equal request-id (get-text-property (window-point window) 't3-shell-request))
+          (set-window-point window (point-max))))
+      (t3-shell-respond request-id decision))
     (quit-window)))
 
 (defun t3-shell-request-view-allow ()
