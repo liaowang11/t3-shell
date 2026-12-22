@@ -307,6 +307,34 @@
       (should (equal '(unclosed 1) misses))
       (should (= 8 searches)))))
 
+;; Common HTML and CommonMark leftovers read as stock shows them, not as markup.
+(ert-deftest t3-shell-markdown-inline-html-entities-and-hard-breaks ()
+  (let ((out (t3-shell-markdown-render
+              "Press <kbd>Ctrl</kbd> &lt;div&gt; &amp; <b>go *on*</b> a&mdash;b &bogus;\\\nnext<br/>line <b>open <i")))
+    (should (equal "Press Ctrl <div> & go on a—b &bogus;\nnext\nline <b>open <i\n" (substring-no-properties out)))
+    (should (memq 't3-shell-markdown-code (ensure-list (get-text-property (string-search "Ctrl" out) 'face out))))
+    (should (seq-set-equal-p '(italic bold) (get-text-property (string-search "on a" out) 'face out))))
+  (should (equal "`&lt;` <b>x</b>" (t3-shell-markdown-inline "`&lt;` <b>x</b>" nil t)))
+  (should (equal "&lt;\n" (t3-shell-markdown-render "`&lt;`")))
+  (should (equal (concat "┌─────┬───┐\n│ a   │ b │\n├─────┼───┤\n│ one │ x │\n│ two │   │\n└─────┴───┘\n")
+                 (t3-shell-markdown-render "| a | b |\n|---|---|\n| one<br>two | x |"))))
+
+(ert-deftest t3-shell-markdown-underlined-heading ()
+  (let ((out (t3-shell-markdown-render "Intro\n\nBig *title*\n===\ntext\n\n===\n")))
+    (should (equal "Intro\n\nBig title\ntext\n\n===\n" (substring-no-properties out)))
+    (should (equal "big-title" (get-text-property (string-search "Big" out) 't3-shell-markdown-anchor out)))))
+
+(ert-deftest t3-shell-markdown-wrapped-item-is-one-text ()
+  (let ((out (t3-shell-markdown-render "- **long bold\n  phrase** and [a\n  link](b.md)\n- next")))
+    (should (equal "• long bold\n  phrase and a\n  link\n• next\n" (substring-no-properties out)))
+    (should (memq 'bold (ensure-list (get-text-property (string-search "phrase" out) 'face out))))
+    (should (equal "  " (get-text-property (string-search "phrase" out) 'wrap-prefix out)))))
+
+(ert-deftest t3-shell-markdown-bullets-follow-nesting-not-spaces ()
+  (should (equal "• a\n    ◦ b\n        ▪ c\n• d\n\n1. e\n   ◦ f\n"
+                 (substring-no-properties
+                  (t3-shell-markdown-render "- a\n    - b\n        - c\n- d\n\n1. e\n   - f")))))
+
 (ert-deftest t3-shell-markdown-definition-after-code ()
   (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
     (should (equal "doc\n\nx\n" out))

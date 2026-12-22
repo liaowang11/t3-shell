@@ -112,7 +112,18 @@ That is assistant text.")
           (group-n 10 (or "**" "__"))
           (group-n 11 "~~")
           (group-n 12 (any "*_"))
-          (group-n 13 "\\" (any punct)))))
+          (group-n 13 "\\" (any punct))
+          (group-n 14 "&" (or (seq "#" (+ (any "0-9A-Fa-fxX"))) (seq (any "A-Za-z") (* (any "A-Za-z0-9")))) ";")
+          (group-n 15 "\\\n")                                    ; hard line break
+          (group-n 16 "<" (or (seq (any "bB") (any "rR") (* blank) (? "/"))
+                              (seq (+ (any "A-Za-z")) (? blank (* (not (any "<>\n")))))) ">")))) ; formatting tag
+
+(defconst t3-shell-markdown--html-faces
+  '(("b" . bold) ("strong" . bold) ("i" . italic) ("em" . italic) ("u" . underline) ("ins" . underline)
+    ("s" . (:strike-through t)) ("del" . (:strike-through t))
+    ("code" . t3-shell-markdown-code) ("kbd" . t3-shell-markdown-code) ("samp" . t3-shell-markdown-code)
+    ("sub") ("sup") ("small") ("mark") ("span"))
+  "Inline HTML elements shown as formatting, with their faces.")
 
 (defun t3-shell-markdown--link-props (destination)
   (list 'face 't3-shell-markdown-link 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
@@ -280,7 +291,10 @@ Its last two dot-separated segments may not contain `_'."
                         ((string-prefix-p "#" name) (string-to-number (substring name 1))))))
        (cond ((not code)
               (or (cdr (assoc name '(("amp" . "&") ("lt" . "<") ("gt" . ">") ("quot" . "\"")
-                                     ("apos" . "'") ("nbsp" . " "))))
+                                     ("apos" . "'") ("nbsp" . " ") ("mdash" . "—") ("ndash" . "–")
+                                     ("hellip" . "…") ("rarr" . "→") ("larr" . "←") ("times" . "×")
+                                     ("le" . "≤") ("ge" . "≥") ("ne" . "≠") ("bull" . "•") ("middot" . "·")
+                                     ("copy" . "©") ("reg" . "®") ("trade" . "™"))))
                   entity))
              ((and (> code 0) (<= code #x10FFFF) (not (<= #xD800 code #xDFFF))) (string code))
              (t "�"))))
@@ -576,7 +590,7 @@ javascript: or zed: are not."
   "Render inline Markdown in TEXT; add BASE-FACE under the result.
 With LINKS-ONLY, only links become live and lose their markup; emphasis
 and code markers stay as typed (sent prompts)."
-  (let ((out '()) (pos 0) (n (length text)) open brackets
+  (let ((out '()) (pos 0) (n (length text)) open brackets unclosed-tags
         (unclosed (list 'unclosed))
         (prose (t3-shell-markdown--prose-links text)))
     (cl-labels ((emit (string &rest props)
@@ -626,7 +640,7 @@ and code markers stay as typed (sent prompts)."
         (if (not (next-markup))
             (progn (emit (substring text pos)) (setq pos n))
           (let* ((mstart (match-beginning 0)) (mend (match-end 0))
-                 (group (seq-find #'match-beginning '(1 2 3 4 9 5 6 8 10 11 12 13)))
+                 (group (seq-find #'match-beginning '(1 2 3 4 9 5 6 8 10 11 12 13 14 15 16)))
                  (matched (match-string 0 text))
                  (sub (match-string group text))
                  (before (and (> mstart 0) (aref text (1- mstart))))
@@ -758,7 +772,22 @@ and code markers stay as typed (sent prompts)."
                 ((= group 11) (delimiter sub mstart mend '((:strike-through t))))
                 ((= group 12) (delimiter sub mstart mend 'italic))
                 ;; An escaped `<' is only a `<': a web URL after it is still a bare link (stock).
-                ((= group 13) (emit (substring sub 1))))))
+                ((= group 13) (emit (substring sub 1)))
+                ((= group 14) (emit (t3-shell-markdown--decode-entities sub)))
+                ((= group 15) (emit "\n"))
+                ((not t3-shell-markdown--raw-html) (emit sub))
+                ((string-match-p "\\`<[bB][rR]" sub) (emit "\n"))
+                (t
+                 (let* ((tag (downcase (progn (string-match "[A-Za-z]+" sub) (match-string 0 sub))))
+                        (element (assoc tag t3-shell-markdown--html-faces))
+                        (close (and element (not (member tag unclosed-tags))
+                                    (let ((case-fold-search t)) (string-match (concat "</" tag ">") text mend)))))
+                   (if (not close)
+                       (progn (push tag unclosed-tags) (emit sub))
+                     (setq next (match-end 0))
+                     (let ((inner (t3-shell-markdown-inline (substring text mend close))))
+                       (when (cdr element) (add-face-text-property 0 (length inner) (cdr element) t inner))
+                       (push inner out))))))))
             (setq pos (max next (1+ pos)))))))
     (let ((result (apply #'concat (nreverse out))))
       (when base-face (add-face-text-property 0 (length result) base-face t result))
@@ -898,9 +927,17 @@ Return nil when even a compact grid would be unreadable."
         (setq start end)))
     (nreverse glyphs)))
 
+(defun t3-shell-markdown--cell-width (cell)
+  "The width of CELL's longest line."
+  (apply #'max (mapcar #'string-width (split-string cell "\n"))))
+
 (defun t3-shell-markdown--wrap-cell (cell width)
   "Split CELL into lines at WIDTH, keeping text properties and whole glyphs."
-  (if (<= (string-width cell) width) (list cell)
+  (cond
+   ((string-search "\n" cell)
+    (mapcan (lambda (line) (t3-shell-markdown--wrap-cell line width)) (split-string cell "\n")))
+   ((<= (string-width cell) width) (list cell))
+   (t
     (let ((start 0) (pos 0) (used 0) space lines)
       (dolist (glyph (t3-shell-markdown--glyphs cell))
         (let ((size (string-width glyph)))
@@ -914,7 +951,7 @@ Return nil when even a compact grid would be unreadable."
             (cl-incf used size)
             (when (equal glyph " ") (setq space pos)))))
       (when (< start pos) (push (substring cell start) lines))
-      (nreverse lines))))
+      (nreverse lines)))))
 
 (defun t3-shell-markdown--table-row (row widths aligns header)
   "Render ROW across as many aligned lines as its cells need."
@@ -950,7 +987,7 @@ Return nil when even a compact grid would be unreadable."
                                              (make-list (max 0 (- columns (length row))) "")))
                        rows))
          (widths (cl-loop for i below columns
-                          collect (apply #'max 1 (mapcar (lambda (row) (string-width (nth i row)))
+                          collect (apply #'max 1 (mapcar (lambda (row) (t3-shell-markdown--cell-width (nth i row)))
                                                          (cons header rows)))))
          (widths (t3-shell-markdown--fit-columns widths t3-shell-markdown-table-width))
          (border (lambda (left mid right)
@@ -1166,19 +1203,23 @@ Return (RENDERED . CONSUMED) or nil for incomplete streamed markup."
 (defconst t3-shell-markdown--quote-prefix (rx bos (* blank) ">" (? blank)))
 
 (defun t3-shell-markdown--list-item (indent marker text)
-  "A rendered list item line: INDENT, MARKER and TEXT.
+  "A rendered list item: INDENT, MARKER and TEXT, which may span lines.
 Wrapped lines hang under TEXT through `wrap-prefix', a display property."
-  (let ((item (concat indent marker " " text)))
-    (add-text-properties 0 (length item)
-                         (list 'wrap-prefix (make-string (string-width (concat indent marker " ")) ?\s)
-                               't3-shell-markdown-list t)
-                         item)
+  (let* ((item (concat indent marker " " text))
+         (first (or (string-search "\n" item) (length item))))
+    (put-text-property 0 (length item) 't3-shell-markdown-list t item)
+    (put-text-property 0 first 'wrap-prefix (make-string (string-width (concat indent marker " ")) ?\s) item)
+    (while (< first (length item))
+      (let ((end (or (string-search "\n" item (1+ first)) (length item))))
+        (string-match "[ \t]*" item (1+ first))
+        (put-text-property first end 'wrap-prefix (substring-no-properties item (1+ first) (match-end 0)) item)
+        (setq first end)))
     (concat item "\n")))
 
-(defun t3-shell-markdown--bullet (indent marker)
-  "The bullet or number shown for a list item with MARKER at INDENT."
+(defun t3-shell-markdown--bullet (items marker)
+  "The bullet or number for the innermost of the open list ITEMS, with MARKER."
   (propertize (if (member marker '("-" "*" "+"))
-                  (nth (mod (/ (length indent) 2) 3) '("•" "◦" "▪"))
+                  (nth (mod (1- (length items)) 3) '("•" "◦" "▪"))
                 marker)
               'face 't3-shell-markdown-bullet))
 
@@ -1207,14 +1248,6 @@ next to prose or headings keeps the source's spacing."
       (if (equal chunk "\n")
           (unless (or (null out) (equal (car out) "\n")) (push chunk out))
         (let ((kind (t3-shell-markdown--block-kind chunk)))
-          ;; An indented paragraph right after an item continues it.
-          (when (and (eq kind 'prose) (eq previous 'list) (not (equal (car out) "\n"))
-                     (string-match "\\`[ \t]+" chunk))
-            (setq kind 'list)
-            (add-text-properties 0 (length chunk)
-                                 (list 'wrap-prefix (make-string (match-end 0) ?\s)
-                                       't3-shell-markdown-list t)
-                                 chunk))
           (when (and previous (not (equal (car out) "\n"))
                      (or (not (eq kind previous)) (memq kind '(code table))))
             (push "\n" out))
@@ -1249,19 +1282,31 @@ the whole result carries one `t3-shell-markdown-doc' value."
          (after-blank t)
          items fence
          (out '())
-         (para '()))
-    (cl-flet ((flush ()
-                ;; The next block still needs its captures after inline rendering.
-                (save-match-data
-                  (when para
-                    (push (concat (t3-shell-markdown-inline (string-join (nreverse para) "\n")) "\n") out)
-                    (setq para nil))))
-              (anchor (slug)
-                (let ((count (gethash slug slug-counts 0)) (id slug))
-                  (while (member id slugs) (setq id (format "%s-%d" slug (cl-incf count))))
-                  (puthash slug count slug-counts)
-                  (push id slugs)
-                  id)))
+         (para '())
+         para-item)                     ; the (INDENT BULLET) of a paragraph that is a list item
+    (cl-labels ((flush ()
+                  ;; The next block still needs its captures after inline rendering.
+                  (save-match-data
+                    (when para
+                      (let ((text (t3-shell-markdown-inline (string-join (nreverse para) "\n"))))
+                        (push (if para-item
+                                  (t3-shell-markdown--list-item (car para-item) (cadr para-item) text)
+                                (concat text "\n"))
+                              out))
+                      (setq para nil para-item nil))))
+                (heading (text level)
+                  (let* ((face (pcase level (1 't3-shell-markdown-h1) (2 't3-shell-markdown-h2) (_ 't3-shell-markdown-h3)))
+                         (heading (t3-shell-markdown-inline text face))
+                         (slug (t3-shell-markdown--heading-slug (substring-no-properties heading))))
+                    (unless (string-empty-p slug)
+                      (put-text-property 0 (length heading) 't3-shell-markdown-anchor (anchor slug) heading))
+                    (push (concat heading "\n") out)))
+                (anchor (slug)
+                  (let ((count (gethash slug slug-counts 0)) (id slug))
+                    (while (member id slugs) (setq id (format "%s-%d" slug (cl-incf count))))
+                    (puthash slug count slug-counts)
+                    (push id slugs)
+                    id)))
       (while lines
         (let ((line (pop lines)) details item)
           (cl-incf index)
@@ -1283,7 +1328,7 @@ the whole result carries one `t3-shell-markdown-doc' value."
                 (when item
                   (setq block (concat (string-remove-suffix
                                        "\n" (t3-shell-markdown--list-item
-                                             (nth 0 item) (t3-shell-markdown--bullet (nth 0 item) (nth 1 item)) ""))
+                                             (nth 0 item) (t3-shell-markdown--bullet items (nth 1 item)) ""))
                                       (unless language "\n")
                                       block))
                   (when language (remove-text-properties 0 (string-search "\n" block) '(line-prefix nil) block)))
@@ -1325,13 +1370,12 @@ the whole result carries one `t3-shell-markdown-doc' value."
                               (+ blank) (group (*? nonl)) (? (+ blank) (+ "#")) (* blank) eos)
                           line)
             (flush)
-            (let* ((level (length (match-string 1 line)))
-                   (face (pcase level (1 't3-shell-markdown-h1) (2 't3-shell-markdown-h2) (_ 't3-shell-markdown-h3)))
-                   (heading (t3-shell-markdown-inline (match-string 2 line) face))
-                   (slug (t3-shell-markdown--heading-slug (substring-no-properties heading))))
-              (unless (string-empty-p slug)
-                (put-text-property 0 (length heading) 't3-shell-markdown-anchor (anchor slug) heading))
-              (push (concat heading "\n") out)))
+            (heading (match-string 2 line) (length (match-string 1 line))))
+           ;; A line of `=' makes the paragraph above it a heading.
+           ((and para (not para-item) (string-match-p "\\`=+[ \t]*\\'" line))
+            (let ((text (string-join (nreverse para) "\n")))
+              (setq para nil)
+              (heading text 1)))
            ((string-match t3-shell-markdown--footnote-regexp line)
             (flush)
             (let* ((label (match-string 1 line))
@@ -1348,13 +1392,15 @@ the whole result carries one `t3-shell-markdown-doc' value."
             (pcase-let ((`(,indent ,marker ,text) item) (task nil))
               (when (and (memq (aref marker 0) '(?- ?* ?+)) (string-match "\\`\\[\\([ xX]\\)\\][ \t]+" text))
                 (setq task (if (equal (match-string 1 text) " ") "☐" "☑") text (substring text (match-end 0))))
-              (push (t3-shell-markdown--list-item
-                     indent (t3-shell-markdown--bullet indent (or task marker)) (t3-shell-markdown-inline text))
-                    out)))
+              (setq para (list text)
+                    para-item (list indent (t3-shell-markdown--bullet items (or task marker))))))
            ((string-blank-p line)
             (flush)
             (unless (or (null out) (equal (car out) "\n")) (push "\n" out)))
-           (t (push line para)))))
+           (t
+            ;; Only indented lines continue a list item.
+            (when (and para-item (not (string-match-p "\\`[ \t]" line))) (flush))
+            (push line para)))))
       (flush))
     (let ((result (apply #'concat (t3-shell-markdown--space-blocks (nreverse out)))))
       (when (string-suffix-p "\n\n" result) (setq result (substring result 0 -1)))
