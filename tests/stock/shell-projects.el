@@ -142,11 +142,11 @@
        (t3-shell-test-wait "the cross-server group"
                            (lambda () (when-let* ((row (t3-projects-test-group-of index first-url first-id)))
                                         (and (equal row (t3-projects-test-group-of index second-url second-id))
-                                             (equal "3 checkouts" (aref (t3-projects-test-cells index row) 2))
+                                             (equal "3 checkouts" (aref (t3-projects-test-cells index row) 4))
                                              (setq group row))))
                            30)
        (let ((cells (t3-projects-test-cells index group)))
-         (unless (equal "second, stock" (aref cells 4)) (error "Group servers: %S" (aref cells 4)))
+         (unless (equal "second, stock" (aref cells 3)) (error "Group servers: %S" (aref cells 3)))
          (t3-shell-test-wait "two recent threads and one older thread" (lambda () (equal "3" (aref (t3-projects-test-cells index group) 1))) 30))
        (when (equal group (t3-projects-test-group-of index first-url unrelated-id)) (error "The unrelated project joined the group"))
        (princ "The index grouped both servers' checkouts and the subdirectory into one row (3 checkouts, 3 threads); the unrelated project stayed apart.\n")
@@ -217,7 +217,7 @@
        ;; Activity: a running thread shows Working, its unseen reply Unread, and a visit clears it.
        (switch-to-buffer index)
        (let ((shell (t3-shell-new first first-id '(:runtime-mode "full-access") nil))
-             (activity (lambda () (substring-no-properties (aref (t3-projects-test-cells index group) 3)))))
+             (activity (lambda () (substring-no-properties (aref (t3-projects-test-cells index group) 2)))))
          (t3-shell-test-type shell "Run the shell command sleep 7 exactly once.")
          (t3-shell-test-wait "Working" (lambda () (equal "Working" (funcall activity))) 60)
          (t3-stock-snap "03-working" :path "/")
@@ -225,7 +225,7 @@
          (unless (equal "4" (aref (t3-projects-test-cells index group) 1)) (error "The run did not count as a group thread"))
          ;; The checkouts view puts the activity on the checkout that ran, and nowhere else.
          (with-current-buffer index (t3-shell-projects-toggle-checkouts))
-         (let ((cell (lambda (url id) (substring-no-properties (aref (t3-projects-test-cells index (list 'checkout url id)) 3)))))
+         (let ((cell (lambda (url id) (substring-no-properties (aref (t3-projects-test-cells index (list 'checkout url id)) 2)))))
            (unless (and (equal "Unread" (funcall cell first-url first-id)) (equal "" (funcall cell first-url sub-id))
                         (equal "" (funcall cell second-url second-id)) (equal "" (funcall cell first-url unrelated-id)))
              (error "Checkout activity: first %S sub %S second %S unrelated %S" (funcall cell first-url first-id)
@@ -235,7 +235,7 @@
          ;; activity; the unrelated project goes.
          (with-current-buffer index (t3-shell-projects-filter "name:sub"))
          (let ((cells (t3-projects-test-cells index group)))
-           (unless (and cells (equal "4" (aref cells 1)) (equal "Unread" (substring-no-properties (aref cells 3)))
+           (unless (and cells (equal "4" (aref cells 1)) (equal "Unread" (substring-no-properties (aref cells 2)))
                         (not (t3-projects-test-group-of-listed index first-url unrelated-id)))
              (error "Filtering by a member checkout gave %S" (buffer-local-value 'tabulated-list-entries index))))
          (with-current-buffer index (t3-shell-projects-filter ""))

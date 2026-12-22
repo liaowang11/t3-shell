@@ -205,7 +205,7 @@
          (with-current-buffer index (t3-shell-projects-toggle-checkouts))
          (t3-settings-test-settle index)
          (setq group (list 'group (t3-shell-projects--key (t3-settings-test-entry index second second-id))))
-         (unless (equal "2 checkouts" (aref (cadr (assoc group (buffer-local-value 'tabulated-list-entries index))) 2))
+         (unless (equal "2 checkouts" (aref (cadr (assoc group (buffer-local-value 'tabulated-list-entries index))) 4))
            (error "The group after one removal: %S" (assoc group (buffer-local-value 'tabulated-list-entries index))))
          (t3-stock-snap "02-one-removed" :path "/")
          (t3-settings-test-goto index group)

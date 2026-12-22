@@ -94,9 +94,15 @@
     (dolist (file (t3-shell-git--files status))
       (let ((path (alist-get 'path file)) (start (point)))
         (insert (if (member path t3-shell-git--marked) (propertize "* " 'face 'success) "  ")
-                (format "+%-5d -%-5d  %s\n" (alist-get 'insertions file) (alist-get 'deletions file)
-                        (t3-shell-git--path-label path)))
+                (t3-shell-git--stat (alist-get 'insertions file) (alist-get 'deletions file))
+                (t3-shell-git--path-label path) "\n")
         (put-text-property start (point) 't3-shell-git-path path)))))
+
+(defun t3-shell-git--stat (insertions deletions)
+  "Column of INSERTIONS and DELETIONS, blank without either.
+Git counts no lines for untracked, binary and renamed files."
+  (if (and (eql 0 insertions) (eql 0 deletions)) (make-string 15 ?\s)
+    (format "+%-5d -%-5d  " insertions deletions)))
 
 (defun t3-shell-git--path-label (path)
   "PATH on one line, quoted when it holds control characters."

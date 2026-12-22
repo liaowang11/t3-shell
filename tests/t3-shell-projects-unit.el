@@ -51,19 +51,27 @@
           (other (t3-shell-projects-unit--cells '(group "repo:other"))))
       ;; One row for the repository, two checkouts on two servers, its strongest activity.
       (should (equal "2" (aref spoon 1)))
-      (should (equal "2 checkouts" (aref spoon 2)))
-      (should (equal "Unread" (substring-no-properties (aref spoon 3))))
-      (should (equal "one, two" (aref spoon 4)))
-      (should (equal "" (substring-no-properties (aref other 3)))))
+      (should (equal "2 checkouts" (aref spoon 4)))
+      (should (equal "Unread" (substring-no-properties (aref spoon 2))))
+      (should (equal "one, two" (aref spoon 3)))
+      (should (equal "" (substring-no-properties (aref other 2)))))
     ;; The checkouts view lists each checkout with its own activity.
     (t3-shell-projects-toggle-checkouts)
-    (should (equal "Working" (substring-no-properties (aref (t3-shell-projects-unit--cells '(checkout "one" "a")) 3))))
-    (should (equal "Unread" (substring-no-properties (aref (t3-shell-projects-unit--cells '(checkout "two" "b")) 3))))
+    (should (equal "Working" (substring-no-properties (aref (t3-shell-projects-unit--cells '(checkout "one" "a")) 2))))
+    (should (equal "Unread" (substring-no-properties (aref (t3-shell-projects-unit--cells '(checkout "two" "b")) 2))))
     ;; RET scope: the group's checkouts on both servers.
     (t3-shell-projects-toggle-checkouts)
     (goto-char (point-min))
     (while (not (equal '(group "repo:spoon") (tabulated-list-get-id))) (forward-line 1))
     (should (equal '(("one" . "a") ("two" . "b")) (t3-shell-projects--scope (t3-shell-projects--members))))))
+
+;; An 84-column window must not hide what a project is doing.
+(ert-deftest t3-shell-projects-puts-the-long-folder-last ()
+  (with-temp-buffer
+    (t3-shell-projects-mode)
+    (let ((columns (append tabulated-list-format nil)))
+      (should (equal '("Project" "Threads" "Activity" "Server" "Checkouts") (mapcar #'car columns)))
+      (should (< (+ tabulated-list-padding (apply #'+ (mapcar (lambda (c) (1+ (cadr c))) (butlast columns)))) 76)))))
 
 (ert-deftest t3-shell-projects-counts-families-and-unloaded-threads-in-each-checkout ()
   (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon)
@@ -77,7 +85,7 @@
       (t3-shell-projects--render)
       (let ((cells (t3-shell-projects-unit--cells '(group "repo:spoon"))))
         (should (equal "13" (aref cells 1)))
-        (should (equal "Unread" (substring-no-properties (aref cells 3)))))
+        (should (equal "Unread" (substring-no-properties (aref cells 2)))))
       (should (equal "9" (aref (t3-shell-projects-unit--cells '(group "repo:other")) 1)))
       (t3-shell-projects-toggle-checkouts)
       (should (equal "8" (aref (t3-shell-projects-unit--cells '(checkout "one" "a")) 1)))

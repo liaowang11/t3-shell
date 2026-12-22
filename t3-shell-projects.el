@@ -210,11 +210,11 @@ Older Settled counts exclude live rows, so no page fetch is needed."
     (list id
           (vector (concat title flags)
                   (format "%d" count)
-                  (if (cdr entries) (format "%d checkouts" (length entries))
-                    (abbreviate-file-name (or (alist-get 'workspaceRoot (cdr first)) "")))
                   (let ((label (aref t3-shell-projects--activity-labels (min 4 activity))))
                     (propertize label 'face (pcase activity (4 'warning) (3 't3-shell-failed) (2 'bold) (1 't3-shell-running) (_ 'default))))
-                  (t3-shell-projects--servers entries)))))
+                  (t3-shell-projects--servers entries)
+                  (if (cdr entries) (format "%d checkouts" (length entries))
+                    (abbreviate-file-name (or (alist-get 'workspaceRoot (cdr first)) "")))))))
 
 (defun t3-shell-projects--filter-match-p (filter row)
   "Whether ROW, (TABULATED-ENTRY . CHECKOUTS), satisfies every part of FILTER.
@@ -231,11 +231,11 @@ server.  A project has no `:output' or `:agent'."
          (or (null project) (funcall has project))
          (or (null state)
              (seq-some (lambda (label) (and label (string-prefix-p state (downcase label))))
-                       (list (aref cells 3)
+                       (list (aref cells 2)
                              (and (seq-some (lambda (e) (t3-shell-projects--pinned-p (cdr e))) entries) "Pinned")
                              (and (seq-every-p (lambda (e) (t3-shell-projects--archived-p (cdr e))) entries) "Archived"))))
          (seq-every-p (lambda (word)
-                        (apply has word (aref cells 4)
+                        (apply has word (aref cells 3)
                                (mapcar (lambda (e) (alist-get 'workspaceRoot (cdr e))) entries)))
                       text))))
 
@@ -273,10 +273,9 @@ server.  A project has no `:output' or `:agent'."
                                  (t state))
               when (or empty (not (equal status "Ready")))
               collect (list (list 'connection url)
-                            (vector (t3-shell-connections--name url) "" (if error
-                                      (truncate-string-to-width (replace-regexp-in-string "[[:cntrl:]]+" " " error) 39 nil nil "…")
-                                    "RET: host actions") status "")))
-     (when empty (list (list '(connection nil) ["Connect or pair…" "" "RET: choose server" "" ""]))))))
+                            (vector (t3-shell-connections--name url) "" status ""
+                                    (if error (replace-regexp-in-string "[[:cntrl:]]+" " " error) "RET: host actions"))))
+     (when empty (list (list '(connection nil) ["Connect or pair…" "" "" "" "RET: choose server"]))))))
 
 (defun t3-shell-projects--render ()
   (let* ((rows (t3-shell-projects--rows))
@@ -339,8 +338,8 @@ server.  A project has no `:output' or `:agent'."
 (define-derived-mode t3-shell-projects-mode tabulated-list-mode "T3 Projects"
   "T3 projects on every connected server, grouped by repository.
 \\{t3-shell-projects-mode-map}"
-  (setq tabulated-list-format [("Project" 34 nil) ("Threads" 8 nil :right-align t) ("Checkouts" 40 nil)
-                               ("Activity" 10 nil) ("Server" 24 nil)]
+  (setq tabulated-list-format [("Project" 30 nil) ("Threads" 7 nil :right-align t) ("Activity" 12 nil)
+                               ("Server" 16 nil) ("Checkouts" 0 nil)]
         tabulated-list-padding 2
         tabulated-list-sort-key nil)
   (setq-local truncate-lines t)

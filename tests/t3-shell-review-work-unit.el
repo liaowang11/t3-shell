@@ -232,6 +232,13 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
     (workingTree (files . ,(mapcar (lambda (f) `((path . ,(car f)) (insertions . ,(cadr f)) (deletions . 0))) files)))
     (actions . ("commit" "push" "commit_push"))))
 
+(ert-deftest t3-shell-git-shows-no-line-counts-without-any ()
+  "Git counts no lines for an untracked file, so +0 -0 would say it is empty."
+  (t3-shell-review-test--git (t3-shell-review-test--status "r" '(("new.txt" 0) ("old.txt" 3)))
+    (let ((text (buffer-substring-no-properties (point-min) (point-max))))
+      (should (string-match-p "^ \\{17\\}new\\.txt$" text))
+      (should (string-match-p "^  [+]3     -0      old\\.txt$" text)))))
+
 (ert-deftest t3-shell-git-confirmation-ends-with-the-branch-and-host ()
   "However many files are marked, the last line says what matters most."
   (t3-shell-review-test--git (t3-shell-review-test--status
