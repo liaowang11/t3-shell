@@ -2142,3 +2142,20 @@
         (setq t3-shell-sidebar--filter nil)
         (t3-shell-sidebar-render)
         (should (string-search "renamed" (buffer-string)))))))
+
+(ert-deftest t3-shell-sidebar-header-shows-marks-and-filter-in-a-narrow-window ()
+  "What changes the meaning of the next command stays on screen; the Actions hint goes first."
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Asks" 'attention "approval")
+            (t3-shell-sidebar-unit--row "b" "Runs" 'shelf "working" 'status "running")
+            (t3-shell-sidebar-unit--row "c" "Runs too" 'shelf "working" 'status "running"))
+    (let ((width 200))
+      (cl-letf (((symbol-function 't3-shell-sidebar--width) (lambda () width)))
+        (t3-shell-sidebar-render)
+        (should (string-search "Actions" header-line-format))
+        (setq t3-shell-sidebar--marks '(("unit" . "a")) width 41)
+        (t3-shell-sidebar-filter "s:in")
+        (let ((shown (truncate-string-to-width header-line-format width)))
+          (should (string-search "1 marked" shown))
+          (should (string-search "/s:in" shown))
+          (should-not (string-search "Actions" header-line-format)))))))

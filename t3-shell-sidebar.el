@@ -626,23 +626,30 @@ sets it off, and a folded header ends in \" ⋯\"."
                   (t3-shell-connections--urls)))))
 
 (defun t3-shell-sidebar--header-line (entries &optional offline)
-  "Header line counting ENTRIES that need you or work, and OFFLINE hosts."
+  "Header line counting ENTRIES that need you or work, and OFFLINE hosts.
+Marks and filters come first, since they change what the next command does.
+The Actions hint shows only when there is room for it."
   (let* ((need (seq-count #'t3-shell-sidebar--counts-p entries))
          (working (seq-count (lambda (e) (and (eq 'working (t3-shell-sidebar-section (cdr e)))
                                               (not (t3-shell-sidebar--listed-parent-p e))))
-                             entries)))
-    (concat " T3  C-c . Actions"
-            (if (> need 0) (propertize (format "  %d need you" need) 'face 'warning) "")
-            (if (> working 0) (propertize (format "  %d working" working) 'face 't3-shell-running) "")
-            (if offline (propertize (format "  %d offline" (length offline)) 'face 'warning) "")
-            (if t3-shell-sidebar--marks (format "  %d marked" (length t3-shell-sidebar--marks)) "")
-            (if t3-shell-sidebar--project-filter
-                (propertize (format "  in %s" t3-shell-sidebar--project-filter) 'face 't3-shell-dim) "")
-            (if t3-shell-sidebar--filter (propertize (format "  /%s" t3-shell-sidebar--filter) 'face 't3-shell-dim) "")
-            (if t3-shell-sidebar--more
-                (propertize (substitute-command-keys "  \\<t3-shell-sidebar-mode-map>\\[t3-shell-sidebar-load-older] older")
-                            'face 't3-shell-dim)
-              ""))))
+                             entries))
+         (line
+          (concat
+           " T3"
+           (if t3-shell-sidebar--marks
+               (propertize (format "  %d marked" (length t3-shell-sidebar--marks)) 'face 't3-shell-sidebar-marked) "")
+           (if t3-shell-sidebar--filter (propertize (format "  /%s" t3-shell-sidebar--filter) 'face 't3-shell-dim) "")
+           (if t3-shell-sidebar--project-filter
+               (propertize (format "  in %s" t3-shell-sidebar--project-filter) 'face 't3-shell-dim) "")
+           (if (> need 0) (propertize (format "  %d need you" need) 'face 'warning) "")
+           (if (> working 0) (propertize (format "  %d working" working) 'face 't3-shell-running) "")
+           (if offline (propertize (format "  %d offline" (length offline)) 'face 'warning) "")
+           (if t3-shell-sidebar--more
+               (propertize (substitute-command-keys "  \\<t3-shell-sidebar-mode-map>\\[t3-shell-sidebar-load-older] older")
+                           'face 't3-shell-dim)
+             "")))
+         (hint "  C-c . Actions"))
+    (if (<= (+ (string-width line) (string-width hint)) (t3-shell-sidebar--width)) (concat line hint) line)))
 
 (defun t3-shell-sidebar--width ()
   (let ((window (get-buffer-window (current-buffer) t)))
