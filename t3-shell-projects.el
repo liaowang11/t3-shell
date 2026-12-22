@@ -563,14 +563,16 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
                                   (if failures (finish 0 (format "%s (no checkout changed)" (string-join failures "; ")))
                                     (write))))))))
 
-(defun t3-shell-projects-rename (title)
-  "Rename every checkout of the project at point to TITLE."
+(defun t3-shell-projects-rename (title &optional entries)
+  "Rename every checkout of the project at point, or ENTRIES, to TITLE."
+  ;; The row can move or go while the minibuffer is open: keep the one asked about.
   (interactive (progn (t3-shell-projects--check)
-                      (list (read-string "Project title: " (t3-shell-projects--label (t3-shell-projects--members)))))
+                      (let ((entries (t3-shell-projects--members)))
+                        (list (read-string "Project title: " (t3-shell-projects--label entries)) entries)))
                t3-shell-projects-mode)
   (t3-shell-projects--check)
   (when (string-blank-p title) (user-error "A title cannot be empty"))
-  (t3-shell-projects--each (t3-shell-projects--members) "project-update"
+  (t3-shell-projects--each (or entries (t3-shell-projects--members)) "project-update"
                            (lambda (e) `((id . ,(alist-get 'id (cdr e))) (title . ,title)))
                            (format "Renamed to %s" title) '((organize . :false))))
 

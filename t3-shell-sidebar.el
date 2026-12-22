@@ -1437,14 +1437,17 @@ That is its worktree, else its project's root."
     (kill-new path)
     (message "Copied %s" path)))
 
-(defun t3-shell-sidebar-rename (title)
-  "Rename the thread at point to TITLE."
+(defun t3-shell-sidebar-rename (title &optional entry)
+  "Rename the thread at point, or ENTRY, to TITLE."
+  ;; The row can move or go while the minibuffer is open: keep the one asked about.
   (interactive (progn (t3-shell-sidebar--check)
-                      (list (read-string "Title: " (t3-shell-sidebar--title (cdr (t3-shell-sidebar--entry))))))
+                      (let ((entry (t3-shell-sidebar--entry)))
+                        (list (read-string "Title: " (t3-shell-sidebar--title (cdr entry))) entry)))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (when (string-blank-p title) (user-error "A title cannot be empty"))
-  (t3-shell-sidebar--apply "Renamed" "rename" (list (t3-shell-sidebar--entry)) (lambda (_) `((title . ,title)))))
+  (t3-shell-sidebar--apply "Renamed" "rename" (list (or entry (t3-shell-sidebar--entry)))
+                           (lambda (_) `((title . ,title)))))
 
 (defun t3-shell-sidebar-regenerate-title ()
   "Ask T3 to write new titles for the targets."
@@ -1590,16 +1593,17 @@ This is stock's Filter by PROJECT; again shows all."
         (t3-shell-sidebar-render)
         (message "Filtered by %s" label)))))
 
-(defun t3-shell-sidebar-find (query)
-  "Find QUERY in the messages of the thread at point.
+(defun t3-shell-sidebar-find (query &optional entry)
+  "Find QUERY in the messages of the thread at point, or of ENTRY.
 Open the thread at the first match. History pages in as needed (stock's Find in
 thread)."
   (interactive (progn (t3-shell-sidebar--check)
-                      (list (read-string (format "Find in %s: " (t3-shell-sidebar--title (cdr (t3-shell-sidebar--entry)))))))
+                      (let ((entry (t3-shell-sidebar--entry)))
+                        (list (read-string (format "Find in %s: " (t3-shell-sidebar--title (cdr entry)))) entry)))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
-  (pcase-let* ((`(,env . ,row) (t3-shell-sidebar--entry))
+  (pcase-let* ((`(,env . ,row) (or entry (t3-shell-sidebar--entry)))
                (id (alist-get 'id row))
                (result (t3-shell-request-sync env "search" `((query . ,query) (projectId . ,(alist-get 'projectId row))) 10))
                (match (seq-find (lambda (m) (equal (alist-get 'threadId m) id)) (alist-get 'matches result))))
@@ -1702,13 +1706,18 @@ With a click EVENT, the thread at the click."
   (setq truncate-lines nil)
   (add-hook 'kill-buffer-hook #'t3-shell-sidebar--peek-unsubscribe nil t))
 
-(defun t3-shell-sidebar--peek-release-owned (&optional keep-buffer)
-  "Kill the hidden shell owned by this peek unless it is KEEP-BUFFER or shown."
+(defun t3-shell-sidebar--peek-release (shell)
+  "Kill SHELL, opened by a peek, unless the user has shown it or left a draft in it."
+  (when (and (buffer-live-p shell) (zerop (buffer-local-value 'buffer-display-count shell)))
+    (with-current-buffer shell
+      (unless (or (not (string-blank-p (t3-shell--input))) (bound-and-true-p t3-shell-compose--files))
+        (kill-buffer shell)))))
+
+(defun t3-shell-sidebar--peek-release-owned ()
+  "Let go of the hidden shell this peek opened."
   (let ((owned t3-shell-sidebar--peek-owned))
     (setq t3-shell-sidebar--peek-owned nil)
-    (when (and owned (not (eq owned keep-buffer)) (buffer-live-p owned)
-               (not (get-buffer-window owned t)))
-      (kill-buffer owned))))
+    (t3-shell-sidebar--peek-release owned)))
 
 (defun t3-shell-sidebar--peek-unsubscribe ()
   (when t3-shell-sidebar--peek-token (t3-shell-unsubscribe t3-shell-sidebar--peek-token))
@@ -1855,14 +1864,10 @@ thread, so it is not marked read.  Point stays in the sidebar."
       (unless (derived-mode-p 't3-shell-sidebar-peek-mode) (t3-shell-sidebar-peek-mode))
       (setq t3-shell-sidebar--peek-owned nil)
       (t3-shell-sidebar--peek-unsubscribe)
-      (when (and (buffer-live-p prev-owned) (not (eq prev-owned shell-buf))
-                 (not (get-buffer-window prev-owned t)))
-        (kill-buffer prev-owned))
+      (unless (eq prev-owned shell-buf) (t3-shell-sidebar--peek-release prev-owned))
       (setq t3-shell-sidebar--peek-owned
             (cond ((eq prev-owned shell-buf) prev-owned)
-                  ((and (null existing) (buffer-live-p shell-buf)
-                        (not (get-buffer-window shell-buf t)))
-                   shell-buf)))
+                  ((null existing) shell-buf)))
       (setq t3-shell-sidebar--peek (cons env id))
       (when-let* ((session (t3-shell-find-session env id)))
         (setq t3-shell-sidebar--peek-token

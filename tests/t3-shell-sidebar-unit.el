@@ -1780,7 +1780,7 @@
     (t3-shell-sidebar-render)
     (let (peek)
       (unwind-protect
-          (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) (get-buffer-create " unit shell")))
+          (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) nil))
                     ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
             (goto-char (point-min))
             (search-forward "Alpha")
@@ -1794,5 +1794,64 @@
             (search-forward "Beta")
             (t3-shell-sidebar-peek)
             (with-current-buffer peek (should (bobp))))
-        (when peek (kill-buffer peek))
-        (when (get-buffer " unit shell") (kill-buffer " unit shell"))))))
+        (when peek (kill-buffer peek))))))
+
+;;;; Row commands act on the row they asked about
+
+(ert-deftest t3-shell-sidebar-peek-lets-go-of-a-shell-the-user-saw ()
+  "A shell opened by the peek and then shown elsewhere is the user's: closing the peek keeps it."
+  (t3-shell-sidebar-unit--with-two (list (t3-shell-sidebar-unit--row "t1" "One")
+                                         (t3-shell-sidebar-unit--row "t2" "Two"))
+      nil
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-render)
+      (cl-letf (((symbol-function 't3-shell-request) (lambda (&rest _) nil))
+                ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
+        (unwind-protect
+            (let ((list (current-buffer)) shell)
+              (search-forward "One")
+              (t3-shell-sidebar-peek)
+              ;; Shown by any route, here the sidebar's RET, then buried with a draft in it.
+              (save-window-excursion
+                (t3-shell-sidebar-activate)
+                (setq shell (current-buffer))
+                (goto-char (point-max))
+                (insert "half a prompt"))
+              (should-not (get-buffer-window shell t))
+              (with-current-buffer list
+                (goto-char (point-min))
+                (search-forward "Two")
+                (t3-shell-sidebar-peek))
+              (should (buffer-live-p shell))
+              ;; Never shown, but written to: also kept.
+              (with-current-buffer (t3-shell-session-buffer (t3-shell-find-session main "t2"))
+                (setq shell (current-buffer))
+                (goto-char (point-max))
+                (insert "another draft"))
+              (with-current-buffer "*T3 Peek*" (t3-shell-sidebar-peek-quit))
+              (should (buffer-live-p shell)))
+          (when (get-buffer "*T3 Peek*") (kill-buffer "*T3 Peek*"))
+          (mapc #'kill-buffer (t3-shell-buffers)))))))
+
+(ert-deftest t3-shell-sidebar-prompting-commands-keep-their-row ()
+  "Rename and find act on the row they named even when a refresh removes it meanwhile."
+  (dolist (case '((t3-shell-sidebar-rename . "a") (t3-shell-sidebar-find . "a")))
+    (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
+      (t3-shell-sidebar-render)
+      (goto-char (point-min))
+      (search-forward "First")
+      (let (acted)
+        (cl-letf (((symbol-function 'read-string)
+                   (lambda (prompt &rest _)
+                     (should (string-match-p "Title\\|First" prompt))
+                     (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "b" "Second")))
+                     (t3-shell-sidebar-render)
+                     "words"))
+                  ((symbol-function 't3-shell-thread-call) (lambda (_env id &rest _) (push id acted)))
+                  ((symbol-function 't3-shell-request-sync)
+                   (lambda (&rest _) '((matches ((threadId . "a") (messageId . "m")) ((threadId . "b") (messageId . "m"))))))
+                  ((symbol-function 't3-shell-recall-open) (lambda (_env id &rest _) (push id acted))))
+          (call-interactively (car case)))
+        (should (equal (list (cdr case)) acted))))))

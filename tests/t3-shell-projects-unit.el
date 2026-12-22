@@ -591,4 +591,24 @@
           (should (= start (window-start window)))
           (should (= point (window-point window))))))))
 
+(ert-deftest t3-shell-projects-rename-keeps-its-row ()
+  "The project named in the prompt is renamed even when a refresh removes its row meanwhile."
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "p1" "alpha" "/a" "ka"))
+            (cons "one" (t3-shell-projects-unit--project "p2" "beta" "/b" "kb")))
+      nil
+    (t3-shell-projects--render)
+    (goto-char (point-min))
+    (search-forward "beta")
+    (let (renamed)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _)
+                   (setq t3-shell-projects--data (seq-take t3-shell-projects--data 1))
+                   (t3-shell-projects--render)
+                   "gamma"))
+                ((symbol-function 't3-shell-projects--each)
+                 (lambda (entries &rest _) (setq renamed (mapcar (lambda (e) (alist-get 'id (cdr e))) entries)))))
+        (call-interactively #'t3-shell-projects-rename))
+      (should (equal '("p2") renamed)))))
+
 ;;; t3-shell-projects-unit.el ends here
