@@ -97,7 +97,7 @@
     (should (equal '("k:b" "k:a" "scratch:one") t3-shell-project-order))
     (should (equal '((group "k:b") (group "k:a") (group "scratch:one")) (mapcar #'car tabulated-list-entries)))
     (should (equal '(group "k:a") (tabulated-list-get-id)))
-    (t3-shell-projects-filter "^Alpha ")
+    (t3-shell-projects-filter "alpha")
     (should (equal '((group "k:a")) (mapcar #'car tabulated-list-entries)))
     (t3-shell-projects-filter "")
     (should (= 3 (length tabulated-list-entries)))))
@@ -171,7 +171,7 @@
 (ert-deftest t3-shell-projects-filter-by-member-checkout ()
   (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
     (t3-shell-projects--render)
-    (t3-shell-projects-filter "^second ")
+    (t3-shell-projects-filter "name:second")
     (should (equal '((group "repo:spoon")) (mapcar #'car tabulated-list-entries)))
     (t3-shell-projects-toggle-checkouts)
     (should (equal '((checkout "two" "b")) (mapcar #'car tabulated-list-entries)))))
@@ -637,5 +637,32 @@
           (should (equal (list command "Nothing chosen")
                          (list command (cadr (should-error (funcall command) :type 'user-error))))))
         (should-not sent)))))
+
+(ert-deftest t3-shell-projects-filter-takes-the-sidebar-words ()
+  "Filters are plain words here as in the sidebar; no text is an invalid filter."
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "Alpha" "/w/first" "k:a" 'pinnedAt "2026-01-01T00:00:00Z"))
+            (cons "two" (t3-shell-projects-unit--project "b" "Beta" "/w/second" "k:b")))
+      nil
+    (let ((ids (lambda (filter)
+                 (t3-shell-projects-filter filter)
+                 (delq nil (mapcar (lambda (row) (and (eq 'group (car-safe (car row))) (cadar row))) tabulated-list-entries)))))
+      (should (equal '("k:a") (funcall ids "ALPHA")))
+      (should (equal '("k:b") (funcall ids "p:bet")))
+      (should (equal '("k:b") (funcall ids "/w/second")))
+      (should (equal '("k:b") (funcall ids "two")))
+      (should (equal '("k:a") (funcall ids "status:pinned")))
+      (should (equal '() (funcall ids "alpha beta")))
+      (should (equal '() (funcall ids "name:second")))
+      ;; A project has no agent or last message.
+      (should (equal '() (funcall ids "agent:codex")))
+      (should (equal '() (funcall ids "a[")))
+      (t3-shell-projects-filter "alpha")
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (_prompt &optional initial _history default &rest _)
+                   (should (equal "alpha" initial))
+                   (or default ""))))
+        (call-interactively #'t3-shell-projects-filter))
+      (should-not t3-shell-projects--filter))))
 
 ;;; t3-shell-projects-unit.el ends here

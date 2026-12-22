@@ -438,7 +438,8 @@ Press `G` on a thread to group it or the marked threads. On a named group headin
 | `V` | Switch between Inbox and separate Needs input and Completed sections. Set `t3-shell-sidebar-layout` to `sections` to start split. |
 | `W` | Toggle Working for this session. Grouped threads stay with their group. |
 | `C-c C-r`, `C-c C-e`, `C-c C-u` | Open pull requests, issues or usage. |
-| `f`, `/`, `s` | Filter loaded rows, find in the current thread or search titles and messages across the scope. |
+| `/` or `f` | Filter loaded rows by plain words. `status:`, `name:`, `project:`, `agent:` and `output:` limit a word to one field. The project index takes the same words. Empty the prompt to clear the filter. |
+| `C-c /`, `s` | Find in the current thread, or search titles and messages across the scope. |
 
 With T3 Shell’s built-in Evil bindings, use `g j` for the next request, `g k` to delete, `g f` to filter and `g s` to search. Dashboards use `g r` to refresh in Evil and `g` in standard Emacs.
 

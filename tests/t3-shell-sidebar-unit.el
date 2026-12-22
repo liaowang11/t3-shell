@@ -305,6 +305,9 @@
                      ("c" . t3-shell-sidebar-new) ("r" . t3-shell-sidebar-rename) ("C" . t3-shell-sidebar-rename)
                      ("D" . t3-shell-sidebar-delete) ("k" . t3-shell-sidebar-delete)
                      ("." . t3-shell-sidebar-menu)
+                     ;; / filters in every T3 list, as f does; C-c / finds in the thread, as in its shell.
+                     ("/" . t3-shell-sidebar-filter) ("f" . t3-shell-sidebar-filter)
+                     ("C-c /" . t3-shell-sidebar-find)
                      ("C-c C-a" . t3-shell-actions) ("C-c C-u" . t3-shell-usage)
                      ("C-c C-r" . t3-shell-pull-requests) ("C-c C-e" . t3-shell-issues)
                      ("<remap> <undo>" . t3-shell-sidebar-undo)))
@@ -650,6 +653,8 @@
       (should (equal '("b") (funcall ids "status:approval")))
       (should (equal '("b") (funcall ids "s:needs")))
       (should (equal '("c") (funcall ids "s:settled")))
+      ;; The Inbox heading's name works too.
+      (should (equal '("a" "b") (funcall ids "s:inbox")))
       (should (equal '("a") (funcall ids "o:zebra")))
       (should (equal '("a" "b" "c") (funcall ids "p:alpha")))
       (should (equal '("b") (funcall ids "n:beta two")))
@@ -1877,3 +1882,32 @@
           (should (equal (list command "Nothing chosen")
                          (list command (cadr (should-error (funcall command) :type 'user-error))))))
         (should-not sent)))))
+
+(ert-deftest t3-shell-sidebar-filter-prompt-edits-the-filter ()
+  "The current filter is the text to edit, so emptying the prompt clears it."
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
+    (t3-shell-sidebar-filter "first")
+    (cl-letf (((symbol-function 'read-string)
+               (lambda (_prompt &optional initial history default &rest _)
+                 (should (equal "first" initial))
+                 (should (eq history 't3-shell-sidebar-filter-history))
+                 (or default ""))))
+      (call-interactively #'t3-shell-sidebar-filter))
+    (should-not t3-shell-sidebar--filter)))
+
+(ert-deftest t3-shell-sidebar-filter-shows-matching-children ()
+  "A child the filter matches is listed even though its parent is collapsed."
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Needle parent")
+            (t3-shell-sidebar-unit--row "b" "Needle child"
+                                        'lineage '((parentThreadId . "a") (relationshipToParent . "subagent"))))
+    (t3-shell-sidebar-render)
+    (should-not (string-search "Needle child" (buffer-string)))
+    (t3-shell-sidebar-filter "needle")
+    (should (string-search "Needle child" (buffer-string)))
+    (should (string-search "▾" (buffer-string)))
+    ;; Nothing is folded while filtering, so TAB says so instead of changing what is seen later.
+    (goto-char (point-min))
+    (search-forward "Needle parent")
+    (should-error (t3-shell-sidebar-toggle-group) :type 'user-error)
+    (should-not t3-shell-sidebar--expanded)))

@@ -352,20 +352,22 @@ A word PREFIX:VALUE fills that field of `t3-shell-sidebar--filter-prefixes'
 
 (defun t3-shell-sidebar--filter-match-p (filter entry)
   "Whether (ENV . ROW) ENTRY satisfies every part of FILTER, case aside.
-`:state' starts the row's status label, section or shelf name; `:name' is in
+`:state' starts the row's status label, section, shelf or Inbox; `:name' is in
 the title; `:output' in the last message or error; `:agent' starts the provider
 instance; `:project' is in the project group's or the checkout's name; each
 `:text' word is in the title, detail or project."
   (pcase-let* ((`(,env . ,row) entry)
                ((map :state :name :output :agent :project :text) filter)
                (title (t3-shell-sidebar--title row))
+               (section (t3-shell-sidebar-section row))
                (project-label (t3-shell-sidebar--project-label env row))
                (checkout (t3-shell-project-name env (alist-get 'projectId row)))
                (message (t3-shell-string (alist-get 'text (alist-get 'latestVisibleMessage row)))))
     (and (or (null state)
              (seq-some (lambda (label) (and label (string-prefix-p state (downcase label))))
                        (list (t3-shell-sidebar-status-label row)
-                             (alist-get (t3-shell-sidebar-section row) t3-shell-sidebar--sections)
+                             (alist-get section t3-shell-sidebar--sections)
+                             (and (memq section '(attention idle)) "Inbox")
                              (t3-shell-string (alist-get 'shelf row)))))
          (or (null name) (t3-shell-sidebar--has-p name title))
          (or (null output) (t3-shell-sidebar--has-p output message (t3-shell-string (alist-get 'lastError row))))
@@ -387,7 +389,7 @@ instance; `:project' is in the project group's or the checkout's name; each
          (indent (make-string (* 2 depth) ?\s))
          (marked (member key t3-shell-sidebar--marks))
          (prefix (concat indent (cond (marked (propertize "*" 'face 't3-shell-sidebar-marked))
-                                      (children (if (member key t3-shell-sidebar--expanded) "▾" "▸"))
+                                      (children (if (t3-shell-sidebar--expanded-p key) "▾" "▸"))
                                       (t " "))
                          (t3-shell-sidebar--glyph row) " "))
          (quiet (t3-shell-sidebar--quiet-p row))
@@ -452,6 +454,10 @@ both are listed."
       (dolist (entry entries) (walk entry 0)))
     (nreverse out)))
 
+(defun t3-shell-sidebar--expanded-p (key)
+  "Whether the parent at KEY shows its children; a filter shows all it matches."
+  (or t3-shell-sidebar--filter (member key t3-shell-sidebar--expanded)))
+
 (defun t3-shell-sidebar--visible-items (nested limit)
   "Return (ENTRY DEPTH HAS-CHILDREN) in outline order for NESTED.
 LIMIT counts parents only.  Expanding a family never pushes a parent off a page."
@@ -464,8 +470,8 @@ LIMIT counts parents only.  Expanding a family never pushes a parent off a page.
           (when (and limit (zerop depth)) (cl-decf limit))
           (if (and limit (< limit 0)) (setq nested nil)
             (push (list entry depth children) out)
-            (when (and children (not (member (t3-shell-sidebar--key (car entry) (cdr entry))
-                                             t3-shell-sidebar--expanded)))
+            (when (and children (not (t3-shell-sidebar--expanded-p
+                                      (t3-shell-sidebar--key (car entry) (cdr entry)))))
               (setq hidden-depth depth))))))
     (nreverse out)))
 
@@ -815,7 +821,9 @@ sets it off, and a folded header ends in \" ⋯\"."
   "C-o" #'t3-shell-sidebar-peek
   "o" #'t3-shell-sidebar-jump-by-key
   "d" #'t3-shell-sidebar-dispatch
-  "/" #'t3-shell-sidebar-find
+  "/" #'t3-shell-sidebar-filter
+  "f" #'t3-shell-sidebar-filter
+  "C-c /" #'t3-shell-sidebar-find
   "F" #'t3-shell-sidebar-filter-by-project
   "E" #'t3-shell-sidebar-auto-settle
   "^" #'t3-shell-sidebar-open-parent
@@ -834,7 +842,6 @@ sets it off, and a folded header ends in \" ⋯\"."
   "V" #'t3-shell-sidebar-toggle-layout
   "W" #'t3-shell-sidebar-toggle-working
   "G" #'t3-shell-sidebar-group-threads
-  "f" #'t3-shell-sidebar-filter
   "g" #'t3-shell-sidebar-refresh
   "c" #'t3-shell-sidebar-new
   "s" #'t3-shell-sidebar-search
@@ -1021,6 +1028,10 @@ With a prefix argument N, move that many."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (cond
+   ((and t3-shell-sidebar--filter
+         (or (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
+             (get-text-property (line-beginning-position) 't3-shell-sidebar-children)))
+    (user-error "The filter shows every match; clear it to fold"))
    ((get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
     (let ((key (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)))
       (setq t3-shell-sidebar--group-toggles
@@ -1077,6 +1088,9 @@ With a prefix argument N, move that many."
   (setq t3-shell-sidebar--view (if (eq t3-shell-sidebar--view 'sections) 'projects 'sections))
   (t3-shell-sidebar-render))
 
+(defvar t3-shell-sidebar-filter-history nil
+  "Minibuffer history of the sidebar's and project index's filters.")
+
 (defun t3-shell-sidebar-filter (text)
   "Show only the threads matching TEXT; empty clears the filter.
 Words are `status:' (or `s:', a status label such as done or approval, a
@@ -1084,9 +1098,8 @@ section or shelf), `name:' (`n:', the title), `output:' (`o:', the last message
 or error), `agent:' (`a:', the provider instance), `project:' (`p:'), and free
 words, each of which must be in the title, the detail line or the project."
   (interactive (progn (t3-shell-sidebar--check)
-                      (list (read-string (format-prompt "Filter threads (status: name: output: agent: project:)"
-                                                        t3-shell-sidebar--filter)
-                                         nil nil t3-shell-sidebar--filter)))
+                      (list (read-string "Filter threads (status: name: output: agent: project:): "
+                                         t3-shell-sidebar--filter 't3-shell-sidebar-filter-history)))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (setq t3-shell-sidebar--filter (and (t3-shell-sidebar-filter-parse text) (string-trim text)))

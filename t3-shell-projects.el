@@ -53,7 +53,8 @@ By repository, by repository and subdirectory, or not."
 
 (defvar-local t3-shell-projects--data nil "List of (ENV . PROJECT) with group keys, from every server.")
 (defvar-local t3-shell-projects--checkouts nil "Non-nil to list checkouts instead of groups.")
-(defvar-local t3-shell-projects--filter nil "Regexp rows must match, or nil.")
+(defvar-local t3-shell-projects--filter nil
+  "The filter string rows must match (`t3-shell-sidebar-filter-parse'), or nil.")
 (defvar-local t3-shell-projects--show-archived nil "Non-nil to list archived projects too.")
 (defvar-local t3-shell-projects--loading nil)
 (cl-defstruct (t3-shell-projects--host (:constructor t3-shell-projects--host-create))
@@ -211,10 +212,31 @@ Older Settled counts exclude live rows, so no page fetch is needed."
                     (propertize label 'face (pcase activity (4 'warning) (3 't3-shell-failed) (2 'bold) (1 't3-shell-running) (_ 'default))))
                   (t3-shell-projects--servers entries)))))
 
+(defun t3-shell-projects--filter-match-p (filter row)
+  "Whether ROW, (TABULATED-ENTRY . CHECKOUTS), satisfies every part of FILTER.
+The parts mean what they mean in the sidebar (`t3-shell-sidebar--filter-match-p').
+`:name' and `:project' are in the row's or a checkout's name, `:state' starts
+the activity, Pinned or Archived, and each `:text' word is in a name, folder or
+server.  A project has no `:output' or `:agent'."
+  (pcase-let* (((map :state :name :output :agent :project :text) filter)
+               (`((,_id ,cells) . ,entries) row)
+               (names (cons (t3-shell-projects--label entries) (mapcar #'t3-shell-projects--title entries)))
+               (has (lambda (value &rest more) (apply #'t3-shell-sidebar--has-p value (append more names)))))
+    (and (not output) (not agent)
+         (or (null name) (funcall has name))
+         (or (null project) (funcall has project))
+         (or (null state)
+             (seq-some (lambda (label) (and label (string-prefix-p state (downcase label))))
+                       (list (aref cells 3)
+                             (and (seq-some (lambda (e) (t3-shell-projects--pinned-p (cdr e))) entries) "Pinned")
+                             (and (seq-every-p (lambda (e) (t3-shell-projects--archived-p (cdr e))) entries) "Archived"))))
+         (seq-every-p (lambda (word)
+                        (apply has word (aref cells 4)
+                               (mapcar (lambda (e) (alist-get 'workspaceRoot (cdr e))) entries)))
+                      text))))
+
 (defun t3-shell-projects--rows ()
-  "Tabulated entries for the current view and filter.
-The filter matches a row's name or the name of any checkout in it, followed by
-a space."
+  "Tabulated entries for the current view and filter."
   (let ((rows (if t3-shell-projects--checkouts
                   (mapcan (lambda (group)
                             (mapcar (lambda (e) (cons (t3-shell-projects--entry
@@ -225,11 +247,9 @@ a space."
                 (mapcar (lambda (group) (cons (t3-shell-projects--entry (list 'group (car group)) (cdr group)) (cdr group)))
                         (t3-shell-projects--groups)))))
     (mapcar #'car
-            (if (not t3-shell-projects--filter) rows
-              (seq-filter (lambda (row)
-                            (seq-some (lambda (name) (string-match-p t3-shell-projects--filter (concat name " ")))
-                                      (cons (aref (cadr (car row)) 0) (mapcar #'t3-shell-projects--title (cdr row)))))
-                          rows)))))
+            (if-let* ((filter (t3-shell-sidebar-filter-parse t3-shell-projects--filter)))
+                (seq-filter (lambda (row) (t3-shell-projects--filter-match-p filter row)) rows)
+              rows))))
 
 (defun t3-shell-projects--connecting-p ()
   (seq-some (lambda (env) (or (eq (t3-shell-env-state env) 'connecting)
@@ -432,14 +452,17 @@ With SEVERAL (a prefix), choose several groups and list their threads together."
   (setq t3-shell-projects--show-archived (not t3-shell-projects--show-archived))
   (t3-shell-projects--render))
 
-(defun t3-shell-projects-filter (regexp)
-  "Show rows whose project name (followed by a space) matches REGEXP; empty clears."
+(defun t3-shell-projects-filter (text)
+  "Show only the projects matching TEXT; empty clears the filter.
+Words are as in `t3-shell-sidebar-filter': `name:' (or `project:'), `status:'
+\(an activity, pinned or archived), and free words, each of which must be in a
+name, folder or server."
   (interactive (progn (t3-shell-projects--check)
-                      (list (read-string (format-prompt "Filter projects (regexp)" t3-shell-projects--filter)
-                                         nil nil t3-shell-projects--filter)))
+                      (list (read-string "Filter projects (name: status:): "
+                                         t3-shell-projects--filter 't3-shell-sidebar-filter-history)))
                t3-shell-projects-mode)
   (t3-shell-projects--check)
-  (setq t3-shell-projects--filter (and (not (string-empty-p regexp)) regexp))
+  (setq t3-shell-projects--filter (and (t3-shell-sidebar-filter-parse text) (string-trim text)))
   (t3-shell-projects--render))
 
 (defun t3-shell-projects-refresh ()
