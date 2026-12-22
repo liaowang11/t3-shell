@@ -195,6 +195,7 @@ It tells when the view is out of date."
         (when (equal "file-change" (alist-get 'requestKind item))
           (insert "\n" (propertize "The agent sent no diff with this request.\n" 'face 'warning)))
       (pcase-let ((`(,change ,note) (t3-shell-ui--with-detail session (alist-get 'item row)))
+                  (t3-shell-ui--checkout (t3-shell-ui--session-checkout session))
                   (t3-shell-tool-output-limit most-positive-fixnum))
         (insert "\n" (or (t3-shell-ui--diff change) "") (or note ""))
         (unless (bolp) (insert "\n"))

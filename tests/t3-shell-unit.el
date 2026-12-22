@@ -1165,6 +1165,11 @@
         (should (equal shown (substring-no-properties link)))
         ;; It still opens the file T3 named.
         (should (equal path (get-text-property 0 't3-shell-link link))))))
+  ;; A diff's headers too, and nothing else in it.
+  (let ((t3-shell-ui--checkout "/work/app/"))
+    (should (equal "--- a.el\n+++ a.el\n@@ -1 +1 @@\n-cd /work/app/x\n+cd /work/app/y\n"
+                   (substring-no-properties
+                    (t3-shell-ui--diff '((diffStr . "--- /work/app/a.el\n+++ /work/app/a.el\n@@ -1 +1 @@\n-cd /work/app/x\n+cd /work/app/y\n")))))))
   ;; The thread's own checkout, wherever its server runs: never this buffer's directory.
   (let* ((session (t3-shell-unit--session '(((id . "f") (type . "file_change") (fileName . "/srv/wt/a.el") (status . "completed")))))
          (thread (alist-get 'thread (t3-shell-session-projection session))))
@@ -1201,6 +1206,8 @@
                                       (t3-shell-ui--tool-result
                                        '((id . "i1") (type . "dynamic_tool") (viewedImagePath . "/w/a b.png")
                                          (output . ((content . [((type . "image") (source . ((type . "base64") (media_type . "image/png"))))]))))))))
+    ;; A tool without input leaves no empty line.
+    (should (equal "ok" (nth 3 (t3-shell-ui-tool-label '((type . "dynamic_tool") (title . "Shot") (input) (output . "ok"))))))
     ;; More than text and images stays JSON.
     (should (equal "{\"rows\":2}" (result '((rows . 2)))))
     (should (equal "" (result nil)))))

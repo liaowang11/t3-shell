@@ -379,6 +379,11 @@ maps the blocks T3 serves as images to the text that stands for them."
     (let ((parts (mapcar (lambda (part) (t3-shell-ui--tool-text part images)) value)))
       (and (not (memq nil parts)) (string-join (remove "" parts) "\n"))))))
 
+(defun t3-shell-ui--tool-input (item)
+  "The input of tool ITEM as a line of JSON, or nothing."
+  (let ((text (t3-shell-ui--json-preview (alist-get 'input item))))
+    (if (member text '("" "{}")) "" (concat (propertize text 'face 't3-shell-dim) "\n"))))
+
 (defun t3-shell-ui--tool-result (item)
   "The output of tool ITEM: its text and its images, or else its JSON."
   (let* ((output (alist-get 'output item))
@@ -548,7 +553,13 @@ Return (ITEM NOTE)."
                     (when (or old new)
                       (concat (mapconcat (lambda (l) (concat "-" l)) (split-string (or old "") "\n") "\n") "\n"
                               (mapconcat (lambda (l) (concat "+" l)) (split-string (or new "") "\n") "\n")))))))
-    (and diff (t3-shell-markdown-fontify (t3-shell-ui--tail diff) "diff"))))
+    (when diff
+      (when t3-shell-ui--checkout
+        ;; Only a file's headers name its path.
+        (setq diff (replace-regexp-in-string
+                    (concat "^--- " (regexp-quote t3-shell-ui--checkout) "\\(.*\n[+][+][+] \\)" (regexp-quote t3-shell-ui--checkout))
+                    "--- \\1" diff t)))
+      (t3-shell-markdown-fontify (t3-shell-ui--tail diff) "diff"))))
 
 (defun t3-shell-ui--counts (item)
   (let ((add (alist-get 'additions item)) (del (alist-get 'deletions item)))
@@ -667,8 +678,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
        (list "Thinking" nil nil (propertize (or (alist-get 'text item) "") 'face 't3-shell-thinking)))
       ((guard (t3-shell-ui--t3-tool (alist-get 'toolName item)))
        (list "T3" (t3-shell-ui--t3-tool-sentence (t3-shell-ui--t3-tool (alist-get 'toolName item)) (alist-get 'status item)) nil
-             (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--tool-result item))))
+             (concat (t3-shell-ui--tool-input item) (t3-shell-ui--tool-result item))))
       (_
        (list (t3-shell-ui--in-checkout (or title (alist-get 'toolName item) "Tool"))
              (let* ((input (alist-get 'input item))
@@ -680,8 +690,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                (unless (and title (stringp detail) (string-search detail title))
                  (t3-shell-ui--first-line (and (stringp detail) (t3-shell-ui--in-checkout detail)) 80)))
              nil
-             (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--tool-result item)))))))
+             (concat (t3-shell-ui--tool-input item) (t3-shell-ui--tool-result item)))))))
 
 (defun t3-shell-ui-activity-summary (items)
   "Summarize tool ITEMS as agent-shell does: \"Ran 2 commands, edited a file\"."
