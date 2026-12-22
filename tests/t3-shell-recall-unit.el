@@ -715,3 +715,13 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
     (cl-letf (((symbol-function 'read-string) (lambda (_prompt _init history &rest _) (setq hist history) "q")))
       (should (equal '("q" nil) (t3-shell-recall--read-query))))
     (should (eq 't3-shell-recall-history hist))))
+
+(ert-deftest t3-shell-recall-reader-refresh-keeps-the-place ()
+  (t3-shell-recall-unit--with-reader
+    (t3-shell-recall-reader-next-agent)
+    (forward-line 1)
+    (forward-char 3)
+    (let ((line (line-number-at-pos)) (column (current-column)))
+      (should (> line 3))
+      (revert-buffer)
+      (should (equal (list line column) (list (line-number-at-pos) (current-column)))))))

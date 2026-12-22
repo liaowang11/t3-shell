@@ -1771,3 +1771,28 @@
           (t3-shell-sidebar--refresh-buffer)
           (should (= start (window-start window)))
           (should (= point (window-point window))))))))
+
+(ert-deftest t3-shell-sidebar-peek-keeps-the-reading-position ()
+  "A streamed update leaves the peek where it is read; peeking another thread starts at its top."
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Alpha" 'latestVisibleMessage '((text . "One")))
+            (t3-shell-sidebar-unit--row "b" "Beta" 'latestVisibleMessage '((text . "Two"))))
+    (t3-shell-sidebar-render)
+    (let (peek)
+      (unwind-protect
+          (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) (get-buffer-create " unit shell")))
+                    ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
+            (goto-char (point-min))
+            (search-forward "Alpha")
+            (setq peek (t3-shell-sidebar-peek))
+            (with-current-buffer peek
+              (goto-char (point-min))
+              (search-forward "Last message")
+              (let ((point (point)))
+                (t3-shell-sidebar-peek-refresh)
+                (should (= point (point)))))
+            (search-forward "Beta")
+            (t3-shell-sidebar-peek)
+            (with-current-buffer peek (should (bobp))))
+        (when peek (kill-buffer peek))
+        (when (get-buffer " unit shell") (kill-buffer " unit shell"))))))

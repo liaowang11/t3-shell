@@ -434,19 +434,19 @@ Its title and input (a command), else its text or type."
           (clean (if t3-shell-recall-reader--source
                      (memq 't3-shell-recall-activity (if (listp buffer-invisibility-spec) buffer-invisibility-spec))
                    t3-shell-recall-reader-clean)))
-      (erase-buffer)
-      (insert (propertize title 'face 'bold) "\n"
-              (propertize (format "%s · %s · %d items\n\n" (t3-shell-env-label env)
-                                  (if clean "clean view" "full view") (length rows))
-                          'face 't3-shell-dim))
-      (dolist (row rows)
-        (insert (t3-shell-recall-reader--render-item
-                 (alist-get 'item row) (or (alist-get 'sourceThreadId row) (t3-shell-get row 'item 'threadId)))))
+      (t3-shell-redraw (lambda () (plist-get (get-text-property (point) 't3-shell-recall-block) :id))
+        (erase-buffer)
+        (insert (propertize title 'face 'bold) "\n"
+                (propertize (format "%s · %s · %d items\n\n" (t3-shell-env-label env)
+                                    (if clean "clean view" "full view") (length rows))
+                            'face 't3-shell-dim))
+        (dolist (row rows)
+          (insert (t3-shell-recall-reader--render-item
+                   (alist-get 'item row) (or (alist-get 'sourceThreadId row) (t3-shell-get row 'item 'threadId))))))
       (setq t3-shell-recall-reader--source (list env thread-id title rows)
             t3-shell-recall-reader--owner-id owner-id)
       (if clean (add-to-invisibility-spec 't3-shell-recall-activity)
-        (remove-from-invisibility-spec 't3-shell-recall-activity))
-      (goto-char (point-min)))))
+        (remove-from-invisibility-spec 't3-shell-recall-activity)))))
 
 (defun t3-shell-recall-reader--parse (text)
   "TITLE and rows of `thread-transcript' TEXT: (TITLE . ROWS)."

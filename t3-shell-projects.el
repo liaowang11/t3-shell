@@ -255,8 +255,7 @@ a space."
      (when empty (list (list '(connection nil) ["Connect or pair…" "" "RET: choose server" "" ""]))))))
 
 (defun t3-shell-projects--render ()
-  (let* ((id (tabulated-list-get-id))
-         (rows (t3-shell-projects--rows))
+  (let* ((rows (t3-shell-projects--rows))
          (empty (null rows)))
     (setq tabulated-list-entries
           (append rows
@@ -266,11 +265,7 @@ a space."
                              (not (t3-shell-projects--connecting-p)))
                     (list (list nil (vector (if t3-shell-projects--filter "No matching projects." "No projects yet.") "" "" "" ""))))
                   (t3-shell-projects--connection-rows empty)))
-    (tabulated-list-print t)
-    (when id
-      (goto-char (point-min))
-      (while (and (not (eobp)) (not (equal id (tabulated-list-get-id)))) (forward-line 1))
-      (when (eobp) (goto-char (point-min))))))
+    (t3-shell-redraw #'tabulated-list-get-id (tabulated-list-print))))
 
 (defun t3-shell-projects--on-rows-changed (&rest _)
   (when-let* ((buffer (get-buffer t3-shell-projects--buffer-name)))
@@ -934,7 +929,7 @@ project index row at point is used, when there is one."
                                                       (t ""))
                                                 (t3-shell-env-label env))))
                                 (gethash (t3-shell-env-url env) t3-shell-projects--clones))))
-  (tabulated-list-print t))
+  (t3-shell-redraw #'tabulated-list-get-id (tabulated-list-print)))
 
 (defun t3-shell-projects--clone-event (env frame)
   "Keep ENV's clone list from a `project-clones' FRAME.

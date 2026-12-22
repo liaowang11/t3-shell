@@ -565,4 +565,30 @@
         (should-not asked)
         (should-not (buffer-live-p buffer))))))
 
+;;;; Redraws and filters
+
+(ert-deftest t3-shell-projects-redraw-keeps-an-unselected-window-in-place ()
+  (t3-shell-projects-unit--with
+      (cl-loop for i below 60
+               collect (cons "one" (t3-shell-projects-unit--project
+                                    (format "p%d" i) (format "Project %02d" i) "/w" (format "k%d" i))))
+      nil
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer (current-buffer))
+      (t3-shell-projects--render)
+      (let ((window (selected-window)) (list (current-buffer)))
+        (goto-char (point-min))
+        (search-forward "Project 30")
+        (set-window-start window (save-excursion (forward-line -4) (point)) t)
+        (set-window-point window (point))
+        (let ((start (window-start window)) (point (point)))
+          (select-window (split-window))
+          (switch-to-buffer "*scratch*")
+          (with-current-buffer list
+            (goto-char (point-min))
+            (t3-shell-projects--render))
+          (should (= start (window-start window)))
+          (should (= point (window-point window))))))))
+
 ;;; t3-shell-projects-unit.el ends here

@@ -1817,7 +1817,7 @@ The value is (REQUEST . ITEM)."
                                     'face 't3-shell-dim)))))
 
 (defun t3-shell-sidebar-peek-refresh ()
-  "Redraw the peek buffer."
+  "Redraw the peek buffer, leaving its window where it is read."
   (interactive nil t3-shell-sidebar-peek-mode)
   (t3-shell-sidebar--check-peek)
   (when t3-shell-sidebar--peek
@@ -1826,13 +1826,13 @@ The value is (REQUEST . ITEM)."
                  (session (t3-shell-find-session env id))
                  (inhibit-read-only t))
       (t3-shell-rendered session)
-      (erase-buffer)
-      (if (null row) (insert "This thread is gone.\n")
-        (insert (mapconcat #'identity
-                           (t3-shell-sidebar--peek-lines env row (and session (t3-shell-session-opened session) session))
-                           "\n")
-                "\n"))
-      (goto-char (point-min)))))
+      (t3-shell-redraw #'ignore
+        (erase-buffer)
+        (if (null row) (insert "This thread is gone.\n")
+          (insert (mapconcat #'identity
+                             (t3-shell-sidebar--peek-lines env row (and session (t3-shell-session-opened session) session))
+                             "\n")
+                  "\n"))))))
 
 (defun t3-shell-sidebar--refresh-peeks ()
   (when-let* ((buffer (get-buffer t3-shell-sidebar--peek-buffer-name)))
@@ -1877,6 +1877,7 @@ thread, so it is not marked read.  Point stays in the sidebar."
                                  ("projection"
                                   (t3-shell-schedule-render session #'t3-shell-sidebar-peek-refresh))
                                  (_ (t3-shell-sidebar-peek-refresh)))))))))
+      (let ((inhibit-read-only t)) (erase-buffer)) ; start at the top, whatever was peeked before
       (t3-shell-sidebar-peek-refresh))
     (add-hook 't3-shell-rows-changed-hook #'t3-shell-sidebar--refresh-peeks)
     (display-buffer-in-side-window peek `((side . ,t3-shell-sidebar-side) (slot . 1)
