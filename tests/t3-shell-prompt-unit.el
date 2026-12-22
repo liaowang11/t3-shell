@@ -209,6 +209,60 @@ An answer is the text to return, or `default' for what RET would take."
         (t3-shell-answer "q1"))
       (should (equal '((what . "Something else")) (alist-get 'answers (cdar calls)))))))
 
+;; A card with several questions is filled in on the card, in any order.
+(defconst t3-shell-prompt-test--two-questions
+  '((id . "i1") (requestId . "q1") (type . "user_input_request")
+    (questions . (((id . "parts") (header . "Parts") (question . "Which parts?") (multiSelect . t)
+                   (options . (((label . "Tests")) ((label . "Docs") (value . "docs")) ((label . "Lint")))))
+                  ((id . "speed") (header . "Speed") (question . "How fast?")
+                   (options . (((label . "Slow")) ((label . "Fast")))))))))
+
+(defun t3-shell-prompt-test--pending-questions (session)
+  "Show `t3-shell-prompt-test--two-questions' in SESSION, waiting."
+  (setf (alist-get 'runtimeRequests (t3-shell-session-projection session))
+        '(((id . "q1") (status . "pending") (kind . "user_input") (responseCapability . ((type . "live"))))))
+  (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session))
+        `(((sourceItemId . "i1") (sourceThreadId . "t1") (item . ,t3-shell-prompt-test--two-questions))))
+  (with-current-buffer (t3-shell-session-buffer session) (t3-shell-rerender)))
+
+(ert-deftest t3-shell-prompt-numbers-fill-in-a-card-of-several-questions ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--pending-questions session)
+    (t3-shell-jump-to-request)
+    (should (looking-at-p "Tests"))
+    (dolist (key '("1" "2" "3" "1")) (t3-shell-prompt-test--key key))
+    (should-not calls)
+    (let ((text (buffer-string)))
+      (dolist (line '("1. ☐ Tests" "2. ☑ Docs" "3. ☑ Lint" "1. ○ Slow" "2. ○ Fast"))
+        (should (string-search line text))))
+    ;; On to the other question; its one answer leads to the button.
+    (search-forward "Fast")
+    (backward-char)
+    (t3-shell-prompt-test--key "1")
+    (should (string-search "1. ● Slow" (buffer-string)))
+    (should (looking-at-p (regexp-quote "[ Answer (y) ]")))
+    ;; An answer can still change, by its label too.
+    (search-backward "Fast")
+    (t3-shell-ui-press)
+    (should (string-search "1. ○ Slow" (buffer-string)))
+    (should (string-search "2. ● Fast" (buffer-string)))
+    (t3-shell-prompt-test--choosing nil (t3-shell-prompt-test--key "y"))
+    (should (equal '((parts . ["docs" "Lint"]) (speed . "Fast")) (alist-get 'answers (cdar calls))))))
+
+(ert-deftest t3-shell-prompt-answer-asks-only-what-the-card-leaves-open ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--pending-questions session)
+    (t3-shell-jump-to-request)
+    ;; Away from the questions, a number answers the first one still open.
+    (search-forward "[ Answer")
+    (t3-shell-prompt-test--key "2")
+    (t3-shell-prompt-test--key "1")
+    (should (string-search "2. ☑ Docs" (buffer-string)))
+    (should (string-search "1. ● Slow" (buffer-string)))
+    (setf (t3-shell-session-picks session) '(("q1" ("speed" "Slow"))))
+    (t3-shell-prompt-test--choosing (list "Tests" 'default) (t3-shell-answer "q1"))
+    (should (equal '((parts . ["Tests"]) (speed . "Slow")) (alist-get 'answers (cdar calls))))))
+
 (ert-deftest t3-shell-prompt-choosing-the-current-model-keeps-its-options ()
   (t3-shell-prompt-test--with-shell
     (setq t3-shell--launch-options t3-shell-prompt-test--models)

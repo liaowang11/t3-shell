@@ -770,58 +770,95 @@ The question text and its answer, else \"Input requested\"."
                                    (t "")))))
             "\n\n")))
 
-(defun t3-shell-ui-question-block (item pending &optional owner)
-  "Question form for ITEM.  PENDING is its runtime request; OWNER labels it."
-  (let ((questions (alist-get 'questions item))
+(defun t3-shell-ui--question-lines (question request-id single picked)
+  "Lines of QUESTION on the card of REQUEST-ID.
+SINGLE means its card asks nothing else and takes one answer, so choosing an
+option sends it.  Else an option is marked, and PICKED lists those that are."
+  (let* ((id (alist-get 'id question))
+         (marks (if (t3-shell-truthy (alist-get 'multiSelect question)) '("☑ " . "☐ ") '("● " . "○ ")))
+         (lines (list (concat (propertize (alist-get 'header question) 'face 'bold) "  " (alist-get 'question question)))))
+    (cl-loop for option in (alist-get 'options question)
+             for n from 1
+             do (let* ((n n) (label (alist-get 'label option)) (on (member label picked)))
+                  (push (concat (propertize (format "  %d. " n) 'face 't3-shell-markdown-bullet)
+                                (cond (single "") (on (propertize (car marks) 'face 't3-shell-button)) (t (cdr marks)))
+                                (propertize label 'face 't3-shell-button 'mouse-face 'highlight
+                                            't3-shell-action (if single (lambda () (t3-shell-answer-digit request-id n))
+                                                               (lambda () (t3-shell-pick-answer request-id id n))))
+                                (if-let* ((d (t3-shell-string (alist-get 'description option))))
+                                    (propertize (concat " — " d) 'face 't3-shell-dim) ""))
+                        lines)))
+    (mapcar (lambda (line) (propertize line 't3-shell-question id)) (nreverse lines))))
+
+(defun t3-shell-ui--question-digits (box from to keymap actions options choose)
+  "Let the digits on BOX from FROM to TO call CHOOSE with a number.
+Add them to KEYMAP and ACTIONS, for as many as there are OPTIONS, up to 9."
+  (let ((map (make-sparse-keymap)) (labels (seq-take (mapcar (lambda (o) (alist-get 'label o)) options) 9)))
+    (set-keymap-parent map keymap)
+    (dotimes (i (length labels))
+      (let ((n (1+ i)))
+        (define-key map (kbd (number-to-string n)) (lambda () (interactive) (funcall choose n)))))
+    (add-text-properties
+     from to
+     (list 'keymap map
+           't3-shell-request-actions
+           `(,@actions (options . ,labels)
+                       (digit . ,(lambda (n)
+                                   (unless (<= 1 n (length labels))
+                                     (user-error "That action is not available on this T3 request"))
+                                   (funcall choose n)))))
+     box)))
+
+(defun t3-shell-ui-question-block (item pending &optional owner picks)
+  "Question form for ITEM.  PENDING is its runtime request; OWNER labels it.
+PICKS maps the ids of its questions to the labels chosen so far."
+  (let ((questions (append (alist-get 'questions item) nil))
         (request-id (alist-get 'requestId item)))
     (if (not pending)
         (t3-shell-ui--settled-question item)
       (let* ((single (and (= (length questions) 1) (not (t3-shell-truthy (alist-get 'multiSelect (car questions))))))
-             (lines
-              (apply #'append
-                     (cl-loop for question in questions
-                              collect
-                              (append
-                               (list (concat (propertize (alist-get 'header question) 'face 'bold) "  "
-                                             (alist-get 'question question)))
-                               (cl-loop for option in (alist-get 'options question)
-                                        for n from 1
-                                        collect (concat (propertize (format "  %d. " n) 'face 't3-shell-markdown-bullet)
-                                                        (if single
-                                                            (propertize (alist-get 'label option) 'face 't3-shell-button
-                                                                        'mouse-face 'highlight 'keymap t3-shell-ui-button-map
-                                                                        't3-shell-action (let ((n n)) (lambda () (t3-shell-answer-digit request-id n))))
-                                                          (alist-get 'label option))
-                                                        (if-let* ((d (t3-shell-string (alist-get 'description option))))
-                                                            (propertize (concat " — " d) 'face 't3-shell-dim) "")))
-                               (list "")))))
-             (buttons (concat (if single (propertize "Press a number, type your own answer at the prompt, or " 'face 't3-shell-dim) "")
-                              (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id))) " "
+             (picked (lambda (question) (cdr (assoc (alist-get 'id question) picks))))
+             (lines (mapcan (lambda (question)
+                              (append (t3-shell-ui--question-lines question request-id single (funcall picked question))
+                                      (list "")))
+                            questions))
+             (options (seq-some (lambda (question) (alist-get 'options question)) questions))
+             (buttons (concat (propertize (cond (single "Press a number, type your own answer at the prompt, or ")
+                                                (options "Press numbers to choose, then ")
+                                                (t ""))
+                                          'face 't3-shell-dim)
+                              (propertize (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id)))
+                                          't3-shell-request-answer t)
+                              " "
                               (t3-shell-ui-button "Dismiss (d)" (lambda () (t3-shell-dismiss-question request-id)))))
              (box (t3-shell-ui--box "? Question" (append (when owner (list (concat "Answer goes to: " owner)))
                                                          lines (list buttons))))
-             (map (make-sparse-keymap)))
+             (map (make-sparse-keymap))
+             (actions `((accept . ,(lambda () (t3-shell-answer request-id)))
+                        (decline . ,(lambda () (t3-shell-dismiss-question request-id))))))
         (set-keymap-parent map t3-shell-ui-button-map)
         (define-key map (kbd "y") (lambda () (interactive) (t3-shell-answer request-id)))
         (define-key map (kbd "d") (lambda () (interactive) (t3-shell-dismiss-question request-id)))
-        (when single
-          (dotimes (i (min 9 (length (alist-get 'options (car questions)))))
-            (let ((n (1+ i)))
-              (define-key map (kbd (number-to-string n)) (lambda () (interactive) (t3-shell-answer-digit request-id n))))))
-        (let ((actions `((accept . ,(lambda () (t3-shell-answer request-id)))
-                         (decline . ,(lambda () (t3-shell-dismiss-question request-id)))
-                         ,@(when single
-                             (let ((count (length (alist-get 'options (car questions)))))
-                               (list (cons 'options (seq-take (mapcar (lambda (o) (alist-get 'label o))
-                                                                      (alist-get 'options (car questions)))
-                                                              9))
-                                     (cons 'digit (lambda (n)
-                                                    (unless (<= 1 n (min 9 count))
-                                                      (user-error "That action is not available on this T3 request"))
-                                                    (t3-shell-answer-digit request-id n)))))))))
-          (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'question
-                                                    't3-shell-request-actions actions 'keymap map)
-                               box))
+        (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'question
+                                                  't3-shell-request-actions actions 'keymap map)
+                             box)
+        (if single
+            (t3-shell-ui--question-digits box 0 (length box) map actions options
+                                          (lambda (n) (t3-shell-answer-digit request-id n)))
+          ;; A number answers the question at point, else the first one still open.
+          (when-let* ((open (or (seq-find (lambda (question)
+                                            (and (alist-get 'options question) (not (funcall picked question))))
+                                          questions)
+                                (seq-find (lambda (question) (alist-get 'options question)) questions))))
+            (t3-shell-ui--question-digits box 0 (length box) map actions (alist-get 'options open)
+                                          (lambda (n) (t3-shell-pick-answer request-id (alist-get 'id open) n))))
+          (dolist (question questions)
+            (let* ((id (alist-get 'id question)) (pos 0))
+              (while (setq pos (text-property-any pos (length box) 't3-shell-question id box))
+                (let ((next (next-single-property-change pos 't3-shell-question box (length box))))
+                  (t3-shell-ui--question-digits box pos next map actions (alist-get 'options question)
+                                                (lambda (n) (t3-shell-pick-answer request-id id n)))
+                  (setq pos next))))))
         box))))
 
 ;;;; Blocks
@@ -1305,8 +1342,9 @@ errors, proposed plans or changed-file summaries."
   "Blocks of ROWS, one turn of a transcript, newest last.
 CONTEXT is a plist of the whole render's state: :projection, :working (non-nil
 only for the newest turn while it runs), :final (non-nil for the newest turn),
-:owner, :pages, :sent, :runs-by-id, :items-by-run, :latest-run, :worked and
-:timed (tables of run ids), and the Markdown generations :previous and :next."
+:owner, :picks, :pages, :sent, :runs-by-id, :items-by-run, :latest-run,
+:worked and :timed (tables of run ids), and the Markdown generations
+:previous and :next."
   (let* ((projection (plist-get context :projection))
          (working (plist-get context :working))
          (owner (plist-get context :owner))
@@ -1436,7 +1474,8 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                            ("approval_request"
                             (t3-shell-ui-approval-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner))
                            ("user_input_request"
-                            (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner))
+                            (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner
+                                                        (cdr (assoc (alist-get 'requestId item) (plist-get context :picks)))))
                            ("error" (concat (t3-shell-ui--error-block item) "\n"))
                            ("checkpoint" (t3-shell-ui--checkpoint-block item))
                            ("run_interrupt_request" (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item))))
@@ -1532,7 +1571,8 @@ PAGES and SENT are the projection's html pages and sent messages by source."
                                  (assoc-string source (plist-get context :sent)))))
             (push entry sources)))
         (when (member (alist-get 'type item) '("approval_request" "user_input_request"))
-          (push (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+          (push (cons (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+                      (cdr (assoc (alist-get 'requestId item) (plist-get context :picks))))
                 requests))))
     (list rows
           (mapcar (lambda (run)
@@ -1599,6 +1639,7 @@ reuse their blocks."
          (latest-run (alist-get 'id (car (last (seq-filter (lambda (r) (t3-shell-string (alist-get 'startedAt r))) runs)))))
          (timed (make-hash-table :test #'equal))
          (context (list :projection projection :owner owner :pages pages :sent sent
+                        :picks (and session (t3-shell-session-picks session))
                         :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
                         :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
                         :previous previous-markdown))
@@ -2032,6 +2073,7 @@ onto the adjacent page does."
 (declare-function t3-shell-view-request "t3-shell")
 (declare-function t3-shell-answer "t3-shell")
 (declare-function t3-shell-answer-digit "t3-shell")
+(declare-function t3-shell-pick-answer "t3-shell")
 (declare-function t3-shell-dismiss-question "t3-shell")
 (declare-function t3-shell-queue-action "t3-shell")
 (declare-function t3-shell-queue-edit "t3-shell-compose")

@@ -437,6 +437,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
           ("projection" (t3-shell-schedule-render session #'t3-shell--refresh))
           ((or "connection" "thread-deleted" "error" "provider-banners")
            (t3-shell--refresh))
+          ("answers-picked" (t3-shell-rerender))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
            (t3-shell-rerender)
@@ -1496,6 +1497,8 @@ Return the window that shows it."
     (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers))
                            (lambda (_result failure)
                              (if failure (message "T3: %s" failure)
+                               (setf (t3-shell-session-picks session)
+                                     (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session))))
                                (t3-shell--emit "question-response" session)
                                (t3-shell--hint-next-request session request-id))))
     (goto-char (point-max))))
@@ -1507,6 +1510,51 @@ Return the window that shows it."
     (unless option (user-error "No option %d" n))
     (t3-shell--send-answers request-id
                             `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option)))))))
+
+(defun t3-shell-pick-answer (request-id question-id n)
+  "Choose option N of QUESTION-ID on the card of REQUEST-ID, to send later.
+Choosing again undoes it where several answers are allowed.  With one answer
+given, point goes on to the next open question, or to the Answer button."
+  (let* ((session t3-shell--session)
+         (questions (append (alist-get 'questions (t3-shell--question-item request-id)) nil))
+         (question (seq-find (lambda (q) (equal question-id (alist-get 'id q))) questions))
+         (label (alist-get 'label (nth (1- n) (append (alist-get 'options question) nil))))
+         (picks (cdr (assoc request-id (t3-shell-session-picks session))))
+         (old (cdr (assoc question-id picks)))
+         (multiple (t3-shell-truthy (alist-get 'multiSelect question))))
+    (unless label (user-error "No option %d" n))
+    ;; A new list each time: renderers compare it with the one they drew.
+    (setq picks (cons (cons question-id (cond ((not multiple) (list label))
+                                              ((member label old) (remove label old))
+                                              (t (append old (list label)))))
+                      (assoc-delete-all question-id (copy-sequence picks))))
+    (setf (t3-shell-session-picks session)
+          (cons (cons request-id picks)
+                (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session)))))
+    (t3-shell--emit "answers-picked" session)
+    (unless multiple
+      (t3-shell--goto-question
+       request-id (alist-get 'id (seq-find (lambda (q) (not (cdr (assoc (alist-get 'id q) picks)))) questions))))))
+
+(defun t3-shell--goto-question (request-id question-id)
+  "Move from the card of REQUEST-ID at point to its question QUESTION-ID.
+Without QUESTION-ID or its options, go to the Answer button.  This acts on the
+selected window: the card may be on a viewport page."
+  (with-current-buffer (window-buffer)
+    (when (equal request-id (get-text-property (point) 't3-shell-request))
+      (let* ((from (previous-single-property-change (1+ (point)) 't3-shell-request nil (point-min)))
+             (to (next-single-property-change (point) 't3-shell-request nil (point-max)))
+             (find (lambda (property value)
+                     (let ((pos from))
+                       (while (and (< pos to)
+                                   (not (and (get-text-property pos 't3-shell-action)
+                                             (equal value (get-text-property pos property)))))
+                         (setq pos (next-property-change pos nil to)))
+                       (and (< pos to) pos)))))
+        (when-let* ((pos (or (and question-id (funcall find 't3-shell-question question-id))
+                             (funcall find 't3-shell-request-answer t))))
+          (goto-char pos)
+          (set-window-point (selected-window) pos))))))
 
 (defun t3-shell--read-answers (prompt labels multiple)
   "Read an answer to a question with PROMPT and option LABELS, or your own.
@@ -1526,8 +1574,10 @@ and return the list of them.  Refuse to answer with nothing."
         (delete-dups (nreverse answers))))))
 
 (defun t3-shell-answer (request-id)
-  "Answer every question of REQUEST-ID in the minibuffer."
+  "Send the answers to REQUEST-ID's questions.
+Read those not chosen on its card in the minibuffer."
   (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
+         (picks (cdr (assoc request-id (t3-shell-session-picks t3-shell--session))))
          (answers
           (mapcar (lambda (question)
                     (let* ((options (alist-get 'options question))
@@ -1538,7 +1588,11 @@ and return the list of them.  Refuse to answer with nothing."
                                       label))))
                       (cons (intern (alist-get 'id question))
                             (let* ((multiple (t3-shell-truthy (alist-get 'multiSelect question)))
-                                   (answer (t3-shell--read-answers (alist-get 'question question) labels multiple)))
+                                   (picked (cdr (assoc (alist-get 'id question) picks)))
+                                   (answer (cond ((null picked)
+                                                  (t3-shell--read-answers (alist-get 'question question) labels multiple))
+                                                 (multiple picked)
+                                                 (t (car picked)))))
                               (if multiple (vconcat (mapcar value answer)) (funcall value answer))))))
                   questions)))
     (t3-shell--send-answers request-id answers)))

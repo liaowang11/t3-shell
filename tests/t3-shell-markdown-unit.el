@@ -365,6 +365,8 @@
     (should-not (text-property-not-all 0 (length out) 'font-lock-face nil out))))
 
 (ert-deftest t3-shell-markdown-diff-colours-its-last-line ()
+  (let ((out (t3-shell-markdown-render "```diff\n-old\n+new\n```\n")))
+    (should (memq 'diff-added (ensure-list (get-text-property (string-search "\n" out (string-search "new" out)) 'face out)))))
   (let ((out (t3-shell-markdown-fontify "@@ -1 +1 @@\n-old\n+new" "diff")))
     (should (equal "@@ -1 +1 @@\n-old\n+new" (substring-no-properties out)))
     (dolist (case '(("old" . diff-removed) ("new" . diff-added)))

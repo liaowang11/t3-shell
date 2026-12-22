@@ -153,7 +153,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
      (force-mode-line-update))
     ("projection"
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
-    ((or "state-changed" "history-paged" "connection" "thread-deleted" "error")
+    ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
      (force-mode-line-update))))
@@ -249,7 +249,7 @@ when following the newest page, or when the shown page cannot be found."
                 (alist-get 'htmlRenders projection) (alist-get 'displayToolFailures projection)
                 (t3-shell-session-history session) (t3-shell-session-status session)
                 (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
-                (gethash session t3-shell--child-approval-keys) view
+                (gethash session t3-shell--child-approval-keys) (t3-shell-session-picks session) view
                 (t3-shell-ui--fold-settings) (t3-shell-viewport--page-style)))))))
 
 (defun t3-shell-viewport--compute-pages (session)
@@ -295,6 +295,7 @@ queue and, while the agent works, a working line."
              ;; A child can settle or lose its provider without a new parent projection.
              (children (gethash session t3-shell--child-approval-keys))
              (view (t3-shell-viewport--shell-view session))
+             (picks (t3-shell-session-picks session))
              (style (t3-shell-viewport--page-style))
              (cached-key (car t3-shell-viewport--pages-cache)))
         (if (and t3-shell-viewport--pages-cache
@@ -305,6 +306,7 @@ queue and, while the agent works, a working line."
                  (eq (nth 4 cached-key) children)
                  (equal (nth 5 cached-key) style)
                  (equal (nth 6 cached-key) view)
+                 (eq (nth 7 cached-key) picks)
                  t3-shell-ui--turn-cache
                  (catch 'stale
                    (maphash (lambda (_id turn)
@@ -314,7 +316,7 @@ queue and, while the agent works, a working line."
                    t))
             (cdr t3-shell-viewport--pages-cache)
           (let ((pages (t3-shell-viewport--compute-pages session)))
-            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view) pages))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view picks) pages))
             pages)))
     (t3-shell-viewport--compute-pages session)))
 

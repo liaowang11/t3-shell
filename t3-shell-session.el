@@ -44,7 +44,9 @@
   ;; Pending secret and link cards have no runtime request entry.
   pending-cards
   ;; The agent's guess at the next prompt; see `t3-shell-suggest'.
-  suggestion)
+  suggestion
+  ;; Options chosen on question cards but not sent: request id -> question id -> labels.
+  picks)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 
