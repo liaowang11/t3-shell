@@ -1458,43 +1458,10 @@ Point stays at the prompt: a second quick key must not answer that request."
     (with-current-buffer (t3-shell-session-buffer session)
       (t3-shell--hint-request "Another request needs your answer"))))
 
-(defvar-local t3-shell--request-detail-key nil
-  "Exact (ORIGIN ENVIRONMENT-ID THREAD-ID REQUEST-ID) this detail buffer shows.")
-
 (defun t3-shell-view-request (request-id)
-  "Show approval REQUEST-ID in a read-only buffer specific to this request."
-  (let* ((session t3-shell--session)
-         (env (t3-shell-session-env session))
-         (origin (t3-shell-env-url env))
-         (env-id (or (t3-shell-session-env-id session) (t3-shell-env-id env)))
-         (thread-id (t3-shell-session-thread-id session))
-         (key (list origin env-id thread-id request-id))
-         (item (seq-some (lambda (row)
-                           (let ((i (alist-get 'item row)))
-                             (and (equal (alist-get 'type i) "approval_request")
-                                  (equal (alist-get 'requestId i) request-id) i)))
-                         (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
-    (unless item (user-error "Approval %s is no longer in this transcript" request-id))
-    ;; Labels and human-readable buffer names need not be unique.  Keep the
-    ;; exact key on live buffers so killing a detail needs no registry cleanup.
-    (let ((buffer (or (seq-find (lambda (buf) (equal key (buffer-local-value 't3-shell--request-detail-key buf)))
-                                (buffer-list))
-                      (generate-new-buffer (format "*T3 Request: %s / %s / %s*" (t3-shell-env-label env)
-                                                   thread-id request-id)))))
-      (with-current-buffer buffer
-        (unless t3-shell--request-detail-key
-          (special-mode)
-          (setq t3-shell--request-detail-key key))
-        (let ((inhibit-read-only t))
-          (erase-buffer)
-          (insert (format "Environment: %s\nOrigin: %s\n" (t3-shell-env-label env) origin)
-                  (if env-id (format "Environment ID: %s\n" env-id) "")
-                  (format "Thread: %s\nRequest: %s\n\n" thread-id request-id)
-                  (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) "")
-                  "\n\n" (or (t3-shell-string (alist-get 'reason item)) ""))
-          (goto-char (point-min))
-          (set-buffer-modified-p nil)))
-      (display-buffer buffer))))
+  "Show approval REQUEST-ID whole, with the change it asks about.
+Return the window that shows it."
+  (t3-shell-requests-view t3-shell--session request-id))
 
 (defun t3-shell--question-item (request-id)
   (seq-find (lambda (i) (equal (alist-get 'requestId i) request-id))

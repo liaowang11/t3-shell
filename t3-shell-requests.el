@@ -19,6 +19,7 @@
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-ui)
+(require 't3-shell-util)
 
 (defvar t3-shell--session)
 
@@ -79,6 +80,140 @@ Report the outcome with DONE's text."
   (t3-shell-session-call session method params
                          (lambda (_result failure)
                            (message "T3: %s" (or failure done)))))
+
+;;;; An approval in full
+
+(declare-function t3-shell-respond "t3-shell")
+
+(defvar-local t3-shell-requests--view nil
+  "What this buffer shows: (SESSION . KEY).
+KEY is the exact (ORIGIN ENVIRONMENT-ID THREAD-ID REQUEST-ID), since labels
+and readable buffer names need not be unique.")
+
+(defvar-keymap t3-shell-request-view-mode-map
+  :doc "Keymap for `t3-shell-request-view-mode'."
+  "y" #'t3-shell-request-view-allow
+  "!" #'t3-shell-request-view-always-allow
+  "n" #'t3-shell-request-view-reject)
+(t3-shell--evil-panel-keys t3-shell-request-view-mode-map "y" "!" "n")
+
+(define-derived-mode t3-shell-request-view-mode special-mode "T3 Request"
+  "Read one T3 approval request in full and answer it.
+
+\\{t3-shell-request-view-mode-map}"
+  (setq-local word-wrap t)
+  (setq-local header-line-format '((:eval (t3-shell-requests--view-header))))
+  (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-requests--draw-view))))
+
+(defun t3-shell-requests--item (session request-id)
+  "The approval item of REQUEST-ID in SESSION's transcript, or nil."
+  (seq-some (lambda (row)
+              (let ((item (alist-get 'item row)))
+                (and (equal (alist-get 'type item) "approval_request")
+                     (equal (alist-get 'requestId item) request-id)
+                     item)))
+            (alist-get 'visibleTurnItems (t3-shell-session-projection session))))
+
+(defun t3-shell-requests--view-options ()
+  "The decisions this buffer's request still takes, as (DECISION . LABEL)."
+  (pcase-let ((`(,session ,_ ,_ ,_ ,request-id) t3-shell-requests--view))
+    (when (and (t3-shell-session-live-p session)
+               (t3-shell-ui--pending-request (t3-shell-session-projection session) request-id))
+      (t3-shell-ui--approval-options (t3-shell-requests--item session request-id)))))
+
+(defconst t3-shell-requests--view-decisions
+  '((t3-shell-request-view-allow "accept")
+    (t3-shell-request-view-always-allow "acceptForSession" "acceptAlways")
+    (t3-shell-request-view-reject "decline" "cancel"))
+  "The decisions each command of the request view stands for, best first.")
+
+(defun t3-shell-requests--view-header ()
+  (let ((options (t3-shell-requests--view-options)))
+    (concat " "
+            (if (null options) (propertize "Already answered" 'face 'warning)
+              (mapconcat (pcase-lambda (`(,command . ,decisions))
+                           (when-let* ((option (seq-some (lambda (d) (assoc d options)) decisions)))
+                             (substitute-command-keys (format "\\[%s] %s   " command (cdr option)))))
+                         t3-shell-requests--view-decisions))
+            (if options "" "   ")
+            (substitute-command-keys "\\[quit-window] Close"))))
+
+(defun t3-shell-requests--view-answer (command)
+  "Answer this buffer's request as COMMAND does, and close the window."
+  (let* ((options (or (t3-shell-requests--view-options) (user-error "This request was already answered")))
+         (decision (or (seq-find (lambda (d) (assoc d options)) (alist-get command t3-shell-requests--view-decisions))
+                       (user-error "This request does not offer that")))
+         (request-id (car (last t3-shell-requests--view)))
+         (shell (t3-shell-session-buffer (car t3-shell-requests--view))))
+    (with-current-buffer shell (t3-shell-respond request-id decision))
+    (quit-window)))
+
+(defun t3-shell-request-view-allow ()
+  "Allow the request shown here."
+  (interactive nil t3-shell-request-view-mode)
+  (t3-shell-requests--view-answer 't3-shell-request-view-allow))
+
+(defun t3-shell-request-view-always-allow ()
+  "Allow the request shown here, and others like it."
+  (interactive nil t3-shell-request-view-mode)
+  (t3-shell-requests--view-answer 't3-shell-request-view-always-allow))
+
+(defun t3-shell-request-view-reject ()
+  "Reject the request shown here."
+  (interactive nil t3-shell-request-view-mode)
+  (t3-shell-requests--view-answer 't3-shell-request-view-reject))
+
+(defun t3-shell-requests--diff (session item)
+  "The change approval ITEM of SESSION asks about as a unified diff, or nil.
+The provider names both by the same reference."
+  (when-let* ((ref (alist-get 'nativeItemRef item)))
+    (seq-some (lambda (row)
+                (let ((other (alist-get 'item row)))
+                  (and (equal (alist-get 'type other) "file_change")
+                       (equal (alist-get 'nativeItemRef other) ref)
+                       (t3-shell-string (alist-get 'diffStr other)))))
+              (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
+
+(defun t3-shell-requests--draw-view ()
+  (pcase-let* ((`(,session ,origin ,env-id ,thread-id ,request-id) t3-shell-requests--view)
+               (item (or (t3-shell-requests--item session request-id)
+                         (user-error "Approval %s is no longer in this transcript" request-id)))
+               (inhibit-read-only t))
+    (erase-buffer)
+    (insert (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) "") "\n")
+    (when-let* ((reason (t3-shell-string (alist-get 'reason item)))) (insert "\n" reason "\n"))
+    (when-let* ((diff (t3-shell-requests--diff session item)))
+      (insert "\n" (t3-shell-markdown-fontify diff "diff") (if (string-suffix-p "\n" diff) "" "\n")))
+    (insert "\n" (propertize (concat (format "Environment: %s\nOrigin: %s\n" (t3-shell-env-label (t3-shell-session-env session)) origin)
+                                     (if env-id (format "Environment ID: %s\n" env-id) "")
+                                     (format "Thread: %s\nRequest: %s\n" thread-id request-id))
+                             'face 't3-shell-dim))
+    (goto-char (point-min))
+    (set-buffer-modified-p nil)))
+
+(defun t3-shell-requests-view (session request-id)
+  "Show SESSION's approval REQUEST-ID in a buffer of its own; return the window."
+  (let* ((env (t3-shell-session-env session))
+         (view (list session (t3-shell-env-url env) (or (t3-shell-session-env-id session) (t3-shell-env-id env))
+                     (t3-shell-session-thread-id session) request-id))
+         (known (seq-find (lambda (buffer) (equal (cdr view) (cdr (buffer-local-value 't3-shell-requests--view buffer))))
+                          (buffer-list))))
+    (unless (t3-shell-requests--item session request-id)
+      (user-error "Approval %s is no longer in this transcript" request-id))
+    (pop-to-buffer (or known (generate-new-buffer (format "*T3 Request: %s / %s / %s*" (t3-shell-env-label env)
+                                                          (t3-shell-session-thread-id session) request-id))))
+    (unless known
+      (t3-shell-request-view-mode)
+      ;; Answered elsewhere: the header says so.
+      (let ((token (let ((buffer (current-buffer)))
+                     (t3-shell-subscribe-to :session session
+                                            :on-event (lambda (_)
+                                                        (when (buffer-live-p buffer)
+                                                          (with-current-buffer buffer (force-mode-line-update))))))))
+        (add-hook 'kill-buffer-hook (lambda () (t3-shell-unsubscribe token)) nil t)))
+    (setq t3-shell-requests--view view)
+    (t3-shell-requests--draw-view)
+    (selected-window)))
 
 ;;;; Secret requests
 
