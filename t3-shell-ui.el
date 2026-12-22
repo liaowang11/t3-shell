@@ -1402,10 +1402,10 @@ NOTES what its other rows read, see `t3-shell-ui--notes-current-p'.")
        (t3-shell-ui--notes-current-p (nth 4 entry))))
 
 (defun t3-shell-ui-invalidate-cache ()
-  "Forget this buffer's rendered Markdown and turn blocks.
-Call it when something a render read has changed behind its back, such as an
-image or diagram that finished loading; then redraw."
-  (setq t3-shell-ui--turn-cache nil t3-shell-ui--markdown-cache nil))
+  "Forget this buffer's rendered Markdown and turn blocks, and reload its images.
+Call it when something a render read has changed behind its back; then redraw."
+  (setq t3-shell-ui--turn-cache nil t3-shell-ui--markdown-cache nil)
+  (t3-shell-figures-reload-images))
 
 (defun t3-shell-ui--turns (rows)
   "ROWS split into turns, each starting at a prompt, oldest first.

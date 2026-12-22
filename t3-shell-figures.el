@@ -137,6 +137,8 @@ Same contract as `t3-shell-figures-image-source-function'.")
   "Table of figures toggled to show their source in this transcript.")
 (defvar t3-shell-figures--source-thread nil
   "Source thread ID of the row being resolved, if known.")
+(defvar t3-shell-figures--item nil
+  "Item ID of the row being resolved, if known.")
 (defvar t3-shell-figures--dirty nil "Buffers waiting for a refresh.")
 (defvar t3-shell-figures--fresh nil "Keys settled since the last refresh.")
 (defvar t3-shell-figures--refresh-timer nil)
@@ -226,6 +228,16 @@ Entries settled since the last refresh stay until it has drawn them."
         t3-shell-figures--pele-state 'untested)
   (message "T3 figure cache cleared"))
 
+(defun t3-shell-figures-reload-images ()
+  "Read the images shown in this buffer again."
+  (dolist (key (copy-sequence t3-shell-figures--order))
+    (unless (memq (car-safe key) '(pele omp))
+      (remhash key t3-shell-figures--cache)
+      (setq t3-shell-figures--order (delete key t3-shell-figures--order))))
+  (save-restriction
+    (widen)
+    (t3-shell-figures-apply (point-min) (point-max))))
+
 ;;;; Applying figures to buffer text
 
 (defun t3-shell-figures--graphic-p ()
@@ -262,8 +274,9 @@ must not refetch figures that were drawn and later evicted."
                            (equal (buffer-substring-no-properties pos next) (t3-shell-figures--text figure)))
                   ;; Resume the text stage even if its result evicted the
                   ;; native failure that caused the fallback.
-                  (let* ((t3-shell-figures--source-thread
-                          (alist-get 'sourceThreadId (get-text-property pos 't3-shell-row)))
+                  (let* ((row (get-text-property pos 't3-shell-row))
+                         (t3-shell-figures--source-thread (alist-get 'sourceThreadId row))
+                         (t3-shell-figures--item (alist-get 'id (alist-get 'item row)))
                          (display (unless (and t3-shell-figures--sources-shown
                                                (gethash (t3-shell-figures--identity figure)
                                                         t3-shell-figures--sources-shown))
@@ -357,7 +370,10 @@ GUI is non-nil when images can show."
 
 (defun t3-shell-figures--image-display (figure)
   (when-let* ((source (t3-shell-figures--image-source figure)))
-    (let* ((key (car source)) (entry (gethash key t3-shell-figures--cache)))
+    ;; Each message has its own copy: an agent often writes a new image to the
+    ;; path that an earlier message shows.
+    (let* ((key (if t3-shell-figures--item (append (car source) (list t3-shell-figures--item)) (car source)))
+           (entry (gethash key t3-shell-figures--cache)))
       ;; A fetch can fail for a passing reason (a timeout, a reconnect): retry
       ;; after a while, when the figure is shown again.
       (when (and (eq (car entry) 'failed)

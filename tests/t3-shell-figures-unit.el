@@ -263,6 +263,43 @@ CALLS, a cons, counts fetches in its car."
           (should (equal "img/a.png" (get-text-property (t3-shell-figures-unit--at "🖼 shot") 't3-shell-link))))
       (delete-file file))))
 
+(defun t3-shell-figures-unit--messages (&rest texts)
+  "Show Markdown TEXTS as the messages m0, m1, ..."
+  (t3-shell-ui-update
+   (cl-loop for text in texts for i from 0
+            for id = (format "m%d" i)
+            collect (cons id (propertize (t3-shell-markdown-render text)
+                                         't3-shell-row `((item . ((id . ,id)))))))))
+
+(ert-deftest t3-shell-figures-same-path-in-a-later-message-is-read-again ()
+  "A regenerated image shows its new contents; the message that grows does not refetch."
+  (t3-shell-figures-unit--with (:gui t)
+    (let ((contents "old") (fetches 0))
+      (setq t3-shell-figures-image-source-function
+            (lambda (dest) (cons (list 'file dest) (lambda (callback) (funcall callback dest)))))
+      (cl-letf (((symbol-function 't3-shell-figures--fetch)
+                 (lambda (_fetcher done) (cl-incf fetches) (funcall done (cons contents 'png))))
+                ((symbol-function 'create-image) (lambda (data &rest _) (list 'image :data data))))
+        (cl-flet ((shown () (cl-loop with pos = (point-min)
+                                     while (setq pos (text-property-not-all pos (point-max) 't3-shell-figure nil))
+                                     collect (plist-get (cdr (get-text-property pos 'display)) :data)
+                                     do (setq pos (next-single-property-change pos 't3-shell-figure nil (point-max))))))
+          (t3-shell-figures-unit--messages "![plot](plot.png)\n")
+          (t3-shell-figures-unit--settle)
+          (should (equal '("old") (shown)))
+          (setq contents "new")
+          (t3-shell-figures-unit--messages "![plot](plot.png)\n" "Again: ![plot](plot.png)\n")
+          (t3-shell-figures-unit--settle)
+          (should (equal '("old" "new") (shown)))
+          (t3-shell-figures-unit--messages "![plot](plot.png)\n" "Again: ![plot](plot.png)\n\nMore.\n")
+          (t3-shell-figures-unit--settle)
+          (should (equal '(2 "old" "new") (cons fetches (shown))))
+          ;; An explicit redraw reads every image again.
+          (setq contents "newest")
+          (t3-shell-ui-invalidate-cache)
+          (t3-shell-figures-unit--settle)
+          (should (equal '(4 "newest" "newest") (cons fetches (shown)))))))))
+
 (ert-deftest t3-shell-figures-images-need-a-graphic-frame ()
   (t3-shell-figures-unit--with (:gui nil)
     (let ((calls (list 0)))

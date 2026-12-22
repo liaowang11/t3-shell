@@ -288,7 +288,7 @@ a remote server) and sent image attachments. Web images are fetched only with
 loads, else `t3-shell-figures-mermaid-program` (`omp figure mermaid`) for text
 art, else the source. `C-c M-f` (`t3-shell-figures-toggle`) switches a figure
 to its source and back in the current buffer. `t3-shell-copy-block` still
-copies Mermaid source.
+copies Mermaid source. `C-c C-l` (`g` on a viewport page) reads the images again.
 `M-x t3-shell-figures-clear-cache` forgets drawn figures and failures. See
 `M-x customize-group RET t3-shell-figures` for sizes, timeouts and programs.
 
