@@ -67,7 +67,8 @@
                      (should (equal (alist-get 'threadId params) "thread-b"))
                      (should (equal (nth 3 entry) (alist-get (nth 2 entry) params)))
                      (push method sent))))
-          (t3-shell-review-test--invoke)
+          ;; A diff shows at once, before the reply.
+          (save-window-excursion (with-current-buffer buffer (t3-shell-review-test--invoke)))
           (should (equal sent (list (nth 1 entry)))))))))
 
 (ert-deftest t3-shell-review-work-rejects-stale-target-and-nonweb-pr ()
@@ -113,11 +114,12 @@
             (progn
               (t3-shell-review-test--invoke)
               (with-current-buffer preview
-                (should (derived-mode-p 'special-mode))
+                (should (derived-mode-p 't3-shell-diff-mode))
                 (should buffer-read-only)
-                (should (string-search "partial preview" (car header-line-format)))
+                (should (string-search "Partial preview" header-line-format))
                 (should-not (eq (key-binding "a") 'diff-apply-hunk))
-                (should (assoc "foo" t3-shell-checkpoint-files))
+                (should (eq 't3-shell-diff-refuse (key-binding (kbd "C-c C-a"))))
+                (should (assoc "foo" t3-shell-diff-files))
                 (font-lock-ensure)))
           (when (buffer-live-p preview) (kill-buffer preview)))))))
 
@@ -258,6 +260,21 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
         (revert-buffer))
       (should (equal '("one") t3-shell-git--marked))
       (should (string-search "2" said)))))
+
+(ert-deftest t3-shell-git-diff-starts-at-the-file-at-point ()
+  (t3-shell-review-test--git (t3-shell-review-test--status "r1" '(("one" 1) ("two" 1)))
+    (let (answer diff)
+      (cl-letf (((symbol-function 't3-shell-session-call)
+                 (lambda (_session method _params callback &rest _)
+                   (should (equal "review-checkout-diff" method)) (setq answer callback))))
+        (goto-char (point-min)) (search-forward "two") (beginning-of-line)
+        (call-interactively (key-binding (kbd "RET")))
+        (setq diff (current-buffer))
+        (funcall answer `((diff . ,(mapconcat (lambda (f) (format "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-a\n+b\n" f f f f))
+                                              '("one" "two") "")))
+                 nil))
+      (unwind-protect (with-current-buffer diff (should (looking-at "diff --git a/two")))
+        (kill-buffer diff)))))
 
 (ert-deftest t3-shell-git-shows-the-outcome-when-the-shell-is-gone ()
   (t3-shell-review-test--git (t3-shell-review-test--status "r1" '(("one" 1)))

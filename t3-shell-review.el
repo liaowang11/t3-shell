@@ -18,45 +18,40 @@
                  (> (or (alist-get 'appRunOrdinal cp) 0) (or (alist-get 'appRunOrdinal best) 0)))
         (setq best cp)))))
 
-(defvar-keymap t3-shell-review-diff-mode-map
-  :parent special-mode-map
-  "M-g f" #'t3-shell-checkpoint-goto-file)
+(defun t3-shell-review--checkout-diff (session title cwd &optional path)
+  "Show the uncommitted changes of SESSION's checkout CWD, labeled TITLE.
+Start at the changes of PATH, if given."
+  (t3-shell-diff-open
+   (list 'checkout (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session) cwd)
+   (format "*T3 Checkout Diff · %s*" (t3-shell-session-title session))
+   session (t3-shell-session-thread-id session)
+   (lambda (show)
+     (t3-shell-session-call
+      session "review-checkout-diff" `((checkout . ,cwd))
+      (lambda (result failure)
+        (let ((partial (t3-shell-truthy (alist-get 'partial result))))
+          (funcall show
+                   (or (t3-shell-string (alist-get 'diff result))
+                       (if partial "No patch text in this preview." "No uncommitted changes reported."))
+                   (concat (if partial "Partial preview" "Working tree") " · " title)
+                   failure)))))
+   nil path))
 
-(define-derived-mode t3-shell-review-diff-mode special-mode "T3 Checkout Diff"
-  "Display a diff from another checkout without applying it to local files."
-  (setq-local font-lock-defaults diff-font-lock-defaults
-              t3-shell-checkpoint-files (t3-shell-checkpoint-index)))
-
-(defun t3-shell-review--checkout (session title cwd method)
-  "Ask SESSION to review CWD via read-only METHOD, labeled TITLE."
+(defun t3-shell-review--cleanup (session title cwd)
+  "Ask SESSION whether its worktree CWD, labeled TITLE, is safe to remove."
   (t3-shell-session-call
-   session method `((checkout . ,cwd))
+   session "review-worktree-cleanup" `((checkout . ,cwd))
    (lambda (result failure)
-     (cond (failure (message "T3 review: %s" failure))
-           ((equal method "review-checkout-diff")
-            (let ((buffer (generate-new-buffer "*T3 Checkout Diff*")))
-              (with-current-buffer buffer
-                (setq default-directory temporary-file-directory)
-                (insert (or (t3-shell-string (alist-get 'diff result))
-                            (if (t3-shell-truthy (alist-get 'partial result)) "No patch text in this preview."
-                              "No uncommitted changes reported.")))
-                (t3-shell-review-diff-mode)
-                (setq header-line-format
-                      (list (concat (replace-regexp-in-string "\n" " · " title) " · working tree"
-                                    (if (t3-shell-truthy (alist-get 'partial result)) " (partial preview)" ""))))
-                (goto-char (point-min))
-                (set-buffer-modified-p nil))
-              (pop-to-buffer buffer)))
-           (t
-            (with-help-window "*T3 Worktree Cleanup*"
-              (princ (concat title "\n\n"
-                             (pcase (alist-get 'status result)
-                               ("root" "This is a project checkout, not a removable linked worktree.")
-                               ("shared" "Another thread uses this worktree. Keep it.")
-                               ("dirty" "There are uncommitted files. Commit or save them before considering cleanup.")
-                               ("clean" "No working-tree changes or other T3 threads were reported.\nThis does not prove the branch is merged or that ignored files are safe to lose.\nCheck the PR or branch on this host and preserve any ignored files first.")
-                               (_ "The server could not verify this worktree. Keep it."))
-                             "\n\nThis check does not remove files or delete the thread. T3's Settings → Worktrees → Cleanup controls automatic cleanup.\n"))))))))
+     (if failure (message "T3 review: %s" failure)
+       (with-help-window "*T3 Worktree Cleanup*"
+         (princ (concat title "\n\n"
+                        (pcase (alist-get 'status result)
+                          ("root" "This is a project checkout, not a removable linked worktree.")
+                          ("shared" "Another thread uses this worktree. Keep it.")
+                          ("dirty" "There are uncommitted files. Commit or save them before considering cleanup.")
+                          ("clean" "No working-tree changes or other T3 threads were reported.\nThis does not prove the branch is merged or that ignored files are safe to lose.\nCheck the PR or branch on this host and preserve any ignored files first.")
+                          (_ "The server could not verify this worktree. Keep it."))
+                        "\n\nThis check does not remove files or delete the thread. T3's Settings → Worktrees → Cleanup controls automatic cleanup.\n")))))))
 
 ;;;###autoload
 (defun t3-shell-review-work ()
@@ -106,8 +101,8 @@ Nothing is changed when the menu opens. Return on the default closes it."
           (user-error "The thread or checkout changed. Reopen Review work"))
         (pcase choice
           ('git (t3-shell-git))
-          ('diff (t3-shell-review--checkout session title cwd "review-checkout-diff"))
-          ('cleanup (t3-shell-review--checkout session title cwd "review-worktree-cleanup"))
+          ('diff (t3-shell-review--checkout-diff session title cwd))
+          ('cleanup (t3-shell-review--cleanup session title cwd))
           ('checkpoint (t3-shell-lifecycle--checkpoint-diff session id (alist-get 'runId cp)))
           ('pr (browse-url url))
           ('merge-back (t3-shell-merge-back))

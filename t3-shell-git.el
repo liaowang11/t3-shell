@@ -143,11 +143,11 @@
     (t3-shell-git--render t3-shell-git--status)))
 
 (defun t3-shell-git-diff ()
-  "Read the current checkout's working-tree diff."
+  "Read the current checkout's working-tree diff, from the file at point on."
   (interactive nil t3-shell-git-mode)
-  (let* ((env (t3-shell-git--check)) (path (alist-get 'checkout t3-shell-git--target)))
-    (t3-shell-review--checkout t3-shell-git--session (concat (t3-shell-env-display-label env t) " · " path)
-                               path "review-checkout-diff")))
+  (let* ((env (t3-shell-git--check)) (checkout (alist-get 'checkout t3-shell-git--target)))
+    (t3-shell-review--checkout-diff t3-shell-git--session (concat (t3-shell-env-display-label env) " · " checkout)
+                                    checkout (get-text-property (point) 't3-shell-git-path))))
 
 (defun t3-shell-git-open-pr ()
   "Open the current pull request in the browser."
@@ -257,12 +257,12 @@ FAILURE is its error, if any; COMMITTED says it committed the marked files."
 (defvar-keymap t3-shell-git-mode-map
   :parent special-mode-map
   "m" #'t3-shell-git-mark "u" #'t3-shell-git-unmark "U" #'t3-shell-git-unmark-all
-  "t" #'t3-shell-git-toggle-marks "d" #'t3-shell-git-diff
+  "t" #'t3-shell-git-toggle-marks "d" #'t3-shell-git-diff "RET" #'t3-shell-git-diff
   "a" #'t3-shell-git-action "o" #'t3-shell-git-open-pr "b" #'t3-shell-git-open-pr ; the hints name the last one
   "n" #'next-line "p" #'previous-line)
 (define-derived-mode t3-shell-git-mode special-mode "T3 Git"
   "Inspect Git status and confirm actions on a T3 checkout.")
-(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "b" "o" "d")
+(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "b" "o" "RET" "d")
 
 ;; A title is no identity: another thread may have the same one, so its id settles a clash.
 (defun t3-shell-git--title (env session target)
