@@ -2039,6 +2039,37 @@ deadline per open thread it replays."
         (should (= (+ 5 (string-width (car lines)))
                    (string-width (car (split-string (t3-shell-ui--box "T" lines) "\n")))))))))
 
+;; A graphical frame can draw the warning sign of a title wider than its one column.
+(ert-deftest t3-shell-ui-box-border-fits-with-a-wide-glyph ()
+  (cl-letf (((symbol-function 't3-shell-ui--table-width) (lambda () 48))
+            ((symbol-function 'display-graphic-p) #'always)
+            ((symbol-function 'frame-char-width) (lambda (&optional _) 10))
+            ((symbol-function 'string-pixel-width)
+             (lambda (string &rest _) (+ (* 10 (length string)) (* 6 (cl-count ?⚠ string))))))
+    (let ((rows (split-string (t3-shell-ui--box "⚠ Tool Permission ⚠" (list (make-string 90 ?x))) "\n" t)))
+      (should (<= 470 (string-pixel-width (car rows)) 480))
+      (should (= 480 (string-pixel-width (car (last rows))))))))
+
+(ert-deftest t3-shell-ui-buttons-do-not-break-in-a-narrow-window ()
+  (let* ((width 34)
+         (item '((requestId . "r1") (requestKind . "command") (prompt . "ls")
+                 (questions . (((id . "q") (question . "Which?") (options . (((label . "A")) ((label . "B")))))))))
+         (rows (lambda (text) (seq-filter (lambda (row) (string-search "[ " row)) (split-string text "\n")))))
+    (cl-letf (((symbol-function 't3-shell-ui--table-width) (lambda () width)))
+      (let ((approval (t3-shell-ui-approval-block item '((id . "r1")))) (question (t3-shell-ui-question-block item '((id . "r1")))))
+        (dolist (text (list approval question))
+          (dolist (row (funcall rows text))
+            (should (<= (string-width row) width))
+            (should (string-suffix-p "]" row))))
+        (should (< 1 (length (funcall rows approval))))
+        (should (string-search "Press a number, or type your own answer at the prompt." question))
+        (let ((free (t3-shell-ui-question-block '((requestId . "r1") (questions . (((id . "q") (question . "Name?"))))) '((id . "r1")))))
+          (should-not (string-search "number" free))
+          (should (string-search "Type your answer at the prompt." free)))
+        ;; With room they share a line.
+        (setq width 200)
+        (should (= 1 (length (funcall rows (t3-shell-ui-approval-block item '((id . "r1")))))))))))
+
 (ert-deftest t3-shell-ui-adjacent-repeated-notice-shows-once ()
   ;; An interrupt request and its result carry the same message: show it once. A notice
   ;; that comes back after other content is new and shows again.

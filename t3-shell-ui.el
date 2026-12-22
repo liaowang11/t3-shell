@@ -731,11 +731,23 @@ Its border is no wider than the window, so only long LINES wrap."
          (width (max 40 (+ 6 (string-width title))
                      (apply #'max 0 (mapcar (lambda (l) (+ 4 (string-width l))) lines))))
          (width (min width (max (+ 6 (string-width title)) (1- (or (t3-shell-ui--table-width) (1+ width))))))
-         (top (concat "╭─ " title " " (make-string (max 0 (- width (string-width title) 4)) ?─) "╮"))
-         (bottom (concat "╰" (make-string (- (string-width top) 2) ?─) "╯")))
+         ;; A graphical frame can draw a glyph such as ⚠ wider than its columns.
+         (columns (if (display-graphic-p) (ceiling (string-pixel-width title) (frame-char-width)) (string-width title)))
+         (dashes (max 0 (- width columns 4)))
+         (top (concat "╭─ " title " " (make-string dashes ?─) "╮"))
+         (bottom (concat "╰" (make-string (+ columns dashes 3) ?─) "╯")))
     (concat (propertize top 'face face) "\n"
             (mapconcat (lambda (line) (concat "  " line "\n")) lines "")
             (propertize bottom 'face face) "\n")))
+
+(defun t3-shell-ui--button-lines (buttons)
+  "BUTTONS on as few lines of a box as fit the window, none of them broken."
+  (let ((room (- (or (t3-shell-ui--table-width) most-positive-fixnum) 2)) lines)
+    (dolist (button buttons)
+      (if (and lines (<= (+ (string-width (car lines)) 1 (string-width button)) room))
+          (setcar lines (concat (car lines) " " button))
+        (push button lines)))
+    (nreverse lines)))
 
 ;; Only keys the buttons name: a card can appear while the user types a prompt.
 (defconst t3-shell-ui--decision-keys
@@ -810,12 +822,10 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                     (t3-shell-ui--request-lines detail "View (v) shows all")
                     (when-let* ((reason (t3-shell-string (alist-get 'reason item))))
                       (list (propertize reason 'face 't3-shell-dim)))
-                    (list "" (mapconcat #'identity
-                                        (cons (t3-shell-ui-button "View (v)" view)
-                                              keyed)
-                                        " ")
-                          ;; Stock's composer placeholder while an approval is pending.
-                          (propertize (if (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability pending)))
+                    (list "")
+                    (t3-shell-ui--button-lines (cons (t3-shell-ui-button "View (v)" view) keyed))
+                    ;; Stock's composer placeholder while an approval is pending.
+                    (list (propertize (if (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability pending)))
                                           "Or type feedback at the prompt to decline this request."
                                         "Or type a message at the prompt to decline and redirect the agent.")
                                       'face 't3-shell-dim))))
@@ -868,10 +878,9 @@ detail arrives."
                 (unless live
                   (list (propertize "Provider process is gone. Interrupt or restart the child thread to respond." 'face 'warning)))
                 (when-let* ((reason (t3-shell-string (alist-get 'reason item)))) (list (propertize reason 'face 't3-shell-dim)))
-                (list "" (mapconcat #'identity
-                                    (append (t3-shell-ui--approval-buttons options respond)
-                                            (list (t3-shell-ui-button "Open thread (o)" open)))
-                                    " "))))
+                (list "")
+                (t3-shell-ui--button-lines (append (t3-shell-ui--approval-buttons options respond)
+                                                   (list (t3-shell-ui-button "Open thread (o)" open))))))
          (box (t3-shell-ui--box (concat "⚠ Approval needed from " title " ⚠")
                                 (cons (concat "Responds in: " (t3-shell-request-owner-label env row t)) body))))
     (t3-shell-ui--permission-card box request-id options respond open t)))
@@ -1025,16 +1034,16 @@ PICKS maps the ids of its questions to the labels chosen so far."
                                       (list "")))
                             questions))
              (options (seq-some (lambda (question) (alist-get 'options question)) questions))
-             (buttons (concat (propertize (cond (single "Press a number, type your own answer at the prompt, or ")
-                                                (options "Press numbers to choose, then ")
-                                                (t ""))
-                                          'face 't3-shell-dim)
-                              (propertize (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id)))
-                                          't3-shell-request-answer t)
-                              " "
-                              (t3-shell-ui-button "Dismiss (d)" (lambda () (t3-shell-dismiss-question request-id)))))
+             (buttons (t3-shell-ui--button-lines
+                       (list (propertize (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id)))
+                                         't3-shell-request-answer t)
+                             (t3-shell-ui-button "Dismiss (d)" (lambda () (t3-shell-dismiss-question request-id))))))
+             (hint (cond ((and single options) "Press a number, or type your own answer at the prompt.")
+                         (single "Type your answer at the prompt.")
+                         (options "Press numbers to choose, then answer.")))
              (box (t3-shell-ui--box "? Question" (append (when owner (list (concat "Answer goes to: " owner)))
-                                                         lines (list buttons))))
+                                                         lines buttons
+                                                         (and hint (list (propertize hint 'face 't3-shell-dim))))))
              (map (make-sparse-keymap))
              (actions `((accept . ,(lambda () (t3-shell-answer request-id)))
                         (decline . ,(lambda () (t3-shell-dismiss-question request-id))))))

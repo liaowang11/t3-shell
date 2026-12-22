@@ -442,6 +442,11 @@
                                  '("Alpha" "Beta")))
                   (should-not t3-shell-projects--loading)
                   (should-not (string-search "Error" (buffer-string)))
+                  ;; While known lists reload, no row comes and goes; the mode line says it.
+                  (call-interactively (key-binding (kbd "g")))
+                  (should t3-shell-projects--loading)
+                  (should-not (string-search "Loading" (buffer-string)))
+                  (reply b "Beta" nil) (reply a "Alpha" nil)
                   (setf (t3-shell-env-state b) 'connecting)
                   (run-hook-with-args 't3-shell-client-state-functions b)
                   (goto-char (point-min)) (search-forward "Alpha")

@@ -867,7 +867,12 @@ Its thread was deleted."
     (setf (t3-shell-session-projection session)
           `((runtimeRequests)
             (runs . ,(seq-remove (lambda (run) (equal "queued" (alist-get 'status run))) (alist-get 'runs projection)))
-            ,@(seq-remove (lambda (cell) (memq (car cell) '(runtimeRequests runs))) projection))))
+            (visibleTurnItems . ,(mapcar (lambda (row)
+                                           (if (member (t3-shell-get row 'item 'status) '("running" "pending" "waiting"))
+                                               `((item . ((status . "interrupted") ,@(alist-get 'item row))) ,@row)
+                                             row))
+                                         (alist-get 'visibleTurnItems projection)))
+            ,@(seq-remove (lambda (cell) (memq (car cell) '(runtimeRequests runs visibleTurnItems))) projection))))
   (setf (t3-shell-session-pending-cards session) nil)
   (unless (eq 'new (t3-shell-session-status session)) (t3-shell--set-status session 'stopped nil)))
 

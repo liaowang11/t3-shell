@@ -112,7 +112,8 @@
 
 (ert-deftest t3-shell-prompt-deleted-thread-asks-and-waits-for-nothing ()
   (t3-shell-prompt-test--with-shell
-    (t3-shell-prompt-test--items session (t3-shell-prompt-test--approval "r1"))
+    (t3-shell-prompt-test--items session '((id . "c1") (type . "command_execution") (status . "running") (input . "make"))
+                                 (t3-shell-prompt-test--approval "r1"))
     (setf (alist-get 'runs (t3-shell-session-projection session))
           '(((id . "run1") (status . "running") (startedAt . "2026-12-23T00:00:00Z"))
             ((id . "run2") (status . "queued") (userMessageId . "m2")))
@@ -124,7 +125,8 @@
     (t3-shell-rerender)
     (should (string-search "rm -rf build" (buffer-string)))
     (should (string-search "This T3 thread was deleted." (buffer-string)))
-    (should-not (string-match-p "Allow (y)\\|later\\|Working" (buffer-string)))
+    (should-not (string-match-p "Allow (y)\\|later\\|Working\\|◔" (buffer-string)))
+    (should (string-search "⏹ Command" (buffer-string)))
     (should-not (string-search "needs you" (t3-shell--header-line)))))
 
 (ert-deftest t3-shell-prompt-settled-approval-stands-clear-of-the-next-prompt ()

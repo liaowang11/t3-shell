@@ -272,7 +272,7 @@ server.  A project has no `:output' or `:agent'."
               for host = (cl-find env t3-shell-projects--hosts :key #'t3-shell-projects--host-env)
               for state = (t3-shell-connections--state url)
               for error = (and host (t3-shell-projects--host-error host))
-              for status = (cond (error "Error") ((and host (eq (t3-shell-projects--host-state host) 'loading)) "Loading")
+              for status = (cond (error "Error") ((and host (not (t3-shell-projects--host-known host))) "Loading")
                                  (t state))
               when (or empty (not (equal status "Ready")))
               collect (list (list 'connection url)
@@ -286,8 +286,7 @@ server.  A project has no `:output' or `:agent'."
     (setq tabulated-list-entries
           (append rows
                   (when (and empty (t3-shell-connected-environments)
-                             (not (seq-some (lambda (h) (not (eq (t3-shell-projects--host-state h) 'ready)))
-                                            t3-shell-projects--hosts))
+                             (seq-every-p #'t3-shell-projects--host-known t3-shell-projects--hosts)
                              (not (t3-shell-projects--connecting-p)))
                     (list (list nil (vector (if t3-shell-projects--filter "No matching projects." "No projects yet.") "" "" "" ""))))
                   (t3-shell-projects--connection-rows empty)))
