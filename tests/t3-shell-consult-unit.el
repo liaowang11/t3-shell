@@ -49,8 +49,13 @@
                  (lambda (_prompt candidates &rest _)
                    (or (seq-find (lambda (c) (string-match-p "beta-hidden-line" c)) candidates)
                        (error "No candidate")))))
+        (goto-char (point-min))
+        (search-forward "second reply")
         (call-interactively #'t3-shell-consult-line))
-      (should (string-match-p "beta-hidden-line" (t3-consult-unit--line-at-point))))))
+      (should (string-match-p "beta-hidden-line" (t3-consult-unit--line-at-point)))
+      ;; The mark is where the search started.
+      (goto-char (mark t))
+      (should (string-match-p "second reply" (t3-consult-unit--line-at-point))))))
 
 (ert-deftest t3-shell-consult-imenu-lists-prompts-responses-and-fragments ()
   (t3-viewport-unit--with-shell (session shell t3-consult-unit--items)

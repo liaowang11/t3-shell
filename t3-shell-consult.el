@@ -189,10 +189,10 @@ In a viewport, the page shown, or with ALL-PAGES every loaded page."
             (+ (match-beginning 0) (- (length (plist-get record :line))
                                       (length (string-trim-left (plist-get record :line)))))))))))
 
-(defun t3-shell-consult--show (record &optional open-own)
+(defun t3-shell-consult--show (record &optional open-own mark)
   "Open the folds around RECORD, turn to its page and move point to it.
-OPEN-OWN also opens the fragment RECORD heads.  Return a function that undoes
-what this opened and changed."
+OPEN-OWN also opens the fragment RECORD heads.  MARK leaves the mark where point
+was.  Return a function that undoes what this opened and changed."
   (let* ((folds t3-shell-ui--folds)
          (keys (append (plist-get record :open) (and open-own (plist-get record :header) (list (plist-get record :header)))))
          (saved (mapcar (lambda (key) (cons key (gethash key folds))) keys))
@@ -206,6 +206,8 @@ what this opened and changed."
               (if (= (car (plist-get record :page)) (1- (length pages))) nil (cdr (plist-get record :page))))))
     (t3-shell-consult--rerender)
     (when-let* ((pos (t3-shell-consult--locate record)))
+      ;; Only now: the redraw kept point, but it would have moved a mark.
+      (when mark (push-mark nil t))
       (goto-char pos)
       (dolist (window (get-buffer-window-list buffer nil t))
         (set-window-point window pos)
@@ -268,7 +270,7 @@ OPEN-OWN and GROUP as elsewhere; HISTORY is the history variable."
                   (completing-read prompt candidates nil t nil history))))
     (when-let* ((record (gethash choice table)))
       (with-current-buffer buffer
-        (t3-shell-consult--show record open-own)
+        (t3-shell-consult--show record open-own t)
         (point)))))
 
 (defun t3-shell-consult--page-group (record)

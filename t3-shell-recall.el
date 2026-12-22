@@ -213,8 +213,15 @@ Never treat an unsearched or failed target as an empty result."
           (setq pos (next-single-property-change pos 't3-shell-row)))))
     found))
 
+(defun t3-shell-recall--unhighlight ()
+  "Remove the highlight of the last recalled match."
+  (remove-hook 'pre-command-hook #'t3-shell-recall--unhighlight t)
+  (when t3-shell-recall--overlay (delete-overlay t3-shell-recall--overlay))
+  (setq t3-shell-recall--overlay nil))
+
 (defun t3-shell-recall--highlight (start property query)
-  "Go to START and highlight QUERY within the block marked by PROPERTY."
+  "Go to START and highlight QUERY within the block marked by PROPERTY.
+The mark is left where point was; the highlight goes with the next command here."
   (let* ((end (or (next-single-property-change start property) (point-max)))
          (words (and query (split-string query nil t)))
          (case-fold-search t)
@@ -224,11 +231,12 @@ Never treat an unsearched or failed target as an empty result."
                             (goto-char start)
                             (and (search-forward needle end t) (cons (match-beginning 0) (match-end 0))))
                           (and words (list (string-trim query) (car words)))))))
-    (when t3-shell-recall--overlay (delete-overlay t3-shell-recall--overlay))
-    (setq t3-shell-recall--overlay
-          (and hit (let ((overlay (make-overlay (car hit) (cdr hit))))
-                     (overlay-put overlay 'face 't3-shell-recall-match)
-                     overlay)))
+    (t3-shell-recall--unhighlight)
+    (when hit
+      (setq t3-shell-recall--overlay (make-overlay (car hit) (cdr hit)))
+      (overlay-put t3-shell-recall--overlay 'face 't3-shell-recall-match)
+      (add-hook 'pre-command-hook #'t3-shell-recall--unhighlight nil t))
+    (push-mark nil t)
     (goto-char (if hit (car hit) start))
     (dolist (window (get-buffer-window-list nil nil t))
       (set-window-point window (point))

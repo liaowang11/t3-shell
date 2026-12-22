@@ -152,6 +152,13 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
                 (should (overlayp t3-shell-recall--overlay))
                 (should (equal "zebracorn" (buffer-substring-no-properties (overlay-start t3-shell-recall--overlay)
                                                                            (overlay-end t3-shell-recall--overlay))))
+                ;; The next command drops the highlight; the mark is where the jump started.
+                (run-hooks 'pre-command-hook)
+                (should-not t3-shell-recall--overlay)
+                (should-not (overlays-in (point-min) (point-max)))
+                (goto-char (point-max))
+                (t3-shell-recall-goto "m-agent" "zebracorn")
+                (should (= (mark t) (point-max)))
                 ;; A phrase the block holds is highlighted whole; otherwise its first word.
                 (t3-shell-recall-goto "m-agent" "zebracorn ledger")
                 (should (equal "zebracorn ledger" (buffer-substring-no-properties (overlay-start t3-shell-recall--overlay)
