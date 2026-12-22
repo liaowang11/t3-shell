@@ -599,9 +599,7 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
          (detail (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
          (request-id (alist-get 'requestId item)))
     (if (not pending)
-        (concat (propertize "  ⚠ " 'face 't3-shell-dim)
-                (propertize (format "%s: %s" what (t3-shell-ui--first-line detail 90)) 'face 't3-shell-dim)
-                "\n")
+        (t3-shell-ui--notice (format "⚠ %s: %s" what (t3-shell-ui--first-line detail 90)))
       (let* ((options (t3-shell-ui--approval-options item))
              (respond (lambda (decision) (t3-shell-respond request-id decision)))
              (view (lambda () (t3-shell-view-request request-id)))
@@ -1554,14 +1552,22 @@ PAGES and SENT are the projection's html pages and sent messages by source."
       (maphash (lambda (k v) (push (cons k v) pairs)) t3-shell-ui--folds))
     (sort pairs (lambda (a b) (string< (format "%s" (car a)) (format "%s" (car b)))))))
 
+(defun t3-shell-ui--answers-for-another-p (session)
+  "Whether SESSION's thread works for another thread, perhaps on another server."
+  (let ((thread (or (t3-shell-session-row session) (t3-shell-session-thread session))))
+    (or (t3-shell-row-parent (t3-shell-session-env session) thread)
+        (t3-shell-row-delegator (t3-shell-session-env session) thread))))
+
 (defun t3-shell-ui-blocks (projection history &optional working session)
   "Turn PROJECTION into a list of (KEY . STRING) blocks.
 HISTORY is paging metadata; WORKING is non-nil while a turn runs.
-SESSION, when supplied, gives interactive request cards an exact owner.
+SESSION, when supplied, gives the request cards of a subagent, side chat or
+delegated task their exact owner.
 Turns whose rows and settings are unchanged since this buffer's last render
 reuse their blocks."
-  (let* ((owner (when (and session (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
-                                            (alist-get 'runtimeRequests projection)))
+  (let* ((owner (when (and session (t3-shell-ui--answers-for-another-p session)
+                           (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
+                                     (alist-get 'runtimeRequests projection)))
                   (t3-shell-request-owner-label (t3-shell-session-env session)
                                                `((title . ,(t3-shell-session-title session))
                                                  (id . ,(t3-shell-session-thread-id session))) t)))

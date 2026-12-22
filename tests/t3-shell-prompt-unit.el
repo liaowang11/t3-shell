@@ -99,6 +99,25 @@
   (t3-shell-prompt-test--with-shell
     (should (> scroll-conservatively 100))))
 
+;; The thread you are in is in the header; only a child's card must say who asked.
+(ert-deftest t3-shell-prompt-own-request-card-names-no-owner ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--items session (t3-shell-prompt-test--approval "r1"))
+    (should (string-search "rm -rf build" (buffer-string)))
+    (should-not (string-search "Responds in" (buffer-string)))
+    (setf (alist-get 'lineage (alist-get 'thread (t3-shell-session-projection session)))
+          '((relationshipToParent . "subagent") (parentThreadId . "t0")))
+    (t3-shell-rerender)
+    (should (string-search "Responds in: Unit @ " (buffer-string)))))
+
+(ert-deftest t3-shell-prompt-settled-approval-stands-clear-of-the-next-prompt ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--items session (t3-shell-prompt-test--approval "r1")
+                                 '((id . "u1") (type . "user_message") (text . "next")))
+    (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) nil)
+    (t3-shell-rerender)
+    (should (string-match-p "Run command: rm -rf build\n\n.*next\n" (buffer-substring-no-properties (point-min) (point-max))))))
+
 ;;;; Prompt history
 
 (ert-deftest t3-shell-prompt-history-keeps-the-draft-and-stops-at-both-ends ()

@@ -193,3 +193,30 @@ for (const enabled of [true, false]) {
     assert.equal((await helper.event(offered, mark)).text, null);
   });
 }
+
+{
+  const projection = threadProjection("a", 4);
+  const [question, answer, queued, reply] = projection.visibleTurnItems.map((row) => row.item);
+  const asked = { ...question, type: "user_input_request", requestId: "q1", questions: [],
+    questionAnswer: { requestId: "q1", questionTextById: { a: "Which?" }, answers: { a: "Beta" }, attachmentsByQuestionId: {} } };
+  const user = { ...answer, type: "user_message", inputIntent: "steer", text: "Which?\nBeta", attachments: [] };
+  const show = (messageId, runId) => ({ ...projection, visibleTurnItems: projection.visibleTurnItems.map((row, i) =>
+    ({ ...row, item: [asked, { ...user, messageId, runId }, { ...user, id: queued.id, messageId: "m2", inputIntent: "queued_turn", status: "pending" }, reply][i] })) });
+  for (const [name, messageId, runId, shown] of [
+    ["An answer that repeats its question's row is left out, as is a prompt still in the queue.", "async-answer:q1", question.runId, false],
+    ["An answer that started a later run stays a message.", "async-answer:q1", "a-run-2", true],
+  ]) {
+    await scenario(name, {
+      rpc(frame, send) {
+        if (frame.tag !== "orchestration.subscribeThread") return false;
+        send({ kind: "snapshot", snapshotSequence: 1, projection: show(messageId, runId) }, { kind: "synchronized" });
+        return true;
+      },
+    }, async ({ helper }) => {
+      await helper.request("open", { threadId: "a", keep: true });
+      const thread = await helper.event((event) => event.event === "thread");
+      assert.deepEqual(thread.projection.visibleTurnItems.map((row) => row.item.id),
+        shown ? [question.id, answer.id, reply.id] : [question.id, reply.id]);
+    });
+  }
+}

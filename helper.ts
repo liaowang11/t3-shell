@@ -1089,13 +1089,23 @@ function jsonObject(value: Schema.Json) {
   return value;
 }
 
+// As T3's web client, leave out a prompt still in the queue and the message that carries the answer to a
+// question of the same run: the question's own row shows it.
+function shownTurnItems(rows: OrchestrationV2ThreadProjection["visibleTurnItems"]) {
+  const answered = new Map<string, OrchestrationV2TurnItem["runId"]>(rows.flatMap(({ item }) => item.type === "user_input_request" && item.questionAnswer
+    ? [[`async-answer:${item.questionAnswer.requestId}`, item.runId] as const] : []));
+  return rows.filter(({ item }) => item.type !== "user_message" ||
+    !((item.inputIntent === "queued_turn" && item.status === "pending") ||
+      (answered.has(item.messageId) && answered.get(item.messageId) === item.runId)));
+}
+
 async function writeDetail(session: Session, detail: Detail): Promise<void> {
   const projection = detail.projection;
   if (active !== session || !session.connected || session.details.get(detail.id) !== detail || projection === undefined || closing) return;
   // Read the current projection at publication time so reconnect cannot publish behind the live tail.
   // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
   const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
-    projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [] })), turnItems: undefined,
+    projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [], visibleTurnItems: shownTurnItems(projection.visibleTurnItems) })), turnItems: undefined,
       ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
   stdout.write(`${line}\n`, () => resolve());
