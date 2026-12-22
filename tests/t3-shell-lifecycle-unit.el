@@ -86,6 +86,13 @@
   (should (equal "origin/x (remote)" (t3-shell-lifecycle-ref-label '((name . "origin/x") (isRemote . t) (current . :false)))))
   (should (equal "wt · /w" (t3-shell-lifecycle-ref-label '((name . "wt") (worktreePath . "/w"))))))
 
+(ert-deftest t3-shell-lifecycle-side-chat-draft-names-its-parent ()
+  (let* ((env (t3-shell-env--make :url "unit" :name "host"))
+         (side (t3-shell-make-session env nil '(:side-parent "t1"))))
+    (cl-letf (((symbol-function 't3-shell-row) (lambda (_env id) (and (equal id "t1") '((title . "Fix login"))))))
+      (should (string-match-p "New side chat of \"Fix login\" in" (t3-shell--intro side)))
+      (should (string-match-p "New T3 thread in" (t3-shell--intro (t3-shell-make-session env nil nil)))))))
+
 ;; Branch commands are for project drafts only.
 (ert-deftest t3-shell-lifecycle-branch-needs-project-draft ()
   (dolist (session (list (t3-shell-make-session (t3-shell-env--make :url "unit") "t1")

@@ -245,6 +245,14 @@ CALLS, a cons, counts fetches in its car."
       (t3-shell-figures-unit--show "x\n" "See ![shot](img/a.png) here.\n")
       (should (= 1 (car calls))))))
 
+(defun t3-shell-figures-unit--underline-at (pos)
+  "The underline that the face at POS gives: the first one named wins."
+  (let ((face (get-text-property pos 'face)))
+    (cl-loop for f in (if (and (listp face) (not (keywordp (car face)))) face (list face))
+             if (and (consp f) (plist-member f :underline)) return (plist-get f :underline)
+             else if (and (symbolp f) (not (eq 'unspecified (face-attribute f :underline nil t))))
+             return (face-attribute f :underline nil t))))
+
 (ert-deftest t3-shell-figures-image-file-is-drawn-over-label ()
   (let ((file (make-temp-file "t3-figure" nil ".png")))
     (unwind-protect
@@ -260,7 +268,18 @@ CALLS, a cons, counts fetches in its car."
             (should (eq 'image (car-safe display)))
             (should (eq 'png (plist-get (cdr display) :type)))
             (should (plist-get (cdr display) :max-height)))
-          (should (equal "img/a.png" (get-text-property (t3-shell-figures-unit--at "🖼 shot") 't3-shell-link))))
+          (should (equal "img/a.png" (get-text-property (t3-shell-figures-unit--at "🖼 shot") 't3-shell-link)))
+          ;; No underline across the image; the shown source is underlined again.
+          (let* ((at (t3-shell-figures-unit--at "🖼 shot"))
+                 (line (lambda () (t3-shell-figures-unit--underline-at at))))
+            (should-not (funcall line))
+            (t3-shell-figures-toggle at)
+            (should-not (get-text-property at 'display))
+            (should (funcall line))
+            (t3-shell-figures-toggle at)
+            (t3-shell-figures-apply (point-min) (point-max))
+            (should-not (funcall line))
+            (should (= 1 (cl-count '(:underline nil) (get-text-property at 'face) :test #'equal)))))
       (delete-file file))))
 
 (defun t3-shell-figures-unit--messages (&rest texts)

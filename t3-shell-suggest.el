@@ -40,8 +40,15 @@
 
 (defun t3-shell-suggest--remove ()
   (when t3-shell-suggest--overlay
+    (remove-hook 'after-change-functions #'t3-shell-suggest--after-change t)
     (delete-overlay t3-shell-suggest--overlay)
     (setq t3-shell-suggest--overlay nil)))
+
+(defun t3-shell-suggest--after-change (beg &rest _)
+  "Take the suggestion away when text reaches the prompt at BEG.
+A command of another buffer writes there too, and only its own
+`post-command-hook' runs."
+  (when (>= beg t3-shell--input-start) (t3-shell-suggest-update)))
 
 (defun t3-shell-suggest-update ()
   "Show or remove the suggestion at the end of this composer."
@@ -54,6 +61,7 @@
       (t3-shell-suggest--remove)
       ;; The viewport turns its compose page into a reading page in the same buffer.
       (add-hook 'change-major-mode-hook #'t3-shell-suggest--remove nil t)
+      (add-hook 'after-change-functions #'t3-shell-suggest--after-change nil t)
       (setq t3-shell-suggest--overlay (make-overlay (point-max) (point-max)))
       (overlay-put t3-shell-suggest--overlay 't3-shell-suggestion text)
       (overlay-put t3-shell-suggest--overlay 'after-string

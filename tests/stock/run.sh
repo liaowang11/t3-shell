@@ -102,13 +102,15 @@ if [[ -n ${T3_SCREENS_DIR:-} && ${T3_WEB_SCREENS:-1} != 0 ]]; then
   for _ in $(seq 1 120); do [[ -f $T3_WEB_SCREEN_REQUEST.ready ]] && break; sleep 0.5; done
   [[ -f $T3_WEB_SCREEN_REQUEST.ready ]] || { echo "web client did not pair; see $FIXTURE/web-screens.log" >&2; exit 1; }
 fi
+# Kept drafts and other state stay in the fixture, not in the developer's Emacs directory.
+mkdir -p "$FIXTURE/emacs"
 set +e
 if [[ -n ${T3_SCREENS_DIR:-} ]]; then
   # Terminal Emacs in a pty; the scenario's `t3-stock-snap' calls save PNGs into T3_SCREENS_DIR.
   timeout "${T3_SCENARIO_TIMEOUT:-300}" uv run --quiet "$here/tty-screens.py" "$T3_SCREENS_DIR" -- \
-    emacs -Q -nw -L "$repo" --eval "(setq frame-background-mode 'light)" -l "$here/$scenario.el"
+    emacs -Q --init-directory "$FIXTURE/emacs" -nw -L "$repo" --eval "(setq frame-background-mode 'light)" -l "$here/$scenario.el"
 else
-  timeout "${T3_SCENARIO_TIMEOUT:-300}" emacs -Q --batch -L "$repo" -l "$here/$scenario.el" </dev/null
+  timeout "${T3_SCENARIO_TIMEOUT:-300}" emacs -Q --init-directory "$FIXTURE/emacs" --batch -L "$repo" -l "$here/$scenario.el" </dev/null
 fi
 status=$?
 set -e

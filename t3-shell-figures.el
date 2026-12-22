@@ -253,6 +253,17 @@ With no such frame, ask the selected frame."
 (defun t3-shell-figures--identity (figure)
   (cons (car figure) (nth 1 figure)))
 
+(defun t3-shell-figures--underline (start end show)
+  "Let the faces between START and END underline the text when SHOW is non-nil.
+Emacs draws a link's underline across an image that covers it."
+  (while (< start end)
+    (let* ((next (next-single-property-change start 'face nil end))
+           (face (get-text-property start 'face))
+           (faces (remove '(:underline nil) (if (and (listp face) (not (keywordp (car face)))) face (list face)))))
+      (when face
+        (put-text-property start next 'face (if show faces (cons '(:underline nil) faces))))
+      (setq start next))))
+
 (defun t3-shell-figures-apply (start end &optional waiting-only)
   "Draw the figures marked between START and END from the figure cache.
 Runs whose fallback text is split (for example by a quote prefix) stay text.
@@ -287,8 +298,10 @@ must not refetch figures that were drawn and later evicted."
                       (remove-text-properties pos next '(t3-shell-figure-waiting nil)))
                     (if (and display (not pending))
                         (progn (put-text-property pos next 'display display)
+                               (t3-shell-figures--underline pos next nil)
                                (t3-shell-figures--track-width))
-                      (remove-text-properties pos next '(display nil)))
+                      (remove-text-properties pos next '(display nil))
+                      (t3-shell-figures--underline pos next t))
                     (when (and (eq (car figure) 'mermaid) (not (get-text-property pos 'keymap)))
                       (put-text-property pos next 'keymap t3-shell-figures-map))))
                 (setq pos next)))))

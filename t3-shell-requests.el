@@ -200,8 +200,8 @@ The provider names both by the same reference."
                           (buffer-list))))
     (unless (t3-shell-requests--item session request-id)
       (user-error "Approval %s is no longer in this transcript" request-id))
-    (pop-to-buffer (or known (generate-new-buffer (format "*T3 Request: %s / %s / %s*" (t3-shell-env-label env)
-                                                          (t3-shell-session-thread-id session) request-id))))
+    (pop-to-buffer (or known (generate-new-buffer (format "*T3 Request: %s*"
+                                                          (t3-shell--one-line (t3-shell-session-title session))))))
     (unless known
       (t3-shell-request-view-mode)
       ;; Answered elsewhere: the header says so.

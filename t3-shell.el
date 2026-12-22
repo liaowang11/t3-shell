@@ -483,8 +483,11 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
    ((t3-shell-session-thread-id session)
     (propertize "  ◔ Opening thread…\n\n" 'face 't3-shell-dim))
    (t
-    (let ((env (t3-shell-session-env session)))
-      (concat (propertize "  New T3 thread" 'face 't3-shell-fragment-label)
+    (let* ((env (t3-shell-session-env session))
+           (side (plist-get (t3-shell-session-draft session) :side-parent))
+           (parent (and side (t3-shell-string (alist-get 'title (t3-shell-row env side))))))
+      (concat (propertize (if side "  New side chat" "  New T3 thread") 'face 't3-shell-fragment-label)
+              (when parent (propertize (format " of \"%s\"" (t3-shell--one-line parent)) 'face 't3-shell-dim))
               (propertize (format " in %s on %s\n" (t3-shell-project-name env (t3-shell-session-project-id session))
                                   (t3-shell-env-label env))
                           'face 't3-shell-dim)

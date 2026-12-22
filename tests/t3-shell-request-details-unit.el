@@ -57,6 +57,16 @@
         (mapc #'kill-buffer details)
         (mapc #'kill-buffer shells)))))
 
+(ert-deftest t3-shell-request-view-is-named-after-the-thread ()
+  "The ids are in the text; in the mode line they hide everything else."
+  (let ((shell (t3-shell-request-test--shell "https://one" "env1" "th1" '("rq1"))) view)
+    (save-window-excursion
+      (unwind-protect
+          (progn (with-current-buffer shell (setq view (window-buffer (t3-shell-view-request "rq1"))))
+                 (should (equal "*T3 Request: same title*" (buffer-name view))))
+        (when view (kill-buffer view))
+        (kill-buffer shell)))))
+
 (ert-deftest t3-shell-request-arrival-protects-composition-but-keeps-manual-jump ()
   (let ((shell (t3-shell-request-test--shell "https://one" "env1" "th1" '("rq1"))))
     (unwind-protect

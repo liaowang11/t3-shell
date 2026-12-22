@@ -154,7 +154,7 @@ This is stock's composer stash."
 (defun t3-shell-stash--label (entry)
   (let ((text (string-trim (substring-no-properties (plist-get entry :string))))
         (files (plist-get entry :files)))
-    (format "%s  %s%s" (substring (plist-get entry :created) 0 16)
+    (format "%s  %s%s" (string-replace "T" " " (substring (plist-get entry :created) 0 16))
             (truncate-string-to-width (car (split-string (if (string-empty-p text) "(no text)" text) "\n")) 60 nil nil "…")
             (if files (format "  [%s]" (mapconcat (lambda (f) (plist-get f :name)) files ", ")) ""))))
 

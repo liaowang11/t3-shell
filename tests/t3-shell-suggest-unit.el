@@ -52,6 +52,15 @@
     (run-hooks 'post-command-hook)
     (should (= 1 (length (t3-shell-suggest-test--shown))))))
 
+;; `t3-shell-insert-context' writes from another buffer, whose command ends there.
+(ert-deftest t3-shell-suggest-gives-way-to-text-from-another-buffer ()
+  (t3-shell-suggest-test--with-shell
+    (t3-shell-suggest-test--offer env "Run the tests")
+    (should (t3-shell-suggest-test--shown))
+    (with-temp-buffer
+      (with-current-buffer shell (goto-char (point-max)) (insert "@src/a.el")))
+    (should-not (t3-shell-suggest-test--shown))))
+
 (ert-deftest t3-shell-suggest-never-stands-beside-a-draft-or-a-running-turn ()
   (t3-shell-suggest-test--with-shell
     (t3-shell-suggest-test--offer env "Run the tests")
