@@ -37,11 +37,16 @@
             t3-shell-forge--ref (t3-shell-forge--reference issue))
       (cl-letf (((symbol-function 'yes-or-no-p) (lambda (text) (should (string-search "ENG-44" text)) t))
                 ((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Read a one-line comment")))
-                ((symbol-function 'read-string-from-buffer)
-                 (lambda (prompt _) (should (string-search "Fix build" prompt)) "Draft comment\nsecond line"))
                 ((symbol-function 'completing-read) (lambda (_ choices &rest _) (car choices)))
                 ((symbol-function 't3-shell-request) (lambda (_ method params &rest _) (push (cons method params) writes))))
-        (t3-shell-forge-comment)
+        (save-window-excursion
+          (t3-shell-forge-comment)
+          (should-not writes)
+          (insert "Draft comment\nsecond line")
+          (t3-shell-dashboard-send)
+          (t3-shell-dashboard--unlock)
+          (set-buffer-modified-p nil)
+          (kill-buffer))
         (should (equal "issue-comment" (caar writes)))
         (should (equal "12019" (alist-get 'key (cdar writes))))
         (should (equal "internal" (alist-get 'audience (cdar writes))))
@@ -147,3 +152,134 @@
     (should (equal 2 (alist-get 'number (get-text-property (point) 't3-shell-forge-row))))
     (t3-shell-dashboard-previous-row)
     (should (equal 1 (alist-get 'number (get-text-property (point) 't3-shell-forge-row))))))
+
+(defun t3-shell-forge-unit--pr (number &optional title)
+  "A pull request row NUMBER named TITLE."
+  `((projectId . "p") (repository . "o/r") (host . "h") (number . ,number) (state . "open")
+    (title . ,(or title (format "Change %d" number))) (url . "https://h.invalid/1")
+    (updatedAt . ,(format "2026-12-01T00:%02d:%02dZ" (- 59 (/ number 60)) (- 59 (% number 60))))))
+
+(defmacro t3-shell-forge-unit--in-window (mode &rest body)
+  "Run BODY in a MODE buffer shown in the selected window, bound to host `env'."
+  (declare (indent 1))
+  `(save-window-excursion
+     (let ((env (t3-shell-env--make :url "unit" :name "Unit" :id "one" :state 'connected)))
+       (with-temp-buffer
+         (switch-to-buffer (current-buffer))
+         (funcall ,mode)
+         (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one" t3-shell-forge--kind 'pr
+               t3-shell-dashboard--refresh (if (eq ,mode 't3-shell-forge-mode) #'t3-shell-forge--fetch #'t3-shell-forge--reload)
+               revert-buffer-function (lambda (&rest _) (t3-shell-dashboard-refresh)))
+         (cl-letf (((symbol-function 't3-shell-markdown-render) #'identity)
+                   ((symbol-function 't3-shell-age) (lambda (_) "1d"))
+                   ((symbol-function 'message) #'ignore))
+           ,@body)))))
+
+(ert-deftest t3-shell-forge-comment-survives-a-no-a-refusal-and-a-reload ()
+  "The comment stays in its buffer until the server takes it, whatever happens to the page."
+  (t3-shell-forge-unit--in-window #'t3-shell-forge-detail-mode
+    (let ((page (current-buffer)) (answer nil) prompt requests
+          (detail (append '((capabilities (comment . t)) (viewerPermissions (comment . t)) (viewer . "bill"))
+                          (t3-shell-forge-unit--pr 1))))
+      (setq t3-shell-forge--detail detail t3-shell-forge--ref (t3-shell-forge--reference detail))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (text) (setq prompt text) answer))
+                ((symbol-function 't3-shell-request)
+                 (lambda (_ method params callback &rest _) (push (list method params callback) requests))))
+        (t3-shell-forge-comment)
+        (let ((draft (current-buffer)))
+          (should-not (eq draft page))
+          (insert "Long\n\ncomment")
+          (should-error (t3-shell-dashboard-send) :type 'user-error) ; answered no
+          (should (string-search "https://h.invalid/1" prompt))
+          (should-not requests)
+          ;; The page reloaded meanwhile: same item, new object.
+          (with-current-buffer page (setq t3-shell-forge--detail (copy-tree detail)))
+          (setq answer t)
+          (t3-shell-dashboard-send)
+          (should (equal "pr-comment" (car (car requests))))
+          (funcall (nth 2 (pop requests)) nil "Comment not acknowledged")
+          (should (equal "Long\n\ncomment" (with-current-buffer draft (buffer-string))))
+          (with-current-buffer draft (t3-shell-dashboard-send))
+          (should (equal "Long\n\ncomment" (alist-get 'body (nth 1 (car requests)))))
+          (should (equal 1 (alist-get 'number (nth 1 (car requests)))))
+          (funcall (nth 2 (pop requests)) nil nil)
+          (should-not (buffer-live-p draft))
+          ;; The page then reloads.
+          (should (equal "pr-detail" (car (car requests)))))))))
+
+(ert-deftest t3-shell-forge-refresh-reloads-every-page-shown-and-keeps-the-row ()
+  (t3-shell-forge-unit--in-window #'t3-shell-forge-mode
+    (let (requests)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_ _method params callback &rest _) (push (cons params callback) requests))))
+        (cl-flet ((page (from next)
+                    (funcall (cdr (pop requests))
+                             `((entries . ,(mapcar #'t3-shell-forge-unit--pr (number-sequence from (+ from 9))))
+                               (nextCursors . ,next))
+                             nil)))
+          (t3-shell-forge--fetch)
+          (page 1 '((p . "c1")))
+          (should (equal 1 (alist-get 'number (t3-shell-forge--row)))) ; starts on the first row
+          (t3-shell-forge-next-page)
+          (page 11 '((p . "c2")))
+          (goto-char (point-min)) (search-forward "Change 15")
+          (revert-buffer)
+          (should-not (alist-get 'cursors (car (car requests))))
+          (page 1 '((p . "c1")))
+          ;; The old list stays until the last page is in.
+          (should (= 20 (length t3-shell-forge--rows)))
+          (should (equal '((p . "c1")) (alist-get 'cursors (car (car requests)))))
+          (page 11 '((p . "c2")))
+          (should-not requests)
+          (should (= 20 (length t3-shell-forge--rows)))
+          (should (equal 15 (alist-get 'number (t3-shell-forge--row))))
+          (should (looking-back "Change 15" (pos-bol)))
+          ;; A new query starts again from one page.
+          (t3-shell-forge-search "x")
+          (page 1 '((p . "c1")))
+          (should-not requests))))))
+
+(ert-deftest t3-shell-forge-load-more-line-works-with-ret-and-names-its-key ()
+  (t3-shell-forge-unit--in-window #'t3-shell-forge-mode
+    (let (requests)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_ method params &rest _) (push (cons method params) requests))))
+        (t3-shell-forge--list `((entries . ,(list (t3-shell-forge-unit--pr 1))) (nextCursors . ((p . "c1")))) nil)
+        (goto-char (point-max)) (search-backward "Load more")
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal '((p . "c1")) (alist-get 'cursors (cdr (pop requests)))))
+        ;; A click opens the row it highlights.
+        (should (eq 't3-shell-forge-detail (key-binding [mouse-1])))
+        (t3-shell-forge-detail-mode)
+        (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one" t3-shell-forge--kind 'issue)
+        (t3-shell-forge--render '((title . "Bug") (state (name . "Open")) (url . "https://x.invalid") (body . "b") (commentsCursor . "k")))
+        (goto-char (point-min)) (search-forward "Load older comments") (backward-char)
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal "issue-comments" (car (pop requests))))))))
+
+(ert-deftest t3-shell-forge-detail-stays-where-it-was-read ()
+  "Reloading a page, or loading older comments above, keeps the line being read."
+  (t3-shell-forge-unit--in-window #'t3-shell-forge-detail-mode
+    (setq t3-shell-forge--kind 'issue)
+    (let ((detail `((title . "Bug") (state (name . "Open")) (url . "https://x.invalid") (body . "b")
+                    (comments . (((id . "c5") (body . "five\nmore")) ((id . "c6") (body . "six\nsixth line")))))))
+      (t3-shell-forge--render detail)
+      (goto-char (point-min)) (search-forward "sixth")
+      (t3-shell-forge--render (copy-tree detail))
+      (should (looking-back "sixth" (pos-bol)))
+      (push '((id . "c1") (body . "old\nolder")) (alist-get 'comments detail))
+      (t3-shell-forge--render detail)
+      (should (looking-back "sixth" (pos-bol))))))
+
+(ert-deftest t3-shell-forge-an-empty-choice-changes-nothing ()
+  (t3-shell-forge-unit--in-window #'t3-shell-forge-detail-mode
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) ""))
+              ((symbol-function 'yes-or-no-p) (lambda (_) (ert-fail "Asked about nothing")))
+              ((symbol-function 't3-shell-request) (lambda (&rest _) (ert-fail "Sent nothing"))))
+      (setq t3-shell-forge--detail '((state . "open") (headSha . "abc") (capabilities (actions . ("close")))
+                                     (viewerPermissions (actions . ("close")))))
+      (should-error (t3-shell-forge-change-state) :type 'user-error)
+      (setq t3-shell-forge--kind 'issue
+            t3-shell-forge--detail '((state (name . "Open")) (states . (((name . "Done")))) (writable . t)
+                                     (viewerPermissions (setState . t))))
+      (should-error (t3-shell-forge-change-state) :type 'user-error))))

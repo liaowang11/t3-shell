@@ -117,6 +117,23 @@ With a prefix argument N, move N rows back."
                         (message "T3: %s" error-text))
                (funcall render result)))))) 60)))
 
+;;;; Drawing
+
+(defun t3-shell-dashboard-redraw (property identity draw)
+  "Erase this view and call DRAW, leaving each window on its row.
+Each row carries its data in the text property PROPERTY; IDENTITY maps
+that to what names the row across refreshes.  When the view had no rows
+yet, start on the first one."
+  (let ((inhibit-read-only t)
+        (first (not (text-property-not-all (point-min) (point-max) property nil))))
+    (t3-shell-redraw (lambda ()
+                       (when-let* ((data (get-text-property (point) property))) (funcall identity data)))
+      (erase-buffer)
+      (funcall draw))
+    (when-let* ((start (and first (text-property-not-all (point-min) (point-max) property nil))))
+      (goto-char start)
+      (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window start)))))
+
 ;;;; Editors
 
 (defvar-local t3-shell-dashboard--save nil)
