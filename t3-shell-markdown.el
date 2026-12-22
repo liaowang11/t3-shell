@@ -871,11 +871,24 @@ Return nil when even a compact grid would be unreadable."
              (let ((cap (/ left count)))
                (mapcar (lambda (width) (min width cap)) widths)))))))
 
+;; `string-glyph-split' never returns when the current buffer is on display and
+;; shorter than STRING: Emacs then reports the composition that ends at a
+;; position as the one there.
+(defun t3-shell-markdown--glyphs (string)
+  "Split STRING into characters, keeping each composed sequence whole."
+  (let ((start 0) (length (length string)) glyphs)
+    (while (< start length)
+      (let* ((found (find-composition start (1+ start) string))
+             (end (if (and found (= (car found) start) (> (cadr found) start)) (cadr found) (1+ start))))
+        (push (substring string start end) glyphs)
+        (setq start end)))
+    (nreverse glyphs)))
+
 (defun t3-shell-markdown--wrap-cell (cell width)
   "Split CELL into lines at WIDTH, keeping text properties and whole glyphs."
   (if (<= (string-width cell) width) (list cell)
     (let ((start 0) (pos 0) (used 0) space lines)
-      (dolist (glyph (string-glyph-split cell))
+      (dolist (glyph (t3-shell-markdown--glyphs cell))
         (let ((size (string-width glyph)))
           (when (and (> pos start) (> (+ used size) width))
             (let ((end (if (equal glyph " ") pos (or space pos))))

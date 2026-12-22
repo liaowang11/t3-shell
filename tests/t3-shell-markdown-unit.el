@@ -297,6 +297,20 @@
   (should (equal '("12345" "abcd" "宽")
                  (t3-shell-markdown--wrap-cell "12345 abcd宽" 5))))
 
+;; Emacs reports the composition before a position as the one at it when the
+;; current buffer is on display and shorter than the string, so a loop over
+;; compositions never ends.  An opening shell and a viewport page are that short.
+(ert-deftest t3-shell-markdown-wraps-composed-glyphs-in-a-short-displayed-buffer ()
+  (let ((find (symbol-function 'find-composition-internal)) (calls 0))
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (cl-letf (((symbol-function 'find-composition-internal)
+                 (lambda (&rest args)
+                   (when (> (cl-incf calls) 200) (error "Endless composition search"))
+                   (apply find args))))
+        (should (equal '("types ⚠️" "warn ok") (t3-shell-markdown--wrap-cell "types ⚠️ warn ok" 8)))
+        (should (equal '("x" "👍🏽" "y") (t3-shell-markdown--glyphs "x👍🏽y")))))))
+
 (ert-deftest t3-shell-markdown-file-labels-distinguish-parents ()
   (let ((out (t3-shell-markdown-render
               "`modules/home/gui/darwin/aerospace.nix:3:2`\n\n`tests/aerospace.nix:4-7`")))
