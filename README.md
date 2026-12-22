@@ -217,7 +217,7 @@ Optional integrations (opt-in):
 
 ## Use
 
-1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a host with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically.
+1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a host with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically. `M-x t3-shell` without a connected server offers the same choices and then opens the shell.
 2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the host, project and checkout in the header before sending. Use a new worktree for parallel edits.
 3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
 4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current host and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR; then choose whether to settle or archive the conversation. The worktree cleanup check is read-only. Review branch/PR merge state and ignored files on the owning host before removing a checkout. Sending fork context back to a conversation does not merge Git changes.

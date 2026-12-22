@@ -2182,12 +2182,58 @@ Never initiate connections."
 It is used when the directory is in none; it may return nil.
 `t3-shell-projects' sets it to the first project of your saved order.")
 
+(defun t3-shell--first-run (continue)
+  "Offer the ways to reach a T3 server, and call CONTINUE once one is connected."
+  (let* ((configured "Connect the configured servers")
+         (choices (append (and t3-shell-servers (list configured)) '("Pair with a server" "Connect with a token")))
+         (choice (t3-shell-read-choice (format-prompt "No T3 server is connected" (car choices)) choices nil (car choices)))
+         (settled (lambda (env failure)
+                    ;; Not from this handler: CONTINUE may read from the minibuffer.
+                    (if env (run-at-time 0 nil continue)
+                      (message "T3 Shell: %s" (or failure "could not connect; M-x t3-shell-connections says why")))))
+         (done (lambda (env failure) (funcall settled (and (null failure) env) failure))))
+    (pcase choice
+      ((pred (equal configured))
+       (t3-shell-connect-configured (lambda (envs) (funcall settled (car envs) nil))))
+      ("Pair with a server"
+       (pcase-let ((`(,input ,code ,name ,_ ,label) (t3-shell--read-pair-interactive)))
+         (t3-shell-pair input code name done label)))
+      (_ (let ((default "http://127.0.0.1:3773"))
+           (t3-shell-connect (read-string (format-prompt "T3 server URL" default) nil nil default)
+                             (read-passwd "T3 token: ") nil done))))))
+
+(defun t3-shell--shell-window ()
+  "This window or another of this frame that shows a shell or its viewport."
+  (seq-find (lambda (window)
+              (with-current-buffer (window-buffer window)
+                (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)))
+            (window-list nil 'no-minibuffer (selected-window))))
+
 ;;;###autoload
-(defun t3-shell (&optional arg)
+(defun t3-shell-toggle ()
+  "Hide the T3 shell on this frame, or show this project's most recent one.
+Outside every project, show the most recent shell.  Without any, start one
+as `t3-shell' does."
+  (interactive)
+  (if-let* ((window (t3-shell--shell-window)))
+      (quit-window nil window)
+    (let* ((home (t3-shell-project-for-directory default-directory))
+           (shell (seq-find (lambda (buffer)
+                              (when-let* ((session (t3-shell-buffer-session buffer)))
+                                (or (null home)
+                                    (and (eq (car home) (t3-shell-session-env session))
+                                         (equal (alist-get 'id (cdr home)) (t3-shell-session-project-id session))))))
+                            (t3-shell-buffers))))
+      (if shell (t3-shell--display-buffer shell) (call-interactively #'t3-shell)))))
+
+;;;###autoload
+(defun t3-shell (&optional arg interactive)
   "Open a T3 Code shell for the current project.
 Without ARG follow `t3-shell-session-strategy'; with \\[universal-argument]
-start a new thread; with \\[universal-argument] \\[universal-argument] pick."
-  (interactive "P")
+start a new thread; with \\[universal-argument] \\[universal-argument] pick.
+When no server is connected, offer the ways to reach one, but only when
+INTERACTIVE."
+  (interactive "P\np")
   (let ((directory default-directory)
         (candidates (seq-filter (lambda (env) (memq (t3-shell-env-state env) '(connected connecting)))
                                 (t3-shell-environments)))
@@ -2195,9 +2241,12 @@ start a new thread; with \\[universal-argument] \\[universal-argument] pick."
     (t3-shell--ensure-connected
      (lambda (envs)
        (if (null envs)
-           (if (seq-some #'t3-shell-env-ready-p candidates)
-               (message "T3 Shell: could not load the project list; refresh the sidebar and retry")
-             (message "T3 Shell: no connected server; run M-x t3-shell-connect-configured or M-x t3-shell-connect"))
+           (cond
+            ((seq-some #'t3-shell-env-ready-p candidates)
+             (message "T3 Shell: could not load the project list; refresh the sidebar and retry"))
+            ((and interactive (null candidates))
+             (t3-shell--first-run (lambda () (let ((default-directory directory)) (t3-shell arg)))))
+            (t (message "T3 Shell: no connected server; run M-x t3-shell-connect-configured or M-x t3-shell-connect")))
          (let* ((env (t3-shell--environment-for-directory
                       directory envs (seq-difference candidates envs #'eq)))
                 (matched (cdr (t3-shell-project-for-directory directory env)))
