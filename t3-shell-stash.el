@@ -29,7 +29,9 @@
   "Where stashed prompts and copies of their attachments are kept."
   :type 'directory :group 't3-shell)
 
-(defconst t3-shell-stash-max-entries 20 "Stock MAX_STASH_ENTRIES.")
+(defconst t3-shell-stash-max-entries 20
+  "Stock MAX_STASH_ENTRIES.
+Prompts saved when their shell died have a limit of their own, this many too.")
 
 (defun t3-shell-stash--index-file () (expand-file-name "index.eld" t3-shell-stash-directory))
 
@@ -107,7 +109,9 @@ Those are mentions and references."
 
 (defun t3-shell-stash-save-composition (composition)
   "Save COMPOSITION (:string :files :thread) to the stash.
-The prompt stays as it is.  Returns the saved entries count."
+The prompt stays as it is.  Past `t3-shell-stash-max-entries' the
+oldest entry of the same kind, stashed or saved when its shell died,
+makes room.  Returns the entries count."
   (let ((string (or (plist-get composition :string) ""))
         (files (plist-get composition :files)))
     (when (and (string-blank-p string) (null files))
@@ -118,10 +122,14 @@ The prompt stays as it is.  Returns the saved entries count."
                         :string (t3-shell-stash--printable string)
                         :files (t3-shell-stash--copy-files dir files)
                         :thread (plist-get composition :thread)))
-           (entries (cons entry (t3-shell-stash-entries))))
-      (mapc #'t3-shell-stash--drop (nthcdr t3-shell-stash-max-entries entries))
-      (t3-shell-stash--save (seq-take entries t3-shell-stash-max-entries))
-      (length (seq-take entries t3-shell-stash-max-entries)))))
+           (entries (cons entry (t3-shell-stash-entries)))
+           (saved (and (plist-get entry :thread) t))
+           (over (nthcdr t3-shell-stash-max-entries
+                         (seq-filter (lambda (e) (eq saved (and (plist-get e :thread) t))) entries)))
+           (kept (seq-remove (lambda (e) (memq e over)) entries)))
+      (mapc #'t3-shell-stash--drop over)
+      (t3-shell-stash--save kept)
+      (length kept))))
 
 (defun t3-shell-stash--require-prompt ()
   "Signal a `user-error' unless this buffer has a T3 Shell prompt."

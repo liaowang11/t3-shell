@@ -89,6 +89,27 @@
      (should (equal "prompt 21" (plist-get (car (t3-shell-stash-entries)) :string)))
      (should (= 20 (length (directory-files t3-shell-stash-directory nil "\\`[0-9]")))))))
 
+;; Prompts saved on their own, when a shell dies, never push out one the user set aside,
+;; and a full stash never swallows such a prompt.
+(ert-deftest t3-shell-stash-saved-drafts-and-stashed-prompts-have-their-own-limit ()
+  (t3-shell-stash-unit--with-shell
+   (let ((kept (lambda (thread)
+                 (cl-loop for e in (t3-shell-stash-entries)
+                          when (eq thread (and (plist-get e :thread) t)) collect (plist-get e :string)))))
+     (t3-shell-stash-save-composition '(:string "mine"))
+     (dotimes (i 21)
+       (t3-shell-stash-save-composition (list :string (format "auto %d" i) :thread (format "t%d" i))))
+     (should (equal '("mine") (funcall kept nil)))
+     (should (= 20 (length (funcall kept t))))
+     (should-not (member "auto 0" (funcall kept t)))
+     (dotimes (i 20) (t3-shell-stash-save-composition (list :string (format "mine %d" i))))
+     (should (= 20 (length (funcall kept nil))))
+     (should-not (member "mine" (funcall kept nil)))
+     (should (= 20 (length (funcall kept t))))
+     ;; The copies of dropped entries go with them.
+     (should (= 40 (length (seq-filter #'file-directory-p
+                                       (directory-files t3-shell-stash-directory t "\\`[^.]"))))))))
+
 (ert-deftest t3-shell-stash-keeps-duplicate-basenames-and-cleans-empty-dir ()
   (t3-shell-stash-unit--with-shell
    (let* ((d1 (make-temp-file "t3-dup1-" t))
