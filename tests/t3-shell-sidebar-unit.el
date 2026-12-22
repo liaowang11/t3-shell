@@ -68,6 +68,9 @@
           (window-selection-change-functions nil) (window-buffer-change-functions nil)
           (t3-shell-client-state-functions nil)
           (shells (mapcar (lambda (id) (t3-shell--session-buffer (t3-shell-make-session env id))) '("a" "b")))
+          ;; Emacs calls the default functions with the frame, a buffer's own with its window.
+          (changed (lambda () (dolist (function (default-value 'window-buffer-change-functions))
+                                (funcall function (selected-frame)))))
           (marked (lambda ()
                     (with-current-buffer t3-shell-sidebar--buffer-name
                       (let ((overlay t3-shell-sidebar--current-overlay))
@@ -82,10 +85,10 @@
             (should (string-match-p "\\`.*Second.*\n.*alpha · my_codex\n\\'" (funcall marked)))
             (select-window (get-buffer-window (cadr shells)))
             (switch-to-buffer (car shells))
-            (run-hook-with-args 'window-buffer-change-functions (selected-frame))
+            (funcall changed)
             (should (string-match-p "\\`.*First.*\n.*alpha · Claude\n\\'" (funcall marked)))
             (switch-to-buffer "*scratch*")
-            (run-hook-with-args 'window-buffer-change-functions (selected-frame))
+            (funcall changed)
             (should (string-search "First" (funcall marked)))
             (with-current-buffer t3-shell-sidebar--buffer-name (t3-shell-sidebar-render))
             (should (string-search "First" (funcall marked)))

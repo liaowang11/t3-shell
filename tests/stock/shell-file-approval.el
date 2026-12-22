@@ -22,6 +22,8 @@
           (ask (lambda (shell expected)
                  (t3-shell-test-type shell "Change the file")
                  (t3-shell-test-wait "the request" (lambda () (eq 'blocked (t3-shell-test-status shell))) 90)
+                 ;; T3 lists the thread as waiting a moment before the request arrives.
+                 (t3-shell-test-wait "its card" (lambda () (t3-shell-test-text shell "View (v)")) 20)
                  (switch-to-buffer shell)
                  (delete-other-windows)
                  (t3-shell-jump-to-request)

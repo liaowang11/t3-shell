@@ -131,6 +131,9 @@
         ;; A buffer that changed while no window showed it.
         (t3-shell-ui-fill-window window)
         (should (equal "only\nmore\nT3> draft" (funcall screen window)))
+        (set-window-start window (funcall at "more"))
+        (t3-shell-ui-fill-window window)
+        (should (equal "only\nmore\nT3> draft" (funcall screen window)))
         ;; A draft that fills the window by itself keeps its start.
         (save-excursion (goto-char (point-max)) (insert (funcall lines 1 60)))
         (set-window-start window t3-shell-ui--end)

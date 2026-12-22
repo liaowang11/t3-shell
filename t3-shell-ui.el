@@ -2150,15 +2150,15 @@ Return the new value of `t3-shell-ui--blocks'."
                      (nreverse shown)))))
 
 ;; The text a window starts on can go away: rewound turns, or a new thread's introduction.  The
-;; start is then the prompt, and Emacs alone leaves the transcript out of sight above empty lines.
+;; start that Emacs keeps for a hidden buffer moves down with text added above it.  Either way
+;; the transcript would be out of sight above empty lines.
 (defun t3-shell-ui-fill-window (window)
-  "If WINDOW starts below the transcript and has room, show the end of the transcript too."
+  "If WINDOW has room left below the end of its buffer, show more from above."
   (with-current-buffer (window-buffer window)
-    (when (>= (window-start window) t3-shell-ui--end)
-      (save-excursion
-        (goto-char (point-max))
-        (vertical-motion (- 1 (window-body-height window)) window)
-        (when (< (point) (window-start window)) (set-window-start window (point) t))))))
+    (save-excursion
+      (goto-char (point-max))
+      (vertical-motion (- 1 (window-body-height window)) window)
+      (when (< (point) (window-start window)) (set-window-start window (point) t)))))
 
 (defun t3-shell-ui-update (blocks)
   "Show BLOCKS, a list of (KEY . STRING), above the prompt.
@@ -2193,7 +2193,8 @@ stay on the text they are on; one after the last line stays there."
           (unless (= start (window-start window))
             (set-window-start window (save-excursion (goto-char start) (line-beginning-position)) t))
           (set-window-point window window-point)
-          (when in-transcript (t3-shell-ui-fill-window window)))
+          (when (and in-transcript (>= (window-start window) t3-shell-ui--end))
+            (t3-shell-ui-fill-window window)))
         (dolist (place t3-shell-ui--places) (set-marker place nil))))
     (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
       (t3-shell-ui-sync-evil-overlay))))
