@@ -175,7 +175,7 @@ This is stock's composer stash."
     (while (< pos end)
       (let ((next (next-single-property-change pos 't3-shell-mention nil end)))
         (when (get-text-property pos 't3-shell-mention)
-          (add-text-properties pos next '(face t3-shell-mention font-lock-face t3-shell-mention)))
+          (add-text-properties pos next '(face t3-shell-mention font-lock-face t3-shell-mention rear-nonsticky t)))
         (setq pos next))))
   (when (and (fboundp 't3-shell-links--input-chips) (fboundp 't3-shell-links-records))
     (when-let* ((records (t3-shell-links-records (buffer-substring start end))))

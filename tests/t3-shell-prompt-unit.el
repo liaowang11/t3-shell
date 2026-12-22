@@ -209,5 +209,85 @@ An answer is the text to return, or `default' for what RET would take."
     (should-not calls)
     (should (equal (list shell) (t3-shell-buffers)))))
 
+;; A picker opens when its list arrives, by when the user may be elsewhere.
+(ert-deftest t3-shell-prompt-late-picker-reports-and-does-not-interrupt ()
+  (t3-shell-prompt-test--with-shell
+    (let (reply messages)
+      (cl-letf (((symbol-function 't3-shell-request) (lambda (_env _method _params callback) (setq reply callback)))
+                ((symbol-function 'run-at-time) (lambda (_time _repeat function &rest args) (apply function args)))
+                ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "A picker opened")))
+                ((symbol-function 'message)
+                 (lambda (format &rest args) (when format (push (apply #'format-message format args) messages)))))
+        (t3-shell-set-effort)
+        (funcall reply t3-shell-prompt-test--models nil)
+        (should (equal '("This model has no reasoning setting") messages))
+        ;; From another buffer it only says that the list is there.
+        (setq t3-shell--launch-options nil messages nil)
+        (let ((this-command 't3-shell-set-model)) (t3-shell-set-model))
+        (with-temp-buffer
+          (switch-to-buffer (current-buffer))
+          (funcall reply t3-shell-prompt-test--models nil)
+          (switch-to-buffer shell))
+        (should t3-shell--launch-options)
+        (should (string-search "C-c C-v" (car messages)))))))
+
+;;;; Visiting
+
+(ert-deftest t3-shell-prompt-visits-only-in-a-focused-frame ()
+  (t3-shell-prompt-test--with-shell
+    (let ((focus nil))
+      (puthash "t1" (list (cons 'id "t1") (cons 'unread t)) (t3-shell-rows env))
+      (cl-letf (((symbol-function 'frame-focus-state) (lambda (&optional _frame) focus)))
+        (t3-shell--maybe-visit)
+        (should-not calls)
+        (should (eq t (alist-get 'unread (t3-shell-session-row session))))
+        ;; Coming back to Emacs is the visit.  A terminal that cannot tell counts as focused.
+        (setq focus 'unknown)
+        (funcall after-focus-change-function)
+        (should (equal "visit" (alist-get 'action (cdar calls))))))))
+
+;;;; Mentions
+
+(ert-deftest t3-shell-prompt-mention-survives-text-typed-after-it ()
+  (t3-shell-prompt-test--with-shell
+    (cl-letf (((symbol-function 't3-shell-request-sync)
+               (lambda (&rest _) '((cwd . "/w") (paths . ("src/a.el"))))))
+      (insert "@src/a.el")
+      (t3-shell-compose--search-files session "src/a.el")
+      (t3-shell-compose--mark-mention session t3-shell--input-start "src/a.el")
+      (delete-char -1)
+      (insert-and-inherit ", please")
+      (should (equal '("/w" "src/a.el") (t3-shell-compose-mentions)))
+      (should-not (get-text-property (1- (point)) 'face)))))
+
+(ert-deftest t3-shell-prompt-file-search-forgets-old-answers ()
+  (t3-shell-prompt-test--with-shell
+    (let ((files nil) (asked 0) (now 1000.0))
+      (cl-letf (((symbol-function 't3-shell-request-sync)
+                 (lambda (&rest _) (cl-incf asked) `((cwd . "/w") (paths . ,files))))
+                ((symbol-function 'float-time) (lambda (&rest _) now)))
+        (should-not (nth 1 (t3-shell-compose--search-files session "new")))
+        (t3-shell-compose--search-files session "new")
+        (should (= 1 asked))
+        ;; Meanwhile the agent creates the file.
+        (setq files '("new.ts") now 1016.0)
+        (should (equal '("new.ts") (nth 1 (t3-shell-compose--search-files session "new"))))))))
+
+(ert-deftest t3-shell-prompt-names-the-key-of-the-next-request ()
+  (t3-shell-prompt-test--with-shell
+    (t3-shell-prompt-test--items session (t3-shell-prompt-test--approval "r1") (t3-shell-prompt-test--approval "r2"))
+    (let (messages)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env _method _params callback &rest _) (funcall callback nil nil)))
+                ((symbol-function 'message)
+                 (lambda (format &rest args) (when format (push (apply #'format-message format args) messages)))))
+        (t3-shell-respond "r2" "accept")
+        (should (= (point) (point-max)))
+        (should (string-search "C-c C-a" (car messages)))
+        (t3-shell-prompt-test--items session (t3-shell-prompt-test--approval "r1"))
+        (setq messages nil)
+        (t3-shell-respond "r1" "accept")
+        (should-not messages)))))
+
 (provide 't3-shell-prompt-unit)
 ;;; t3-shell-prompt-unit.el ends here

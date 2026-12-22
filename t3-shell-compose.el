@@ -159,15 +159,21 @@ That is its thread, a side chat draft's parent, or its draft project."
               (and (consp value) (car value)))
           (funcall call))))))
 
+(defconst t3-shell-compose--file-cache-seconds 15
+  "How long a file search answer holds; the agent creates files meanwhile.")
+
 (defun t3-shell-compose--search-files (session query)
-  "T3's file matches for QUERY as (CWD PATHS TRUNCATED), cached per query."
+  "T3's file matches for QUERY as (CWD PATHS TRUNCATED TIME).
+They are kept for `t3-shell-compose--file-cache-seconds'."
   (t3-shell-compose--sync-cache-checkout session)
   (unless t3-shell-compose--file-cache
     (setq t3-shell-compose--file-cache (make-hash-table :test #'equal)))
-  (or (gethash query t3-shell-compose--file-cache)
+  (or (when-let* ((entry (gethash query t3-shell-compose--file-cache))
+                  ((< (- (float-time) (or (nth 3 entry) (float-time))) t3-shell-compose--file-cache-seconds)))
+        entry)
       (when-let* ((result (t3-shell-compose--call session "draft-search-files" `((query . ,query)))))
         (puthash query (list (alist-get 'cwd result) (append (alist-get 'paths result) nil)
-                             (t3-shell-truthy (alist-get 'truncated result)))
+                             (t3-shell-truthy (alist-get 'truncated result)) (float-time))
                  t3-shell-compose--file-cache))))
 
 (defun t3-shell-compose--instance (session)
@@ -257,7 +263,8 @@ They are cached per provider and checkout."
                              (and t3-shell-compose--file-cache
                                   (hash-table-values t3-shell-compose--file-cache))))))
     (when (and cwd (equal (buffer-substring-no-properties start (min end (point-max))) (concat "@" path)))
-      (add-text-properties start end `(t3-shell-mention ,path t3-shell-mention-cwd ,cwd
+      ;; Not rear-sticky: text typed after the mention is no part of it.
+      (add-text-properties start end `(t3-shell-mention ,path t3-shell-mention-cwd ,cwd rear-nonsticky t
                                        face t3-shell-mention font-lock-face t3-shell-mention
                                        help-echo ,(format "Mention of %s" path)))
       (when (or (= end (point-max)) (not (memq (char-after end) '(?\s ?\n))))
