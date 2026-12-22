@@ -44,7 +44,9 @@
               (should (process-live-p process))
               (process-send-string process "pwd > terminal-path\n")
               (let ((deadline (+ 3 (float-time))))
-                (while (and (< (float-time) deadline) (not (file-exists-p (expand-file-name "terminal-path" root))))
+                ;; The shell creates the file before pwd writes to it.
+                (while (and (< (float-time) deadline)
+                            (zerop (or (file-attribute-size (file-attributes (expand-file-name "terminal-path" root))) 0)))
                   (accept-process-output process 0.05)))
               (with-temp-buffer
                 (insert-file-contents (expand-file-name "terminal-path" root))
