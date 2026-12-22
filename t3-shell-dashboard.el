@@ -34,10 +34,13 @@
   (unless (functionp t3-shell-dashboard--refresh) (user-error "Not in a T3 dashboard"))
   (funcall t3-shell-dashboard--refresh))
 
+(defun t3-shell-dashboard--buffer-name (env title)
+  "The name of the buffer showing TITLE on ENV."
+  (format "*T3 %s · %s*" title (t3-shell-env-display-label env t)))
+
 (defun t3-shell-dashboard-open (env title mode refresh)
   "Open TITLE on ENV, using MODE and REFRESH."
-  (let* ((label (t3-shell-env-display-label env t))
-         (buffer (get-buffer-create (format "*T3 %s · %s*" title label))))
+  (let ((buffer (get-buffer-create (t3-shell-dashboard--buffer-name env title))))
     (with-current-buffer buffer
       (unless (and (derived-mode-p mode) (eq env t3-shell-dashboard--env)
                    (equal (t3-shell-env-id env) t3-shell-dashboard--id))
@@ -46,7 +49,8 @@
         (funcall mode))
       (setq t3-shell-dashboard--env env t3-shell-dashboard--id (t3-shell-env-id env)
             t3-shell-dashboard--refresh refresh
-            header-line-format (list (propertize (concat " " title "  ") 'face 'bold) label
+            header-line-format (list (propertize (concat " " (string-replace "%" "%%" title) "  ") 'face 'bold)
+                                     (string-replace "%" "%%" (t3-shell-env-display-label env))
                                      (if (bound-and-true-p evil-local-mode) "    g r refresh" "    g refresh") "   q close"))
       (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-dashboard-refresh)))
       (setq-local t3-shell-context-environment-function #'t3-shell-dashboard--context-env))
@@ -182,12 +186,12 @@ yet, start on the first one."
 VERB names what sending does.  Sending calls SUBMIT there with the text
 and a function to call with nil once accepted, or with an error message.
 A signal from SUBMIT leaves the text as it was.  Return the buffer."
-  (let ((buffer (get-buffer-create (format "*T3 %s · %s*" title (t3-shell-env-display-label env t)))))
+  (let ((buffer (get-buffer-create (t3-shell-dashboard--buffer-name env title))))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-dashboard-compose-mode) (t3-shell-dashboard-compose-mode))
       (t3-shell-dashboard--editor env title submit)
       (setq header-line-format
-            (list (concat (format " %s   " title)
+            (list (concat (format " %s   " (string-replace "%" "%%" title))
                           (substitute-command-keys
                            (format "\\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] %s   \
 \\[t3-shell-dashboard-cancel] cancel" verb))))))

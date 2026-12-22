@@ -9,9 +9,12 @@
     (let ((previous t3-shell-git--status))
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (_ options &rest _) (or (car (rassoc action options)) (error "%s unavailable in %S" action options))))
-                ((symbol-function 'read-string) (lambda (&rest _) "Selected file only"))
                 ((symbol-function 'yes-or-no-p) (lambda (prompt) (string-search "DEFAULT BRANCH" prompt))))
-        (call-interactively (key-binding (kbd "a"))))
+        (save-window-excursion
+          (call-interactively (key-binding (kbd "a")))
+          (when (derived-mode-p 't3-shell-dashboard-compose-mode)
+            (insert "Selected file only\n\nThe other file stays.")
+            (call-interactively (key-binding (kbd "C-c C-c"))))))
       (t3-shell-test-wait action (lambda () (and (not t3-shell-git--busy) (not (eq previous t3-shell-git--status)))) 20)
       (when (eq (get-text-property 0 'face t3-shell-git--last) 'warning) (error "%s" t3-shell-git--last)))))
 
@@ -35,6 +38,8 @@
        (t3-git-test-action view "commit")
        (unless (equal "selected file.txt" (t3-lc-git root "diff-tree" "--no-commit-id" "--name-only" "-r" "HEAD"))
          (error "Commit did not preserve the file selection"))
+       (unless (equal "Selected file only\n\nThe other file stays." (string-trim (t3-lc-git root "log" "-1" "--format=%B")))
+         (error "Commit lost its message body"))
        (let ((head (t3-lc-git root "rev-parse" "HEAD")))
          (t3-git-test-action view "push")
          (unless (and (equal head (t3-lc-git remote "rev-parse" "refs/heads/main"))

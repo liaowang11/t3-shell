@@ -162,7 +162,6 @@
                   ((symbol-function 'completing-read)
                    (lambda (_ choices &rest _)
                      (if (rassq 'git choices) (car (rassq 'git choices)) (car (rassoc choice choices)))))
-                  ((symbol-function 'read-string) (lambda (&rest _) "Save selected file"))
                   ((symbol-function 'yes-or-no-p)
                    (lambda (prompt)
                      (dolist (s '("feature/review" "example.invalid" "/host-only/checkout")) (should (string-search s prompt)))
@@ -178,12 +177,19 @@
                 (should-error (t3-shell-git-action) :type 'user-error)
                 (goto-char (point-min)) (search-forward "a, b.txt")
                 (call-interactively (key-binding (kbd "m")))
-                (should-not (t3-shell-git-action)) ; answered no
+                (t3-shell-git-action)
+                ;; The message is written in a buffer and survives a no.
+                (should (derived-mode-p 't3-shell-dashboard-compose-mode))
+                (insert "Save selected file\n\nWhy it matters.")
+                (should-error (t3-shell-dashboard-send) :type 'user-error)
                 (should-not writes)
                 (setq confirm t)
-                (t3-shell-git-action)
+                (let ((draft (current-buffer)))
+                  (t3-shell-dashboard-send)
+                  (should-not (buffer-live-p draft)))
+                (set-buffer view)
                 (should (equal ["a, b.txt"] (alist-get 'filePaths (car writes))))
-                (should (equal "Save selected file" (alist-get 'commitMessage (car writes))))
+                (should (equal "Save selected file\n\nWhy it matters." (alist-get 'commitMessage (car writes))))
                 (setq choice "push") (t3-shell-git-action)
                 (should (equal "push" (alist-get 'action (car writes))))
                 (should-not (assq 'filePaths (car writes)))
@@ -196,6 +202,97 @@
                 (should-error (t3-shell-git-action) :type 'user-error)
                 (should (= 2 (length writes))))
             (when (and (buffer-live-p view) (not (eq view buffer))) (kill-buffer view))))))))
+
+(defmacro t3-shell-review-test--git (status &rest body)
+  "Run BODY in the Git view `view' of a thread whose checkout has STATUS.
+Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
+  (declare (indent 1))
+  `(progn
+     (require 't3-shell-git)
+     (t3-shell-review-test--shell
+       (save-window-excursion
+         (let ((status ,status) actions view)
+           (cl-letf (((symbol-function 't3-shell-request)
+                      (lambda (_e method params callback &rest _)
+                        (pcase method
+                          ("git-status" (funcall callback status nil))
+                          ("git-action" (push (list params callback) actions))
+                          ("close")
+                          (_ (ert-fail method))))))
+             (unwind-protect
+                 (progn (setq view (t3-shell-git)) ,@body)
+               (when (buffer-live-p view) (kill-buffer view)))))))))
+
+(defun t3-shell-review-test--status (revision files)
+  "A Git status at REVISION whose FILES are (PATH INSERTIONS)."
+  `((refName . "main") (isDefaultRef . t) (aheadCount . 1) (behindCount . 0) (hasUpstream . t)
+    (hasWorkingTreeChanges . t) (revision . ,revision) (pr . ((number . 7) (title . "PR") (state . "open") (url . "https://h.invalid/7")))
+    (workingTree (files . ,(mapcar (lambda (f) `((path . ,(car f)) (insertions . ,(cadr f)) (deletions . 0))) files)))
+    (actions . ("commit" "push" "commit_push"))))
+
+(ert-deftest t3-shell-git-confirmation-ends-with-the-branch-and-host ()
+  "However many files are marked, the last line says what matters most."
+  (t3-shell-review-test--git (t3-shell-review-test--status
+                              "r" (mapcar (lambda (n) (list (format "file-%02d" n) 1)) (number-sequence 1 40)))
+    (t3-shell-git-toggle-marks)
+    (let (prompt)
+      (cl-letf (((symbol-function 'completing-read) (lambda (_ choices &rest _) (car (rassoc "commit_push" choices))))
+                ((symbol-function 'yes-or-no-p) (lambda (text) (setq prompt text) nil)))
+        (t3-shell-git-action)
+        (insert "Message")
+        (should-error (t3-shell-dashboard-send) :type 'user-error)
+        (set-buffer-modified-p nil) (kill-buffer))
+      (should (< (length (split-string prompt "\n")) 10))
+      (should (string-search "40 marked files" prompt))
+      (should (string-search "and 35 more" prompt))
+      (let ((last (car (last (split-string prompt "\n")))))
+        (dolist (part '("main" "DEFAULT BRANCH" "example.invalid" "/host-only/checkout" "Proceed?"))
+          (should (string-search part last)))))))
+
+(ert-deftest t3-shell-git-refresh-keeps-marks-on-files-that-did-not-change ()
+  (t3-shell-review-test--git (t3-shell-review-test--status "r1" '(("one" 1) ("two" 1) ("three" 1)))
+    (t3-shell-git-toggle-marks)
+    (setq status (t3-shell-review-test--status "r2" '(("one" 1) ("two" 5) ("four" 1))))
+    (let (said)
+      (cl-letf (((symbol-function 'message) (lambda (&rest args) (setq said (apply #'format args)))))
+        (revert-buffer))
+      (should (equal '("one") t3-shell-git--marked))
+      (should (string-search "2" said)))))
+
+(ert-deftest t3-shell-git-shows-the-outcome-when-the-shell-is-gone ()
+  (t3-shell-review-test--git (t3-shell-review-test--status "r1" '(("one" 1)))
+    (cl-letf (((symbol-function 'completing-read) (lambda (_ choices &rest _) (car (rassoc "push" choices))))
+              ((symbol-function 'yes-or-no-p) (lambda (_) t))
+              ((symbol-function 'message) #'ignore))
+      (t3-shell-git-action)
+      (should (string-search "Git active" mode-line-process))
+      (revert-buffer)                   ; a refresh does not end the action
+      (should (string-search "Git active" mode-line-process))
+      (let ((session t3-shell-git--session))
+        (kill-buffer (t3-shell-session-buffer session))
+        (funcall (cadr (car actions)) '((push (status . "pushed") (upstreamBranch . "origin/main"))) nil))
+      (should-not t3-shell-git--busy)
+      (should (string-search "Pushed origin/main" (buffer-string))))))
+
+(ert-deftest t3-shell-git-names-its-thread-and-opens-the-pull-request-with-b ()
+  (t3-shell-review-test--git (t3-shell-review-test--status "r1" '(("one" 1)))
+    (should (string-search "Git · Review me" (buffer-name)))
+    (should-not (string-search "thread-b" (buffer-name)))
+    ;; The header names the server without its URL, which would push the hints out.
+    (should-not (string-search "example.invalid" (format "%S" header-line-format)))
+    (should (eq 't3-shell-git-open-pr (key-binding "b")))
+    (should (eq 't3-shell-git-open-pr (key-binding "o")))
+    (should (string-match-p "^#7 .*b open" (buffer-string)))
+    ;; Another thread of the same title gets its own view.
+    (let ((other (t3-shell-make-session env "thread-c")) second)
+      (setf (t3-shell-session-projection other)
+            '((thread . ((id . "thread-c") (title . "Review me") (worktreePath . "/host-only/checkout")))))
+      (unwind-protect
+          (progn (with-current-buffer (t3-shell--session-buffer other) (setq second (t3-shell-git)))
+                 (should-not (eq second view))
+                 (should (eq view (with-current-buffer buffer (t3-shell-git)))))
+        (when (buffer-live-p second) (kill-buffer second))
+        (when (t3-shell-session-live-p other) (kill-buffer (t3-shell-session-buffer other)))))))
 
 (ert-deftest t3-shell-git-marks-work-like-dired ()
   (require 't3-shell-git)

@@ -34,22 +34,44 @@
       (user-error "The thread or checkout changed. Reopen Git status"))
     env))
 
+(defun t3-shell-git--files (status)
+  "The changed files of STATUS."
+  (alist-get 'files (alist-get 'workingTree status)))
+
+(defun t3-shell-git--keep-marks (status)
+  "Drop the marks on files that STATUS no longer lists as they were, and say so."
+  (let* ((old (t3-shell-git--files t3-shell-git--status)) (new (t3-shell-git--files status))
+         (find (lambda (path files) (seq-find (lambda (file) (equal path (alist-get 'path file))) files)))
+         (kept (seq-filter (lambda (path)
+                             (let ((before (funcall find path old)) (now (funcall find path new)))
+                               (and before now
+                                    (equal (alist-get 'insertions before) (alist-get 'insertions now))
+                                    (equal (alist-get 'deletions before) (alist-get 'deletions now)))))
+                           t3-shell-git--marked))
+         (dropped (- (length t3-shell-git--marked) (length kept))))
+    (when (> dropped 0)
+      (message "T3 Git: unmarked %d changed file%s" dropped (if (= dropped 1) "" "s")))
+    (setq t3-shell-git--marked kept)))
+
 (defun t3-shell-git--render (status)
-  (let* ((inhibit-read-only t) (selected (get-text-property (point) 't3-shell-git-path))
-         (branch (alist-get 'refName status)) (tree (alist-get 'workingTree status))
-         (pr (alist-get 'pr status)) (ahead (alist-get 'aheadCount status)) (behind (alist-get 'behindCount status))
-         position)
-    (unless (equal (alist-get 'revision status) (alist-get 'revision t3-shell-git--status))
-      (setq t3-shell-git--marked nil))
-    (setq t3-shell-git--status status)
-    (erase-buffer)
+  (unless (equal (alist-get 'revision status) (alist-get 'revision t3-shell-git--status))
+    (t3-shell-git--keep-marks status))
+  (setq t3-shell-git--status status)
+  (when t3-shell-git--busy (setq mode-line-process " Git active…"))
+  (t3-shell-dashboard-redraw 't3-shell-git-path #'identity (lambda () (t3-shell-git--insert status))))
+
+(defun t3-shell-git--insert (status)
+  "Insert STATUS: branch, pull request, last outcome and changed files."
+  (let ((branch (alist-get 'refName status)) (pr (alist-get 'pr status))
+        (ahead (alist-get 'aheadCount status)) (behind (alist-get 'behindCount status)))
     (insert (propertize (or branch "Detached HEAD") 'face 'bold)
             (if (t3-shell-truthy (alist-get 'isDefaultRef status)) (propertize "  default branch" 'face 'warning) "")
             (if (t3-shell-truthy (alist-get 'hasUpstream status)) "  ·  tracking upstream" "  ·  no upstream")
             (format "  ·  %d ahead  %d behind\n" ahead behind)
             (alist-get 'checkout t3-shell-git--target) "\n")
-    (when pr (insert (format "#%s  %s  ·  %s   o open\n" (alist-get 'number pr)
-                             (t3-shell--one-line (alist-get 'title pr)) (alist-get 'state pr))))
+    (when pr
+      (insert (format "#%s  %s  ·  %s   " (alist-get 'number pr) (t3-shell--one-line (alist-get 'title pr)) (alist-get 'state pr))
+              (substitute-command-keys "\\<t3-shell-git-mode-map>\\[t3-shell-git-open-pr] open\n")))
     (when t3-shell-git--last (insert "\n" t3-shell-git--last "\n"))
     (insert (propertize (substitute-command-keys
                          (concat "\n\\<t3-shell-git-mode-map>\\[t3-shell-git-mark] mark   "
@@ -69,14 +91,16 @@
     (when (and branch (t3-shell-truthy (alist-get 'hasWorkingTreeChanges status))
                (not (member "commit" (alist-get 'actions status))))
       (insert "T3 could not verify the full file list at this checkout root.\n"))
-    (dolist (file (alist-get 'files tree))
+    (dolist (file (t3-shell-git--files status))
       (let ((path (alist-get 'path file)) (start (point)))
-        (when (equal path selected) (setq position start))
         (insert (if (member path t3-shell-git--marked) (propertize "* " 'face 'success) "  ")
                 (format "+%-5d -%-5d  %s\n" (alist-get 'insertions file) (alist-get 'deletions file)
-                        (if (string-match-p "[[:cntrl:]]" path) (json-serialize path) path)))
-        (put-text-property start (point) 't3-shell-git-path path)))
-    (goto-char (or position (text-property-not-all (point-min) (point-max) 't3-shell-git-path nil) (point-min)))))
+                        (t3-shell-git--path-label path)))
+        (put-text-property start (point) 't3-shell-git-path path)))))
+
+(defun t3-shell-git--path-label (path)
+  "PATH on one line, quoted when it holds control characters."
+  (if (string-match-p "[[:cntrl:]]" path) (json-serialize path) path))
 
 (defun t3-shell-git--refresh ()
   (t3-shell-git--check)
@@ -115,8 +139,7 @@
   (when t3-shell-git--status
     (setq t3-shell-git--marked
           (seq-remove (lambda (path) (member path t3-shell-git--marked))
-                      (mapcar (lambda (file) (alist-get 'path file))
-                              (alist-get 'files (alist-get 'workingTree t3-shell-git--status)))))
+                      (mapcar (lambda (file) (alist-get 'path file)) (t3-shell-git--files t3-shell-git--status))))
     (t3-shell-git--render t3-shell-git--status)))
 
 (defun t3-shell-git-diff ()
@@ -150,59 +173,105 @@
                  (when (member (alist-get 'status pr) '("created" "opened_existing"))
                    (format "Pull request %s" (or (alist-get 'url pr) (alist-get 'number pr)))))) " · ")))
 
+(defun t3-shell-git--marked-paths ()
+  "The marked files in the order they were marked, or a user error."
+  (or (reverse t3-shell-git--marked)
+      (user-error (substitute-command-keys
+                   "Mark files with \\<t3-shell-git-mode-map>\\[t3-shell-git-mark] before committing"))))
+
 (defun t3-shell-git-action ()
   "Choose and confirm a Git action on the displayed branch and checkout.
-Answering no at the confirmation does nothing."
+A commit's message is written in a buffer that stays until the commit is
+made.  Answering no at the confirmation does nothing."
   (interactive nil t3-shell-git-mode)
-  (let* ((env (t3-shell-git--check)) (status t3-shell-git--status) (buffer (current-buffer))
-         (target t3-shell-git--target) (branch (alist-get 'refName status))
-         (choices (seq-filter (lambda (entry) (member (cdr entry) (alist-get 'actions status))) t3-shell-git--actions)))
+  (let* ((env (t3-shell-git--check)) (buffer (current-buffer))
+         (choices (seq-filter (lambda (entry) (member (cdr entry) (alist-get 'actions t3-shell-git--status)))
+                              t3-shell-git--actions)))
     (when t3-shell-git--busy (user-error "A Git action is in progress"))
     (unless choices (user-error "No Git action available. Refresh or review the checkout"))
-    (let* ((label (completing-read "Git action: " choices nil t))
-           (action (or (cdr (assoc label choices)) (user-error "Choose a Git action")))
-           (commit (string-prefix-p "commit" action))
-           (paths (when commit
-                    (or (reverse t3-shell-git--marked)
-                        (user-error (substitute-command-keys
-                                     "Mark files with \\<t3-shell-git-mode-map>\\[t3-shell-git-mark] before committing")))))
-           (subject (when commit (string-trim (read-string "Commit message: ")))))
-      (when (and subject (string-empty-p subject)) (user-error "Enter a commit message"))
-      (when (yes-or-no-p
-             (concat label " on " (t3-shell-env-display-label env t) "\n" (alist-get 'checkout target) "  [" branch "]"
-                     (when (t3-shell-truthy (alist-get 'isDefaultRef status)) "  DEFAULT BRANCH")
-                     (when commit (format "\nStage and commit %d marked file(s)\n%s\nMessage: %s" (length paths)
-                                          (mapconcat #'json-serialize paths "\n") subject))
-                     (when (and (not commit) (t3-shell-truthy (alist-get 'hasWorkingTreeChanges status)))
-                       "\nUncommitted changes stay in the checkout.")
-                     "\nProceed? "))
-        (unless (and (eq env (t3-shell-git--check)) (eq status t3-shell-git--status) (eq target t3-shell-git--target)
-                     (not t3-shell-git--busy) (or (not commit) (equal paths (reverse t3-shell-git--marked))))
-          (user-error "Git status or selection changed. Review it again"))
-        (setq t3-shell-git--busy t mode-line-process " Git active…")
-        (force-mode-line-update)
-        (t3-shell-request
-         env "git-action" `(,@target (action . ,action) (expectedBranch . ,branch) (revision . ,(alist-get 'revision status))
-                                     ,@(when commit `((filePaths . ,(vconcat paths)) (commitMessage . ,subject))))
-         (lambda (result failure)
-           (let ((summary (or failure (t3-shell-git--summary result))))
-             (message "T3 Git · %s · %s" branch summary)
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (setq t3-shell-git--busy nil mode-line-process nil)
-                 (when (eq target t3-shell-git--target)
-                   (setq t3-shell-git--last (propertize summary 'face (if failure 'warning 'success)))
-                   (when (and commit (not failure)) (setq t3-shell-git--marked nil))
-                   (t3-shell-git--refresh)))))) 180)))))
+    (let* ((label (t3-shell-read-choice "Git action: " choices))
+           (action (or (cdr (assoc label choices)) (user-error "Choose a Git action"))))
+      (if (not (string-prefix-p "commit" action)) (t3-shell-git--run label action)
+        (t3-shell-git--marked-paths)
+        (t3-shell-dashboard-compose
+         env (concat "Commit message · " (t3-shell-session-title t3-shell-git--session)) (downcase label)
+         (lambda (message done)
+           (unless (buffer-live-p buffer) (user-error "Reopen Git status and choose the action again"))
+           (with-current-buffer buffer
+             (unless (t3-shell-git--run label action message done) (user-error "Not committed")))))))))
+
+(defun t3-shell-git--confirm (label env branch paths)
+  "Ask whether to do LABEL to BRANCH on ENV, committing PATHS if any.
+The last line names the target: a long prompt scrolls the first ones away."
+  (let ((shown (seq-take paths 5)) (more (- (length paths) 5)))
+    (yes-or-no-p
+     (concat (cond (paths (concat (format "Stage and commit %d marked file%s\n" (length paths) (if (cdr paths) "s" ""))
+                                  (mapconcat (lambda (path) (concat "  " (t3-shell-git--path-label path) "\n")) shown "")
+                                  (when (> more 0) (format "  and %d more\n" more))))
+                   ((t3-shell-truthy (alist-get 'hasWorkingTreeChanges t3-shell-git--status))
+                    "Uncommitted changes stay in the checkout.\n"))
+             label " on " (t3-shell-env-display-label env t) " " (alist-get 'checkout t3-shell-git--target)
+             " [" branch (when (t3-shell-truthy (alist-get 'isDefaultRef t3-shell-git--status)) ", DEFAULT BRANCH")
+             "]. Proceed? "))))
+
+(defun t3-shell-git--run (label action &optional message done)
+  "Confirm ACTION, called LABEL, and send it; return nil if the user declines.
+MESSAGE commits the marked files.  DONE is called with nil once it
+succeeded, else with an error message."
+  (let* ((env (t3-shell-git--check)) (status t3-shell-git--status) (buffer (current-buffer))
+         (target t3-shell-git--target) (branch (alist-get 'refName status))
+         (paths (and message (t3-shell-git--marked-paths))))
+    (when t3-shell-git--busy (user-error "A Git action is in progress"))
+    (unless (member action (alist-get 'actions status)) (user-error "%s is no longer available. Review Git status" label))
+    (when (t3-shell-git--confirm label env branch paths)
+      (unless (and (eq env (t3-shell-git--check)) (eq status t3-shell-git--status) (eq target t3-shell-git--target)
+                   (not t3-shell-git--busy) (or (not message) (equal paths (reverse t3-shell-git--marked))))
+        (user-error "Git status or selection changed. Review it again"))
+      (setq t3-shell-git--busy t mode-line-process " Git active…")
+      (force-mode-line-update)
+      (t3-shell-request
+       env "git-action" `(,@target (action . ,action) (expectedBranch . ,branch) (revision . ,(alist-get 'revision status))
+                                   ,@(when message `((filePaths . ,(vconcat paths)) (commitMessage . ,message))))
+       (lambda (result failure)
+         (when done (funcall done failure))
+         (let ((summary (or failure (t3-shell-git--summary result))))
+           (message "T3 Git · %s · %s" branch summary)
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (setq t3-shell-git--busy nil mode-line-process nil)
+               (when (eq target t3-shell-git--target)
+                 (t3-shell-git--finish summary failure message branch))))))
+       180)
+      t)))
+
+(defun t3-shell-git--finish (summary failure committed branch)
+  "Show SUMMARY of an action on BRANCH, then read the status again.
+FAILURE is its error, if any; COMMITTED says it committed the marked files."
+  (setq t3-shell-git--last (propertize summary 'face (if failure 'warning 'success)))
+  (when (and committed (not failure)) (setq t3-shell-git--marked nil))
+  ;; Before the refresh, which fails when the shell or the connection is gone.
+  (t3-shell-git--render t3-shell-git--status)
+  (condition-case problem (t3-shell-git--refresh)
+    (user-error (message "T3 Git · %s · %s. Not refreshed: %s" branch summary (error-message-string problem)))))
 
 (defvar-keymap t3-shell-git-mode-map
   :parent special-mode-map
   "m" #'t3-shell-git-mark "u" #'t3-shell-git-unmark "U" #'t3-shell-git-unmark-all
   "t" #'t3-shell-git-toggle-marks "d" #'t3-shell-git-diff
-  "a" #'t3-shell-git-action "o" #'t3-shell-git-open-pr "n" #'next-line "p" #'previous-line)
+  "a" #'t3-shell-git-action "o" #'t3-shell-git-open-pr "b" #'t3-shell-git-open-pr ; the hints name the last one
+  "n" #'next-line "p" #'previous-line)
 (define-derived-mode t3-shell-git-mode special-mode "T3 Git"
   "Inspect Git status and confirm actions on a T3 checkout.")
-(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "o" "d")
+(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "b" "o" "d")
+
+;; A title is no identity: another thread may have the same one, so its id settles a clash.
+(defun t3-shell-git--title (env session target)
+  "Title the Git view of SESSION's TARGET on ENV after its thread."
+  (let* ((title (concat "Git · " (t3-shell-session-title session)))
+         (taken (get-buffer (t3-shell-dashboard--buffer-name env title)))
+         (owner (and taken (buffer-local-value 't3-shell-git--target taken))))
+    (if (or (null owner) (equal (alist-get 'threadId owner) (alist-get 'threadId target))) title
+      (format "%s [%s]" title (alist-get 'threadId target)))))
 
 ;;;###autoload
 (defun t3-shell-git ()
@@ -215,7 +284,7 @@ Answering no at the confirmation does nothing."
     (unless (and (t3-shell-env-ready-p env) (t3-shell-session-env-id session)
                  (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
       (user-error "Reconnect to the thread's original server"))
-    (t3-shell-dashboard-open env (concat "Git · " id) #'t3-shell-git-mode #'t3-shell-git--refresh)
+    (t3-shell-dashboard-open env (t3-shell-git--title env session target) #'t3-shell-git-mode #'t3-shell-git--refresh)
     (unless (and (eq session t3-shell-git--session) (equal target t3-shell-git--target))
       (setq t3-shell-git--session session t3-shell-git--target target t3-shell-git--marked nil
             t3-shell-git--status nil t3-shell-git--last nil)
