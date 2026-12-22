@@ -36,8 +36,10 @@
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
+(declare-function t3-shell-ui-strip-bootstrap "t3-shell-ui")
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
+(defvar t3-shell--input-ring)
 
 (defgroup t3-shell-compose nil
   "Prompt composition in T3 Shell."
@@ -566,6 +568,75 @@ A lone attachment goes without asking; with several, one choice removes all."
                  "\n"))
        "\n"))))
 
+;;;; Prompt history
+
+(defvar-local t3-shell-compose--history nil
+  "Prompt history being cycled in this composer, or nil.
+A plist (:items ITEMS :index INDEX :draft DRAFT :shown SHOWN): ITEMS are
+the prompts, newest first; INDEX the one shown; DRAFT the unsent text the
+cycle started from, with its properties; SHOWN the text history put in
+the composer.")
+;; The viewport switches between its view and compose modes.
+(put 't3-shell-compose--history 'permanent-local t)
+
+(defun t3-shell-compose-prompt-history (session)
+  "SESSION's prompts, newest first, without repeats.
+Prompts sent from its shell come first, then those the thread has loaded."
+  (let ((seen (make-hash-table :test #'equal)) (prompts '())
+        (shell (t3-shell-session-buffer session)))
+    (dolist (text (append (when-let* (((buffer-live-p shell)) (ring (buffer-local-value 't3-shell--input-ring shell)))
+                            (ring-elements ring))
+                          (let (texts)
+                            (dolist (row (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
+                              (let ((item (alist-get 'item row)))
+                                (when (equal (alist-get 'type item) "user_message")
+                                  (when-let* ((text (t3-shell-string (alist-get 'text item))))
+                                    (push (t3-shell-ui-strip-bootstrap text) texts)))))
+                            texts)))
+      (let ((key (string-trim text)))
+        (unless (or (string-empty-p key) (gethash key seen))
+          (puthash key t seen)
+          (push text prompts))))
+    (nreverse prompts)))
+
+(defun t3-shell-compose--history-end ()
+  "End this composer's history cycle; its unsent draft goes to the kill ring."
+  (when-let* ((draft (plist-get t3-shell-compose--history :draft)) ((not (string-blank-p draft))))
+    (kill-new (substring-no-properties draft))
+    (message "Your earlier draft is in the kill ring"))
+  (setq t3-shell-compose--history nil))
+
+(defun t3-shell-compose--history-start (session)
+  "The history cycle in progress, or a new one of SESSION's prompts.
+Text edited since history put it there becomes the new draft; the draft
+it replaces goes to the kill ring."
+  (let ((text (buffer-substring t3-shell--input-start (point-max))))
+    (if (and t3-shell-compose--history (equal (plist-get t3-shell-compose--history :shown) text))
+        t3-shell-compose--history
+      (t3-shell-compose--history-end)
+      ;; Only `t3-shell-compose--history-show' commits a new cycle.
+      (list :items (t3-shell-compose-prompt-history session) :index -1 :draft text))))
+
+(defun t3-shell-compose--history-show (history index)
+  "Show prompt INDEX of HISTORY, or its draft when INDEX is -1."
+  (let ((text (if (< index 0) (plist-get history :draft) (nth index (plist-get history :items)))))
+    (delete-region t3-shell--input-start (point-max))
+    (goto-char (point-max))
+    (insert text)
+    (setq t3-shell-compose--history
+          (and (>= index 0)
+               (plist-put (plist-put history :index index)
+                          :shown (buffer-substring t3-shell--input-start (point-max)))))))
+
+(defun t3-shell-compose-history-move (n session)
+  "Show SESSION's Nth earlier prompt in place of the draft, which is kept.
+A negative N moves to later prompts and, past the newest, back to the draft."
+  (let* ((history (t3-shell-compose--history-start session))
+         (index (+ (plist-get history :index) n)))
+    (cond ((>= index (length (plist-get history :items))) (user-error "No earlier prompt"))
+          ((< index -1) (user-error "No later prompt"))
+          (t (t3-shell-compose--history-show history index)))))
+
 ;;;; Taking and restoring a composition
 
 (defun t3-shell-compose-take ()
@@ -579,6 +650,7 @@ The value is a plist (:text :string :mentions :files :buffer-temp-dir)."
                             :buffer-temp-dir t3-shell-compose--temp-dir)))
     (setq t3-shell-compose--files nil)
     (cl-incf t3-shell-compose--sending)
+    (t3-shell-compose--history-end)
     (t3-shell--set-input "")
     (set-buffer-modified-p nil)
     (t3-shell-rerender)

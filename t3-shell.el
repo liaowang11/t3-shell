@@ -142,7 +142,6 @@ This is the shell's `t3-shell-context-environment-function'."
 (defvar-local t3-shell--session nil "This buffer's session.")
 (defvar-local t3-shell--input-start nil "Marker at the start of the input text.")
 (defvar-local t3-shell--input-ring nil "Previously sent prompts.")
-(defvar-local t3-shell--input-ring-index nil)
 (defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
 (defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
 (defvar-local t3-shell--base-buffer-name nil "Last un-uniquified buffer name requested for this shell.")
@@ -1162,7 +1161,6 @@ prompt, this saves the edit."
              (text (plist-get composition :text)))
         ;; Keep the composition's text properties: M-p brings back its references and mentions.
         (unless (string-blank-p text) (ring-insert t3-shell--input-ring (string-trim-right (plist-get composition :string))))
-        (setq t3-shell--input-ring-index nil)
         (t3-shell--emit "input-submitted" session (list :text text))
         (cond
          ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session)
@@ -1288,16 +1286,14 @@ MODE is nil, \"steer\" or \"queue\"."
   (t3-shell-send-input "queue"))
 
 (defun t3-shell-previous-input (n)
-  "Replace the input with the Nth previous prompt."
+  "Replace the input with the Nth previous prompt of this thread.
+The unsent draft is kept: \\[t3-shell-next-input] past the newest prompt brings
+it back."
   (interactive "p" t3-shell-mode)
-  (t3-shell--require-shell)
-  (when (ring-empty-p t3-shell--input-ring) (user-error "No earlier input"))
-  (setq t3-shell--input-ring-index
-        (mod (+ (or t3-shell--input-ring-index -1) n) (ring-length t3-shell--input-ring)))
-  (t3-shell--set-input (ring-ref t3-shell--input-ring t3-shell--input-ring-index)))
+  (t3-shell-compose-history-move n (t3-shell--require-shell)))
 
 (defun t3-shell-next-input (n)
-  "Replace the input with the Nth next prompt."
+  "Replace the input with the Nth next prompt, ending at the unsent draft."
   (interactive "p" t3-shell-mode)
   (t3-shell-previous-input (- n)))
 

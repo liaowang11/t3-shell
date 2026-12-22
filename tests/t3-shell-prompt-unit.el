@@ -98,5 +98,37 @@
   (t3-shell-prompt-test--with-shell
     (should (> scroll-conservatively 100))))
 
+;;;; Prompt history
+
+(ert-deftest t3-shell-prompt-history-keeps-the-draft-and-stops-at-both-ends ()
+  (t3-shell-prompt-test--with-shell
+    ;; A reopened thread: its prompts come from the server, those sent here from the ring.
+    (t3-shell-prompt-test--items session '((id . "u1") (type . "user_message") (text . "first"))
+                                 '((id . "u2") (type . "user_message") (text . "second")))
+    (ring-insert t3-shell--input-ring "sent here")
+    (let ((draft (concat "my " (propertize "@a.el" 't3-shell-mention "a.el"))))
+      (t3-shell--set-input draft)
+      (should-error (t3-shell-prompt-test--key "M-n") :type 'user-error)
+      (should (equal "my @a.el" (t3-shell--input)))
+      (dolist (prompt '("sent here" "second" "first"))
+        (t3-shell-prompt-test--key "M-p")
+        (should (equal prompt (t3-shell--input))))
+      (should-error (t3-shell-prompt-test--key "M-p") :type 'user-error)
+      (should (equal "first" (t3-shell--input)))
+      (t3-shell-next-input 2)
+      (should (equal "sent here" (t3-shell--input)))
+      (t3-shell-prompt-test--key "M-n")
+      (should (equal-including-properties draft (buffer-substring t3-shell--input-start (point-max)))))))
+
+(ert-deftest t3-shell-prompt-history-draft-outlives-a-send-of-an-older-prompt ()
+  (t3-shell-prompt-test--with-shell
+    (ring-insert t3-shell--input-ring "again")
+    (let ((kill-ring nil) (interprogram-cut-function nil))
+      (t3-shell--set-input "half a thought")
+      (t3-shell-prompt-test--key "M-p")
+      (t3-shell-send-input)
+      (should (equal "again" (alist-get 'text (cdar calls))))
+      (should (equal '("half a thought") kill-ring)))))
+
 (provide 't3-shell-prompt-unit)
 ;;; t3-shell-prompt-unit.el ends here
