@@ -16,7 +16,8 @@
 ;; come from the thread's T3 row.  The first message is the thread's first
 ;; prompt: from the open shell when its history is loaded from the start,
 ;; otherwise from T3's transcript of the thread, fetched once per thread and
-;; kept (a thread's first prompt does not change).  Choosing the archive entry
+;; kept (a thread's first prompt does not change).  The picker does not wait for
+;; it, so it shows once it has come.  Choosing the archive entry
 ;; reads T3's archived threads for the project and offers them too; they never
 ;; enter the shared row cache.
 ;;
@@ -38,14 +39,14 @@
   "Annotations for the `t3-shell' thread picker."
   :group 't3-shell)
 
-(defcustom t3-shell-resume-first-message-fetches 20
+(defcustom t3-shell-resume-first-message-fetches 5
   "How many threads' first prompts one picker read may fetch from T3.
 Each fetch reads the thread's transcript; 0 turns fetching off."
   :type 'natnum)
 
-(defcustom t3-shell-resume-fetch-wait 1.5
+(defcustom t3-shell-resume-fetch-wait 0
   "Seconds the picker waits for first prompts before it opens.
-Answers that arrive later are kept for the next read."
+Prompts that arrive later show when the picker redraws, and next time."
   :type 'number)
 
 (defconst t3-shell-resume--key-char #x100000)
@@ -94,11 +95,14 @@ Answers that arrive later are kept for the next read."
                      (t3-shell-string (alist-get 'text item)))))
             rows))
 
-(defun t3-shell-resume--parse-transcript (text)
-  "The rows of `thread-transcript' TEXT (JSON Lines after a header line)."
-  (delq nil (mapcar (lambda (line) (ignore-errors (json-parse-string line :object-type 'alist :null-object nil
-                                                                        :false-object nil :array-type 'list)))
-                    (cdr (split-string (or text "") "\n" t)))))
+(defun t3-shell-resume--first-in-transcript (text)
+  "The first user message in `thread-transcript' TEXT.
+TEXT is JSON Lines after a header line, and may be megabytes: stop there."
+  (seq-some (lambda (line)
+              (t3-shell-resume--first-in-items
+               (list (ignore-errors (json-parse-string line :object-type 'alist :null-object nil
+                                                       :false-object nil :array-type 'list)))))
+            (cdr (split-string text "\n" t))))
 
 (defun t3-shell-resume--first-message (env row)
   "ROW's first prompt as one line, or nil when not known yet."
@@ -131,8 +135,7 @@ Answers that arrive later are kept for the next read."
                               (lambda (result failure)
                                 (cl-decf pending)
                                 (when (and (not failure) (stringp result))
-                                  (let ((first (t3-shell-resume--first-in-items
-                                                (t3-shell-resume--parse-transcript result))))
+                                  (let ((first (t3-shell-resume--first-in-transcript result)))
                                     (unless (stringp (gethash key t3-shell-resume--first-messages))
                                       (puthash key (if first (t3-shell--one-line first) empty)
                                                t3-shell-resume--first-messages))))))))

@@ -91,6 +91,27 @@ Returns (RESULT OFFERED) where OFFERED lists each read's (CANDIDATE ANNOTATION) 
     (t3-shell-resume-unit--read env nil "Alpha")
     (should-not (assoc "thread-transcript" requests))))
 
+;; A picker must not wait for transcripts, nor read a long one to its end.
+(ert-deftest t3-shell-resume-opens-without-waiting-for-first-prompts ()
+  (t3-shell-resume-unit--with
+      (cl-loop for n below 30 collect (t3-shell-resume-unit--row (format "t%d" n) (format "Thread %d" n)))
+    (let (replies)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env _method params callback &rest _) (push (cons (alist-get 'threadId params) callback) replies)))
+                ((symbol-function 'accept-process-output) (lambda (&rest _) (ert-fail "The picker waited"))))
+        (t3-shell-resume-unit--read env nil "Thread"))
+      (should (= 5 (length replies)))
+      (funcall (cdar replies)
+               (concat (t3-shell-resume-unit--transcript (caar replies) "the first prompt")
+                       (mapconcat (lambda (_) "{\"item\": {\"type\": \"command_execution\"}}\n") (number-sequence 1 50) ""))
+               nil)
+      (should (equal "the first prompt" (t3-shell-resume--first-message env (t3-shell-row env (caar replies)))))
+      (let ((parsed 0) (parse (symbol-function 'json-parse-string)))
+        (cl-letf (((symbol-function 'json-parse-string) (lambda (&rest args) (cl-incf parsed) (apply parse args))))
+          (should (equal "first" (t3-shell-resume--first-in-transcript
+                                  (concat (t3-shell-resume-unit--transcript "a" "first") "{}\n{}\n")))))
+        (should (= 2 parsed))))))
+
 (ert-deftest t3-shell-resume-shows-archived-threads-on-request ()
   (t3-shell-resume-unit--with (list (t3-shell-resume-unit--row "a" "Alpha"))
     (setq answer (lambda (method _params)
