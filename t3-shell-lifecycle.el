@@ -282,7 +282,8 @@ Show that draft if the user is still at SESSION's thread."
     (if (not here) (message "The summary is in the draft of %s" (buffer-name shell))
       (t3-shell--display-buffer shell)
       (dolist (window (get-buffer-window-list shell nil t))
-        (set-window-point window (with-current-buffer shell (point-max)))))))
+        (set-window-point window (with-current-buffer shell (point-max))))
+      (message "The summary is in this draft; nothing was sent"))))
 
 ;;;; Title, archive, delete
 

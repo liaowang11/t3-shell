@@ -409,6 +409,7 @@
             (should (equal "my draft\nFrom the side chat \"Aside\":\n\nIt is the cache.\n"
                            (with-current-buffer parent-buffer (t3-shell--input))))
             (should (eq parent-buffer (window-buffer)))
+            (should (equal "The summary is in this draft; nothing was sent" (car messages)))
             (should (equal "unsent" (with-current-buffer side-buffer (t3-shell--input))))
             ;; It is over: the next answer stays here.
             (funcall answer "r2" "completed" "Another.")
