@@ -1125,7 +1125,7 @@ function offerSuggestion(session: Session, detail: Detail): void {
   emit({ event: "prompt-suggestion", threadId: detail.id, text });
 }
 
-// Older servers do not know the setting or the stream, so only the setting turns it on.
+// The server setting turns it on and off, also while the thread is open.
 function watchSuggestion(session: Session, detail: Detail): void {
   if (session.promptSuggestions !== true) {
     detail.suggestionWatch?.abort();

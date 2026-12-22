@@ -36,6 +36,7 @@
 (require 't3-shell-lifecycle)
 (require 't3-shell-requests)
 (require 't3-shell-limit)
+(require 't3-shell-suggest)
 
 (autoload 't3-shell-actions "t3-shell-actions" nil t)
 (autoload 't3-shell-queue "t3-shell-queue" nil t)
@@ -257,6 +258,7 @@ This is the shell's `t3-shell-context-environment-function'."
   (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'window-buffer-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'post-command-hook #'t3-shell--update-busy-hint nil t)
+  (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (t3-shell--insert-prompt))
 
 (defun t3-shell--insert-prompt ()
@@ -468,7 +470,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
                                 (eq (t3-shell-session-status session) 'working) session)
           (list (cons "intro" (t3-shell--intro session))))
         (t3-shell--status-blocks session))))
-    (t3-shell--update-busy-hint)))
+    (t3-shell--update-busy-hint)
+    (t3-shell-suggest-update)))
 
 (defun t3-shell--intro (session)
   (cond
@@ -1357,9 +1360,12 @@ it back."
   (t3-shell-compose-history-move n (t3-shell--require-shell)))
 
 (defun t3-shell-next-input (n)
-  "Replace the input with the Nth next prompt, ending at the unsent draft."
+  "Replace the input with the Nth next prompt, ending at the unsent draft.
+At an empty prompt, take the suggested next prompt shown there."
   (interactive "p" t3-shell-mode)
-  (t3-shell-previous-input (- n)))
+  (t3-shell--require-shell)
+  (unless (and (= n 1) (t3-shell-suggest-accept))
+    (t3-shell-previous-input (- n))))
 
 ;;;; Launching a draft
 

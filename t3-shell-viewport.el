@@ -1125,6 +1125,7 @@ While the agent works, name what each submit key does: steer or queue."
               '((:eval (t3-shell-viewport--header-line-format))))
   (setq-local t3-shell-context-environment-function #'t3-shell-viewport--context-env)
   (t3-shell-compose-setup-attachments)
+  (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
@@ -1294,10 +1295,13 @@ newest prompt brings it back."
   (t3-shell-compose-history-move n t3-shell-viewport--session))
 
 (defun t3-shell-viewport-compose-next-input (n)
-  "Replace the draft with the Nth next prompt, ending at the unsent draft."
+  "Replace the draft with the Nth next prompt, ending at the unsent draft.
+On an empty page, take the suggested next prompt shown there."
   (interactive (progn (t3-shell-viewport--ensure-compose) (list (prefix-numeric-value current-prefix-arg)))
                t3-shell-viewport-compose-mode)
-  (t3-shell-viewport-compose-previous-input (- n)))
+  (t3-shell-viewport--ensure-compose)
+  (unless (and (= n 1) (t3-shell-suggest-accept))
+    (t3-shell-viewport-compose-previous-input (- n))))
 
 (defun t3-shell-viewport-compose-recall ()
   "Search this thread's prompts and put the one chosen in the draft.

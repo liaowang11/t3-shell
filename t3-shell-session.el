@@ -42,7 +42,9 @@
   ;; Connect generation of the most recent automatic reopen attempt.
   reopen-generation
   ;; Pending secret and link cards have no runtime request entry.
-  pending-cards)
+  pending-cards
+  ;; The agent's guess at the next prompt; see `t3-shell-suggest'.
+  suggestion)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 
