@@ -25,7 +25,7 @@
           (secret "fx-SECRET-VALUE-4711"))
      ;; Secret: the card shows label, reason, link and privacy note; Save securely reads a password.
      (t3-shell-test-type shell "secret: save")
-     (t3-shell-test-wait "the secret card" (lambda () (t3-shell-test-text shell "[ Save securely ]")) 90)
+     (t3-shell-test-wait "the secret card" (lambda () (t3-shell-test-text shell "[ Save securely (y) ]")) 90)
      (dolist (text '("Fixture token" "The fixture needs it" "[ Open example.com ]" "Stored securely, never shown to the agent"))
        (unless (t3-shell-test-text shell text) (error "The secret card lacks %s" text)))
      (t3-stock-snap "01-secret-card" :path (t3-shell-test-web-path shell) :waitText "Save securely")
@@ -43,7 +43,7 @@
      ;; Decline a second secret.
      (t3-shell-test-type shell "secret: decline")
      (t3-shell-test-wait "the second secret card" (lambda () (t3-shell-test-text shell "Declined token")) 90)
-     (t3-shell-test-wait "its buttons" (lambda () (= 1 (t3-shell-test-count shell "[ Save securely ]"))) 30)
+     (t3-shell-test-wait "its buttons" (lambda () (= 1 (t3-shell-test-count shell "[ Save securely (y) ]"))) 30)
      (t3-shell-test-press-last shell "Decline")
      (t3-shell-test-wait "the declined outcome" (lambda () (t3-shell-test-text shell "Declined token · Declined")) 60)
      (t3-shell-test-wait "the agent to continue" (lambda () (t3-shell-test-text shell "SECRET-DECLINED-REPLY")) 90)
@@ -52,7 +52,7 @@
      (t3-shell-test-type shell "link: decline")
      (t3-shell-test-wait "the link card" (lambda () (t3-shell-test-text shell "Link a machine to this environment")) 90)
      (t3-shell-test-wait "LINK-DECLINE-ASKED" (lambda () (t3-shell-test-text shell "LINK-DECLINE-ASKED")) 90)
-     (unless (t3-shell-test-text shell "[ Choose machine… ]") (error "No Choose machine button"))
+     (unless (t3-shell-test-text shell "[ Choose machine… (y) ]") (error "No Choose machine button"))
      (t3-stock-snap "03-link-card" :path (t3-shell-test-web-path shell) :waitText "Link a machine to this environment")
      (t3-shell-test-press-last shell "Decline")
      (t3-shell-test-wait "the declined link" (lambda () (equal "declined" (t3-shell-test-status-of shell "link_request" 0 'linkStatus))) 60)
@@ -61,7 +61,7 @@
      (princ "Declined a link request from its card; stock's outcome row followed.\n")
      ;; Link: pair with the peer server by address and its pairing code.
      (t3-shell-test-type shell "link: peer")
-     (t3-shell-test-wait "the second link card" (lambda () (t3-shell-test-text shell "[ Choose machine… ]")) 90)
+     (t3-shell-test-wait "the second link card" (lambda () (t3-shell-test-text shell "[ Choose machine… (y) ]")) 90)
      (t3-shell-test-wait "LINK-PEER-ASKED" (lambda () (t3-shell-test-text shell "LINK-PEER-ASKED")) 90)
      (let ((code (alist-get 'credential (with-temp-buffer (insert-file-contents (getenv "T3_TEST_PEER_CODE_FILE"))
                                                           (json-parse-buffer :object-type 'alist))))

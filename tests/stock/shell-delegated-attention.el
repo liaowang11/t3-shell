@@ -38,7 +38,7 @@
           (task (lambda () (seq-find (lambda (row) (alist-get 'delegatedFrom row)) (t3-shell-row-list peer)))))
      ;; Link the peer from a link card: its address and the pairing code it minted.
      (t3-shell-test-type shell "link: peer")
-     (t3-shell-test-wait "the link card" (lambda () (t3-shell-test-text shell "[ Choose machine… ]")) 90)
+     (t3-shell-test-wait "the link card" (lambda () (t3-shell-test-text shell "[ Choose machine… (y) ]")) 90)
      (t3-shell-test-wait "LINK-PEER-ASKED" (lambda () (t3-shell-test-text shell "LINK-PEER-ASKED")) 90)
      (let ((code (alist-get 'credential (with-temp-buffer (insert-file-contents (getenv "T3_TEST_PEER_CODE_FILE"))
                                                           (json-parse-buffer :object-type 'alist)))))
