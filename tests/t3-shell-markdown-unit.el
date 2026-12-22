@@ -276,6 +276,18 @@
   (should (equal "Details\n• a\n\n</details>\n\nb\n"
                  (t3-shell-markdown-render "<details>\n- a\n\n    ```\n    </details>\n    ```\n\nb\n</details>"))))
 
+;; A closing marker takes the nearest opener, so an earlier stray star stays.
+(ert-deftest t3-shell-markdown-emphasis-closes-the-nearest-opener ()
+  (let ((out (t3-shell-markdown-inline "Run on *.ts files; this is *important* and **bold**.")))
+    (should (equal "Run on *.ts files; this is important and bold." (substring-no-properties out)))
+    (should-not (get-text-property (string-search ".ts" out) 'face out))
+    (should (memq 'italic (ensure-list (get-text-property (string-search "important" out) 'face out))))
+    (should (memq 'bold (ensure-list (get-text-property (string-search "bold" out) 'face out)))))
+  (should (equal "x int *p; then *q" (t3-shell-markdown-inline "x int *p; then *q")))
+  (let ((out (t3-shell-markdown-inline "***both*** and *a **b** c*")))
+    (should (equal "both and a b c" (substring-no-properties out)))
+    (dolist (face '(bold italic)) (should (memq face (get-text-property 0 'face out))))))
+
 (ert-deftest t3-shell-markdown-definition-after-code ()
   (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
     (should (equal "doc\n\nx\n" out))

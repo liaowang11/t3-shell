@@ -581,6 +581,7 @@ and code markers stay as typed (sent prompts)."
                     (apply #'emit label (append props (t3-shell-markdown--link-props destination)))))
                 (delimiter (marker start end face)
                   ;; Leave the opener visible until its closer arrives, including while streaming.
+                  ;; `open' lists the nearest opener first.
                   (let ((pending (assoc marker open))
                         (left (and (> start 0) (aref text (1- start))))
                         (right (and (< end n) (aref text end))))
@@ -597,7 +598,7 @@ and code markers stay as typed (sent prompts)."
                       (setq open (delq pending open)))
                      (t
                       (emit marker)
-                      (when (and (not pending) right (not (memq right '(?\s ?\t ?\n))))
+                      (when (and right (not (memq right '(?\s ?\t ?\n))))
                         (push (cons marker out) open))))))
                 (next-markup ()
                   ;; Prose links take precedence over markup inside them (e.g. underscores).
