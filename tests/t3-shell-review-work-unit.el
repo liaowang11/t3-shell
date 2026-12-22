@@ -246,6 +246,7 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
         (set-buffer-modified-p nil) (kill-buffer))
       (should (< (length (split-string prompt "\n")) 10))
       (should (string-search "40 marked files" prompt))
+      (should (string-search "  file-01\n  file-02\n" prompt)) ; in the order listed
       (should (string-search "and 35 more" prompt))
       (let ((last (car (last (split-string prompt "\n")))))
         (dolist (part '("main" "DEFAULT BRANCH" "example.invalid" "/host-only/checkout" "Proceed?"))

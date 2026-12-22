@@ -174,8 +174,9 @@
                    (format "Pull request %s" (or (alist-get 'url pr) (alist-get 'number pr)))))) " · ")))
 
 (defun t3-shell-git--marked-paths ()
-  "The marked files in the order they were marked, or a user error."
-  (or (reverse t3-shell-git--marked)
+  "The marked files in the order listed, or a user error."
+  (or (seq-filter (lambda (path) (member path t3-shell-git--marked))
+                  (mapcar (lambda (file) (alist-get 'path file)) (t3-shell-git--files t3-shell-git--status)))
       (user-error (substitute-command-keys
                    "Mark files with \\<t3-shell-git-mode-map>\\[t3-shell-git-mark] before committing"))))
 
@@ -225,7 +226,7 @@ succeeded, else with an error message."
     (unless (member action (alist-get 'actions status)) (user-error "%s is no longer available. Review Git status" label))
     (when (t3-shell-git--confirm label env branch paths)
       (unless (and (eq env (t3-shell-git--check)) (eq status t3-shell-git--status) (eq target t3-shell-git--target)
-                   (not t3-shell-git--busy) (or (not message) (equal paths (reverse t3-shell-git--marked))))
+                   (not t3-shell-git--busy) (or (not message) (equal paths (t3-shell-git--marked-paths))))
         (user-error "Git status or selection changed. Review it again"))
       (setq t3-shell-git--busy t mode-line-process " Git active…")
       (force-mode-line-update)

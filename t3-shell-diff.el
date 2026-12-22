@@ -286,7 +286,8 @@ buffer.  Start at PATH's changes, if given."
           (concat " " (string-replace "%" "%%" (string-replace "\n" " · " header)) "   "
                   (substitute-command-keys
                    "\\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] comment  \\[t3-shell-diff-goto-source] source  \
-\\[t3-shell-diff-goto-file] file  \\[revert-buffer] refresh"))
+\\[t3-shell-diff-goto-file] file  ")
+                  (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")
           buffer-undo-list nil)
     (set-buffer-modified-p nil)))
 
