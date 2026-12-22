@@ -135,7 +135,8 @@
      (t3-shell-test-type shell "Run the slow step")
      (t3-shell-test-wait "working" (lambda () (eq (t3-shell-test-status shell) 'working)) 60)
      (t3-shell-test-type shell "QUEUED second" #'t3-shell-queue-input)
-     (t3-shell-test-wait "the queue" (lambda () (t3-shell-test-text shell "Queued (1)")) 30)
+     ;; T3 first stores the slow prompt itself as queued, so wait for the right one.
+     (t3-shell-test-wait "the queue" (lambda () (t3-shell-test-text shell "1. QUEUED second")) 30)
      (with-current-buffer shell
        (goto-char (point-max)) (insert "second draft")
        (goto-char (point-min)) (search-forward "Edit (e)") (t3-shell-return))
@@ -145,6 +146,13 @@
        (error "Cancel did not restore the draft: %S" (with-current-buffer shell (t3-shell--input))))
      (when (t3-shell-test-text shell "Editing a queued prompt") (error "The edit banner stayed"))
      (princ "C-c C-k cancelled an edit and restored the draft.\n")
+     ;; T3 starts the prompt while it is open for editing: the edit ends and the draft comes back.
+     (with-current-buffer shell
+       (goto-char (point-min)) (search-forward "Edit (e)") (t3-shell-return))
+     (t3-shell-test-wait "the third edit" (lambda () (with-current-buffer shell (equal "QUEUED second" (t3-shell--input)))) 30)
+     (t3-shell-test-wait "the edit to end" (lambda () (with-current-buffer shell (equal "second draft" (t3-shell--input)))) 60)
+     (when (t3-shell-test-text shell "Editing a queued prompt") (error "The banner of the ended edit stayed"))
+     (princ "An open edit ended when T3 started its prompt, and the draft came back.\n")
      ;; /clear while the agent works: RET would steer, but a fresh session queues (stock ChatView.logic).
      (with-current-buffer shell (t3-shell--set-input ""))
      (t3-shell-test-wait "the queue to drain" (lambda () (and (eq (t3-shell-test-status shell) 'done)

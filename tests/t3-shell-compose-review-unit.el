@@ -151,6 +151,41 @@
                                           (buffer-string))))))
         (delete-directory dir t)))))
 
+;; T3 can start a queued prompt while it is being edited; saving it could then only fail.
+(ert-deftest t3-shell-compose-review-edited-prompt-starts ()
+  (dolist (changed '(nil t))
+    (t3-shell-compose-review--with-shell "t"
+      (let ((t3-shell-stash-directory (make-temp-file "t3-compose-review-" t)) said)
+        (unwind-protect
+            (cl-letf (((symbol-function 't3-shell-session-call)
+                       (lambda (_session method _params cb)
+                         (when (equal method "queued-prompt-edit")
+                           (funcall cb '((updatedAt . "v1") (text . "Queued")) nil))))
+                      ((symbol-function 'message) (lambda (f &rest args) (when f (push (apply #'format f args) said))))
+                      ((symbol-function 't3-shell-compose-review--runs)
+                       (lambda (status)
+                         (setf (t3-shell-session-projection session)
+                               `((runs ((id . "r") (status . ,status))) (visibleTurnItems)))
+                         (t3-shell--emit "projection" session)
+                         (t3-shell-flush-render))))
+              (t3-shell-compose-review--runs "queued")
+              (t3-shell--set-input "Pre-edit draft")
+              (t3-shell-queue-edit "r")
+              (when changed (t3-shell--set-input "Edited"))
+              (t3-shell-compose-review--runs "queued")
+              (should t3-shell-compose--editing)
+              (goto-char (point-min))
+              (t3-shell-compose-review--runs "running")
+              (should-not t3-shell-compose--editing)
+              (should-not (string-search "Editing a queued prompt" (buffer-string)))
+              (should (equal (if changed "Edited" "Pre-edit draft") (t3-shell--input)))
+              (should (equal (and changed '("Pre-edit draft"))
+                             (mapcar (lambda (e) (plist-get e :string)) (t3-shell-stash-entries))))
+              (should (seq-some (lambda (m) (string-search "started the queued prompt" m)) said))
+              ;; A reader of the transcript stays where they were.
+              (should (< (point) t3-shell--input-start)))
+          (delete-directory t3-shell-stash-directory t))))))
+
 (ert-deftest t3-shell-compose-review-queue-conflict-with-unwritable-stash ()
   (t3-shell-compose-review--with-shell "t"
     (cl-letf (((symbol-function 't3-shell-session-call)

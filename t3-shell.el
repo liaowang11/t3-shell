@@ -437,7 +437,9 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
     (when (t3-shell-session-live-p session)
       (with-current-buffer (t3-shell-session-buffer session)
         (pcase (plist-get event :event)
-          ("projection" (t3-shell-schedule-render session #'t3-shell--refresh))
+          ("projection"
+           (t3-shell-compose-check-edit)
+           (t3-shell-schedule-render session #'t3-shell--refresh))
           ((or "connection" "thread-deleted" "error" "provider-banners")
            (t3-shell--refresh))
           ((or "answers-picked" "item-detail") (t3-shell-rerender))

@@ -72,7 +72,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | --- | --- | --- | --- | --- |
 | `@` mentions, `/` commands, `$` skills, attachments | shell-compose | 01–03 | done | pair checked: mention and attachment on the sent prompt; chip shows `@path` (accepted); a worktree thread's mentions search its worktree (shell-lifecycle-branches) |
 | `/clear` fresh context | shell-compose | 02 | done-unpaired | |
-| Queued-prompt edit | shell-compose | 03 | done | pair checked: queued row and edit state; stock edits in place in the queue row, Emacs in the prompt with an "Editing a queued prompt" line |
+| Queued-prompt edit | shell-compose | 03 | done | pair checked: queued row and edit state; stock edits in place in the queue row, Emacs in the prompt with an "Editing a queued prompt" line. If T3 starts the prompt first, the edit ends: an unchanged one restores the draft, a changed one becomes the draft and the draft before it is stashed (stock drops the edit when there is a draft) |
 | Attachment-only launch | shell-launch, ERT | 01 | done | stock bootstrap prompt to the provider, title "File: notes.txt", one file record; the bootstrap text is hidden in the transcript and recall, as stock |
 | Launch defaults and payload (fast mode, title seed) | shell-launch | — | done-unpaired | beside a Plan thread a draft launches in Default; stock title seed; fastMode false. A draft has no web route |
 | Files on steer (and follow-ups) | shell-launch | 01 | done | the steer joins the running turn with its attachment and file record |

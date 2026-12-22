@@ -851,12 +851,14 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
                                 (list :run-id run-id :saving nil :updated-at (alist-get 'updatedAt result)
                                       :text (or (alist-get 'text result) "")
                                       :stored (append (alist-get 'attachments result) nil)
+                                      :attachments (length (alist-get 'attachments result))
                                       :stash (buffer-substring t3-shell--input-start (point-max))
                                       :stash-files t3-shell-compose--files))
                           (setq t3-shell-compose--files nil)
                           (t3-shell--set-input (or (alist-get 'text result) ""))
                           (t3-shell-rerender)
-                          (force-mode-line-update))))))))
+                          (force-mode-line-update)
+                          (t3-shell-compose-check-edit))))))))
         (error (setq t3-shell-compose--opening-edit nil)
                (signal (car err) (cdr err)))))))
 
@@ -865,10 +867,12 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
   (let ((editing t3-shell-compose--editing))
     (setq t3-shell-compose--editing nil)
     (when restore
-      (let ((inhibit-read-only t))
-        (delete-region t3-shell--input-start (point-max))
-        (goto-char (point-max))
-        (insert (plist-get editing :stash)))
+      (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
+        (save-excursion
+          (delete-region t3-shell--input-start (point-max))
+          (goto-char (point-max))
+          (insert (plist-get editing :stash)))
+        (unless reading (goto-char (point-max))))
       (setq t3-shell-compose--files (plist-get editing :stash-files)))
     (t3-shell-rerender)
     (force-mode-line-update)))
@@ -893,6 +897,28 @@ draft in EDITING for cancel to restore if writing the stash failed."
        (message "T3: previous draft could not be stashed (%s); cancel edit to restore it"
                 (error-message-string err))
        nil))))
+
+(defun t3-shell-compose-check-edit ()
+  "Leave an edit whose prompt has left the queue: saving it could only fail.
+An unchanged edit gives way to the draft from before it.  A changed one stays
+as the draft, and the draft from before it goes to the stash."
+  (when-let* ((editing t3-shell-compose--editing)
+              ((not (or (plist-get editing :saving) (plist-get editing :left))))
+              (projection (and t3-shell--session (t3-shell-session-projection t3-shell--session)))
+              ((not (seq-some (lambda (run) (and (equal (alist-get 'id run) (plist-get editing :run-id))
+                                                 (equal (alist-get 'status run) "queued")))
+                              (alist-get 'runs projection)))))
+    ;; Say so once, even if the stash cannot be written and the edit stays open.
+    (setq t3-shell-compose--editing (setq editing (plist-put editing :left t)))
+    (cond
+     ((and (equal (t3-shell--input) (plist-get editing :text)) (null t3-shell-compose--files)
+           (= (length (plist-get editing :stored)) (plist-get editing :attachments)))
+      (t3-shell-compose--end-edit t)
+      (message "T3 started the queued prompt; editing ended"))
+     ((t3-shell-compose--stash-parked-draft editing t3-shell-compose--files)
+      (message "T3 started the queued prompt as it was; your edit is now a draft%s"
+               (if (or (plist-get editing :stash-files) (not (string-blank-p (plist-get editing :stash))))
+                   ", and the draft before it is in the stash" ""))))))
 
 (defun t3-shell-cancel-edit ()
   "Stop editing the queued prompt and restore the prompt that was there before.

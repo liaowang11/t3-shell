@@ -1,7 +1,6 @@
 # T3 Shell links, copy and quote against two stock servers on the scripted Claude provider.
 # The main server (run.sh's PORT) gets a Git project whose long thread the scenario builds; a
-# second server on an explicit port (T3_TEST_LINKS_SECOND_PORT, default 38720) gets its own
-# checkout. Both ports must stay in this scenario's range, 38700-38749.
+# second server (port + 50) gets its own checkout.
 source "$(dirname "${BASH_SOURCE[0]}")/fake-provider.sh"
 git init -q -b main project
 (cd project && echo readme > README.md && printf 'first line\nMention fixture bytes\n' > 'mention fixture.txt' &&
@@ -16,10 +15,7 @@ fake_provider_start fake-script.json
 export T3_TEST_LINKS_FAKE_SCRIPT=$T3_TEST_FAKE_ANTHROPIC_SCRIPT
 T3_BOOTSTRAP_DIR=$FIXTURE/project
 
-second_port=${T3_TEST_LINKS_SECOND_PORT:-38720}
-if (( second_port < 38700 || second_port > 38749 || second_port == port )); then
-  echo "second server port $second_port is outside 38700-38749 or equals the main port" >&2; exit 1
-fi
+second_port=$((port + 50))
 git init -q -b main second
 (cd second && echo second > README.md && git add . && git commit -qm init)
 mkdir -p second-home
