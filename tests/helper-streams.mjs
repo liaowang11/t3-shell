@@ -92,3 +92,28 @@ await scenario("A new environment at the same address is connected, not refused.
     await other.stop();
   }
 });
+
+const update = (item, sequence, fields) => ({ kind: "event", sequence, event: { id: `event-${sequence}`, threadId: item.threadId,
+  type: "turn-item.updated", occurredAt: item.updatedAt, payload: { ...item, ...fields } } });
+let streamed;
+await scenario("A slow reader gets the newest transcript, not every step to it.", {
+  rpc(frame, send) {
+    if (frame.tag !== "orchestration.subscribeThread") return false;
+    streamed = send;
+    send({ kind: "snapshot", snapshotSequence: 1, projection: threadProjection("a", 20, 20_000) }, { kind: "synchronized" });
+    return true;
+  },
+}, async ({ helper }) => {
+  await helper.request("open", { threadId: "a", keep: true });
+  const shown = helper.events.findLast((event) => event.event === "thread").projection;
+  assert.equal(shown.turnItems, undefined, "The transcript is sent once, as visibleTurnItems");
+  const item = shown.visibleTurnItems.at(-1).item;
+  const mark = helper.events.length;
+  helper.child.stdout.pause();
+  for (let i = 1; i <= 50; i++) streamed(update(item, 1 + i, { status: "running", completedAt: null, text: `step ${i}` }));
+  await sleep(500);
+  helper.child.stdout.resume();
+  await helper.event((event) => event.event === "thread" && event.projection.visibleTurnItems.at(-1).item.text === "step 50", mark);
+  const frames = helper.events.slice(mark).filter((event) => event.event === "thread").length;
+  assert.ok(frames <= 5, `${frames} frames for 50 steps`);
+});

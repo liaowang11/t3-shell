@@ -384,6 +384,8 @@ interface Detail {
   readonly rewind: RewindLease;
   // Kept details stay open beside others (T3 Shell); an unkept open replaces every other detail.
   keep: boolean;
+  publishing?: Promise<void> | undefined;
+  republishing?: Promise<void> | undefined;
 }
 interface SettledPageState {
   readonly project: ProjectId | undefined;
@@ -1057,21 +1059,43 @@ function jsonObject(value: Schema.Json) {
   return value;
 }
 
-function publishDetail(session: Session, detail: Detail): Effect.Effect<void> {
-  return Effect.promise(() => {
-    const projection = detail.projection;
-    if (active !== session || !session.connected || session.details.get(detail.id) !== detail || projection === undefined || closing) {
-      return Promise.resolve();
-    }
-    // Read the current projection at publication time so reconnect cannot publish behind the live tail.
-    const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
-      projection: { ...jsonObject(encodeProjection(projection)), ...projectedToolDisplay(projection),
-        ...threadProgress(projection) }, history: detail.history });
-    // Respect pipe backpressure before accepting more RPC stream items.
-    const { promise, resolve } = Promise.withResolvers<void>();
-    stdout.write(`${line}\n`, () => resolve());
-    return promise;
-  });
+async function writeDetail(session: Session, detail: Detail): Promise<void> {
+  const projection = detail.projection;
+  if (active !== session || !session.connected || session.details.get(detail.id) !== detail || projection === undefined || closing) return;
+  // Read the current projection at publication time so reconnect cannot publish behind the live tail.
+  // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
+  const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
+    projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [] })), turnItems: undefined,
+      ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  stdout.write(`${line}\n`, () => resolve());
+  return promise;
+}
+
+// Resolves once the reader has taken DETAIL's current state.  A frame holds the whole projection,
+// so everything that happens while one waits on the pipe goes out together in the next.
+function publishDetail(session: Session, detail: Detail): Promise<void> {
+  if (detail.publishing !== undefined) {
+    return detail.republishing ??= detail.publishing.catch(() => {}).then(() => {
+      detail.republishing = undefined;
+      return publishDetail(session, detail);
+    });
+  }
+  return detail.publishing = writeDetail(session, detail).finally(() => { detail.publishing = undefined; });
+}
+
+function failDetail(session: Session, detail: Detail, error: unknown): void {
+  if (detail.lifetime.signal.aborted || active !== session) return;
+  const reason = message(error, "Could not synchronize the T3 thread projection.");
+  if (session.details.get(detail.id) !== detail) detail.initial.reject(new HelperError(reason));
+  else if (!detail.keep) disconnect(session, reason);
+  else {
+    // A kept thread fails alone; the connection and other open threads stay live.
+    session.details.delete(detail.id);
+    if (session.focus === detail.id) session.focus = undefined;
+    detail.lifetime.abort();
+    emit({ event: "thread-failed", threadId: detail.id, message: reason });
+  }
 }
 
 function deleteDetail(session: Session, detail: Detail): Effect.Effect<void> {
@@ -1115,10 +1139,8 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
         session.details.set(detail.id, detail);
         session.openings.delete(detail.id);
         savedThreads = savedThreads.filter((cursor) => cursor.projection.thread.id !== detail.id);
-        const published = session.connected
-          ? publishDetail(session, detail)
-          : Effect.void;
-        return published.pipe(Effect.andThen(Effect.sync(() => detail.initial.resolve())));
+        return Effect.promise(() => session.connected ? publishDetail(session, detail) : Promise.resolve())
+          .pipe(Effect.andThen(Effect.sync(() => detail.initial.resolve())));
       }
       case "unknown-event":
         if (detail.projection !== undefined) detail.sequence = Math.max(detail.sequence, item.sequence);
@@ -1151,9 +1173,11 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
         break;
       }
     }
-    return session.connected && session.details.get(detail.id) === detail
-      ? publishDetail(session, detail)
-      : Effect.void;
+    // Do not wait for the reader here: later items must reach the projection meanwhile.
+    if (session.connected && session.details.get(detail.id) === detail) {
+      void publishDetail(session, detail).catch((error: unknown) => failDetail(session, detail, error));
+    }
+    return Effect.void;
   });
 }
 
@@ -1184,7 +1208,7 @@ async function subscribeThread(
         session.details.delete(other.id);
       }
     }
-    await Effect.runPromise(publishDetail(session, open));
+    await publishDetail(session, open);
     return;
   }
 
@@ -1220,15 +1244,7 @@ async function subscribeThread(
     // A dropped socket interrupts its streams before it reports itself.  The connection failed,
     // not this thread: disconnect while the detail is still there to be replayed.
     if (Cause.hasInterruptsOnly(exit.cause)) return disconnect(session, "The T3 WebSocket disconnected.");
-    const reason = message(Cause.squash(exit.cause), "Could not synchronize the T3 thread projection.");
-    if (session.details.get(detail.id) !== detail) detail.initial.reject(new HelperError(reason));
-    else if (!detail.keep) disconnect(session, reason);
-    else {
-      // A kept thread fails alone; the connection and other open threads stay live.
-      session.details.delete(detail.id);
-      if (session.focus === detail.id) session.focus = undefined;
-      emit({ event: "thread-failed", threadId: detail.id, message: reason });
-    }
+    failDetail(session, detail, Cause.squash(exit.cause));
   });
   const timeout = setTimeout(() => detail.initial.reject(new HelperError("Timed out loading the T3 thread.")), INITIAL_TIMEOUT_MS);
   try {
@@ -1295,10 +1311,10 @@ async function connect(origin: string, auth: SessionAuth) {
     scheduleProactiveRenewal(session);
     connection("connected", resumeError);
     for (const other of session.details.values()) {
-      if (other !== detail) await Effect.runPromise(publishDetail(session, other));
+      if (other !== detail) await publishDetail(session, other);
     }
     if (detail !== undefined) {
-      await Effect.runPromise(publishDetail(session, detail));
+      await publishDetail(session, detail);
       if (active !== session) throw new HelperError("The connection attempt was cancelled.");
       return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups }, ...helperMeta() };
     }
@@ -1995,7 +2011,7 @@ async function loadEarlier(session: ConnectedSession, params: Params) {
   detail.history = initial.history;
   let request = initial.request;
   try {
-    await Effect.runPromise(publishDetail(session, detail));
+    await publishDetail(session, detail);
     for (;;) {
       let nextCursor: string | null = null;
       for (const view of request.views) {
@@ -2020,7 +2036,7 @@ async function loadEarlier(session: ConnectedSession, params: Params) {
         }
         detail.projection = applied.projection;
         nextCursor = applied.continueCursor;
-        await Effect.runPromise(publishDetail(session, detail));
+        await publishDetail(session, detail);
       }
       if (nextCursor === null && throughEntryId !== undefined && !found() && detail.history.hasMoreHistory) {
         nextCursor = detail.history.historyCursor;
@@ -2035,7 +2051,7 @@ async function loadEarlier(session: ConnectedSession, params: Params) {
     if (detail.projection !== undefined) {
       detail.history = historyLoadFailure({ projection: detail.projection, history: detail.history,
         epoch: detail.historyEpoch, request, message: reason });
-      await Effect.runPromise(publishDetail(session, detail));
+      await publishDetail(session, detail);
     }
     throw new HelperError(reason, errorCode(error));
   }
