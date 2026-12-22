@@ -1557,23 +1557,28 @@ Global Font Lock strips plain `face' properties; `font-lock-face' survives it."
   string)
 
 (defun t3-shell-ui--shift-undo (delta)
-  "Shift positions in `buffer-undo-list' by DELTA.
-Do this after the transcript above the input changed. Every undo entry belongs
-to the input, which lies after the rewritten transcript."
+  "Shift positions in `buffer-undo-list' by DELTA, in place.
+Do this after the transcript above the input changed.  Every undo entry belongs
+to the input, which lies after the rewritten transcript.  Changing the entries
+in place keeps the list's own conses, by which `undo-equiv-table' and
+`pending-undo-list' know what was undone."
   (unless (or (eq buffer-undo-list t) (zerop delta))
-    (setq buffer-undo-list
-          (mapcar (lambda (entry)
-                    (pcase entry
-                      ((pred integerp) (+ entry delta))
-                      (`(,(and beg (pred integerp)) . ,(and end (pred integerp))) (cons (+ beg delta) (+ end delta)))
-                      (`(,(and text (pred stringp)) . ,(and pos (pred integerp)))
-                       (cons text (if (< pos 0) (- pos delta) (+ pos delta))))
-                      (`(nil ,prop ,val ,(and beg (pred integerp)) . ,(and end (pred integerp)))
-                       (cl-list* nil prop val (+ beg delta) (+ end delta)))
-                      (`(apply ,(and n (pred integerp)) ,(and beg (pred integerp)) ,(and end (pred integerp)) . ,rest)
-                       (cl-list* 'apply n (+ beg delta) (+ end delta) rest))
-                      (_ entry)))
-                  buffer-undo-list))))
+    (let ((tail buffer-undo-list)
+          (range (lambda (cell)
+                   (cl-incf (car cell) delta)
+                   (cl-incf (cdr cell) delta))))
+      (while tail
+        (pcase (car tail)
+          ((pred integerp) (cl-incf (car tail) delta))
+          ((and entry `(,(pred integerp) . ,(pred integerp))) (funcall range entry))
+          ((and entry `(,(pred stringp) . ,(and pos (pred integerp))))
+           (setcdr entry (if (< pos 0) (- pos delta) (+ pos delta))))
+          ((and entry `(nil ,_ ,_ ,(pred integerp) . ,(pred integerp)))
+           (funcall range (nthcdr 3 entry)))
+          ((and entry `(apply ,(pred integerp) ,(pred integerp) ,(pred integerp) . ,_))
+           (cl-incf (nth 2 entry) delta)
+           (cl-incf (nth 3 entry) delta)))
+        (setq tail (cdr tail))))))
 
 (defun t3-shell-ui--block-at (pos)
   "Index of the block containing POS, or nil."
@@ -1584,58 +1589,197 @@ to the input, which lies after the rewritten transcript."
                do (setq found i) and return nil)
       found)))
 
+;;;;; Text that did not change
+
+;; A redraw keeps every character it can: what stays in the buffer keeps point,
+;; the region, window starts and markers on the text they were on.
+
+(defun t3-shell-ui--common-prefix (a b)
+  "The number of characters strings A and B start with alike."
+  (let ((result (compare-strings a nil nil b nil nil)))
+    (if (eq result t) (length a) (1- (abs result)))))
+
+(defun t3-shell-ui--common-suffix (a b limit)
+  "The number of characters, at most LIMIT, strings A and B end with alike."
+  (let ((low 0) (high limit) (a-end (length a)) (b-end (length b)))
+    (while (< low high)
+      (let ((middle (- high (/ (- high low) 2))))
+        (if (eq t (compare-strings a (- a-end middle) nil b (- b-end middle) nil))
+            (setq low middle)
+          (setq high (1- middle)))))
+    low))
+
+(defun t3-shell-ui--unique-lines (text)
+  "Map each nonblank line that TEXT holds once to its position."
+  (let ((lines (make-hash-table :test #'equal)) (pos 0))
+    (while (< pos (length text))
+      (let* ((end (1+ (or (string-search "\n" text pos) (1- (length text)))))
+             (line (substring-no-properties text pos end)))
+        (unless (string-blank-p line)
+          (puthash line (if (gethash line lines) 'repeated pos) lines))
+        (setq pos end)))
+    lines))
+
+(defun t3-shell-ui--common-lines (old new)
+  "The lines strings OLD and NEW each hold once, in an order both have.
+Each is (OLD-POS NEW-POS LENGTH).  This is a patience diff's anchor step."
+  (let ((positions (t3-shell-ui--unique-lines new)) pairs piles)
+    (maphash (lambda (line at)
+               (let ((to (gethash line positions)))
+                 (when (and (integerp at) (integerp to)) (push (list at to (length line)) pairs))))
+             (t3-shell-ui--unique-lines old))
+    ;; The longest run of pairs ascending in both: each pile's top is a pair and
+    ;; the best chain before it.  PILES holds the pile tops, last pile first.
+    (dolist (pair (sort pairs :key #'car))
+      (let ((cell piles) (after nil))
+        (while (and cell (> (cadr (caar cell)) (cadr pair)))
+          (setq after cell cell (cdr cell)))
+        (let ((chain (cons pair (car cell))))
+          (if after (setcar after chain) (push chain piles)))))
+    (reverse (car piles))))
+
+(defun t3-shell-ui--hunks (old new)
+  "What turns string OLD into NEW: a list of (FROM TO NEW-FROM NEW-TO)."
+  (let* ((shorter (min (length old) (length new)))
+         (prefix (t3-shell-ui--common-prefix old new))
+         (suffix (t3-shell-ui--common-suffix old new (- shorter prefix)))
+         (old-end (- (length old) suffix)) (new-end (- (length new) suffix))
+         (from prefix) (to prefix) hunks
+         (add (lambda (old-to new-to)
+                (when (or (< from old-to) (< to new-to))
+                  (let* ((a (substring old from old-to)) (b (substring new to new-to))
+                         (start (t3-shell-ui--common-prefix a b))
+                         (end (t3-shell-ui--common-suffix a b (- (min (length a) (length b)) start))))
+                    (when (or (< (+ start end) (length a)) (< (+ start end) (length b)))
+                      (push (list (+ from start) (- old-to end) (+ to start) (- new-to end)) hunks)))))))
+    (when (and (< from old-end) (< to new-end))
+      (pcase-dolist (`(,at ,new-at ,length)
+                     (t3-shell-ui--common-lines (substring old from old-end) (substring new to new-end)))
+        (funcall add (+ prefix at) (+ prefix new-at))
+        (setq from (+ prefix at length) to (+ prefix new-at length))))
+    (funcall add old-end new-end)
+    (nreverse hunks)))
+
+(defun t3-shell-ui--decorate (string)
+  "A copy of STRING as the transcript shows it: read-only, with lasting faces."
+  (let ((string (t3-shell-ui--mirror-faces (copy-sequence string))))
+    (add-text-properties 0 (length string) '(read-only t front-sticky (read-only) rear-nonsticky nil) string)
+    string))
+
+(defvar t3-shell-ui--places nil
+  "Markers for point, mark and each window during `t3-shell-ui-update'.")
+
+(defun t3-shell-ui--replace (from to text)
+  "Replace the buffer text from FROM to TO with TEXT.
+A place inside it keeps its distance from FROM.  Text added before a whole
+line moves places at that line along with it."
+  (let ((lost (cl-loop for place in t3-shell-ui--places
+                       when (< from place to)
+                       collect (cons place (min (+ from (max 0 (1- (length text)))) (marker-position place))))))
+    (goto-char from)
+    (if (and (= from to) (bolp)) (insert-before-markers text) (insert text))
+    (delete-region (point) (+ (point) (- to from)))
+    (pcase-dolist (`(,place . ,pos) lost) (set-marker place pos))))
+
+(defun t3-shell-ui--restyle (start old new)
+  "Give the text at START, shown with OLD's text properties, those of NEW.
+OLD and NEW have the same characters."
+  (let ((pos 0) (end (length new)))
+    (while (< pos end)
+      (let ((chunk (min end (+ pos 4096))))
+        ;; The common case, compared whole.
+        (unless (equal-including-properties (substring old pos chunk) (substring new pos chunk))
+          (while (< pos chunk)
+            (let* ((next (min (next-property-change pos old chunk) (next-property-change pos new chunk)))
+                   (text (substring new pos next)))
+              (unless (equal-including-properties (substring old pos next) text)
+                (set-text-properties (+ start pos) (+ start next)
+                                     (text-properties-at 0 (t3-shell-ui--decorate text))))
+              (setq pos next))))
+        (setq pos chunk)))))
+
+(defun t3-shell-ui--edit-block (start old new)
+  "Turn the block OLD at START into NEW, leaving alone what they share."
+  (let ((hunks (t3-shell-ui--hunks old new)) (from 0) (to 0))
+    (pcase-dolist (`(,old-from ,old-to ,new-from ,new-to) hunks)
+      (t3-shell-ui--restyle (+ start to) (substring old from old-from) (substring new to new-from))
+      (t3-shell-ui--replace (+ start new-from) (+ start new-from (- old-to old-from))
+                            (t3-shell-ui--decorate (substring new new-from new-to)))
+      (setq from old-to to new-to))
+    (t3-shell-ui--restyle (+ start to) (substring old from) (substring new to))))
+
+(defun t3-shell-ui--apply-blocks (old new first)
+  "Turn the blocks OLD on show into the vector NEW, alike before index FIRST.
+Return the new value of `t3-shell-ui--blocks'."
+  (let ((last-old (make-hash-table :test #'equal)) (last-new (make-hash-table :test #'equal))
+        (i first) (j first) (old-count (length old)) (new-count (length new)) (shown '()) (homeless '())
+        (pos (if (< first (length old)) (marker-position (nth 2 (aref old first)))
+               (marker-position t3-shell-ui--end))))
+    (cl-loop for n from first below old-count do (puthash (car (aref old n)) n last-old))
+    (cl-loop for n from first below new-count do (puthash (car (aref new n)) n last-new))
+    (while (or (< i old-count) (< j new-count))
+      (let* ((block (and (< i old-count) (aref old i)))
+             (next (and (< j new-count) (aref new j)))
+             (same (and block next (equal (car block) (car next)))))
+        (if (and block (not same)
+                 (or (null next)
+                     (< (gethash (car block) last-new -1) j)
+                     ;; Both stay but changed places: this one goes and comes back.
+                     (>= (gethash (car next) last-old -1) i)))
+            (let ((end (+ pos (length (nth 1 block)))))
+              ;; Places in a block that went stay where it was, before its successor.
+              (dolist (place t3-shell-ui--places)
+                (when (and (<= pos place) (< place end)) (push (cons place pos) homeless)))
+              (t3-shell-ui--replace pos end "")
+              (cl-incf i))
+          (let ((text (cdr next)))
+            (unless (and same (equal-including-properties (nth 1 block) text))
+              (if same (t3-shell-ui--edit-block pos (nth 1 block) text)
+                (t3-shell-ui--replace pos pos (t3-shell-ui--decorate text)))
+              (t3-shell-figures-apply pos (+ pos (length text))))
+            (push (cons next pos) shown)
+            (cl-incf pos (length text))
+            (when same (cl-incf i))
+            (cl-incf j)))))
+    (set-marker t3-shell-ui--end pos)
+    (cl-loop for n from first below old-count do (set-marker (nth 2 (aref old n)) nil))
+    (pcase-dolist (`(,place . ,at) homeless) (set-marker place at))
+    (vconcat (seq-take (append old nil) first)
+             (mapcar (lambda (entry) (list (caar entry) (cdar entry) (copy-marker (cdr entry))))
+                     (nreverse shown)))))
+
 (defun t3-shell-ui-update (blocks)
-  "Show BLOCKS above the prompt, rewriting the changed tail.
-BLOCKS is a list of (KEY . STRING)."
+  "Show BLOCKS, a list of (KEY . STRING), above the prompt.
+Rewrite only the text that differs, so point, the region and every window
+stay on the text they are on; one after the last line stays there."
   (let* ((old t3-shell-ui--blocks)
-         (old-len (length old))
          (new (vconcat blocks))
          (first (let ((i 0))
-                  (while (and (< i old-len) (< i (length new))
+                  (while (and (< i (length old)) (< i (length new))
                               (equal (car (aref new i)) (car (aref old i)))
                               (equal-including-properties (cdr (aref new i)) (nth 1 (aref old i))))
                     (cl-incf i))
                   i)))
-    (unless (and (= first old-len) (= first (length new)))
+    (unless (= first (length old) (length new))
       (let* ((inhibit-read-only t)
-             (start (if (< first old-len) (marker-position (nth 2 (aref old first))) (marker-position t3-shell-ui--end)))
-             ;; Remember point and window starts inside the rewritten region by (KEY . OFFSET).
-             (anchor (lambda (pos)
-                       (when (and (>= pos start) (< pos t3-shell-ui--end))
-                         (when-let* ((i (t3-shell-ui--block-at pos)))
-                           (cons (car (aref old i)) (- pos (nth 2 (aref old i))))))))
-             (point-anchor (funcall anchor (point)))
-             (windows (mapcar (lambda (w) (list w (funcall anchor (window-start w)) (funcall anchor (window-point w))
-                                                (>= (window-point w) t3-shell-ui--end)))
+             (size (buffer-size))
+             (point (point-marker))
+             (mark (and (mark t) (copy-marker (mark t))))
+             (windows (mapcar (lambda (window)
+                                (list window (copy-marker (window-start window)) (copy-marker (window-point window))))
                               (get-buffer-window-list nil nil t)))
-             (kept (seq-take (append old nil) first))
-             (inserted '()))
-        (let ((size (buffer-size)))
-          (save-excursion
-            (with-silent-modifications
-              (dotimes (i (- old-len first)) (set-marker (nth 2 (aref old (+ first i))) nil))
-              (goto-char start)
-              (delete-region start t3-shell-ui--end)
-              (cl-loop for i from first below (length new)
-                       do (let ((marker (copy-marker (point))))
-                            (insert (t3-shell-ui--mirror-faces (copy-sequence (cdr (aref new i)))))
-                            (push (list (car (aref new i)) (cdr (aref new i)) marker) inserted)))
-              (t3-shell-figures-apply start (point))
-              (add-text-properties start (point) '(read-only t front-sticky (read-only) rear-nonsticky nil))
-              (set-marker t3-shell-ui--end (point))))
-          (t3-shell-ui--shift-undo (- (buffer-size) size)))
-        (setq t3-shell-ui--blocks (vconcat kept (nreverse inserted)))
-        (let ((resolve (lambda (anchor)
-                         (when anchor
-                           (seq-some (lambda (block) (and (equal (car block) (car anchor))
-                                                          (min (+ (nth 2 block) (cdr anchor)) (1- t3-shell-ui--end))))
-                                     (append t3-shell-ui--blocks nil))))))
-          (when-let* ((pos (funcall resolve point-anchor))) (goto-char pos))
-          (dolist (entry windows)
-            (pcase-let ((`(,window ,start-anchor ,point-anchor ,at-input) entry))
-              (when-let* ((pos (funcall resolve start-anchor))) (set-window-start window (save-excursion (goto-char pos) (line-beginning-position)) t))
-              (unless at-input
-                (when-let* ((pos (funcall resolve point-anchor))) (set-window-point window pos))))))))
+             (t3-shell-ui--places (delq nil (append (list point mark) (mapcan (lambda (entry) (copy-sequence (cdr entry)))
+                                                                              windows)))))
+        (with-silent-modifications
+          (setq t3-shell-ui--blocks (t3-shell-ui--apply-blocks old new first)))
+        (t3-shell-ui--shift-undo (- (buffer-size) size))
+        (goto-char point)
+        (when mark (set-marker (mark-marker) mark))
+        (pcase-dolist (`(,window ,start ,window-point) windows)
+          (unless (= start (window-start window))
+            (set-window-start window (save-excursion (goto-char start) (line-beginning-position)) t))
+          (set-window-point window window-point))
+        (dolist (place t3-shell-ui--places) (set-marker place nil))))
     (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
       (t3-shell-ui-sync-evil-overlay))))
 
