@@ -118,30 +118,38 @@ That is assistant text.")
   (list 'face 't3-shell-markdown-link 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
         'follow-link t 't3-shell-link destination 'help-echo destination))
 
-(defun t3-shell-markdown--code-end (text start)
-  "Return the end of a code span at START in TEXT, or nil if unclosed."
+(defun t3-shell-markdown--code-end (text start &optional unclosed)
+  "Return the end of a code span at START in TEXT, or nil if unclosed.
+UNCLOSED is a list whose cdr collects the backtick counts found to have no
+closer, so scanning TEXT from left to right looks for each only once."
   (save-match-data
     (let* ((first (string-match "`+" text start))
            (end (match-end 0))
            (width (- end first)))
-      (catch 'found
-        (while (string-match "`+" text end)
-          (setq end (match-end 0))
-          (when (= (- end (match-beginning 0)) width)
-            (throw 'found end)))))))
+      (unless (memq width (cdr unclosed))
+        (catch 'found
+          (while (string-match "`+" text end)
+            (setq end (match-end 0))
+            (when (= (- end (match-beginning 0)) width)
+              (throw 'found end)))
+          (when unclosed (push width (cdr unclosed)))
+          nil)))))
 
-(defun t3-shell-markdown--closing-bracket (text start)
-  "Index of the `]' matching the `[' just before START in TEXT, or nil."
-  (let ((depth 1) (i start) (n (length text)))
-    (while (and (< i n) (> depth 0))
+(defun t3-shell-markdown--brackets (text unclosed)
+  "Map the index after each `[' in TEXT to the index of its matching `]'.
+A blank line ends an open bracket.  UNCLOSED is as for
+`t3-shell-markdown--code-end'."
+  (let ((matches (make-hash-table)) (open nil) (i 0) (n (length text)))
+    (while (< i n)
       (pcase (aref text i)
         (?\\ (cl-incf i))
-        (?` (when-let* ((end (t3-shell-markdown--code-end text i))) (setq i (1- end))))
-        (?\[ (cl-incf depth))
-        (?\] (cl-decf depth))
-        (?\n (when (and (< (1+ i) n) (eq (aref text (1+ i)) ?\n)) (setq depth -1))))
+        (?` (setq i (1- (or (t3-shell-markdown--code-end text i unclosed)
+                            (progn (string-match "`+" text i) (match-end 0))))))
+        (?\[ (push (1+ i) open))
+        (?\] (when open (puthash (pop open) i matches)))
+        (?\n (when (and (< (1+ i) n) (eq (aref text (1+ i)) ?\n)) (setq open nil))))
       (cl-incf i))
-    (and (= depth 0) (1- i))))
+    matches))
 
 (defun t3-shell-markdown--link-destination (text start)
   "Parse `(DEST \"title\")' at START in TEXT; return (DEST . END) or nil.
@@ -568,7 +576,8 @@ javascript: or zed: are not."
   "Render inline Markdown in TEXT; add BASE-FACE under the result.
 With LINKS-ONLY, only links become live and lose their markup; emphasis
 and code markers stay as typed (sent prompts)."
-  (let ((out '()) (pos 0) (n (length text)) open
+  (let ((out '()) (pos 0) (n (length text)) open brackets
+        (unclosed (list 'unclosed))
         (prose (t3-shell-markdown--prose-links text)))
     (cl-labels ((emit (string &rest props)
                   (let ((s (copy-sequence string)))
@@ -625,7 +634,7 @@ and code markers stay as typed (sent prompts)."
             (when (< pos mstart) (emit (substring text pos mstart)))
             (pcase group
               (1                        ; code span
-               (let* ((ticks sub) (end (t3-shell-markdown--code-end text mstart)))
+               (let* ((ticks sub) (end (t3-shell-markdown--code-end text mstart unclosed)))
                  (if (not end)
                      (emit ticks)
                    (let* ((source (substring text mend (- end (length ticks))))
@@ -647,7 +656,11 @@ and code markers stay as typed (sent prompts)."
                      (setq next end)))))
               (2                        ; [ ... ]
                (let* ((image (string-prefix-p "!" sub))
-                      (close (t3-shell-markdown--closing-bracket text mend))
+                      (close (progn
+                               (unless brackets
+                                 (setq brackets (save-match-data
+                                                  (t3-shell-markdown--brackets text (list 'unclosed)))))
+                               (gethash mend brackets)))
                       (label-text (and close (substring text mend close)))
                       (dest (and close (t3-shell-markdown--link-destination text (1+ close)))))
                  (cond

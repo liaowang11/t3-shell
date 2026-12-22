@@ -288,6 +288,25 @@
     (should (equal "both and a b c" (substring-no-properties out)))
     (dolist (face '(bold italic)) (should (memq face (get-text-property 0 'face out))))))
 
+;; Pasted terminal logs are full of `[' and stray backticks that nothing closes.
+(ert-deftest t3-shell-markdown-unclosed-markup-scans-once ()
+  (let* ((scans 0) (searches 0) (text (apply #'concat (make-list 300 "\e[32m1\e[39m ok ` ``x\n")))
+         (brackets (symbol-function 't3-shell-markdown--brackets))
+         (unclosed (concat (apply #'concat (make-list 300 "[a ")) "```")))
+    (cl-letf (((symbol-function 't3-shell-markdown--brackets)
+               (lambda (&rest args) (cl-incf scans) (apply brackets args))))
+      (should (equal unclosed (t3-shell-markdown-inline unclosed)))
+      (should (= 1 scans))
+      (should (string-prefix-p "\e[32m1\e[39m ok " (t3-shell-markdown-inline text)))
+      (should (= 2 scans)))
+    (let ((misses (list 'unclosed)) (match (symbol-function 'string-match)))
+      (cl-letf (((symbol-function 'string-match)
+                 (lambda (&rest args) (cl-incf searches) (apply match args))))
+        (dotimes (_ 5) (should-not (t3-shell-markdown--code-end "` a `` b `` c" 0 misses))))
+      ;; Four searches the first time, then only the one that measures the run.
+      (should (equal '(unclosed 1) misses))
+      (should (= 8 searches)))))
+
 (ert-deftest t3-shell-markdown-definition-after-code ()
   (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
     (should (equal "doc\n\nx\n" out))
