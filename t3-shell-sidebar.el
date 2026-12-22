@@ -1878,7 +1878,7 @@ With a click EVENT, the thread at the click."
   "What a thread asks and last said, answerable without opening (or reading) it.
 \\{t3-shell-sidebar-peek-mode-map}"
   ;; What an approval allows must be readable to its end, however narrow the sidebar.
-  (setq-local truncate-lines nil truncate-partial-width-windows nil word-wrap t)
+  (t3-shell-wrap-lines)
   (add-hook 'kill-buffer-hook #'t3-shell-sidebar--peek-unsubscribe nil t))
 
 (defun t3-shell-sidebar--peek-release (shell)

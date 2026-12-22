@@ -227,8 +227,7 @@
 
 \\{t3-shell-details-mode-map}"
   (setq-local revert-buffer-function #'t3-shell-details--revert)
-  (setq-local word-wrap t)
-  (setq-local truncate-lines nil)
+  (t3-shell-wrap-lines)
   (setq t3-shell-details--subscription (t3-shell-subscribe-to :on-event #'t3-shell-details--update))
   (add-hook 'kill-buffer-hook #'t3-shell-details--cleanup nil t)
   (add-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)

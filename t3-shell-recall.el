@@ -396,7 +396,7 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 \\[t3-shell-recall-reader-export]  Markdown of what the view shows, in a new buffer
 \\[t3-shell-recall-reader-open-shell]  open the thread in a shell at this message
 \\[revert-buffer]  read the transcript again"
-  (setq truncate-lines nil)
+  (t3-shell-wrap-lines)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-recall-reader-refresh)))
   (setq-local t3-shell-context-environment-function (lambda () (car t3-shell-recall-reader--source)))
   (setq-local t3-shell-markdown-link-function #'t3-shell-recall-reader--follow-link)
@@ -426,7 +426,8 @@ Its title and input (a command), else its text or type."
                  ('user (concat (propertize "You" 'face 't3-shell-recall-reader-heading) "\n"
                                 (string-trim-right (or (alist-get 'text item) "")) "\n\n"))
                  ('agent (concat (propertize "Agent" 'face 't3-shell-recall-reader-heading) "\n"
-                                 (string-trim-right (t3-shell-markdown-render (or (alist-get 'text item) ""))) "\n\n"))
+                                 (string-trim-right (t3-shell-markdown-align-tables
+                                                     (t3-shell-markdown-render (or (alist-get 'text item) "")))) "\n\n"))
                  (_ (propertize (concat "  ▸ " (t3-shell-recall-reader--activity-text item) "\n\n")
                                 'face 't3-shell-dim 'invisible 't3-shell-recall-activity)))))
     (setq body (concat body))

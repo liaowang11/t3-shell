@@ -101,7 +101,7 @@ and readable buffer names need not be unique.")
   "Read one T3 approval request in full and answer it.
 
 \\{t3-shell-request-view-mode-map}"
-  (setq-local word-wrap t)
+  (t3-shell-wrap-lines)
   (setq-local header-line-format '((:eval (t3-shell-requests--view-header))))
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-requests--draw-view))))
 

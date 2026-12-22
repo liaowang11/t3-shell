@@ -335,6 +335,41 @@
                  (substring-no-properties
                   (t3-shell-markdown-render "- a\n    - b\n        - c\n- d\n\n1. e\n   - f")))))
 
+;; Fonts draw some characters wider than their columns, so a graphic display
+;; places each border at its column; the characters stay plain spaces.
+(ert-deftest t3-shell-markdown-table-borders-keep-their-columns ()
+  (pcase-dolist (`(,source ,left) '(("| 名称 | b |\n|---|--:|\n| x | 🎉 |" 0)
+                                    ("- a\n\n  | 名称 | b |\n  |---|--:|\n  | x | 🎉 |" 2)
+                                    ("> | 名称 | b |\n> |---|--:|\n> | x | 🎉 |" 2)))
+    (let* ((plain (t3-shell-markdown-render source))
+           (out (t3-shell-markdown-align-tables (copy-sequence plain)))
+           (ends '()))
+      (should (equal (substring-no-properties plain) (substring-no-properties out)))
+      (let ((pos (string-search "│" out)))
+        (while (setq pos (next-single-property-change pos 'display out))
+          (pcase (get-text-property pos 'display out)
+            (`(when (display-graphic-p) . (space :align-to (,column . width)))
+             (should (eq ?\s (aref out pos)))
+             (let ((end (next-single-property-change pos 'display out)))
+               (should (eq ?│ (aref out end)))
+               (push column ends)
+               (setq pos (1- end)))))))
+      (should (equal (list (+ left 7) (+ left 12) (+ left 7) (+ left 12)) (nreverse ends))))))
+
+;; `font-lock-face' wins over `face' where Font Lock is on, so a leftover one
+;; would hide the block's background.
+(ert-deftest t3-shell-markdown-code-has-one-look ()
+  (let* ((out (t3-shell-markdown-render "```elisp\n(setq a \"text\")\n```"))
+         (at (string-search "\"text" out)))
+    (should (equal '(font-lock-string-face t3-shell-markdown-code-block) (get-text-property at 'face out)))
+    (should-not (text-property-not-all 0 (length out) 'font-lock-face nil out))))
+
+(ert-deftest t3-shell-markdown-diff-colours-its-last-line ()
+  (let ((out (t3-shell-markdown-fontify "@@ -1 +1 @@\n-old\n+new" "diff")))
+    (should (equal "@@ -1 +1 @@\n-old\n+new" (substring-no-properties out)))
+    (dolist (case '(("old" . diff-removed) ("new" . diff-added)))
+      (should (memq (cdr case) (ensure-list (get-text-property (string-search (car case) out) 'face out)))))))
+
 (ert-deftest t3-shell-markdown-table-copy-keeps-markup ()
   (with-temp-buffer
     (setq major-mode 't3-shell-mode)

@@ -1787,8 +1787,8 @@ Each is (OLD-POS NEW-POS LENGTH).  This is a patience diff's anchor step."
     (nreverse hunks)))
 
 (defun t3-shell-ui--decorate (string)
-  "A copy of STRING as the transcript shows it: read-only, with lasting faces."
-  (let ((string (t3-shell-ui--mirror-faces (copy-sequence string))))
+  "A copy of STRING as the transcript shows it: read-only, faces and tables fixed."
+  (let ((string (t3-shell-markdown-align-tables (t3-shell-ui--mirror-faces (copy-sequence string)))))
     (add-text-properties 0 (length string) '(read-only t front-sticky (read-only) rear-nonsticky nil) string)
     string))
 

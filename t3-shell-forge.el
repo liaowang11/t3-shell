@@ -151,7 +151,7 @@ ENTRIES are the rows of the pages before.  SHOW sees every row at once."
   (let ((start (point)))
     (insert "\n" (propertize (or (t3-shell-get comment 'author 'login) "Unknown") 'face 'bold)
             (if (t3-shell-truthy (alist-get 'internal comment)) " · internal" "") "\n"
-            (t3-shell-markdown-render (or (alist-get 'body comment) "")) "\n")
+            (t3-shell-markdown-align-tables (t3-shell-markdown-render (or (alist-get 'body comment) ""))) "\n")
     (put-text-property start (point) 't3-shell-forge-comment (or (alist-get 'id comment) (alist-get 'body comment)))))
 
 (defun t3-shell-forge--render (detail)
@@ -180,7 +180,7 @@ ENTRIES are the rows of the pages before.  SHOW sees every row at once."
   (when-let* ((sha (alist-get 'headSha detail))) (insert "Head  " sha "\n"))
   (dolist (check (alist-get 'checks detail))
     (insert (format "  %-14s %s\n" (alist-get 'status check) (alist-get 'name check))))
-  (insert "\n" (t3-shell-markdown-render (alist-get 'body detail)) "\n")
+  (insert "\n" (t3-shell-markdown-align-tables (t3-shell-markdown-render (alist-get 'body detail))) "\n")
   (when (t3-shell-truthy (alist-get 'commentsUnavailable detail)) (insert "Comments unavailable.\n"))
   (when (alist-get 'commentsCursor detail)
     (t3-shell-forge--insert-more "Load older comments" #'t3-shell-forge-more-comments))
@@ -335,7 +335,7 @@ The buffer keeps the text until the server accepts it."
   "b" #'t3-shell-forge-browse)
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
   "Review an item, post comments and change its state with confirmation."
-  (setq-local word-wrap t))
+  (t3-shell-wrap-lines))
 (t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "c" "s" "b" "]")
 
 ;;;###autoload

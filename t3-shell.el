@@ -236,8 +236,7 @@ This is the shell's `t3-shell-context-environment-function'."
   (add-hook 'window-size-change-functions #'t3-shell-ui--resize nil t)
   (setq-local t3-shell-ui--folds (make-hash-table :test #'equal))
   (setq-local t3-shell--input-ring (make-ring 100))
-  (setq-local truncate-lines nil)
-  (setq-local word-wrap t)
+  (t3-shell-wrap-lines)
   (setq-local line-move-visual t)
   ;; Streamed output moves the prompt down: keep it on the last line, as comint does.
   (setq-local scroll-conservatively 101)

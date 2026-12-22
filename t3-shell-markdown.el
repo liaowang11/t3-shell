@@ -831,26 +831,20 @@ A tree-sitter mode needs its grammar."
             (let ((result
                    (condition-case nil
                        (with-temp-buffer
-                         (insert code)
+                         ;; Diff mode knows a line only by its end.
+                         (insert code "\n")
                          ;; Some modes report how they guessed the indentation.
                          (let ((inhibit-message t) (message-log-max nil))
                            (delay-mode-hooks (funcall mode))
                            (font-lock-ensure))
-                         (let ((pos (point-min)))
-                           ;; Move font-lock faces to `face' so they survive our buffer's font-lock.
-                           (while (< pos (point-max))
-                             (let ((next (next-single-property-change pos 'face nil (point-max)))
-                                   (face (get-text-property pos 'face)))
-                               (when face (put-text-property pos next 'font-lock-face face))
-                               (setq pos next))))
-                         (let ((s (buffer-substring (point-min) (point-max))))
-                           (remove-text-properties 0 (length s) '(fontified nil) s)
-                           (let ((p 0))
-                             (while (< p (length s))
-                               (let ((next (next-single-property-change p 'font-lock-face s (length s))))
-                                 (when-let* ((face (get-text-property p 'font-lock-face s)))
-                                   (put-text-property p next 'face face s))
-                                 (setq p next))))
+                         (let ((s (buffer-substring (point-min) (1- (point-max)))) (pos 0))
+                           ;; One property for the look: what is added to `face' later must show too.
+                           (while (< pos (length s))
+                             (let ((next (next-single-property-change pos 'font-lock-face s (length s)))
+                                   (face (get-text-property pos 'font-lock-face s)))
+                               (when face (add-face-text-property pos next face t s))
+                               (setq pos next)))
+                           (remove-text-properties 0 (length s) '(fontified nil font-lock-face nil) s)
                            s))
                      (error (copy-sequence code)))))
               (when (> (hash-table-count t3-shell-markdown--fontify-cache) 400)
@@ -978,18 +972,50 @@ Return nil when even a compact grid would be unreadable."
         (bar (propertize "│" 'face 't3-shell-markdown-table-border))
         lines)
     (while (seq-some #'identity cells)
-      (let ((parts
-             (cl-mapcar
-              (lambda (chunks width align)
-                (let* ((cell (copy-sequence (or (car chunks) "")))
-                       (pad (- width (string-width cell)))
-                       (left (pcase align ('right pad) ('center (/ pad 2)) (_ 0))))
-                  (when header (add-face-text-property 0 (length cell) 't3-shell-markdown-table-header t cell))
-                  (concat " " (make-string left ?\s) cell (make-string (- pad left) ?\s) " ")))
-              cells widths aligns)))
+      (let* ((column 0)
+             (parts
+              (cl-mapcar
+               (lambda (chunks width align)
+                 (cl-incf column (+ width 3))
+                 (let* ((cell (copy-sequence (or (car chunks) "")))
+                        (pad (- width (string-width cell)))
+                        (left (pcase align ('right pad) ('center (/ pad 2)) (_ 0))))
+                   (when header (add-face-text-property 0 (length cell) 't3-shell-markdown-table-header t cell))
+                   ;; See `t3-shell-markdown-align-tables'.
+                   (concat " " (make-string left ?\s) cell
+                           (propertize (make-string (1+ (- pad left)) ?\s) 't3-shell-table-gap column))))
+               cells widths aligns)))
         (push (concat bar (string-join parts bar) bar "\n") lines))
       (setq cells (mapcar #'cdr cells)))
     (apply #'concat (nreverse lines))))
+
+(defun t3-shell-markdown--shift-tables (text columns)
+  "Note that the tables in TEXT start COLUMNS further in; return TEXT."
+  (let ((pos 0) (end (length text)))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 't3-shell-table-gap text end))
+            (column (get-text-property pos 't3-shell-table-gap text)))
+        (when column (put-text-property pos next 't3-shell-table-gap (+ column columns) text))
+        (setq pos next))))
+  text)
+
+(defun t3-shell-markdown-align-tables (text)
+  "Draw the borders of TEXT's tables at their columns; return TEXT.
+A graphic display draws CJK, emoji and some fonts at other widths than the
+columns they count for.  Call this when TEXT has its final `line-prefix'.
+Modifies TEXT."
+  (let ((pos 0) (end (length text)))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 't3-shell-table-gap text end)))
+        (when-let* ((column (get-text-property pos 't3-shell-table-gap text))
+                    (prefix (or (get-text-property pos 'line-prefix text) "")))
+          (put-text-property
+           pos next 'display
+           ;; In widths of the text here, which may be scaled.
+           `(when (display-graphic-p) . (space :align-to (,(+ column (string-width prefix)) . width)))
+           text))
+        (setq pos next))))
+  text)
 
 (defun t3-shell-markdown--table (lines)
   "Render table LINES (header, separator, body rows) with box-drawing borders."
@@ -1476,6 +1502,7 @@ prose or headings keeps the source's spacing."
               (let* ((body (t3-shell-markdown--nested (string-join (nreverse quoted) "\n") start 2))
                      (prefix (propertize "▎ " 'face 't3-shell-markdown-quote)))
                 (add-face-text-property 0 (length body) 't3-shell-markdown-quote t body)
+                (t3-shell-markdown--shift-tables body (string-width prefix))
                 (add (concat prefix (string-replace "\n" (concat "\n" prefix) (string-remove-suffix "\n" body)) "\n")))))
            ;; Table: a header row followed by a separator row.
            ((and (string-match-p "|" line) lines (t3-shell-markdown--separator-p (car lines))

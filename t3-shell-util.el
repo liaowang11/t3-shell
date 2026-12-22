@@ -10,6 +10,19 @@
 
 (require 'seq)
 
+;;;; Text to read
+
+(defun t3-shell-wrap-lines ()
+  "Wrap this buffer's long lines at words, also in a narrow window.
+Chinese and Japanese text wraps between its characters.  No fringe arrows:
+these lines are paragraphs, as in `visual-line-mode'."
+  (setq-local truncate-lines nil
+              truncate-partial-width-windows nil
+              word-wrap t
+              word-wrap-by-category t
+              fringe-indicator-alist (cons '(continuation nil nil)
+                                           (assq-delete-all 'continuation (copy-sequence fringe-indicator-alist)))))
+
 ;;;; Redraw
 
 (defun t3-shell-redraw--row-start (key-function)

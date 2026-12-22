@@ -13,6 +13,15 @@
 
 (defun t3-shell-util-test--key () (get-text-property (point) 'key))
 
+(ert-deftest t3-shell-util-wrapped-text-shows-no-fringe-arrows ()
+  (with-temp-buffer
+    (let ((others (default-value 'fringe-indicator-alist)))
+      (t3-shell-wrap-lines)
+      (should (equal '(nil nil) (alist-get 'continuation fringe-indicator-alist)))
+      (should (equal (alist-get 'truncation others) (alist-get 'truncation fringe-indicator-alist)))
+      (should (alist-get 'continuation (default-value 'fringe-indicator-alist)))
+      (should (and word-wrap word-wrap-by-category (not truncate-lines))))))
+
 (ert-deftest t3-shell-util-redraw-keeps-each-window-on-its-row ()
   "Every window keeps its row, line in the row and column; a gone row keeps its line."
   (save-window-excursion
