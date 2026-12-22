@@ -134,3 +134,23 @@
           (should (string-search "Other" (buffer-string)))
           (should-not (string-search "PN50" (buffer-string))))
       (kill-buffer buffer))))
+
+(ert-deftest t3-shell-connections-refresh-leaves-other-windows-on-their-row ()
+  (let ((t3-shell-servers (mapcar (lambda (n) (list :url (format "https://h%d.example" n) :name (format "host%d" n))) '(1 2 3 4)))
+        (t3-shell--environments (make-hash-table :test #'equal))
+        (t3-shell-client-state-functions nil))
+    (save-window-excursion
+      (delete-other-windows)
+      (t3-shell-connections)
+      (let ((window (selected-window)) (buffer (current-buffer)))
+        (unwind-protect
+            (progn
+              (forward-line 2)
+              (select-window (split-window))
+              (switch-to-buffer "*scratch*")
+              (setq t3-shell-servers (cdr t3-shell-servers))
+              (t3-shell-connections--refresh)
+              (with-current-buffer buffer
+                (should (equal '("https://h3.example")
+                               (get-text-property (window-point window) 't3-shell-connection-row)))))
+          (kill-buffer buffer))))))

@@ -8,6 +8,7 @@
 
 (require 'cl-lib)
 (require 't3-shell-client)
+(require 't3-shell-util)
 
 (defun t3-shell-connections--urls ()
   "Configured and known origins, with equivalent spellings collapsed.
@@ -97,13 +98,10 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
 (defun t3-shell-connections--refresh (&rest _)
   (when-let* ((buffer (get-buffer "*T3 Connections*")))
     (with-current-buffer buffer
-      (let ((inhibit-read-only t)
-            (row (get-text-property (line-beginning-position) 't3-shell-connection-row)))
-        (erase-buffer)
-        (t3-shell-connections--insert)
-        (goto-char (point-min))
-        (when-let* ((row) (match (text-property-search-forward 't3-shell-connection-row row #'equal)))
-          (goto-char (prop-match-beginning match)))))))
+      (let ((inhibit-read-only t))
+        (t3-shell-redraw (lambda () (get-text-property (point) 't3-shell-connection-row))
+          (erase-buffer)
+          (t3-shell-connections--insert))))))
 
 (defvar-keymap t3-shell-connections-mode-map
   :parent special-mode-map
