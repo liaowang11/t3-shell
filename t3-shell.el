@@ -2390,7 +2390,8 @@ Otherwise ask; never infer a destination from shell buffer order or its
                       (substring file (length prefix)))
                      (file file) (t (buffer-name))))
          (l1 (line-number-at-pos beg))
-         (l2 (line-number-at-pos end)))
+         ;; A region up to the start of a line does not include that line.
+         (l2 (line-number-at-pos (if (and (> end beg) (save-excursion (goto-char end) (bolp))) (1- end) end))))
     (concat (if (and region (/= l1 l2)) (format "@%s:L%d-L%d" path l1 l2)
               (format "@%s:L%d" path l1))
             (when region
@@ -2412,10 +2413,15 @@ Otherwise ask; never infer a destination from shell buffer order or its
   (let ((shell (t3-shell--target-shell target)))
     (t3-shell--stage-text shell (t3-shell--editor-context shell beg end region) send prompt)
     (t3-shell--display-buffer shell)
+    ;; The window has its own point: go on typing after the context.
+    (dolist (window (get-buffer-window-list shell nil t))
+      (set-window-point window (with-current-buffer shell (point-max))))
     shell))
 
 (defun t3-shell--stage-text (shell text &optional send prompt)
   "Append TEXT to SHELL's draft without showing it, or SEND it after PROMPT."
+  (when (and send (not (t3-shell-env-ready-p (t3-shell-session-env (t3-shell-buffer-session shell)))))
+    (user-error "This server is not connected; nothing sent"))
   (with-current-buffer shell
     (let ((owner (t3-shell-session-env-id t3-shell--session))
           (now (t3-shell-env-id (t3-shell-session-env t3-shell--session))))
@@ -2433,7 +2439,10 @@ Otherwise ask; never infer a destination from shell buffer order or its
     (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
     (when (and send prompt (not (string-blank-p prompt))) (insert (string-trim prompt) "\n"))
     (insert text)
-    (when send (t3-shell-send-input))))
+    ;; The next words must not end up on a closing fence.
+    (cond (send (t3-shell-send-input))
+          ((string-suffix-p "\n" text))
+          (t (insert (if (string-search "\n" text) "\n" " "))))))
 
 ;;;###autoload
 (defun t3-shell-insert-context (&optional target)

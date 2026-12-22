@@ -57,7 +57,7 @@
                            picked)))
                 (call-interactively #'t3-shell-stage-region)))
             (should (equal "unrelated PRIVATE draft" (with-current-buffer local (t3-shell--input))))
-            (should (equal "notes\n@example.el:L2-L3\n```elisp\ntwo\n```"
+            (should (equal "notes\n@example.el:L2\n```elisp\ntwo\n```\n"
                            (with-current-buffer other (t3-shell--input))))
             (should picked))
         (delete-directory root t)))))
@@ -80,7 +80,7 @@
                       ((symbol-function 'completing-read)
                        (lambda (&rest _) (ert-fail "Unique exact checkout should not prompt"))))
               (should (eq feature (t3-shell-stage-region 5 8))))
-            (should (string-suffix-p "two\n```" (with-current-buffer feature (t3-shell--input))))
+            (should (string-suffix-p "two\n```\n" (with-current-buffer feature (t3-shell--input))))
             (should (equal "" (with-current-buffer main (t3-shell--input)))))
         (delete-directory root t) (delete-directory wt t)))))
 
@@ -198,7 +198,7 @@
         (should-error (t3-shell-send-region 1 10 "Explain" b) :type 'user-error)
         (should (equal "" (with-current-buffer b (t3-shell--input))))
         (t3-shell-stage-region 1 10 b)
-        (should (string-suffix-p "\nselection\n```" (with-current-buffer b (t3-shell--input))))
+        (should (string-suffix-p "\nselection\n```\n" (with-current-buffer b (t3-shell--input))))
         (with-current-buffer b (t3-shell--set-input ""))
         (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) nil)
         (setf (t3-shell-session-env-id session) "old-server"
@@ -206,4 +206,25 @@
         (should-error (t3-shell-stage-region 1 10 b) :type 'user-error)
         (should-error (t3-shell-send-region 1 10 nil b) :type 'user-error)
         (should (equal "" (with-current-buffer b (t3-shell--input))))))))
+
+(ert-deftest t3-shell-context-point-line-range-and-lost-server ()
+  (t3-shell-context-test--with-buffers
+    (let* ((b (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory))
+           (env (t3-shell-session-env (t3-shell-buffer-session b))))
+      (save-window-excursion
+        (switch-to-buffer b)
+        (set-window-point (selected-window) (point-min))
+        (with-temp-buffer
+          (insert "one\ntwo\nthree\n")
+          ;; Two whole lines: the region ends at the start of line 3.
+          (t3-shell-stage-region 1 9 b)
+          (should (string-search ":L1-L2\n" (with-current-buffer b (t3-shell--input))))
+          ;; Typing goes on below the fence, in the window that shows the shell.
+          (should (= (window-point (selected-window)) (with-current-buffer b (point-max))))
+          (should (with-current-buffer b (save-excursion (goto-char (point-max)) (bolp))))
+          (with-current-buffer b (t3-shell--set-input ""))
+          ;; Without a connection nothing is sent, and nothing is left in the prompt.
+          (setf (t3-shell-env-state env) 'disconnected)
+          (should-error (t3-shell-send-region 1 9 "Explain" b) :type 'user-error)
+          (should (equal "" (with-current-buffer b (t3-shell--input)))))))))
 ;;; t3-shell-editor-context-unit.el ends here

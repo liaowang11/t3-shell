@@ -1346,7 +1346,7 @@
                     (t3-shell-insert-context buffer))
                   (kill-buffer))
               (delete-file src)))
-          (should (string-match-p "@.*\\.el:L1-L3" (t3-shell--input)))
+          (should (string-match-p "@.*\\.el:L1-L2" (t3-shell--input)))
           (should (string-match-p "(defun hello" (t3-shell--input))))
       (let ((kill-buffer-query-functions nil))
         (when (buffer-live-p buffer) (kill-buffer buffer))))))
