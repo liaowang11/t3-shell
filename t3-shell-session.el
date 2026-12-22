@@ -79,6 +79,19 @@ The helper keeps their subscriptions across a reconnect; close them then.")
 (defvar t3-shell-rows-changed-hook nil
   "Hook run after any environment's rows or projects change.")
 
+(defvar t3-shell-thread-status-functions nil
+  "Abnormal hook run when a thread needs the user, resumes or ends a turn.
+It covers every thread of a connected server, with or without a buffer, but
+not the first sight of a thread.  Functions get (ENV ROW OLD NEW), where OLD
+and NEW are statuses as `t3-shell-row-status' names them, except that a thread
+is also `blocked' while one of its subagents or tasks waits for the user.
+OLD and NEW are the same when one request, or one turn, directly followed
+another.  What happened while a server was away is reported once, on the
+first refresh after it is back.")
+
+(defvar t3-shell--thread-statuses (make-hash-table :test #'eq :weakness 'key)
+  "Environment -> hash table of thread id -> `t3-shell--thread-status'.")
+
 (defvar t3-shell--row-refresh-finished-hook nil
   "Hook run after a row refresh settles, including on failure.")
 
@@ -90,8 +103,37 @@ The helper keeps their subscriptions across a reconnect; close them then.")
 
 (cl-defun t3-shell-subscribe-to (&key event session on-event)
   "Call ON-EVENT for EVENT (a string, or nil for all) on SESSION (nil for all).
-ON-EVENT receives a plist with :event, :session and :data.  Returns a token
-for `t3-shell-unsubscribe'."
+ON-EVENT receives a plist with :event, :session and :data, a plist.  Return a
+token for `t3-shell-unsubscribe'.  Only threads with a session send events;
+for all threads see `t3-shell-thread-status-functions'.
+
+Status, as `t3-shell-row-status' names it:
+  \"state-changed\"        :from, :to, :kind (`permission' or `question')
+  \"permission-request\"   the thread waits for an approval
+  \"question-request\"     the thread waits for an answer
+  \"turn-complete\"        :status it ended with
+  \"idle\"                 the turn finished or was stopped
+  \"error\"                :message; a turn or the thread's stream failed
+  \"rate-limit-rejected\"  :reset-at (an ISO time or nil)
+
+Transcript; an :item is T3's turn item as an alist, :first is non-nil the
+first time it is seen:
+  \"input-submitted\"      :text
+  \"agent-message-chunk\"  :item, :first; its text so far
+  \"tool-call-update\"     :item, :first
+  \"permission-response\"  :decision
+  \"question-response\"    you answered
+  \"projection\"           the session's projection was replaced
+  \"history-paged\"        older history was loaded
+
+Thread and connection:
+  \"session-restored\"     the thread is open, also after a reconnect
+  \"title-changed\"        :title
+  \"shelf-changed\"        :shelf
+  \"thread-deleted\"       :message
+  \"clean-up\"             the session is closed
+  \"connection\"           :state (`connecting', `connected', `disconnected')
+  \"provider-banners\"     :env, :banners; also sent once with no session"
   (let ((token (cl-incf t3-shell--subscription-counter)))
     (push (list token event session on-event) t3-shell--subscriptions)
     token))
@@ -265,7 +307,44 @@ Stock's sidebar setting does the same."
     (t3-shell--roll-up-delegated)
     (cl-incf t3-shell--rows-version)
     (t3-shell--sync-child-details)
-    (run-hooks 't3-shell-rows-changed-hook)))
+    (run-hooks 't3-shell-rows-changed-hook)
+    (t3-shell--report-thread-statuses)))
+
+(defun t3-shell--thread-status (row)
+  "What `t3-shell-thread-status-functions' compares of ROW.
+The value is (STATUS KIND REQUEST-ID COMPLETED-AT)."
+  (pcase-let ((`(,status . ,kind) (t3-shell-row-status row))
+              (attention (t3-shell--present (alist-get 'attention row))))
+    (when (and attention (not (eq status 'blocked)))
+      (setq status 'blocked kind (if (equal attention "approval") 'permission 'question)))
+    (list status kind (and (eq status 'blocked) (alist-get 'id (alist-get 'pendingRuntimeRequest row)))
+          (t3-shell-string (alist-get 'latestRunCompletedAt row)))))
+
+(defun t3-shell--thread-status-changed-p (old new)
+  "Whether NEW, a `t3-shell--thread-status', is news after OLD."
+  (pcase-let ((`(,status ,kind ,request ,completed) old))
+    (or (not (equal (list status kind request) (take 3 new)))
+        ;; Another turn ran and ended between two refreshes.
+        (and (memq status '(done failed limited stopped background))
+             (nth 3 new) (or (null completed) (string< completed (nth 3 new)))))))
+
+(defun t3-shell--report-thread-statuses ()
+  "Run `t3-shell-thread-status-functions' for each thread whose status changed.
+A row can also change with another server's rows: a task delegated to that
+server asks through its delegator here."
+  (let (changes)
+    (dolist (env (t3-shell-connected-environments))
+      (let ((old (gethash env t3-shell--thread-statuses))
+            (new (make-hash-table :test #'equal)))
+        (maphash (lambda (id row)
+                   (let ((before (and old (gethash id old))) (after (t3-shell--thread-status row)))
+                     (puthash id after new)
+                     (when (and before (t3-shell--thread-status-changed-p before after))
+                       (push (list env row (car before) (car after)) changes))))
+                 (t3-shell-rows env))
+        (puthash env new t3-shell--thread-statuses)))
+    (dolist (change (nreverse changes))
+      (apply #'run-hook-with-args 't3-shell-thread-status-functions change))))
 
 ;;;; Children that need you (subagents, side chats, delegated tasks)
 
@@ -811,6 +890,7 @@ a message."
      ((not handshake-pending)
       (when (and prev-id new-id (not (equal prev-id new-id)))
         (clrhash (t3-shell-rows env))
+        (remhash env t3-shell--thread-statuses)
         (remhash url t3-shell--row-order)
         (remhash url t3-shell--projects)
         (remhash url t3-shell--projects-loaded)

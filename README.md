@@ -211,6 +211,7 @@ Optional integrations (opt-in):
 
 - `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
 - `(t3-shell-sidebar-mode-line-mode 1)` — show pending attention count in `global-mode-string`.
+- `(setopt t3-shell-notify-function #'t3-shell-notify-desktop)` — T3 Shell tells you in the echo area when a thread you are not looking at needs you or finishes. This sends a desktop notification instead; `nil` turns it off, and your own function gets the text.
 - `(add-to-list 'consult-buffer-sources 't3-shell-consult-buffer-source 'append)` — narrow T3 Shell buffers under `consult-buffer` with `3`.
 - [`pele-native`](https://github.com/LuciusChen/pele.el) on `load-path` — draw Mermaid diagrams as SVG; `omp` on `PATH` draws them as text otherwise.
 
@@ -320,6 +321,18 @@ Emacs via T3 Code's `projects.readFile` (`g` refresh, `b` browser preview,
 `w` copy location, `q` quit). Press `C-u RET` to choose explicitly (or copy
 location), and legacy helpers continue offering **Copy location** / **Cancel**
 for unmapped workspace links. Web links need no mapping.
+
+### Events
+
+React to what your open threads do with `t3-shell-subscribe-to`; its docstring lists every event and its data. For all threads, open or not, use `t3-shell-thread-status-functions`.
+
+```elisp
+(t3-shell-subscribe-to
+ :event "turn-complete"
+ :on-event (lambda (event)
+             (message "%s: %s" (t3-shell-session-title (plist-get event :session))
+                      (plist-get (plist-get event :data) :status))))
+```
 
 ## Keys
 

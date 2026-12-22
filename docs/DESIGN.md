@@ -43,11 +43,10 @@ Status mapping (sidebar and switcher use these names, as agent-shell-vertico doe
 | last run interrupted | `stopped` |
 | child runs / async tasks still active after the turn | `background` |
 
-Events (same names agent-shell-vertico consumes, so its designs port directly):
-`input-submitted`, `agent-message-chunk`, `tool-call-update`, `turn-complete`, `permission-request`
-/ `-response`, `question-request` / `-response`, `error`, `state-changed`, `rate-limit-rejected`,
-`session-restored`, `prompt-ready`, `idle`, `clean-up`, plus T3 extras `shelf-changed`,
-`title-changed`, `history-paged`. Subscribe with `t3-shell-subscribe-to`.
+Events keep the names agent-shell-vertico consumes, so its designs port directly, plus T3 extras.
+Subscribe with `t3-shell-subscribe-to`; its docstring lists every event and its data. Events need an
+open session. `t3-shell-thread-status-functions` reports status changes of every row, open or not;
+`t3-shell-notify.el` uses it to tell the user about threads that are not on screen.
 
 Unlike agent-shell-vertico, pin, snooze, settle, unread and auto-settle are **server state** in
 T3. The sidebar reads and writes them through the helper; there is no local state file for them.
