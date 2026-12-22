@@ -6,6 +6,8 @@
 (require 'json)
 (require 't3-shell)
 (when (getenv "T3_TEST_BACKTRACE") (setq debug-on-error t))
+;; Batch Emacs has no frame to focus, and a thread counts as read only in a focused one.
+(when noninteractive (advice-add 'frame-focus-state :override (lambda (&rest _) t)))
 
 (defun t3-shell-test-run (fn)
   "Run scenario FN in batch Emacs and exit nonzero on failure.

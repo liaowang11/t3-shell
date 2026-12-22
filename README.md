@@ -33,7 +33,7 @@ The desktop app, the web app and T3 Shell read the same server, so a thread star
 ## What you get
 
 - **A shell per thread.** Send, steer a busy run, queue behind it, stop it. Pick the model, effort, access and interaction mode from the header. Complete `@files`, `/commands` and skills. Attach files and pasted images.
-- **Requests inline.** Approve, decline or always allow a tool call with one key, or type feedback to decline. Answer agent questions with digits. A subagent's approval surfaces in its parent's shell.
+- **Requests inline.** Approve, decline or always allow a tool call with one key, or type feedback to decline. Answer agent questions with digits, several on one card too. A subagent's approval surfaces in its parent's shell.
 - **A shared inbox.** Named groups, pinned threads, optional Working, Snoozed and Settled across all connected servers. Switch to separate Needs input and Completed sections with `V`. Expand children with `TAB`. Mark rows for bulk pin, settle, snooze, archive or delete. Undo settling, snoozing, unpinning or archiving within 5 seconds; deleting is permanent.
 - **Thread details.** Follow tasks, context use and subagents in a side window. Open a shell, run project scripts or preview a development server from the thread’s checkout.
 - **Server dashboards.** Review Git changes, comment on a diff for the agent, and review pull requests and issues. Inspect usage, manage scheduled tasks and edit provider and project defaults.
@@ -418,7 +418,7 @@ The shell prompt and the viewport compose page use the same attachment controls:
 `C-c C-d` removes a staged attachment. You can also drop local files onto
 either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
-Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits, `y` to submit, `d` to dismiss). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
+Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 A delegated approval names the child thread and host that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit
