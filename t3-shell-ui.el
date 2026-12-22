@@ -723,6 +723,13 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                                    (equal (alist-get 'status request) "pending")))
             (alist-get 'runtimeRequests projection)))
 
+(defun t3-shell-ui--indent (line)
+  "LINE indented by two columns, where it also continues if it wraps."
+  (let ((line (concat "  " line)))
+    (unless (text-property-not-all 0 (length line) 'wrap-prefix nil line)
+      (put-text-property 0 (length line) 'wrap-prefix "  " line))
+    line))
+
 (defun t3-shell-ui--box (title lines &optional face)
   "A rounded box with TITLE over LINES.
 Its border is no wider than the window, so only long LINES wrap."
@@ -737,7 +744,7 @@ Its border is no wider than the window, so only long LINES wrap."
          (top (concat "╭─ " title " " (make-string dashes ?─) "╮"))
          (bottom (concat "╰" (make-string (+ columns dashes 3) ?─) "╯")))
     (concat (propertize top 'face face) "\n"
-            (mapconcat (lambda (line) (concat "  " line "\n")) lines "")
+            (mapconcat (lambda (line) (concat (t3-shell-ui--indent line) "\n")) lines "")
             (propertize bottom 'face face) "\n")))
 
 (defun t3-shell-ui--button-lines (buttons)
@@ -882,7 +889,7 @@ detail arrives."
                 (t3-shell-ui--button-lines (append (t3-shell-ui--approval-buttons options respond)
                                                    (list (t3-shell-ui-button "Open thread (o)" open))))))
          (box (t3-shell-ui--box (concat "⚠ Approval needed from " title " ⚠")
-                                (cons (concat "Responds in: " (t3-shell-request-owner-label env row t)) body))))
+                                (cons (concat "Responds in: " (t3-shell-request-owner-label env row)) body))))
     (t3-shell-ui--permission-card box request-id options respond open t)))
 
 (defun t3-shell-ui--child-approval-blocks (projection &optional owner)
@@ -1176,7 +1183,7 @@ a shell prefix, matching `agent-shell' viewports.")
             "\n")))
 
 (defun t3-shell-ui--notice (text &optional face)
-  (propertize (concat (propertize (concat "  " text) 'face (or face 't3-shell-dim)) "\n") 't3-shell-notice t))
+  (propertize (concat (propertize (t3-shell-ui--indent text) 'face (or face 't3-shell-dim)) "\n") 't3-shell-notice t))
 
 (defun t3-shell-ui--space-notices (blocks)
   "Add a blank line where a run of one-line notices meets a full block."
@@ -1830,15 +1837,14 @@ PAGES and SENT are the projection's html pages and sent messages by source."
   "Turn PROJECTION into a list of (KEY . STRING) blocks.
 HISTORY is paging metadata; WORKING is non-nil while a turn runs.
 SESSION, when supplied, gives the request cards of a subagent, side chat or
-delegated task their exact owner.
+delegated task their owner.
 Turns whose rows and settings are unchanged since this buffer's last render
 reuse their blocks."
   (let* ((owner (when (and session (t3-shell-ui--answers-for-another-p session)
                            (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
                                      (alist-get 'runtimeRequests projection)))
                   (t3-shell-request-owner-label (t3-shell-session-env session)
-                                               `((title . ,(t3-shell-session-title session))
-                                                 (id . ,(t3-shell-session-thread-id session))) t)))
+                                               `((title . ,(t3-shell-session-title session))))))
          (t3-shell-markdown-table-width (t3-shell-ui--table-width))
          (style (list t3-shell-markdown-fontify-limit t3-shell-markdown-languages
                       t3-shell-markdown-link-label-function t3-shell-markdown-link-map

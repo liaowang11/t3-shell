@@ -54,6 +54,28 @@
         (should (equal '("rewind-commit" "rewind-prepare") calls))
         (should (equal "typed while preparing\n\nrecalled again" (buffer-string)))))))
 
+;; The raw t3-context address is what is sent, not what a person reads.
+(ert-deftest t3-shell-protocol-rewind-shows-a-recalled-reference-as-a-chip ()
+  (with-temp-buffer
+    (let ((session (t3-shell-make-session (t3-shell-env--make :url "fixture") "th"))
+          (text "about [Other](t3-context://v1/thread/c1) now")
+          prepare)
+      (setf (t3-shell-session-buffer session) (current-buffer))
+      (setq-local t3-shell--session session)
+      (setq-local t3-shell--input-start (point-min-marker))
+      (cl-letf (((symbol-function 't3-shell-compose--temp-dir-for) (lambda (&rest _) "/fixture"))
+                ((symbol-function 't3-shell-rerender) #'ignore)
+                ((symbol-function 't3-shell-session-call)
+                 (lambda (_s method _p cb) (when (equal method "rewind-prepare") (setq prepare cb)))))
+        (t3-shell-lifecycle--rewind session nil nil nil)
+        (funcall prepare `((nonce . "n") (text . ,text)
+                           (records ((kind . "thread") (contextId . "c1") (threadId . "t9") (title . "Other thread"))))
+                 nil)
+        (should (equal text (buffer-string)))
+        (goto-char (point-min))
+        (search-forward "[Other")
+        (should (equal "@Other thread" (get-text-property (match-beginning 0) 'display)))))))
+
 (ert-deftest t3-shell-protocol-rewind-older-helper-refuses-before-mutation ()
   (with-temp-buffer
     (let ((session (t3-shell-make-session (t3-shell-env--make :url "fixture") "th")) calls)

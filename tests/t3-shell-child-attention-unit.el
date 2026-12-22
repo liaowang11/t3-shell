@@ -91,7 +91,8 @@
     (let ((header (t3-shell--header-line)))
       (should (string-search "Approval: Review @ Worker (https://alpha.invalid)" header))
       (should (string-search "Question: Review @ Worker (https://beta.invalid)" header)))
-    (should (string-search "Responds in: Review @ Worker (https://alpha.invalid) [child]" (buffer-string)))
+    ;; The card names its owner; the thread ID is for the picker and the request view.
+    (should (string-search "Responds in: Review @ Worker (https://alpha.invalid)\n" (buffer-string)))
     (should-not (string-search "Which one?" (buffer-string))) ; no form borrowed from another server
     (let ((view (t3-shell-viewport-compose)))
       (with-current-buffer view
@@ -108,7 +109,7 @@
       (should (equal "viewport draft" (with-current-buffer view (buffer-string))))
       (should (equal "parent draft" (with-current-buffer shell (t3-shell--input))))
       (with-current-buffer (window-buffer (selected-window))
-        (should (string-search "Answer goes to: Review @ Worker (https://beta.invalid) [child]" (buffer-string)))
+        (should (string-search "Answer goes to: Review @ Worker (https://beta.invalid)\n" (buffer-string)))
         (should-not calls)
         ;; Only now does a deliberate answer on the child's card send anything.
         (goto-char (text-property-any (point-min) (point-max) 't3-shell-request-kind 'question))

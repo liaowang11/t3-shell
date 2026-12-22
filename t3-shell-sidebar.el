@@ -1988,9 +1988,9 @@ The value is (REQUEST . ITEM)."
                       (propertize (t3-shell-sidebar--project-line env row) 'face 't3-shell-sidebar-detail)
                       "")))
     (when (and pending (t3-shell-ui--answers-for-another-p session))
-      (setq lines (append lines (list (concat "Responds in: " (t3-shell-request-owner-label env row t)) ""))))
+      (setq lines (append lines (list (concat "Responds in: " (t3-shell-request-owner-label env row)) ""))))
     (when-let* ((children (t3-shell-child-inputs env (alist-get 'id row))))
-      (setq lines (append lines (mapcar (lambda (entry) (t3-shell-child-attention-label entry t)) children)
+      (setq lines (append lines (mapcar #'t3-shell-child-attention-label children)
                           (list (substitute-command-keys
                                  "\\<t3-shell-sidebar-mode-map>\\[t3-shell-actions] in the sidebar → Open waiting child")
                                 ""))))

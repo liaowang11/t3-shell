@@ -44,6 +44,7 @@
 ;;;; Helpers
 
 (declare-function t3-shell-links-copy-thread-link "t3-shell-links")
+(declare-function t3-shell-links--input-chips "t3-shell-links")
 (defun t3-shell-lifecycle--session ()
   "This shell's or viewport's session; signal a `user-error' elsewhere."
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
@@ -391,7 +392,9 @@ restore the recorded checkpoint."
                      (unless (string-empty-p text)
                        (goto-char (point-max))
                        (unless (string-empty-p (t3-shell--input)) (insert "\n\n"))
-                       (insert text))
+                       (let ((start (point)))
+                         (insert text)
+                         (when records (t3-shell-links--input-chips start (point) records))))
                      (t3-shell-rerender)
                      ;; The helper may wait for a 30s dispatch acknowledgement, then
                      ;; up to 120s for both the thread and provider projection.

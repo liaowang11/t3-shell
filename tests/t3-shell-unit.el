@@ -2039,6 +2039,16 @@ deadline per open thread it replays."
         (should (= (+ 5 (string-width (car lines)))
                    (string-width (car (split-string (t3-shell-ui--box "T" lines) "\n")))))))))
 
+;; A long notice or card line used to continue at the window's left edge.
+(ert-deftest t3-shell-ui-indented-lines-wrap-under-themselves ()
+  (dolist (text (list (string-trim-right (t3-shell-ui--notice "Could not rename the branch"))
+                      (cadr (split-string (t3-shell-ui--box "T" '("touch a-long-name")) "\n"))))
+    (should (equal "  " (get-text-property 0 'wrap-prefix text)))
+    (should (equal "  " (get-text-property (1- (length text)) 'wrap-prefix text))))
+  ;; A line that hangs under its own marker keeps doing so.
+  (let ((line (cadr (split-string (t3-shell-ui--box "T" (list (propertize "- item" 'wrap-prefix "    "))) "\n"))))
+    (should (equal "    " (get-text-property 4 'wrap-prefix line)))))
+
 ;; A graphical frame can draw the warning sign of a title wider than its one column.
 (ert-deftest t3-shell-ui-box-border-fits-with-a-wide-glyph ()
   (cl-letf (((symbol-function 't3-shell-ui--table-width) (lambda () 48))
