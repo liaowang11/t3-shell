@@ -2149,6 +2149,17 @@ Return the new value of `t3-shell-ui--blocks'."
              (mapcar (lambda (entry) (list (caar entry) (cdar entry) (copy-marker (cdr entry))))
                      (nreverse shown)))))
 
+;; The text a window starts on can go away: rewound turns, or a new thread's introduction.  The
+;; start is then the prompt, and Emacs alone leaves the transcript out of sight above empty lines.
+(defun t3-shell-ui-fill-window (window)
+  "If WINDOW starts below the transcript and has room, show the end of the transcript too."
+  (with-current-buffer (window-buffer window)
+    (when (>= (window-start window) t3-shell-ui--end)
+      (save-excursion
+        (goto-char (point-max))
+        (vertical-motion (- 1 (window-body-height window)) window)
+        (when (< (point) (window-start window)) (set-window-start window (point) t))))))
+
 (defun t3-shell-ui-update (blocks)
   "Show BLOCKS, a list of (KEY . STRING), above the prompt.
 Rewrite only the text that differs, so point, the region and every window
@@ -2164,22 +2175,25 @@ stay on the text they are on; one after the last line stays there."
     (unless (= first (length old) (length new))
       (let* ((inhibit-read-only t)
              (size (buffer-size))
+             (end (marker-position t3-shell-ui--end))
              (point (point-marker))
              (mark (and (mark t) (copy-marker (mark t))))
              (windows (mapcar (lambda (window)
-                                (list window (copy-marker (window-start window)) (copy-marker (window-point window))))
+                                (list window (copy-marker (window-start window)) (copy-marker (window-point window))
+                                      (< (window-start window) end)))
                               (get-buffer-window-list nil nil t)))
-             (t3-shell-ui--places (delq nil (append (list point mark) (mapcan (lambda (entry) (copy-sequence (cdr entry)))
+             (t3-shell-ui--places (delq nil (append (list point mark) (mapcan (lambda (entry) (seq-take (cdr entry) 2))
                                                                               windows)))))
         (with-silent-modifications
           (setq t3-shell-ui--blocks (t3-shell-ui--apply-blocks old new first)))
         (t3-shell-ui--shift-undo (- (buffer-size) size))
         (goto-char point)
         (when mark (set-marker (mark-marker) mark))
-        (pcase-dolist (`(,window ,start ,window-point) windows)
+        (pcase-dolist (`(,window ,start ,window-point ,in-transcript) windows)
           (unless (= start (window-start window))
             (set-window-start window (save-excursion (goto-char start) (line-beginning-position)) t))
-          (set-window-point window window-point))
+          (set-window-point window window-point)
+          (when in-transcript (t3-shell-ui-fill-window window)))
         (dolist (place t3-shell-ui--places) (set-marker place nil))))
     (when (or (bound-and-true-p evil-local-mode) (overlayp t3-shell-ui--evil-overlay))
       (t3-shell-ui-sync-evil-overlay))))

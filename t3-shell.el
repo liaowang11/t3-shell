@@ -259,6 +259,7 @@ This is the shell's `t3-shell-context-environment-function'."
   (t3-shell-compose-setup-attachments)
   (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'window-buffer-change-functions #'t3-shell--maybe-visit nil t)
+  (add-hook 'window-buffer-change-functions #'t3-shell-ui-fill-window nil t)
   (add-hook 'post-command-hook #'t3-shell--update-busy-hint nil t)
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (t3-shell--insert-prompt))

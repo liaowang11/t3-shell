@@ -102,6 +102,41 @@
         (should (equal "line 30" (funcall text-at (window-start other))))
         (should (equal "line 33" (funcall text-at (window-point other))))))))
 
+;; Rewound turns, or a new thread's introduction, take the start of a window with them.
+(ert-deftest t3-shell-redraw-does-not-leave-a-window-below-the-transcript ()
+  (let* ((lines (lambda (from to) (mapconcat (lambda (n) (format "line %d\n" n)) (number-sequence from to) "")))
+         (first (cons "a" (funcall lines 1 20))) (last (cons "b" (funcall lines 21 60)))
+         (at (lambda (text) (save-excursion (goto-char (point-min)) (search-forward text) (match-beginning 0))))
+         (screen (lambda (window)
+                   (buffer-substring-no-properties
+                    (window-start window)
+                    (save-excursion (goto-char (window-start window))
+                                    (vertical-motion (window-body-height window) window) (point))))))
+    (t3-redraw-unit--with (list first last)
+      (let ((inhibit-read-only t))
+        (save-excursion (goto-char (point-max)) (insert (propertize "T3> " 'rear-nonsticky t) "draft")))
+      (let ((window (selected-window)))
+        (set-window-start window (funcall at "line 40\n"))
+        (set-window-point window (point-max))
+        (t3-shell-ui-update (list first))
+        (should (string-suffix-p "line 19\nline 20\nT3> draft" (funcall screen window)))
+        (should (= (point-max) (window-point window)))
+        ;; A short transcript shows from its first line.
+        (t3-shell-ui-update (list (cons "c" "only\n")))
+        (should (equal "only\nT3> draft" (funcall screen window)))
+        ;; Where someone put the prompt at the top, a redraw leaves it there.
+        (set-window-start window t3-shell-ui--end)
+        (t3-shell-ui-update (list (cons "c" "only\nmore\n")))
+        (should (= t3-shell-ui--end (window-start window)))
+        ;; A buffer that changed while no window showed it.
+        (t3-shell-ui-fill-window window)
+        (should (equal "only\nmore\nT3> draft" (funcall screen window)))
+        ;; A draft that fills the window by itself keeps its start.
+        (save-excursion (goto-char (point-max)) (insert (funcall lines 1 60)))
+        (set-window-start window t3-shell-ui--end)
+        (t3-shell-ui-fill-window window)
+        (should (= t3-shell-ui--end (window-start window)))))))
+
 ;; A page of the viewport has no prompt below it: its end is the end.
 (ert-deftest t3-shell-redraw-follows-from-the-end-of-a-page ()
   (dolist (next '((("a" . "one\ntwo\n\n")) (("a" . "one more\n\n")) (("a" . "one\n\ntwo\n\n"))
