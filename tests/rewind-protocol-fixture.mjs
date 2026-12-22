@@ -45,6 +45,7 @@ const queued = { ...projection, thread: { ...projection.thread, id: queueThread 
 export function rewindFixture() {
   const review = reviewCheckoutFixture(projection);
   let dispatchCount = 0, lastCommand;
+  const commands = [];
   const deleted = [];
   return {
     respond(frame, emit) {
@@ -65,6 +66,7 @@ export function rewindFixture() {
       } else if (frame.tag === "orchestration.dispatchCommand") {
         dispatchCount++;
         lastCommand = frame.payload;
+        commands.push(lastCommand);
         reply({ sequence: dispatchCount + 1 });
       } else return false;
       return true;
@@ -116,6 +118,21 @@ export function rewindFixture() {
         assert.equal(lastCommand.type, "message.dispatch");
         assert.match(lastCommand.text, /^\[app\.ts\]\(t3-context:/);
         assert.doesNotMatch(lastCommand.text, /without additional text/);
+        assert.deepEqual(commands.slice(-2).map(({ type }) => type), ["thread.fork", "message.dispatch"]);
+
+        // Settings chosen for the side chat reach it, and not its parent, before its first message.
+        const set = { modelSelection: { instanceId: "codex", model: "other" }, runtimeMode: "approval-required", interactionMode: "plan" };
+        const chosen = await request("side-chat-create", { threadId, text: "why?", ...set });
+        assert.equal(chosen.error, undefined, chosen.error);
+        const sent = commands.slice(-5);
+        assert.deepEqual(sent.map(({ type }) => type), ["thread.fork", "thread.model-selection.set",
+          "thread.runtime-mode.set", "thread.interaction-mode.set", "message.dispatch"]);
+        assert.ok(sent.slice(1).every((command) => command.threadId === chosen.result.threadId));
+        assert.deepEqual([sent[1].modelSelection.model, sent[2].runtimeMode, sent[3].interactionMode],
+          ["other", "approval-required", "plan"]);
+        const count = dispatchCount;
+        assert.match((await request("side-chat-create", { threadId, text: "why?", runtimeMode: "none" })).error, /runtime mode/);
+        assert.equal(dispatchCount, count, "a bad setting must not leave a forked thread behind");
         await request("close", { threadId });
 
         // Each file gets its own upload deadline, and a timed-out upload still releases its slot.

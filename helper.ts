@@ -1427,6 +1427,30 @@ function selectedThread(session: Session, threadId?: unknown): Detail & { projec
   return detail as Detail & { projection: OrchestrationV2ThreadProjection };
 }
 
+const threadSettings = ["modelSelection", "runtimeMode", "interactionMode"] as const;
+
+/** The command that sets one composer setting of a thread; refuses a value T3 does not know. */
+function threadSettingCommand(threadId: ThreadId, setting: typeof threadSettings[number], value: unknown): OrchestrationV2Command {
+  const target = { commandId: CommandId.make(randomUUID()), threadId };
+  if (setting === "interactionMode") {
+    if (value !== "default" && value !== "plan") throw new HelperError("Unknown T3 interaction mode.");
+    return { type: "thread.interaction-mode.set", ...target, interactionMode: value };
+  }
+  if (setting === "runtimeMode") {
+    if (value !== "approval-required" && value !== "auto-accept-edits" && value !== "auto" && value !== "full-access") {
+      throw new HelperError("Unknown T3 runtime mode.");
+    }
+    return { type: "thread.runtime-mode.set", ...target, runtimeMode: value };
+  }
+  let modelSelection;
+  try {
+    modelSelection = decodeModelSelection(value);
+  } catch {
+    throw new HelperError("T3 needs a valid model selection.");
+  }
+  return { type: "thread.model-selection.set", ...target, modelSelection };
+}
+
 async function dispatch(session: ConnectedSession, command: OrchestrationV2Command, rewindOwner?: symbol) {
   const targets = "threadId" in command ? [command.threadId] :
     "sourceThreadId" in command && "targetThreadId" in command ? [command.sourceThreadId, command.targetThreadId] : [];
@@ -4361,29 +4385,15 @@ async function handle(method: unknown, params: Params) {
       const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-      const interactionMode = params.interactionMode;
-      if (interactionMode !== "default" && interactionMode !== "plan") throw new HelperError("Unknown T3 interaction mode.");
-      return dispatch(session, { type: "thread.interaction-mode.set", commandId: CommandId.make(randomUUID()),
-        threadId: id, interactionMode });
+      return dispatch(session, threadSettingCommand(id, "interactionMode", params.interactionMode));
     }
     case "set-runtime-mode":
     case "set-model-selection": {
       const session = attached();
       const { id, rewind } = selectedThread(session, params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-      if (method === "set-runtime-mode") {
-        const runtimeMode = params.runtimeMode;
-        if (runtimeMode !== "approval-required" && runtimeMode !== "auto-accept-edits" && runtimeMode !== "auto" &&
-            runtimeMode !== "full-access") throw new HelperError("Unknown T3 runtime mode.");
-        return dispatch(session, { type: "thread.runtime-mode.set", commandId: CommandId.make(randomUUID()), threadId: id, runtimeMode });
-      }
-      let modelSelection;
-      try {
-        modelSelection = decodeModelSelection(params.modelSelection);
-      } catch {
-        throw new HelperError("T3 needs a valid model selection.");
-      }
-      return dispatch(session, { type: "thread.model-selection.set", commandId: CommandId.make(randomUUID()), threadId: id, modelSelection });
+      const setting = method === "set-runtime-mode" ? "runtimeMode" : "modelSelection";
+      return dispatch(session, threadSettingCommand(id, setting, params[setting]));
     }
     case "save-plan-workspace": {
       const session = attached();
@@ -4578,10 +4588,14 @@ async function handle(method: unknown, params: Params) {
       checkContextCount(mentions.length + references.length, files.length);
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
       const threadId = ThreadId.make(randomUUID());
+      // The fork takes its parent's settings; the caller sends those it chose for the side chat.
+      const settings = threadSettings.filter((setting) => params[setting] !== undefined)
+        .map((setting) => threadSettingCommand(threadId, setting, params[setting]));
       await dispatch(session, { type: "thread.fork", commandId: CommandId.make(randomUUID()),
         createdBy: "user", creationSource: "web", sourceThreadId: id, targetThreadId: threadId,
         sourcePoint: { type: "latest_stable" }, sideChat: true, title: "Side chat" });
       try {
+        for (const setting of settings) await dispatch(session, setting);
         await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
           threadId, messageId: MessageId.make(randomUUID()), text, attachments,
           ...messageContext([...mentions, ...references], attachments),
