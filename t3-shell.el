@@ -583,7 +583,7 @@ It counts from the active run's start."
 Fetch options once when missing."
   (unless (or t3-shell--launch-options t3-shell--options-requested (not t3-shell--session))
     (setq t3-shell--options-requested t)
-    (ignore-errors (t3-shell--options (lambda (_) (force-mode-line-update)))))
+    (ignore-errors (t3-shell--options (lambda (_) (force-mode-line-update)) t)))
   (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model selection))
                              (equal (alist-get 'instanceId m) (alist-get 'instanceId selection))))
             (alist-get 'models t3-shell--launch-options)))
@@ -1617,9 +1617,13 @@ A reply requested for an earlier destination of a draft fails this."
   (and (eq env (t3-shell-session-env session))
        (equal project-id (t3-shell-session-project-id session))))
 
-(defun t3-shell--options (callback)
-  "Fetch launch options for this session's project; call CALLBACK with them."
+(defun t3-shell--options (callback &optional background)
+  "Fetch launch options for this session's project; call CALLBACK with them.
+CALLBACK asks the user something, unless BACKGROUND is non-nil: when the
+answer comes after the user went elsewhere, only say that it is there."
   (let* ((session t3-shell--session) (buffer (current-buffer))
+         (shown (window-buffer (selected-window)))
+         (command this-command)
          (env (t3-shell-session-env session))
          (project (t3-shell-session-project-id session)))
     (if t3-shell--launch-options
@@ -1634,13 +1638,26 @@ A reply requested for an earlier destination of a draft fails this."
                                  ;; Not from this handler: CALLBACK may read from the minibuffer.
                                  (run-at-time 0 nil (lambda ()
                                                       (when (buffer-live-p buffer)
-                                                        (with-current-buffer buffer (t3-shell--options callback))))))
+                                                        (with-current-buffer buffer (t3-shell--options callback background))))))
                                 (t
                                  (with-current-buffer buffer
                                    (setq t3-shell--launch-options result)
-                                   (run-at-time 0 nil (lambda ()
-                                                        (when (buffer-live-p buffer)
-                                                          (with-current-buffer buffer (funcall callback result)))))))))))))
+                                   (run-at-time 0 nil #'t3-shell--options-ready buffer callback result
+                                                (unless background (list shown command)))))))))))
+
+(defun t3-shell--options-ready (buffer callback result origin)
+  "Call CALLBACK in BUFFER with the launch options RESULT.
+ORIGIN is (SHOWN-BUFFER COMMAND) when CALLBACK asks the user something."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (cond ((or (null origin) (eq (car origin) (window-buffer (selected-window))))
+             (condition-case failure (funcall callback result)
+               ;; A timer would print this as its own error.
+               (user-error (message "%s" (error-message-string failure)))))
+            (t (message "T3's model list is here: %s"
+                        (if (and (cadr origin) (symbolp (cadr origin)))
+                            (substitute-command-keys (format "\\[%s]" (cadr origin)))
+                          "choose again")))))))
 
 (defmacro t3-shell--in-session-shell (&rest body)
   "Run BODY in the shell buffer of the thread or draft here.
