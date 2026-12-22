@@ -318,8 +318,30 @@
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "y")))
             (should (equal answered '("r1" "accept")))
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "!")))
-            (should (equal answered '("r1" "acceptForSession")))))
+            (should (equal answered '("r1" "acceptForSession")))
+            ;; No key beyond those the buttons name: this card can appear under a typing hand.
+            (dolist (key '("a" "l" "t"))
+              (should-not (commandp (lookup-key (get-text-property (point) 'keymap) (kbd key)))))))
       (kill-buffer buffer))))
+
+;; Text may be cut on a card, but never without saying so and where to read it.
+(ert-deftest t3-shell-ui-cut-text-says-how-much-is-hidden ()
+  (let* ((command (concat (mapconcat (lambda (n) (format "echo step %d" n)) (number-sequence 1 19) "\n") "\n&& rm -rf ~/work"))
+         (item (lambda (text) `((requestId . "r1") (requestKind . "command") (prompt . ,text)))))
+    (let ((card (t3-shell-ui-approval-block (funcall item command) '((id . "r1")))))
+      (should (string-search "echo step 12\n" card))
+      (should-not (string-search "rm -rf" card))
+      (should (string-search "… 8 more lines: View (v) shows all\n" card)))
+    (should-not (string-search "more line" (t3-shell-ui-approval-block (funcall item "ls\npwd") '((id . "r1"))))))
+  (with-temp-buffer
+    (setq-local t3-shell-ui--folds (make-hash-table :test #'equal))
+    (let ((item `((id . "e1") (failure . ((message . ,(mapconcat (lambda (n) (format "frame %d" n)) (number-sequence 1 10) "\n")))))))
+      (let ((block (t3-shell-ui--error-block item)))
+        (should (string-search "frame 8\n" block))
+        (should-not (string-search "frame 9" block))
+        (should (equal "error:e1" (get-text-property (string-search "2 more lines" block) 't3-shell-fold block))))
+      (puthash "error:e1" 'open t3-shell-ui--folds)
+      (should (string-search "frame 9\n  frame 10\n" (t3-shell-ui--error-block item))))))
 
 (ert-deftest t3-shell-settled-question-displays-multiselect-wire-answers ()
   (let ((item (json-parse-string

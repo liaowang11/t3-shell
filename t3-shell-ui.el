@@ -83,7 +83,7 @@
   "Overlay shielding inline card keys during Evil modal states.")
 
 (defconst t3-shell-ui--card-keys
-  '("y" "!" "a" "n" "v" "o" "d" "s" "e" "r" "1" "2" "3" "4" "5" "6" "7" "8" "9")
+  '("y" "!" "n" "v" "o" "d" "s" "e" "r" "1" "2" "3" "4" "5" "6" "7" "8" "9")
   "Printable card keys yielded to Evil modal states.")
 
 (defun t3-shell-ui--evil-modal-state ()
@@ -493,9 +493,19 @@ Its border is no wider than the window, so only long LINES wrap."
             (mapconcat (lambda (line) (concat "  " line "\n")) lines "")
             (propertize bottom 'face face) "\n")))
 
+;; Only keys the buttons name: a card can appear while the user types a prompt.
 (defconst t3-shell-ui--decision-keys
-  '(("accept" "y") ("acceptForSession" "!" "a") ("acceptAlways" "!" "a")
+  '(("accept" "y") ("acceptForSession" "!") ("acceptAlways" "!")
     ("decline" "n" "C-c C-c") ("cancel" "C-c C-k")))
+
+(defun t3-shell-ui--request-lines (detail where)
+  "The first lines of request DETAIL for its card.
+When there are more, say how many, and WHERE to read them: nobody should
+approve text that was cut without a word."
+  (let* ((lines (split-string (string-trim detail) "\n")) (hidden (- (length lines) 12)))
+    (append (mapcar (lambda (line) (propertize line 'face 't3-shell-fragment-title)) (seq-take lines 12))
+            (when (> hidden 0)
+              (list (propertize (format "… %d more line%s: %s" hidden (if (= hidden 1) "" "s") where) 'face 'warning))))))
 
 (defun t3-shell-ui--approval-buttons (options respond)
   (mapcar (lambda (option)
@@ -545,8 +555,7 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
              (keyed (t3-shell-ui--approval-buttons options respond))
              (body (append (when owner (list (concat "Responds in: " owner)))
                     (list (propertize (concat what ":") 'face 'bold))
-                    (mapcar (lambda (l) (propertize l 'face 't3-shell-fragment-title))
-                            (seq-take (split-string (string-trim detail) "\n") 12))
+                    (t3-shell-ui--request-lines detail "View (v) shows all")
                     (when-let* ((reason (t3-shell-string (alist-get 'reason item))))
                       (list (propertize reason 'face 't3-shell-dim)))
                     (list "" (mapconcat #'identity
@@ -601,8 +610,7 @@ detail arrives."
                     (t3-shell-ui-child-respond env id request-id decision)))
          (open (lambda () (funcall check-owner) (t3-shell-open-thread env id t)))
          (body (append
-                (mapcar (lambda (l) (propertize l 'face 't3-shell-fragment-title))
-                        (seq-take (split-string (string-trim detail) "\n") 12))
+                (t3-shell-ui--request-lines detail "Open thread (o) shows all")
                 (when-let* ((app (t3-shell-string (alist-get 'appName item)))) (list (propertize app 'face 't3-shell-dim)))
                 (unless live
                   (list (propertize "Provider process is gone. Interrupt or restart the child thread to respond." 'face 'warning)))
@@ -886,9 +894,18 @@ a shell prefix, matching `agent-shell' viewports.")
 
 (defun t3-shell-ui--error-block (item)
   (let* ((failure (alist-get 'failure item))
-         (message (or (alist-get 'message failure) (alist-get 'detail failure) "The provider reported an error.")))
+         (message (or (alist-get 'message failure) (alist-get 'detail failure) "The provider reported an error."))
+         (lines (split-string (string-trim-right message) "\n")) (hidden (- (length lines) 8)))
     (t3-shell-ui--box (propertize "✗ Error" 'face 't3-shell-error-box)
-                      (seq-take (split-string message "\n") 8) 't3-shell-error-box)))
+                      (append (seq-take lines 8)
+                              (when (> hidden 0)
+                                (butlast
+                                 (split-string (t3-shell-ui-fragment
+                                                (concat "error:" (alist-get 'id item)) nil
+                                                (format "%d more line%s" hidden (if (= hidden 1) "" "s")) nil nil
+                                                (string-join (nthcdr 8 lines) "\n") t)
+                                               "\n"))))
+                      't3-shell-error-box)))
 
 (defvar t3-shell-ui-checkpoint-files-shown 8 "How many changed files a checkpoint card lists.")
 
