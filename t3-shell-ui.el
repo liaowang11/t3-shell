@@ -13,6 +13,7 @@
 
 ;;; Code:
 
+(require 'ansi-color)
 (require 'cl-lib)
 (require 'iso8601)
 (require 'seq)
@@ -242,6 +243,25 @@ they are, so copying the text copies no indentation.  Modifies TEXT."
                 (substring text (- (length text) t3-shell-tool-output-limit)))
       text)))
 
+(defun t3-shell-ui--output (text)
+  "The end of command output TEXT as a terminal leaves it.
+Colors become faces, and a rewritten line shows its last state."
+  (let ((text (t3-shell-ui--tail text)))
+    (when (string-search "\e" text)
+      (setq text (let ((ansi-color-context nil)) (ansi-color-apply text)))
+      (let ((pos 0))
+        (while (< pos (length text))
+          (let ((next (next-single-property-change pos 'font-lock-face text (length text))))
+            (when-let* ((face (get-text-property pos 'font-lock-face text)))
+              (put-text-property pos next 'face face text)
+              (remove-text-properties pos next '(font-lock-face nil) text))
+            (setq pos next)))))
+    (if (string-search "\r" text)
+        (thread-last text
+                     (replace-regexp-in-string "\r+\\(\n\\|\\'\\)" "\\1")
+                     (replace-regexp-in-string "^.*\r" ""))
+      text)))
+
 (defvar t3-shell-ui-all-open nil
   "Non-nil while rendering every fragment open, as a transcript search does.
 Such renders reuse no cached turn and leave the caches as they were.")
@@ -395,7 +415,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                (and (integerp exit) (propertize (format "exit %d" exit) 'face
                                                 (if (zerop exit) 't3-shell-dim 't3-shell-failed)))
                (concat (propertize (concat "$ " (string-trim (or (alist-get 'input item) "")) "\n") 'face 't3-shell-dim)
-                       (t3-shell-ui--tail (alist-get 'output item))))))
+                       (t3-shell-ui--output (alist-get 'output item))))))
       ("file_change"
        (list "Edit" (alist-get 'fileName item) (t3-shell-ui--counts item) (t3-shell-ui--diff item)))
       ("file_search"
@@ -435,7 +455,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
       ((guard (t3-shell-ui--t3-tool (alist-get 'toolName item)))
        (list "T3" (t3-shell-ui--t3-tool-sentence (t3-shell-ui--t3-tool (alist-get 'toolName item)) (alist-get 'status item)) nil
              (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--tail (t3-shell-ui--json-preview (alist-get 'output item))))))
+                     (t3-shell-ui--output (t3-shell-ui--json-preview (alist-get 'output item))))))
       (_
        (list (or title (alist-get 'toolName item) "Tool")
              (let ((input (alist-get 'input item)))
@@ -446,7 +466,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                                         80))
              nil
              (concat (propertize (t3-shell-ui--json-preview (alist-get 'input item)) 'face 't3-shell-dim) "\n"
-                     (t3-shell-ui--tail (t3-shell-ui--json-preview (alist-get 'output item)))))))))
+                     (t3-shell-ui--output (t3-shell-ui--json-preview (alist-get 'output item)))))))))
 
 (defun t3-shell-ui-activity-summary (items)
   "Summarize tool ITEMS as agent-shell does: \"Ran 2 commands, edited a file\"."

@@ -383,6 +383,20 @@
          (entries (progn (require 't3-shell-queue) (t3-shell-queue--runs session))))
     (should (equal '("manual") (mapcar (lambda (entry) (alist-get 'id (car entry))) entries)))))
 
+(ert-deftest t3-shell-command-output-reads-as-in-a-terminal ()
+  (cl-flet ((body (output) (nth 3 (t3-shell-ui-tool-label
+                                   `((type . "command_execution") (input . "make") (output . ,output))))))
+    (let ((text (body "\e[32m✓\e[39m built\r\nprogress 1%\rprogress 100%\r\n\e[31mbad\e[0m\n10%\r")))
+      (should (equal "$ make\n✓ built\nprogress 100%\nbad\n10%" (substring-no-properties text)))
+      (pcase-dolist (`(,word . ,face) '(("✓" . ansi-color-green) ("bad" . ansi-color-red)))
+        (should (equal (list :foreground (face-foreground face nil t))
+                       (get-text-property (string-search word text) 'face text))))
+      (should-not (get-text-property (string-search "built" text) 'face text)))
+    ;; A color left open does not run into the next command's output.
+    (body "\e[31mopen")
+    (let ((text (body "plain\e[0m")))
+      (should-not (get-text-property (string-search "plain" text) 'face text)))))
+
 (provide 't3-shell-unit)
 
 (ert-deftest t3-shell-ui-workspace-preparation-is-a-notice ()
