@@ -383,7 +383,7 @@ MODE defaults to the project index's."
                                                      (t3-shell-env-label (car e)))
                                              e))
                            entries)))
-      (cdr (assoc (completing-read "Checkout: " choices nil t) choices)))))
+      (cdr (assoc (t3-shell-read-choice "Checkout: " choices) choices)))))
 
 ;;;; Commands
 
@@ -646,7 +646,7 @@ project index row at point is used, when there is one."
                                             c))
                           candidates)))
     (unless choices (user-error "T3 found no session history"))
-    (let* ((candidate (cdr (assoc (completing-read "Import history of: " choices nil t) choices)))
+    (let* ((candidate (cdr (assoc (t3-shell-read-choice "Import history of: " choices) choices)))
            (path (alist-get 'path candidate)))
       (t3-shell-request env "session-import"
                         `((path . ,path) (title . ,(file-name-nondirectory (directory-file-name path)))
@@ -879,8 +879,8 @@ project index row at point is used, when there is one."
     (let* ((directory (alist-get 'parentPath listing))
            (entries (mapcar (lambda (entry) (cons (concat (alist-get 'name entry) "/") (alist-get 'fullPath entry)))
                             (alist-get 'entries listing)))
-           (choice (completing-read (format "T3 folder %s: " directory)
-                                    (append '("Add this folder" "Go to another path") entries) nil t)))
+           (choice (t3-shell-read-choice (format "T3 folder %s: " directory)
+                                         (append '("Add this folder" "Go to another path") entries))))
       (pcase choice
         ("Add this folder"
          (let ((directory (directory-file-name directory)))
@@ -1000,7 +1000,7 @@ project index row at point is used, when there is one."
       (user-error (substitute-command-keys
                    "No source-control host is available on %s; clone by URL with \\<t3-shell-projects-mode-map>\\[t3-shell-projects-clone]")
                   (t3-shell-env-label env)))
-    (let* ((provider (cdr (assoc (completing-read "Source-control host: " choices nil t) choices)))
+    (let* ((provider (cdr (assoc (t3-shell-read-choice "Source-control host: " choices) choices)))
            (repository (string-trim (read-string "Repository (owner/name): ")))
            (found (t3-shell-request-sync env "clone-lookup" `((provider . ,provider) (repository . ,repository)) 30))
            (name (alist-get 'name found)))

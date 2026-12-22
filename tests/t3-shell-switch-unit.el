@@ -510,3 +510,5 @@ Shell buffers made in BODY are killed afterwards."
         (call-interactively #'t3-shell-switch)
         (should (equal '(nil t t) (mapcar #'cdr shown)))))))
 
+(ert-deftest t3-shell-switch-empty-choice-says-so ()
+  (should (equal "Nothing chosen" (cadr (should-error (t3-shell-switch "") :type 'user-error)))))

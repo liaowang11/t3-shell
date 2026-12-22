@@ -1168,7 +1168,7 @@ Ask when there are several."
                    labels checkouts)))
     (cond ((null checkouts) (user-error "None of these checkouts is connected"))
           ((null (cdr checkouts)) (car checkouts))
-          (t (cdr (assoc (completing-read "Checkout: " choices nil t) choices))))))
+          (t (cdr (assoc (t3-shell-read-choice "Checkout: " choices) choices))))))
 
 (defun t3-shell-sidebar-new ()
   "Start a new thread shell.
@@ -1203,7 +1203,7 @@ message, paging history in as needed."
         (push (cons label (list env (plist-get hit :thread) (alist-get 'messageId match))) choices)))
     (setq choices (nreverse choices))
     (let ((prompt (if coverage (format "Open thread (%s): " coverage) "Open thread: ")))
-      (pcase-let ((`(,env ,id ,message) (cdr (assoc (completing-read prompt choices nil t) choices))))
+      (pcase-let ((`(,env ,id ,message) (cdr (assoc (t3-shell-read-choice prompt choices) choices))))
         (select-window (t3-shell-sidebar--main-window))
         (t3-shell-recall-open env id message query)))))
 
@@ -1387,7 +1387,7 @@ ones."
   (let* ((presets (append (or (t3-shell-request-sync env "thread-snooze-presets" nil 10) nil) nil))
          (choices (mapcar (lambda (p) (cons (format "%s — %s" (alist-get 'label p) (or (alist-get 'whenLabel p) "")) p))
                           presets))
-         (choice (completing-read "Snooze until: " (append (mapcar #'car choices) '("Custom…")) nil t))
+         (choice (t3-shell-read-choice "Snooze until: " (append (mapcar #'car choices) '("Custom…"))))
          (preset (cdr (assoc choice choices)))
          (minutes (alist-get 'minutes preset)))
     (cond (minutes (format-time-string "%Y-%m-%dT%H:%M:%S.%3NZ" (time-add nil (* 60 minutes)) t))
@@ -1668,7 +1668,7 @@ With a click EVENT, the thread at the click."
       (t3-shell-sidebar-group-menu)
     (let* ((entry (t3-shell-sidebar--entry))
            (items (t3-shell-sidebar--menu-items entry))
-           (choice (completing-read "Thread action: " (mapcar #'car items) nil t))
+           (choice (t3-shell-read-choice "Thread action: " (mapcar #'car items)))
            (t3-shell-sidebar--menu-entry entry))
       (call-interactively (cdr (assoc choice items))))))
 

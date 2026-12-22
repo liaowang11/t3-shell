@@ -86,7 +86,7 @@ included, and shows a shell's existing viewport."
         (let ((consult--buffer-display display))
           (consult--read names :prompt "T3 Shell: " :require-match t :sort nil :category 'buffer
                          :state (t3-shell-consult--buffer-state) :history 't3-shell-consult-buffer-history))
-      (let ((choice (completing-read "T3 Shell: " names nil t nil 't3-shell-consult-buffer-history)))
+      (let ((choice (t3-shell-read-choice "T3 Shell: " names nil nil 't3-shell-consult-buffer-history)))
         (funcall display (t3-shell-consult--shown-buffer choice))))))
 
 (defvar t3-shell-consult-buffer-source

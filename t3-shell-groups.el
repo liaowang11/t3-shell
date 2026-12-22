@@ -48,7 +48,7 @@
                           (when (seq-some (lambda (e) (alist-get 'group (cdr e))) targets)
                             '(("Remove from group" . remove)))
                           (sort choices :key #'car)))
-    (pcase (cdr (assoc (completing-read "Group: " choices nil t) choices))
+    (pcase (cdr (assoc (t3-shell-read-choice "Group: " choices) choices))
       ('new `((id . ,(secure-hash 'sha256 (format "%s-%s-%s" (system-name) (current-time) (random))))
               (name . ,(t3-shell-sidebar--group-name))))
       ('remove nil)
@@ -99,7 +99,7 @@ same way they are done."
                                           ((seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
                                            "Snooze group")))))
            (name (alist-get 'name group))
-           (choice (completing-read (format "%s (%d threads): " name (length targets)) choices nil t))
+           (choice (t3-shell-read-choice (format "%s (%d threads): " name (length targets)) choices))
            (rename (and (equal choice "Rename group") (t3-shell-sidebar--group-name name)))
            (until (and (equal choice "Snooze group") (t3-shell-sidebar--read-wake (caar targets))))
            (affected (pcase choice

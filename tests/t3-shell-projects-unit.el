@@ -611,4 +611,31 @@
         (call-interactively #'t3-shell-projects-rename))
       (should (equal '("p2") renamed)))))
 
+(ert-deftest t3-shell-projects-empty-choice-does-nothing ()
+  "RET on an empty prompt, which default completion allows, is not an answer."
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "p1" "alpha" "/a" "k"))
+            (cons "two" (t3-shell-projects-unit--project "p2" "alpha" "/b" "k")))
+      nil
+    (t3-shell-projects--render)
+    (goto-char (point-min))
+    (search-forward "alpha")
+    (let ((env (caar t3-shell-projects--data)) sent)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) ""))
+                ((symbol-function 't3-shell-new) (lambda (&rest args) (push args sent)))
+                ((symbol-function 't3-shell-request) (lambda (&rest args) (push args sent)))
+                ((symbol-function 't3-shell-request-sync)
+                 (lambda (_env method &rest _)
+                   (pcase method
+                     ("session-scan" '((candidates ((path . "/a") (threadCount . 1)))))
+                     ("clone-hosts" '(((status . "available") (kind . "github") (label . "GitHub"))))
+                     ("project-browse" '((parentPath . "/a/") (entries ((name . "b") (fullPath . "/a/b")))))))))
+        (dolist (command (list #'t3-shell-projects-new-thread
+                               (lambda () (t3-shell-projects-import-sessions env))
+                               (lambda () (t3-shell-projects-clone-hosted env))
+                               (lambda () (t3-shell-projects-browse env "/a"))))
+          (should (equal (list command "Nothing chosen")
+                         (list command (cadr (should-error (funcall command) :type 'user-error))))))
+        (should-not sent)))))
+
 ;;; t3-shell-projects-unit.el ends here

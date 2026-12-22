@@ -1855,3 +1855,25 @@
                   ((symbol-function 't3-shell-recall-open) (lambda (_env id &rest _) (push id acted))))
           (call-interactively (car case)))
         (should (equal (list (cdr case)) acted))))))
+
+(ert-deftest t3-shell-sidebar-empty-choice-does-nothing ()
+  "RET on an empty prompt, which default completion allows, is not an answer."
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'canSnooze t 'group '((id . "g1") (name . "Batch"))))
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (search-forward "One")
+    (let ((t3-shell-sidebar--scope (list (cons "unit" "p1") (cons "unit" "p2"))) sent)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) ""))
+                ((symbol-function 't3-shell-thread-call) (lambda (&rest args) (push args sent)))
+                ((symbol-function 't3-shell-new) (lambda (&rest args) (push args sent)))
+                ((symbol-function 't3-shell-request-sync) (lambda (&rest _) nil))
+                ((symbol-function 't3-shell-recall--query)
+                 (lambda (&rest _) (list (list (list :env env :thread "a" :title "One" :project "p1")))))
+                ((symbol-function 't3-shell-recall-open) (lambda (&rest args) (push args sent))))
+        (dolist (command (list #'t3-shell-sidebar-group-threads #'t3-shell-sidebar-group-menu #'t3-shell-sidebar-menu
+                               #'t3-shell-sidebar-new #'t3-shell-sidebar-snooze
+                               (lambda () (t3-shell-sidebar-search "query"))))
+          (should (equal (list command "Nothing chosen")
+                         (list command (cadr (should-error (funcall command) :type 'user-error))))))
+        (should-not sent)))))

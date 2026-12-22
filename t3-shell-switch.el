@@ -382,7 +382,8 @@ Returns the chosen candidate string."
 (defun t3-shell-switch--resolve (candidate)
   "The target CANDIDATE names; signal a `user-error' when it names none."
   (or (t3-shell-switch--candidate-target candidate)
-      (user-error "No T3 thread named %s" candidate)))
+      (if (equal candidate "") (user-error "Nothing chosen") ; RET on an empty prompt
+        (user-error "No T3 thread named %s" candidate))))
 
 (defun t3-shell-switch--open (target)
   "The shell buffer for TARGET, opening the thread when no buffer shows it."
