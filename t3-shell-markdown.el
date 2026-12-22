@@ -828,8 +828,10 @@ A tree-sitter mode needs its grammar."
                    (condition-case nil
                        (with-temp-buffer
                          (insert code)
-                         (delay-mode-hooks (funcall mode))
-                         (font-lock-ensure)
+                         ;; Some modes report how they guessed the indentation.
+                         (let ((inhibit-message t) (message-log-max nil))
+                           (delay-mode-hooks (funcall mode))
+                           (font-lock-ensure))
                          (let ((pos (point-min)))
                            ;; Move font-lock faces to `face' so they survive our buffer's font-lock.
                            (while (< pos (point-max))
@@ -974,18 +976,18 @@ Return nil when even a compact grid would be unreadable."
 
 (defun t3-shell-markdown--table (lines)
   "Render table LINES (header, separator, body rows) with box-drawing borders."
-  (let* ((header (mapcar #'t3-shell-markdown-inline (t3-shell-markdown--split-row (car lines))))
+  (let* ((source (mapcar #'t3-shell-markdown--split-row (cons (car lines) (cddr lines))))
+         (header (mapcar #'t3-shell-markdown-inline (car source)))
          (aligns (mapcar (lambda (cell)
                            (cond ((and (string-prefix-p ":" cell) (string-suffix-p ":" cell)) 'center)
                                  ((string-suffix-p ":" cell) 'right)
                                  (t 'left)))
                          (t3-shell-markdown--split-row (cadr lines))))
-         (rows (mapcar (lambda (line) (mapcar #'t3-shell-markdown-inline (t3-shell-markdown--split-row line)))
-                       (cddr lines)))
          (columns (length header))
-         (rows (mapcar (lambda (row) (append (seq-take row columns)
-                                             (make-list (max 0 (- columns (length row))) "")))
-                       rows))
+         (source (mapcar (lambda (row) (append (seq-take row columns)
+                                               (make-list (max 0 (- columns (length row))) "")))
+                         source))
+         (rows (mapcar (lambda (row) (mapcar #'t3-shell-markdown-inline row)) (cdr source)))
          (widths (cl-loop for i below columns
                           collect (apply #'max 1 (mapcar (lambda (row) (t3-shell-markdown--cell-width (nth i row)))
                                                          (cons header rows)))))
@@ -1008,10 +1010,12 @@ Return nil when even a compact grid would be unreadable."
                   (string-join (t3-shell-markdown--wrap-cell cell t3-shell-markdown-table-width) "\n"))
                 (cl-mapcar (lambda (name value) (concat name ": " value)) header row) "\n"))
              (or rows (list (make-list columns ""))) "\n\n"))))
-    ;; The plain cells, for `t3-shell-copy-block' (stock's Copy table).
-    (put-text-property 0 (length table) 't3-shell-table
-                       (mapcar (lambda (row) (mapcar #'substring-no-properties row)) (cons header rows))
-                       table)
+    ;; For `t3-shell-copy-block' (stock's Copy table): the plain cells and their Markdown.
+    (add-text-properties 0 (length table)
+                         (list 't3-shell-table
+                               (mapcar (lambda (row) (mapcar #'substring-no-properties row)) (cons header rows))
+                               't3-shell-table-source source)
+                         table)
     table))
 
 ;;;; Copying
@@ -1029,7 +1033,8 @@ A table copies as Markdown; with a prefix argument, as comma-separated values."
      (table
       (kill-new (if csv
                     (mapconcat (lambda (row) (mapconcat #'t3-shell-markdown--csv-field row ",")) table "\n")
-                  (let ((line (lambda (row) (concat "| " (mapconcat (lambda (c) (string-replace "|" "\\|" c)) row " | ") " |"))))
+                  (let ((table (get-text-property (point) 't3-shell-table-source))
+                        (line (lambda (row) (concat "| " (mapconcat (lambda (c) (string-replace "|" "\\|" c)) row " | ") " |"))))
                     (concat (funcall line (car table)) "\n"
                             (funcall line (make-list (length (car table)) "---"))
                             (mapconcat (lambda (row) (concat "\n" (funcall line row))) (cdr table) "")))))
@@ -1548,6 +1553,15 @@ reject UNC shares, non-local schemes and traversal segments."
          (or (t3-shell-markdown--workspace-file-link-p dest path)
              (string-match-p "\\`\\(?:/[^/]\\|~[\\/]\\|[a-z]:[\\/]\\)" path)))))
 
+;; Even asking whether a remote file exists makes TRAMP connect to its host.
+(defun t3-shell-markdown--local-file (path directory)
+  "PATH expanded in DIRECTORY; signal if it names another host than DIRECTORY."
+  (let ((host (file-remote-p directory)) file)
+    (if (or (and (file-remote-p path) (not (equal host (file-remote-p path))))
+            (not (equal host (file-remote-p (setq file (expand-file-name path directory))))))
+        (user-error "This link opens a file on another host: %s" path)
+      file)))
+
 (defun t3-shell-markdown-open-destination (dest directory &optional resolve-file unmapped workspace)
   "Open link DEST; relative file paths resolve against DIRECTORY.
 If RESOLVE-FILE is non-nil, use it only for decoded workspace-relative
@@ -1565,7 +1579,7 @@ original position suffix, without opening a file.  Web links use neither."
                            (cond
                             ((t3-shell-markdown--workspace-file-link-p dest path) path)
                             (workspace (t3-shell-markdown--workspace-relative-path path workspace dest)))))
-                 (file (if (not resolve-file) (expand-file-name path directory)
+                 (file (if (not resolve-file) (t3-shell-markdown--local-file path directory)
                          (unless rel
                            (user-error "Remote file links must be relative to the T3 workspace"))
                          (funcall resolve-file rel))))

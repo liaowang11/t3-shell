@@ -335,6 +335,41 @@
                  (substring-no-properties
                   (t3-shell-markdown-render "- a\n    - b\n        - c\n- d\n\n1. e\n   - f")))))
 
+(ert-deftest t3-shell-markdown-table-copy-keeps-markup ()
+  (with-temp-buffer
+    (setq major-mode 't3-shell-mode)
+    (insert (t3-shell-markdown-render
+             "| File | Doc |\n|---|---|\n| `src/app/main.ts:12` | [guide](https://ex.org/g) **x** `a\\|b` |"))
+    (goto-char (point-min))
+    (let (kill-ring)
+      (t3-shell-copy-block)
+      (should (equal (concat "| File | Doc |\n| --- | --- |\n"
+                             "| `src/app/main.ts:12` | [guide](https://ex.org/g) **x** `a\\|b` |")
+                     (car kill-ring)))
+      (t3-shell-copy-block t)
+      (should (equal "File,Doc\nmain.ts · L12,guide x a|b" (car kill-ring))))))
+
+(ert-deftest t3-shell-markdown-fontify-says-nothing ()
+  (let ((t3-shell-markdown--fontify-cache (make-hash-table :test #'equal))
+        (t3-shell-markdown-languages '(("noisy" . t3-test-noisy-mode)))
+        (messages (lambda () (with-current-buffer (messages-buffer) (buffer-string)))) quiet)
+    (cl-letf (((symbol-function 't3-test-noisy-mode)
+               (lambda () (setq quiet inhibit-message) (message "T3 noisy indentation setup"))))
+      (t3-shell-markdown-fontify "x" "noisy"))
+    (should quiet)
+    (should-not (string-search "T3 noisy" (funcall messages)))))
+
+;; Agent text must not choose a host for TRAMP to connect to.
+(ert-deftest t3-shell-markdown-file-links-stay-on-this-host ()
+  (cl-letf* ((exists (symbol-function 'file-exists-p))
+             ((symbol-function 'file-exists-p)
+              (lambda (file) (if (string-search "evil" file) (ert-fail "Looked at another host") (funcall exists file)))))
+    (dolist (dest '("/ssh:evil.example:/etc/hosts" "file:///ssh:evil.example:/etc/hosts"
+                    "%2Fssh:evil.example:~/x" "../../ssh:evil.example:/x"))
+      (should (string-match-p "another host"
+                              (cadr (should-error (t3-shell-markdown-open-destination dest "/tmp/w/")
+                                                  :type 'user-error)))))))
+
 (ert-deftest t3-shell-markdown-definition-after-code ()
   (let ((out (t3-shell-markdown-render "[doc]\n```\nx\n```\n[doc]: notes.md")))
     (should (equal "doc\n\nx\n" out))
