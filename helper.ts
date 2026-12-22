@@ -443,8 +443,11 @@ interface Session {
   details: Map<ThreadId, Detail>;
   // The last opened thread: the target of thread methods that name no threadId.
   focus?: ThreadId | undefined;
+  // What `projects' needs of the server configuration, until something changes it.
+  projectConfig?: Promise<{ scratchWorkspaceRoot?: string | undefined }> | undefined;
   watchRows?: boolean;
   rowsTimer?: ReturnType<typeof setTimeout> | undefined;
+  rowsDue?: number;
   inbox?: ReturnType<typeof createInboxReturnTracker>;
   undos?: UndoEntry[];
 }
@@ -812,17 +815,31 @@ async function prepareSocket(session: Session): Promise<string> {
 }
 
 function putRow(session: Session, location: Location, row: OrchestrationV2ThreadShell): void {
+  const previous = session.rows.get(row.id);
   session.rows.set(row.id, { location, row });
-  rowsChanged(session);
+  rowsChanged(session, previous?.location === location && onlyProgressed(previous.row, row) ? PROGRESS_DEBOUNCE_MS : ROWS_DEBOUNCE_MS);
+}
+
+// T3 republishes a running thread's row for nearly every step of its transcript.
+function onlyProgressed(before: OrchestrationV2ThreadShell, after: OrchestrationV2ThreadShell): boolean {
+  const { updatedAt, itemCount, visibleItemCount, latestVisibleMessage } = after;
+  return isDeepStrictEqual({ ...before, updatedAt, itemCount, visibleItemCount, latestVisibleMessage }, after);
 }
 
 const ROWS_DEBOUNCE_MS = 80;
-function rowsChanged(session: Session): void {
-  if (!session.watchRows || session.rowsTimer !== undefined) return;
+const PROGRESS_DEBOUNCE_MS = 400;
+function rowsChanged(session: Session, delay = ROWS_DEBOUNCE_MS): void {
+  if (!session.watchRows) return;
+  const due = Date.now() + delay;
+  if (session.rowsTimer !== undefined) {
+    if (session.rowsDue! <= due) return;
+    clearTimeout(session.rowsTimer);
+  }
+  session.rowsDue = due;
   session.rowsTimer = setTimeout(() => {
     session.rowsTimer = undefined;
     if (active === session && session.connected && session.watchRows) emit({ event: "rows-changed" });
-  }, ROWS_DEBOUNCE_MS);
+  }, delay);
 }
 
 function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): void {
@@ -856,6 +873,7 @@ function applyShell(session: Session, item: OrchestrationV2ShellStreamItem): voi
   } else if ("sequence" in item && item.sequence > session.shellSequence) {
     session.shellSequence = item.sequence;
     if (item.kind === "project.updated" || item.kind === "project.removed") {
+      session.projectConfig = undefined;
       if (item.kind === "project.updated") session.projects.set(item.project.id, retainProjectIdentity(session.projects.get(item.project.id), item.project));
       else session.projects.delete(item.projectId);
       if (session.connected) emit({ event: "project-navigation-changed" });
@@ -962,9 +980,11 @@ function runSocket(session: Session, url: string) {
         if (event.type === "snapshot") {
           session.groupsEnabled = session.threadGroups && "threadGroupsEnabled" in event.config.settings &&
             event.config.settings.threadGroupsEnabled === true;
+          session.projectConfig = Promise.resolve({ scratchWorkspaceRoot: event.config.scratchWorkspaceRoot });
         } else if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
+          session.projectConfig = undefined;
           rowsChanged(session);
-        }
+        } else if (event.type === "discoveryUpdated") session.projectConfig = undefined;
         const providers = event.type === "snapshot" ? event.config.providers
           : event.type === "providerStatuses" ? event.payload.providers : undefined;
         if (providers === undefined) return;
@@ -2860,7 +2880,10 @@ async function handle(method: unknown, params: Params) {
     }
     case "projects": {
       const session = attached();
-      const { scratchWorkspaceRoot } = await readServerConfig(session);
+      const { scratchWorkspaceRoot } = await (session.projectConfig ??= readServerConfig(session).catch((error: unknown) => {
+        session.projectConfig = undefined;
+        throw error;
+      }));
       const grouping = groupingPreferences(params);
       const environmentId = session.environmentId!;
       return Array.from(session.projects.values(), (project) => {

@@ -117,3 +117,42 @@ await scenario("A slow reader gets the newest transcript, not every step to it."
   const frames = helper.events.slice(mark).filter((event) => event.event === "thread").length;
   assert.ok(frames <= 5, `${frames} frames for 50 steps`);
 });
+
+const configReads = (server) => server.calls.filter((call) => call.tag === "server.getConfig").length;
+const rowsReloads = (events) => events.filter((event) => event.event === "rows-changed" || event.event === "project-navigation-changed").length;
+await scenario("A running thread does not reload the rows for each step.", {}, async ({ server, helper }) => {
+  await helper.request("watch-rows", { enabled: true });
+  let sequence = 1;
+  let row = { ...thread, status: "running", activeRunId: "run-1", latestRunId: "run-1" };
+  const push = (fields) => {
+    row = { ...row, ...fields, updatedAt: new Date().toISOString() };
+    server.shell({ kind: "thread.updated", sequence: ++sequence, location: "active", thread: row });
+  };
+  push({});
+  await helper.event((event) => event.event === "rows-changed");
+  let mark = helper.events.length;
+  for (let i = 1; i <= 20; i++) {
+    push({ itemCount: i, visibleItemCount: i });
+    await sleep(50);
+  }
+  await helper.event((event) => event.event === "rows-changed", mark);
+  await sleep(450);
+  const reloads = rowsReloads(helper.events.slice(mark));
+  assert.ok(reloads <= 3, `${reloads} reloads in one second of streaming`);
+  // What the user did or must see is not held back by it.
+  push({ itemCount: 21 });
+  mark = helper.events.length;
+  push({ interactionMode: "plan" });
+  await sleep(200);
+  assert.equal(rowsReloads(helper.events.slice(mark)), 1);
+});
+
+await scenario("Projects re-read the server configuration only after it changed.", {}, async ({ server, helper }) => {
+  for (let i = 0; i < 3; i++) assert.equal((await helper.request("projects")).error, undefined);
+  assert.ok(configReads(server) <= 1, `${configReads(server)} configuration reads`);
+  const before = configReads(server);
+  server.config({ version: 1, type: "settingsUpdated", payload: { settings: {} } });
+  await sleep(100);
+  for (let i = 0; i < 3; i++) await helper.request("projects");
+  assert.equal(configReads(server), before + 1);
+});
