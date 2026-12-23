@@ -56,6 +56,10 @@
      (let ((answers (lambda (label sum)
                       ;; The sum is in the output only, never in the typed line.
                       (t3-shell-test-wait (concat label ": running") (lambda () (funcall running terminal)) 30)
+                      ;; Type at the prompt, as a person does.  (On an overloaded Mac T3 now and then reports a new
+                      ;; shell as exited before that; opening it again starts another.)
+                      (t3-shell-test-wait (concat label ": prompt")
+                                          (lambda () (string-match-p "\\$[ \n]*\\'" (with-current-buffer terminal (buffer-string)))) 30)
                       (t3-terminal-stock--type terminal (format "echo sum=$((%d+1)) in ${PWD##*/}" (1- sum)))
                       (t3-shell-test-wait (concat label ": output")
                                           (lambda () (t3-shell-test-text terminal (format "sum=%d in terminal-app" sum))) 30)))
