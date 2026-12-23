@@ -646,10 +646,11 @@ Tries `t3-shell-version' first and falls back to `t3-shell--rolling-helper-tag'.
 (defun t3-shell-install-helper (&optional version force callback)
   "Download and verify the prebuilt T3 helper for VERSION from GitHub Releases.
 Interactively, reinstall in the background and report the result; with prefix
-arg FORCE, download the rolling `helper-latest' build directly.  From Lisp,
-reuse the cache unless FORCE is non-nil.  With CALLBACK, download in the
-background and call it with (PATH ERROR); otherwise return the installed path
-synchronously or signal an error."
+arg FORCE, download the rolling `helper-latest' build directly.  Without
+VERSION, that build also stands in for a release that is missing or too old
+for this checkout.  From Lisp, reuse the cache unless FORCE is non-nil.  With
+CALLBACK, download in the background and call it with (PATH ERROR); otherwise
+return the installed path synchronously or signal an error."
   (interactive
    (let ((rolling current-prefix-arg))
      (list (and rolling t3-shell--rolling-helper-tag)
@@ -662,8 +663,11 @@ synchronously or signal an error."
          (rolling (equal ver t3-shell--rolling-helper-tag))
          (target (if rolling (t3-shell--managed-helper-path) (t3-shell--cached-helper-path ver)))
          (download (if callback #'t3-shell--download-bytes-async #'t3-shell--download-bytes))
+         ;; The release of this version may be older than what this checkout needs.
+         (t3-shell--install-require-compatible (or (null version) t3-shell--install-require-compatible))
          result failure)
-    (if (and (not force) (file-exists-p target))
+    (if (and (not force) (file-exists-p target)
+             (not (and (null version) (eq 'incompatible (t3-shell--helper-staleness target)))))
         (if callback (funcall callback target nil) target)
       (when callback
         (message "T3 Shell: downloading helper %s…" (if rolling ver (concat "v" ver))))

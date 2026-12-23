@@ -169,6 +169,9 @@
          (target (t3-shell--cached-helper-path))
          (body "console.log('new helper');\n")
          (digest (secure-hash 'sha256 body))
+         (meta (json-serialize `((helperVersion . ,t3-shell-version) (helperProtocol . ,t3-shell--minimum-helper-protocol)
+                                 (t3CodeRev . ,(car (t3-shell--source-helper-pin))))))
+         (sums (format "%s  helper.mjs\n%s  helper.meta.json\n" digest (secure-hash 'sha256 meta)))
          pending)
     (unwind-protect
         (cl-letf (((symbol-function 'url-retrieve-synchronously)
@@ -192,14 +195,16 @@
             (should (equal "old helper" (with-temp-buffer
                                           (insert-file-contents-literally target)
                                           (buffer-string))))
-            (reply "SHA256SUMS" 200 (format "%s  helper.mjs\n" digest))
+            (reply "SHA256SUMS" 200 sums)
+            (reply "helper.meta.json" 200 meta)
             (reply "helper.mjs" 200 "bad download")
             (should (equal "old helper" (with-temp-buffer
                                           (insert-file-contents-literally target)
                                           (buffer-string))))
             (should-not pending)
             (call-interactively #'t3-shell-install-helper)
-            (reply "SHA256SUMS" 200 (format "%s  helper.mjs\n" digest))
+            (reply "SHA256SUMS" 200 sums)
+            (reply "helper.meta.json" 200 meta)
             (reply "helper.mjs" 200 body)
             (reply "T3-LICENSE" 404 "missing license")
             (should (equal body (with-temp-buffer
@@ -638,3 +643,33 @@
     (should (>= (string-to-number (match-string 1)) t3-shell--minimum-helper-protocol))))
 
 ;;; t3-shell-dist-unit.el ends here
+
+(ert-deftest t3-shell-dist-install-passes-over-an-incompatible-release ()
+  ;; The warning about an old helper names this command; it used to install that helper again.
+  (let* ((t3-shell-helper-directory (make-temp-file "t3-old-release-" t))
+         (rev (car (t3-shell--source-helper-pin)))
+         (release (lambda (body protocol)
+                    (let ((meta (json-serialize `((helperVersion . ,t3-shell-version) (helperProtocol . ,protocol) (t3CodeRev . ,rev)))))
+                      `(("SHA256SUMS" . ,(format "%s  helper.mjs\n%s  helper.meta.json\n" (secure-hash 'sha256 body) (secure-hash 'sha256 meta)))
+                        ("helper.mjs" . ,body) ("helper.meta.json" . ,meta) ("T3-LICENSE" . "MIT")))))
+         (old (funcall release "// old\n" (1- t3-shell--minimum-helper-protocol)))
+         (new (funcall release "// new\n" t3-shell--minimum-helper-protocol))
+         (content (lambda (path) (with-temp-buffer (insert-file-contents path) (buffer-string))))
+         (requests 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell--download-bytes)
+                   (lambda (url use)
+                     (cl-incf requests)
+                     (funcall use (cdr (assoc (file-name-nondirectory url) (if (string-search "/helper-latest/" url) new old))) nil))))
+          (should (equal "// new\n" (funcall content (t3-shell-install-helper nil t))))
+          ;; An old helper in the cache is not reused either.
+          (t3-shell--write-binary-file (t3-shell--cached-helper-path) "// old\n")
+          (t3-shell-dist-test--write-meta (t3-shell--cached-helper-path) `((helperProtocol . 1) (t3CodeRev . ,rev)))
+          (should (equal "// new\n" (funcall content (t3-shell-install-helper))))
+          ;; A good one is.
+          (setq old new)
+          (should (equal "// new\n" (funcall content (t3-shell-install-helper nil t))))
+          (setq requests 0)
+          (should (equal (t3-shell--cached-helper-path) (t3-shell-install-helper)))
+          (should (= 0 requests)))
+      (delete-directory t3-shell-helper-directory t))))

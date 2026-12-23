@@ -155,7 +155,7 @@ Control automatic installation and updates with `t3-shell-auto-install-helper`:
 - `'auto` — download a compatible prebuilt helper first, falling back to building from source
 - `nil` — never auto-install; run `M-x t3-shell-install-helper` or `M-x t3-shell-build-helper` manually
 
-`t3-shell-install-helper` downloads `helper.mjs`, `helper.meta.json`, `T3-LICENSE`, and `SHA256SUMS` from the matching release tag (`v<t3-shell-version>`) and falls back to the rolling `helper-latest` prerelease when no matching version tag exists. After building or installing a new helper while connected, run `M-x t3-shell-restart-helpers` (or reconnect) to switch live helper processes.
+`t3-shell-install-helper` downloads `helper.mjs`, `helper.meta.json`, `T3-LICENSE`, and `SHA256SUMS` from the matching release tag (`v<t3-shell-version>`) and falls back to the rolling `helper-latest` prerelease when no matching version tag exists or that release is too old for this checkout. After building or installing a new helper while connected, run `M-x t3-shell-restart-helpers` (or reconnect) to switch live helper processes.
 
 To build manually into `t3-shell-helper-directory`, run `M-x t3-shell-build-helper` or invoke the self-contained build script (`scripts/build-helper`), which caches the pinned `t3code` checkout and `esbuild` under `$XDG_CACHE_HOME/t3-shell` (`~/.cache/t3-shell`) without touching package-manager files:
 
