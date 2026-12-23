@@ -2678,7 +2678,7 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
   if (method === "rewind-commit") {
     const prepared = lease.take(params.nonce);
     if (!prepared) throw new HelperError("No matching unexpired prepared rewind. Check the thread before trying again.");
-    try { await prepared.commit(prepared.owner); return { confirmed: true }; }
+    try { return { confirmed: true, unrestored: await prepared.commit(prepared.owner) }; }
     finally { lease.finish(prepared.owner); }
   }
   if (lease.busy) throw new HelperError("A rewind is already in progress for this thread.");
@@ -2746,7 +2746,9 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
               (provider.id === target.provider.id || (target.before === 0 && provider.ownerNodeId === null &&
                 provider.appThreadId === detail.id && provider.providerInstanceId === target.provider.providerInstanceId &&
                 !providerIds.has(provider.id))))) {
-          return;
+          // Older T3 versions do not say which repositories had no snapshot to go back to.
+          const thread: { rollbackUnrestored?: { requestId: string; repositories: readonly string[] } | null } = current.thread;
+          return thread.rollbackUnrestored?.requestId === commandId ? thread.rollbackUnrestored.repositories : [];
         }
         await delay(100);
       }

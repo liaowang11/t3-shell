@@ -48,7 +48,7 @@ export async function finishQueuedEdit<P, R>(prepared: P | Promise<P>, current: 
 // A timer releases abandoned preparations; the deadline check also handles delayed timers.
 type RewindState =
   | { phase: "working"; owner: symbol }
-  | { phase: "prepared"; nonce: string; expiresAt: number; timer: NodeJS.Timeout; commit: (owner: symbol) => Promise<void> };
+  | { phase: "prepared"; nonce: string; expiresAt: number; timer: NodeJS.Timeout; commit: (owner: symbol) => Promise<readonly string[]> };
 
 export class RewindLease {
   #state: RewindState | undefined;
@@ -80,7 +80,7 @@ export class RewindLease {
     if (this.#state?.phase === "working" && this.#state.owner === owner) this.#clear();
   }
 
-  prepare(owner: symbol, nonce: string, commit: (owner: symbol) => Promise<void>, ttl = 120_000): boolean {
+  prepare(owner: symbol, nonce: string, commit: (owner: symbol) => Promise<readonly string[]>, ttl = 120_000): boolean {
     if (this.#state?.phase !== "working" || this.#state.owner !== owner) return false;
     const timer = setTimeout(() => this.cancel(nonce), ttl);
     timer.unref();

@@ -1313,8 +1313,31 @@ Stock's resolveModelSwitchChange: the model, its effort, or both."
              (if effort-changed (format "%s %s → %s %s" old old-effort new new-effort) (format "%s → %s" old new)))
             (effort-changed (format "Effort %s → %s" old-effort new-effort))))))
 
+(defun t3-shell-ui--sender (item)
+  "Who sent user message ITEM when you did not, or nil.
+Stock's resolveUserMessagePresentation."
+  (let ((guest (t3-shell-string (t3-shell-get item 'context 'guest 'name))) (linked (alist-get 'linkedSender item)))
+    (cond
+     (guest (format "From %s, a guest" guest))
+     ((t3-shell-string (alist-get 'scheduledTaskId item)) "From a scheduled task")
+     ((not (equal "agent" (alist-get 'createdBy item))) nil)
+     ((equal "server" (alist-get 'creationSource item)) "From T3 Code")
+     (t
+      (let* ((session (or t3-shell--session (bound-and-true-p t3-shell-viewport--session)))
+             (env (if linked (t3-shell-env-by-id (alist-get 'environmentId linked)) (and session (t3-shell-session-env session))))
+             (id (t3-shell-string (or (alist-get 'threadId linked) (alist-get 'senderThreadId item))))
+             (row (and env id (t3-shell-row env id)))
+             (title (or (t3-shell-string (alist-get 'title row)) (t3-shell-string (alist-get 'title linked)))))
+        (cond ((null id) "From an agent")
+              (row (concat "From the agent of "
+                           (propertize (t3-shell--one-line (or title "Untitled")) 'face 't3-shell-markdown-link 'mouse-face 'highlight
+                                       'keymap t3-shell-ui-button-map 'follow-link t 'help-echo "Open that thread"
+                                       't3-shell-action (lambda () (t3-shell-open-thread env id t)))))
+              (title (concat "From the agent of " (t3-shell--one-line title)))
+              (t "From the agent of another thread")))))))
+
 (defun t3-shell-ui--user-block (item)
-  (let* ((text (t3-shell-ui-strip-bootstrap (or (alist-get 'text item) "")))
+  (let* ((text (t3-shell-ui-strip-bootstrap (or (t3-shell-get item 'context 'guest 'text) (alist-get 'text item) "")))
          (records (append (alist-get 'records (alist-get 'context item)) nil))
          (files (mapcar (lambda (a)
                           (let ((id (alist-get 'id a)))
@@ -1342,6 +1365,11 @@ Stock's resolveModelSwitchChange: the model, its effort, or both."
                                                 (or (alist-get 'startedAt item) (alist-get 'updatedAt item)))
                         't3-shell-turn t)
             (if files (concat (propertize (concat meta-pad "◈ ") 'face 't3-shell-dim) (string-join files ", ") "\n") "")
+            (if-let* ((sender (t3-shell-ui--sender item)))
+                (let ((line (concat meta-pad "⇠ " sender "\n")))
+                  (add-face-text-property 0 (length line) 't3-shell-dim t line)
+                  line)
+              "")
             (if-let* ((change (t3-shell-ui--model-switch item)))
                 (propertize (concat meta-pad "⇄ " change "\n") 'face 't3-shell-dim 'help-echo "This prompt changed the model")
               "")

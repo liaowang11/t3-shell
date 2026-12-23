@@ -60,6 +60,8 @@ lost draft, then what takes fewer steps.
 | Single keys above the prompt | agent-shell | `n`, `p`, `TAB`, `S-TAB` move and `r` replies or quotes; in the prompt they type |
 | File names in the changed-files card and Edit rows | T3 Code and agent-shell | Links to the file's diff and to the change |
 | Long errors and requests were cut without a word | T3 Code | A line says how many more lines there are and what shows them |
+| A prompt that another agent, a schedule or a guest sent | T3 Code | A line under it says who; without it such a prompt passed for yours |
+| Files a rewind could not restore | T3 Code | The message names their repositories |
 | Time of a message | T3 Code has the fact, but on every row | In the tooltip and with `C-h .` |
 | Tables | T3 Shell, with faults | Columns stay aligned with proportional fallback fonts; copying gives Markdown or CSV |
 | Long lines | T3 Code | Wrapped at words, and between CJK characters |

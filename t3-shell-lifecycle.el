@@ -514,12 +514,18 @@ restore the recorded checkpoint."
                      ;; The helper may wait for a 30s dispatch acknowledgement, then
                      ;; up to 120s for both the thread and provider projection.
                      (let* ((t3-shell-request-timeout (max 165 t3-shell-request-timeout))
-                            (done (lambda (_result error)
+                            (done (lambda (result error)
                                     (when (buffer-live-p buffer)
                                       (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil)))
                                     (if error
                                         (message "T3: %s. Prompt recovered. Inspect the thread before retrying." (string-remove-suffix "." error))
-                                      (message "Rewound; the recovered prompt is unsent")))))
+                                      (message "%s"
+                                               (if-let* ((left (append (alist-get 'unrestored result) nil)))
+                                                   (propertize
+                                                    (format "Rewound, but %s had no snapshot from before these turns and kept the changes. The recovered prompt is unsent"
+                                                            (string-join left ", "))
+                                                    'face 'warning)
+                                                 "Rewound; the recovered prompt is unsent"))))))
                        (setq t3-shell-lifecycle--rewind-pending t)
                        (condition-case err
                            (progn (t3-shell-session-call session "rewind-commit" `((nonce . ,nonce)) done)

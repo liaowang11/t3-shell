@@ -128,6 +128,32 @@
     (t3-shell-items-test--with ((list `((id . "h") (type . "handoff") ,@fields)))
       (t3-shell-items-test--has shown))))
 
+;; A prompt that you did not write must not pass for yours.
+(ert-deftest t3-shell-items-message-names-its-sender ()
+  (let (opened)
+    (cl-letf (((symbol-function 't3-shell-row)
+               (lambda (_env id) (and (equal id "p") '((id . "p") (title . "Parent work")))))
+              ((symbol-function 't3-shell-open-thread) (lambda (_env id &rest _) (setq opened id))))
+      (pcase-dolist (`(,fields ,shown)
+                     '((((createdBy . "user")) nil)
+                       (((createdBy . "agent") (senderThreadId . "p")) "⇠ From the agent of Parent work")
+                       (((createdBy . "agent") (senderThreadId . "gone")) "⇠ From the agent of another thread")
+                       (((createdBy . "agent") (linkedSender . ((environmentId . "x") (threadId . "y") (title . "Far work"))))
+                        "⇠ From the agent of Far work")
+                       (((createdBy . "agent")) "⇠ From an agent")
+                       (((createdBy . "agent") (creationSource . "server")) "⇠ From T3 Code")
+                       (((createdBy . "user") (scheduledTaskId . "s")) "⇠ From a scheduled task")
+                       (((createdBy . "user") (context . ((guest . ((name . "Ana") (text . "Hi there")))))) "⇠ From Ana, a guest")))
+        (t3-shell-items-test--with ((list `((id . "m") (type . "user_message") (status . "completed") (text . "Go") ,@fields)))
+          (if shown (t3-shell-items-test--has shown) (t3-shell-items-test--lacks "⇠"))
+          ;; T3 wraps a guest's words for the agent; you read their own.
+          (when (alist-get 'context fields) (t3-shell-items-test--has "Hi there") (t3-shell-items-test--lacks "T3> Go"))
+          (when (equal "p" (alist-get 'senderThreadId fields))
+            (goto-char (point-min))
+            (search-forward "Parent wo")
+            (t3-shell-ui-press)
+            (should (equal "p" opened))))))))
+
 (ert-deftest t3-shell-items-message-notes-a-model-change ()
   (t3-shell-items-test--with ((list '((id . "m") (type . "user_message") (status . "completed") (text . "Go")
                                       (modelSwitch . ((from . ((instanceId . "c") (model . "opus") (options . [((id . "effort") (value . "low"))])))
@@ -351,6 +377,25 @@
       (t3-shell-rerender))
     (t3-shell-items-test--has "⚠ Waiting for you to finish: gh auth login")
     (t3-shell-items-test--has "◑ In the background: npm run dev · a subagent")))
+
+;; Restoring files that T3 has no copy of leaves them; saying only that it is done would hide that.
+(ert-deftest t3-shell-items-rewind-names-what-it-could-not-restore ()
+  (with-temp-buffer
+    (let ((session (t3-shell-make-session (t3-shell-env--make :url "fixture") "th")) said)
+      (setf (t3-shell-session-buffer session) (current-buffer))
+      (setq-local t3-shell--session session t3-shell--input-start (point-min-marker))
+      (dolist (case '((nil . "Rewound; the recovered prompt is unsent")
+                      (("docs" "site") . "Rewound, but docs, site had no snapshot from before these turns and kept the changes. The recovered prompt is unsent")))
+        (cl-letf (((symbol-function 't3-shell-compose--temp-dir-for) (lambda (&rest _) "/fixture"))
+                  ((symbol-function 't3-shell-rerender) #'ignore)
+                  ((symbol-function 'message) (lambda (format &rest args) (setq said (and format (apply #'format format args)))))
+                  ((symbol-function 't3-shell-session-call)
+                   (lambda (_s method _params cb)
+                     (pcase method
+                       ("rewind-prepare" (funcall cb '((nonce . "once") (text . "recalled")) nil))
+                       ("rewind-commit" (funcall cb `((confirmed . t) (unrestored . ,(car case))) nil))))))
+          (t3-shell-lifecycle--rewind session nil nil t)
+          (should (equal (cdr case) (substring-no-properties said))))))))
 
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here

@@ -212,10 +212,19 @@ for (const enabled of [true, false]) {
   const visit = () => { sequence++; live({ kind: "event", sequence, event: { id: `v${sequence}`, threadId: "a", type: "thread.visit-recorded",
     occurredAt: at, payload: { lastVisitedAt: at } } }); };
   const commands = [];
+  let complete = false;
   await scenario("A read marker does not refuse a rewind; a new turn does.", {
     readThread: async () => { visit(); await sleep(30); return { snapshotSequence: sequence, projection: { ...whole, runs } }; },
     rpc(frame, send, reply) {
-      if (frame.tag === "orchestration.dispatchCommand") { commands.push(frame.payload); return false; }
+      if (frame.tag === "orchestration.dispatchCommand") {
+        commands.push(frame.payload);
+        if (!complete) return false;
+        reply({ sequence });
+        live({ kind: "snapshot", snapshotSequence: ++sequence, projection: { ...whole, runs: [run("run-1", 1, "rolled_back")],
+          thread: { ...whole.thread, rollbackUnrestored: { requestId: frame.payload.commandId, repositories: ["docs"] } },
+          providerThreads: [{ ...provider, lastRunOrdinal: null }] } });
+        return true;
+      }
       if (frame.tag === "orchestration.getTurnItem") { visit(); setTimeout(reply, 30, { item }); return true; }
       if (frame.tag !== "orchestration.subscribeThread") return false;
       live = send;
@@ -243,6 +252,11 @@ for (const enabled of [true, false]) {
     await sleep(30);
     await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce });
     assert.deepEqual(commands.map(({ type, checkpointId }) => [type, checkpointId]), [["checkpoint.rollback", "baseline"]]);
+    // T3 names the repositories it had no snapshot of; their files keep the changes.
+    prepared = await prepare();
+    complete = true;
+    assert.deepEqual((await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce })).result,
+      { confirmed: true, unrestored: ["docs"] });
   });
 }
 
