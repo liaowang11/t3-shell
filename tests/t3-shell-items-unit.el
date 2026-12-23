@@ -609,5 +609,23 @@
     (t3-shell-items-test--with ('(((id . "c") (type . "compaction") (status . "completed") (summary . "We fixed the parser.\nNext: tests."))))
       (t3-shell-items-test--has "Next: tests."))))
 
+(ert-deftest t3-shell-items-mcp-notice-ends-with-its-sign-in ()
+  (let* ((t3-shell-ui--mcp-signed-in (make-hash-table :test #'equal))
+         (t3-shell-items-test--replies '(("mcp-sign-in" . ((authorizationUrl . "https://auth.example/x")))
+                                         ("mcp-sign-in-complete" . ((signedInAt . "2026-12-23T08:00:00.000Z")))))
+         (notice (lambda (id at) `((id . ,id) (type . "system_notice") (status . "completed") (threadId . "t1") (updatedAt . ,at)
+                                   (message . "Sign in to linear in T3 Code.") (providerThreadId . "pt")
+                                   (mcpSignIn . ((server . "linear")))))))
+    (cl-letf (((symbol-function 'browse-url) #'ignore)
+              ((symbol-function 'read-string) (lambda (&rest _) "http://localhost:9/cb?code=1"))
+              ((symbol-function 't3-shell--continue-later) #'funcall))
+      (t3-shell-items-test--with ((list (funcall notice "n" "2026-12-23T07:59:00.000Z")))
+        (t3-shell-items-test--press "Sign in")
+        (t3-shell-items-test--has "✓ Signed in to linear")
+        (t3-shell-items-test--lacks "[ Sign in ]"))
+      ;; It ended again after that.
+      (t3-shell-items-test--with ((list (funcall notice "n2" "2026-12-23T09:00:00.000Z")))
+        (t3-shell-items-test--has "[ Sign in ]")))))
+
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here

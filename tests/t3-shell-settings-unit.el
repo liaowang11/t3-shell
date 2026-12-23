@@ -145,7 +145,7 @@
     (let (opened signed)
       (cl-letf (((symbol-function 't3-shell-open-thread)
                  (lambda (_env id _display then) (setq opened id) (funcall then)))
-                ((symbol-function 't3-shell-requests-mcp-sign-in) (lambda (&rest args) (setq signed args)))
+                ((symbol-function 't3-shell-requests-mcp-sign-in) (lambda (server provider-thread &rest _) (setq signed (list server provider-thread))))
                 ((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Asked to change a provider"))))
         (goto-char (point-min)) (search-forward "wiki")
         (t3-shell-settings-edit)

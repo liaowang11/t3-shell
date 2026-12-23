@@ -277,7 +277,8 @@ leave out the leading `t3-shell-`.
 
 The parts that earlier rounds listed as not checked were then run: API errors, compaction, a frozen
 agent and an MCP sign-in with the real `claude` (`shell-provider-errors`), issues on a local GitHub
-(`shell-issues`), and files, shells and scripts over TRAMP (`shell-tramp`).
+(`shell-issues`), files, shells and scripts over TRAMP (`shell-tramp`), and a sign-in that ends in the
+middle of a thread (`shell-mcp-sign-in`).
 
 | Finding | Fails without the fix |
 | --- | --- |
@@ -287,3 +288,4 @@ agent and an MCP sign-in with the real `claude` (`shell-provider-errors`), issue
 | A failed compaction did not say why, and a finished one dropped its summary | `items-compaction-says-how-it-went`, `items-compaction-keeps-its-summary-folded` |
 | An issue or pull request did not say who wrote it or a comment, or when | `forge-detail-says-who-and-when`, `shell-issues` |
 | Nothing said that an agent's own MCP server had not started or needed a sign-in | `settings-list-mcp-servers-that-need-attention`, `shell-provider-errors` |
+| A thread still asked for an MCP sign-in after it was done, and the settings kept listing the server until refreshed | `items-mcp-notice-ends-with-its-sign-in`, `shell-mcp-sign-in` |

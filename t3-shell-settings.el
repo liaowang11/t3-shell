@@ -71,11 +71,16 @@
 (defun t3-shell-settings--mcp-sign-in (failure)
   "Sign in to the MCP server of FAILURE.
 Only the agent session that reported it can: open its thread first."
-  (let* ((name (alist-get 'name failure))
+  (let* ((name (alist-get 'name failure)) (settings (current-buffer))
          (target (or (alist-get 'signIn failure)
                      (user-error "%s did not start.  Check its command or address, then run the agent again" name))))
     (t3-shell-open-thread (t3-shell-dashboard-host) (alist-get 'threadId target) t
-                          (lambda () (t3-shell-requests-mcp-sign-in name (alist-get 'providerThreadId target))))))
+                          (lambda ()
+                            (t3-shell-requests-mcp-sign-in
+                             name (alist-get 'providerThreadId target) nil
+                             (lambda ()
+                               (when (buffer-live-p settings)
+                                 (with-current-buffer settings (t3-shell-settings--refresh)))))))))
 
 (defun t3-shell-settings--refresh ()
   (t3-shell-dashboard-read "preferences" nil #'t3-shell-settings--render))

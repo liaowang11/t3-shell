@@ -738,9 +738,10 @@ It stands above the prompt, as stock's ThreadHandoffBanner does."
 
 ;;;; Signing in to an MCP server
 
-(defun t3-shell-requests-mcp-sign-in (server provider-thread &optional thread)
+(defun t3-shell-requests-mcp-sign-in (server provider-thread &optional thread then)
   "Sign in to MCP SERVER for the agent session PROVIDER-THREAD.
 THREAD is the id of its thread; a fork also shows the notices of its source.
+THEN is called once signed in.
 Open its page in a browser.  When the browser runs on another machine than the
 agent, the last page it opens does not load; its address, pasted here, ends the
 sign-in."
@@ -751,18 +752,31 @@ sign-in."
      (lambda (result failure)
        (let ((url (t3-shell-string (alist-get 'authorizationUrl result))))
          (cond (failure (message "T3: %s" failure))
-               ((not url) (message "Already signed in to %s" server))
-               (t (t3-shell--continue-later #'t3-shell-requests--finish-mcp-sign-in session target url))))))))
+               ((not url) (t3-shell-requests--mcp-signed-in session target result then)
+                (message "Already signed in to %s" server))
+               (t (t3-shell--continue-later #'t3-shell-requests--finish-mcp-sign-in session target url then))))))))
 
-(defun t3-shell-requests--finish-mcp-sign-in (session target url)
-  "Open URL, then end SESSION's sign-in to TARGET with the address it led to."
+(defun t3-shell-requests--mcp-signed-in (session target result then)
+  "Remember RESULT of SESSION's sign-in to TARGET, show it and call THEN."
+  (puthash (cons (or (alist-get 'itemThreadId target) (t3-shell-session-thread-id session)) (alist-get 'server target))
+           (or (t3-shell-time (alist-get 'signedInAt result)) (current-time))
+           t3-shell-ui--mcp-signed-in)
+  (when (t3-shell-session-live-p session)
+    (with-current-buffer (t3-shell-session-buffer session) (t3-shell-rerender)))
+  (when then (funcall then)))
+
+(defun t3-shell-requests--finish-mcp-sign-in (session target url &optional then)
+  "Open URL, then end SESSION's sign-in to TARGET with the address it led to.
+Call THEN once signed in."
   (browse-url url)
   ;; The address carries a code: keep it out of the history.
   (let ((address (let ((history-add-new-input nil))
                    (string-trim (read-string "Approve in the browser, then paste the address of the page it ends on: ")))))
     (when (string-empty-p address) (user-error "Not signed in; the button starts over"))
-    (t3-shell-requests--answer session "mcp-sign-in-complete" `(,@target (callbackUrl . ,address))
-                               (format "Signed in to %s" (alist-get 'server target)))))
+    (t3-shell-session-call session "mcp-sign-in-complete" `(,@target (callbackUrl . ,address))
+                           (lambda (result failure)
+                             (unless failure (t3-shell-requests--mcp-signed-in session target result then))
+                             (message "T3: %s" (or failure (format "Signed in to %s" (alist-get 'server target))))))))
 
 (provide 't3-shell-requests)
 ;;; t3-shell-requests.el ends here

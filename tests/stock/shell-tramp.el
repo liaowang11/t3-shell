@@ -1,6 +1,7 @@
 ;;; shell-tramp.el --- T3 Shell with a checkout reached through TRAMP -*- lexical-binding: t; -*-
 ;; The local server counts as another host here.  Its files come through TRAMP's own sh handler, with
-;; /bin/sh in place of an SSH login, so nothing leaves the machine.
+;; /bin/sh in place of an SSH login, so nothing leaves the machine.  For a real login, set T3_TEST_TRAMP
+;; to a prefix such as "/ssh:HOST:", where HOST sees the fixture under the same path.
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
 (require 'tramp)
 (require 't3-shell-tools)
@@ -12,7 +13,7 @@
 (setq tramp-verbose 1)
 (advice-add 't3-shell-env-local-p :override #'ignore)
 (setq t3-shell-remote-file-name-function
-      (lambda (_env workspace path) (concat "/mock:localhost:" (expand-file-name path workspace))))
+      (lambda (_env workspace path) (concat (or (getenv "T3_TEST_TRAMP") "/mock:localhost:") (expand-file-name path workspace))))
 
 (defconst t3-tramp-stock--lexical
   '(file-remote-p expand-file-name file-name-as-directory file-name-directory file-name-nondirectory
@@ -40,7 +41,7 @@
      (with-current-buffer file (t3-shell-send-region (point-min) (point-max) "about this" shell))
      (t3-shell-test-wait "the region" (lambda () (t3-shell-test-text shell "about this")) 30)
      (unless (t3-shell-test-text shell "notes with space.txt") (error "The prompt does not name the file"))
-     (when (t3-shell-test-text shell "/mock:") (error "The prompt has a TRAMP name"))
+     (when (or (t3-shell-test-text shell "/mock:") (t3-shell-test-text shell "/ssh:")) (error "The prompt has a TRAMP name"))
      (t3-shell-test-wait "the turn's end" (lambda () (eq 'done (t3-shell-test-status shell))) 60)
      (princ "Its region went to the agent under the name the agent knows.\n")
 

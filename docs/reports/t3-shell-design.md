@@ -138,10 +138,12 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
   tried; a stand-in picture took the rest of that way.
 - Provider retries, a failed compaction, a frozen agent and an MCP sign-in from the settings page ran with
   the real `claude` and a scripted API (`shell-provider-errors`). T3 kills a frozen `claude` itself, so the
-  Force stop button was tried with a frozen Codex. The sign-in button inside a thread was checked only
-  with the data T3 defines for it.
-- Remote files, shells and scripts ran through TRAMP with a local shell in place of a real SSH login
-  (`shell-tramp`).
+  Force stop button was tried with a frozen Codex. The sign-in button inside a thread ran with a server
+  of T3's own whose sign-in was revoked in a turn (`shell-mcp-sign-in`).
+- Remote files, shells and scripts run through TRAMP with a local shell (`shell-tramp`). The same scenario
+  passed over a real SSH login to a Linux container; a slow or broken connection was not tried.
+- On an overloaded Mac T3 now and then reports a new terminal as exited before its first prompt. The
+  server's log shows no input from T3 Shell. Opening the terminal again starts another.
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
 

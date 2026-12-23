@@ -1607,18 +1607,31 @@ When the agent does not answer the stop, offer to kill its processes."
                "  " (t3-shell-ui-button "Force stop" (lambda () (t3-shell-force-stop run-id)) "Kill the agent's processes") "\n")
        't3-shell-notice t))))
 
+(defvar t3-shell-ui--mcp-signed-in (make-hash-table :test #'equal)
+  "When each MCP server, a key (THREAD-ID . SERVER), was last signed in to here.
+T3 keeps its notice as it was, so each client remembers, as T3's own does.")
+
+(defun t3-shell-ui--mcp-signed-in-p (item)
+  "Non-nil when the sign-in that notice ITEM asks for has happened since."
+  (when-let* ((at (gethash (cons (alist-get 'threadId item) (t3-shell-get item 'mcpSignIn 'server)) t3-shell-ui--mcp-signed-in))
+              (asked (t3-shell-time (alist-get 'updatedAt item))))
+    (not (time-less-p at asked))))
+
 (defun t3-shell-ui--system-notice (item)
   "The notice of ITEM.
 When an MCP server needs a sign-in, offer it."
   (let ((text (t3-shell-ui--notice (or (alist-get 'message item) (alist-get 'title item) "")))
         (server (t3-shell-string (t3-shell-get item 'mcpSignIn 'server)))
         (provider-thread (t3-shell-string (alist-get 'providerThreadId item))))
-    (if (not (and server provider-thread)) text
+    (cond
+     ((not (and server provider-thread)) text)
+     ((t3-shell-ui--mcp-signed-in-p item) (t3-shell-ui--notice (format "✓ Signed in to %s" server)))
+     (t
       (propertize (concat text "  " (t3-shell-ui-button "Sign in" (lambda () (t3-shell-requests-mcp-sign-in server provider-thread
                                                                                                              (t3-shell-string (alist-get 'threadId item))))
                                                         (format "Sign in to %s in your browser" server))
                           "\n")
-                  't3-shell-notice t))))
+                  't3-shell-notice t)))))
 
 (defvar t3-shell-ui-checkpoint-files-shown 8 "How many changed files a checkpoint card lists.")
 
@@ -2228,6 +2241,7 @@ PAGES and SENT are the projection's html pages and sent messages by source."
             (push entry sources)))
         (pcase (alist-get 'type item)
           ("user_message" (push (t3-shell-ui--sender-key item) details))
+          ("system_notice" (push (t3-shell-ui--mcp-signed-in-p item) details))
           ("run_interrupt_request" (push (t3-shell-ui--stoppable-run (plist-get context :projection)) details)))
         (when (member (alist-get 'type item) '("approval_request" "user_input_request"))
           (push (cons (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
