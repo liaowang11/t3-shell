@@ -147,8 +147,10 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
   passed over a real SSH login to a Linux container, also with 400 ms delay and 5 % loss, and with a host that
   froze, died and came back. T3 Shell stayed responsive; opening a file on a dead host takes TRAMP's own
   30 to 60 seconds, and `C-g` ends it.
-- On an overloaded Mac T3 now and then reports a new terminal as exited before its first prompt. The
-  server's log shows no input from T3 Shell. Opening the terminal again starts another.
+- On macOS T3 0.1.17 can end a new terminal before its first prompt. After you type in a terminal, T3 runs
+  `stty` on its device; if you type `exit` and open another at once, the new shell may have that device by
+  then, and it loses its terminal when `stty` ends. T3 Shell starts such a shell again: 22 of 1500 under
+  load, all of which then showed a prompt. The fault itself is T3's.
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
 

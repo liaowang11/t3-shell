@@ -351,6 +351,9 @@
           (dolist (end (list (lambda ()
                                (t3-shell-terminal--on-event
                                 env `((event . "terminal") (subscriptionId . ,(alist-get 'subscriptionId (funcall attach)))
+                                      (type . "output") (dataBase64 . ,(base64-encode-string "$ "))))
+                               (t3-shell-terminal--on-event
+                                env `((event . "terminal") (subscriptionId . ,(alist-get 'subscriptionId (funcall attach)))
                                       (type . "exited") (exitCode . 0))))
                              (lambda ()
                                (cl-letf (((symbol-function 'yes-or-no-p) #'always))
@@ -362,6 +365,45 @@
             (should (eq t (alist-get 'restartIfNotRunning (funcall attach))))
             (should-not (assq 'afterSequence (funcall attach)))
             (should-not (t3-shell-terminal--state-ended (buffer-local-value 't3-shell-terminal--state buf)))))))))
+
+;; T3 looks at a terminal device after you type; when a new shell has got that device meanwhile, it dies
+;; unseen.  Any real shell shows a prompt before it ends.
+(ert-deftest t3-shell-terminal-starts-a-shell-that-died-unseen-again ()
+  (pcase-let ((`(,env . ,session) (t3-terminal-test--session "th-1")))
+    (t3-terminal-test--with-stubs env session
+      (cl-letf (((symbol-function 't3-shell-request-sync) #'ignore)
+                ((symbol-function 't3-shell-request) (lambda (_env method params &rest _) (push (list method params) rpc-calls))))
+        (let* ((buf (t3-shell-terminal--open-ghostel session))
+               (state (buffer-local-value 't3-shell-terminal--state buf))
+               (sub (t3-shell-terminal--state-subscription-id state)))
+          (cl-flet ((event (type &rest more)
+                      (t3-shell-terminal--on-event env `((event . "terminal") (subscriptionId . ,sub) (type . ,type) ,@more)))
+                    (starts () (seq-count (lambda (call) (equal "terminal-attach" (car call))) rpc-calls)))
+            (should (= 1 (starts)))
+            (event "snapshot" '(status . "running"))
+            (event "exited" '(exitCode . 0) '(exitSignal . 0))
+            (should (= 2 (starts)))
+            (should-not (t3-shell-terminal--state-ended state))
+            ;; Not for ever.
+            (dotimes (_ 5) (event "snapshot" '(status . "running")) (event "exited" '(exitCode . 0) '(exitSignal . 0)))
+            (should (= 3 (starts)))
+            (should (t3-shell-terminal--state-ended state))
+            ;; One that said something has really ended, and so has one that failed.
+            (with-current-buffer buf (t3-shell-terminal-restart))
+            (event "snapshot" '(status . "running"))
+            (event "output" `(dataBase64 . ,(base64-encode-string "$ ")))
+            (event "exited" '(exitCode . 0) '(exitSignal . 0))
+            (should (= 4 (starts)))
+            (with-current-buffer buf (t3-shell-terminal-restart))
+            (event "snapshot" '(status . "running"))
+            (event "exited" '(exitCode . 127) '(exitSignal . 0))
+            (should (= 5 (starts)))
+            (should (string-search "exited — exit code 127" (buffer-local-value 'header-line-format buf)))
+            (with-current-buffer buf (t3-shell-terminal-restart))
+            (event "snapshot" '(status . "running"))
+            (event "exited" '(exitCode . 0) '(exitSignal . 9))
+            (should (= 6 (starts)))
+            (should (string-search "exited — signal 9" (buffer-local-value 'header-line-format buf)))))))))
 
 (ert-deftest t3-shell-terminal-says-why-an-installed-ghostel-is-not-used ()
   ;; An old build loads but lacks the bridge functions: a local shell opened with no word of it.

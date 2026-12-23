@@ -56,7 +56,9 @@ uses an Emacs shell buffer."
                (:copier nil))
   env env-id env-url thread-id terminal-id cwd worktree-path provider-instance-id
   subscription-id sequence generation status label cols rows has-snapshot ended
-  title error dir running-subprocess connect-gen)
+  title error dir running-subprocess connect-gen
+  ;; How often a shell that ends before it shows anything is still started again; nil once it has shown something.
+  retries)
 
 (defvar-local t3-shell-terminal--state nil
   "Bridged T3 terminal state for the current Ghostel buffer.")
@@ -285,7 +287,8 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
     (setf (t3-shell-terminal--state-subscription-id state) sub-id
           (t3-shell-terminal--state-connect-gen state) (t3-shell-env-connect-generation env)
           (t3-shell-terminal--state-ended state) nil
-          (t3-shell-terminal--state-error state) nil)
+          (t3-shell-terminal--state-error state) nil
+          (t3-shell-terminal--state-retries state) (and restart 2))
     (puthash sub-id buf t3-shell-terminal--views)
     (with-current-buffer buf
       (t3-shell-terminal--update-header-line))
@@ -309,6 +312,25 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
          (with-current-buffer buf
            (t3-shell-terminal--update-header-line))
          (message "T3 terminal (%s): %s" (t3-shell-terminal--state-terminal-id state) failure))))))
+
+(defun t3-shell-terminal--ended (buf state frame)
+  "Show in BUF that the shell of STATE ended, as the server says in FRAME.
+Start another if it never got to show a prompt.  T3 asks a terminal's device
+for its mode after you type there, and macOS gives that device to the next
+shell; when T3 asks late, the new shell loses its terminal and ends at once,
+with code 0."
+  (let ((code (alist-get 'exitCode frame)) (signal (alist-get 'exitSignal frame))
+        (left (t3-shell-terminal--state-retries state)))
+    (if (and left (> left 0) (equal "exited" (t3-shell-terminal--state-status state)) (eql code 0) (memql signal '(nil :null 0)))
+        (progn (t3-shell-terminal--start-over buf state)
+               (setf (t3-shell-terminal--state-retries state) (1- left)))
+      (cond ((and (integerp signal) (> signal 0))
+             (setf (t3-shell-terminal--state-error state) (format "signal %d" signal)))
+            ((and (integerp code) (/= code 0))
+             (setf (t3-shell-terminal--state-error state) (format "exit code %d" code))))
+      (with-current-buffer buf
+        (ghostel-end-terminal)
+        (t3-shell-terminal--update-header-line)))))
 
 (defun t3-shell-terminal--on-event (env frame)
   "Handle helper terminal event FRAME for ENV."
@@ -341,11 +363,9 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
              (when (> (length hist) 0)
                (with-current-buffer buf
                  (ghostel-write-output hist t)))
-             (when ended
+             (if ended (t3-shell-terminal--ended buf state frame)
                (with-current-buffer buf
-                 (ghostel-end-terminal)))
-             (with-current-buffer buf
-               (t3-shell-terminal--update-header-line))))
+                 (t3-shell-terminal--update-header-line)))))
           ("output"
            (when-let* ((seq (alist-get 'sequence frame)))
              (setf (t3-shell-terminal--state-sequence state) seq))
@@ -353,6 +373,7 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
              (setf (t3-shell-terminal--state-status state) "running"
                    (t3-shell-terminal--state-ended state) nil
                    (t3-shell-terminal--state-error state) nil))
+           (setf (t3-shell-terminal--state-retries state) nil)
            (let ((bytes (t3-shell-terminal--decode-base64 (alist-get 'dataBase64 frame))))
              (when (> (length bytes) 0)
                (with-current-buffer buf
@@ -383,9 +404,7 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
            (when (equal type "closed")
              (setf (t3-shell-terminal--state-sequence state) nil
                    (t3-shell-terminal--state-generation state) nil))
-           (with-current-buffer buf
-             (ghostel-end-terminal)
-             (t3-shell-terminal--update-header-line)))
+           (t3-shell-terminal--ended buf state frame))
           ((or "error" "stream-error")
            (let ((msg (or (t3-shell-string (alist-get 'message frame)) "Terminal error")))
              (setf (t3-shell-terminal--state-status state) "error"
