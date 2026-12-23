@@ -120,6 +120,9 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
 
 ## Not checked
 
-- No live provider account was used; agents are local fakes that speak the real protocols. In T3
-  0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
+- The automated runs use local fakes that speak the real protocols. A short run with a signed-in
+  Claude covered approvals, a declined command, a question, output, an edit, stopping, a side chat
+  with its summary, and a picture in a prompt. No other live provider was used, and the mouse
+  selection of `C-c M-p` was not tried.
+- In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
