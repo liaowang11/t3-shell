@@ -389,10 +389,10 @@ Paste the secret, or a provider reference."
              (access (cdr (assoc (alist-get 'linkedAccess item) t3-shell-requests-access-levels))))
          (t3-shell-requests--outcome "✓" (concat (if target (concat "Linked " target) "Linked a machine")
                                                  (if access (concat " · " access) "")))))
-      ("declined" (t3-shell-requests--outcome "–" "Declined"))
+      ("declined" (t3-shell-requests--outcome "–" (format "Link %s · Declined" (or target "a machine"))))
       ("failed" (t3-shell-requests--outcome "✗" (format "Could not link: %s" (or (t3-shell-string (alist-get 'failure item))
                                                                                   "the other environment refused"))))
-      (_ (t3-shell-requests--outcome "–" "Request ended")))))
+      (_ (t3-shell-requests--outcome "–" (format "Link %s · Request ended" (or target "a machine")))))))
 
 (defun t3-shell-decline-link-request (item-id)
   "Decline the pending link request ITEM-ID."

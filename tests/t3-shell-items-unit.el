@@ -403,5 +403,12 @@
           (t3-shell-lifecycle--rewind session nil nil t)
           (should (equal (cdr case) (substring-no-properties said))))))))
 
+(ert-deftest t3-shell-items-ended-link-request-says-what-it-was ()
+  "Like the other request rows, a closed link request names itself."
+  (pcase-dolist (`(,status ,url ,shown) '(("declined" nil "– Link a machine · Declined")
+                                          ("declined" "https://peer.example/pair#token=x" "– Link https://peer.example · Declined")
+                                          ("expired" nil "– Link a machine · Request ended")))
+    (should (string-search shown (t3-shell-requests-link-card `((id . "l") (linkStatus . ,status) (url . ,url)) "local")))))
+
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here
