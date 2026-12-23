@@ -252,8 +252,8 @@ This is the shell's `t3-shell-context-environment-function'."
   (setq-local filter-buffer-substring-function #'t3-shell-ui-filter-substring)
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (add-hook 'kill-buffer-hook #'t3-shell--kill-buffer nil t)
-  (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup nil t)
-  ;; Before the cleanup, which deletes the staged files.
+  ;; This deletes the staged files, also those of the viewport that dies with the shell: do it last.
+  (add-hook 'kill-buffer-hook #'t3-shell-compose-cleanup 50 t)
   (add-hook 'kill-buffer-hook #'t3-shell--keep-drafts -50 t)
   (add-hook 'completion-at-point-functions #'t3-shell-compose-completion-at-point nil t)
   (t3-shell-compose-setup-attachments)
@@ -1281,7 +1281,8 @@ prompt, this saves the edit."
                                    `((requestId . ,(alist-get 'requestId item))
                                      (answers . ((,(intern (alist-get 'id question)) . ,text))))
                                    (lambda (_r failure)
-                                     (unless failure (t3-shell--emit "question-response" session))
+                                     (if failure (message "T3: %s" failure)
+                                       (t3-shell--emit "question-response" session))
                                      (t3-shell-compose-settle buffer composition failure)))))
          ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-approvals session))
           (t3-shell--answer-approvals-with session buffer composition))
@@ -2592,14 +2593,17 @@ holds this directory is a choice too, and the one used when no shell is open."
     (let* ((shells (seq-filter #'t3-shell-buffer-session (t3-shell-buffers)))
            (dir (or (and buffer-file-name (file-name-directory buffer-file-name)) default-directory))
            (root (unless (file-remote-p dir)
+                   ;; `project-root' may be abbreviated.
                    (directory-file-name
-                    (or (when-let* ((project (project-current nil dir))) (project-root project))
-                        dir))))
+                    (expand-file-name (or (when-let* ((project (project-current nil dir))) (project-root project))
+                                          dir)))))
            (matches (and root
                          (seq-filter (lambda (buf)
-                                       (when-let* ((path (t3-shell--context-workspace
-                                                         (t3-shell-buffer-session buf))))
-                                         (equal root (directory-file-name path))))
+                                       (when-let* ((session (t3-shell-buffer-session buf))
+                                                   (path (t3-shell--context-workspace session)))
+                                         (or (equal root (directory-file-name path))
+                                             (and (t3-shell-env-local-p (t3-shell-session-env session))
+                                                  (file-equal-p root path)))))
                                      shells)))
            (home (and create root (t3-shell-project-for-directory dir)))
            (new (lambda () (t3-shell-new (car home) (alist-get 'id (cdr home)) (list :origin-directory dir)))))

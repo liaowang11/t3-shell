@@ -152,5 +152,26 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
             (goto-char (point-min)) (search-forward "+new eleven")
             (should-error (call-interactively #'t3-shell-diff-comment) :type 'user-error)))))))
 
+;; Git quotes such names, and these sections have no --- and +++ lines.
+(ert-deftest t3-shell-diff-indexes-quoted-names-without-hunks ()
+  (with-temp-buffer
+    (insert t3-shell-diff-unit--patch
+            "diff --git \"a/\\345\\233\\276 1.png\" \"b/\\345\\233\\276 1.png\"\nindex 1..2 100644\nBinary files differ\n"
+            "diff --git \"a/say \\\"hi\\\".sh\" \"b/say \\\"hi\\\".sh\"\nold mode 100644\nnew mode 100755\n")
+    (should (equal '("src/one file.el" "two.md" "图 1.png" "say \"hi\".sh") (mapcar #'car (t3-shell-diff-index))))))
+
+(ert-deftest t3-shell-diff-range-of-many-lines-takes-one-pass ()
+  (with-temp-buffer
+    (insert "diff --git a/big b/big\n--- a/big\n+++ b/big\n@@ -1,3000 +1,6000 @@\n")
+    (dotimes (n 3000) (insert (format " same %d\n+new %d\n" n n)))
+    (insert "@@ -4000 +7000,2 @@\n last\n+tail\n")
+    (t3-shell-diff--mark-files)
+    (let ((lines 0) (line (symbol-function 't3-shell-diff--line)))
+      (cl-letf (((symbol-function 't3-shell-diff--line) (lambda (position) (cl-incf lines) (funcall line position))))
+        (goto-char (point-min))
+        (search-forward "+new 1\n")
+        (should (equal "@big:L4-L7001" (car (t3-shell-diff--range (match-beginning 0) (point-max)))))
+        (should (< lines 10))))))
+
 (provide 't3-shell-diff-unit)
 ;;; t3-shell-diff-unit.el ends here

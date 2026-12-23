@@ -41,7 +41,7 @@ THREAD is the id of the thread whose shell died with the prompt unsent."
   (let ((file (t3-shell-stash--index-file)))
     (when (file-readable-p file)
       (with-temp-buffer
-        (insert-file-contents file)
+        (let ((coding-system-for-read 'utf-8-emacs-unix)) (insert-file-contents file))
         (ignore-errors (read (current-buffer)))))))
 
 (defun t3-shell-stash-entry-for-thread (thread-id)
@@ -51,7 +51,8 @@ THREAD is the id of the thread whose shell died with the prompt unsent."
 (defun t3-shell-stash--save (entries)
   (make-directory t3-shell-stash-directory t)
   (set-file-modes t3-shell-stash-directory #o700)
-  (let ((print-length nil) (print-level nil) (print-circle nil))
+  ;; A prompt may quote a coding cookie, or hold characters that no other system can write.
+  (let ((print-length nil) (print-level nil) (print-circle nil) (coding-system-for-write 'utf-8-emacs-unix))
     (with-temp-file (t3-shell-stash--index-file)
       (prin1 entries (current-buffer)))))
 

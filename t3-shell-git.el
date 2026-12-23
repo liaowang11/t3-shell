@@ -201,7 +201,10 @@ made.  Answering no at the confirmation does nothing."
       (if (not (string-prefix-p "commit" action)) (t3-shell-git--run label action)
         (t3-shell-git--marked-paths)
         (t3-shell-dashboard-compose
-         env (concat "Commit message · " (t3-shell-session-title t3-shell-git--session)) (downcase label)
+         ;; Threads in other checkouts may have the same title.
+         env (format "Commit message · %s · %s" (t3-shell-session-title t3-shell-git--session)
+                     (alist-get 'checkout t3-shell-git--target))
+         (downcase label)
          (lambda (message done)
            (unless (buffer-live-p buffer) (user-error "Reopen Git status and choose the action again"))
            (with-current-buffer buffer

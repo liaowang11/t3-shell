@@ -113,5 +113,56 @@
       (t3-shell-retry-unsent-stash)
       (should (equal '("do not lose me") (t3-shell-kept-draft-test--texts))))))
 
+(ert-deftest t3-shell-kept-draft-of-a-killed-shells-compose-page-keeps-its-image ()
+  (t3-shell-kept-draft-test--with-shell
+    (with-current-buffer (t3-shell-viewport-compose)
+      (insert "with a picture")
+      (t3-shell-compose--yank-image 'image/png "pixels"))
+    (let ((dir t3-shell-compose--temp-dir) (t3-shell-compose--unsaved nil))
+      (kill-buffer shell)
+      (should-not t3-shell-compose--unsaved)
+      (should-not (file-exists-p dir)))
+    (let* ((entry (car (t3-shell-stash-entries))) (file (plist-get (car (plist-get entry :files)) :file)))
+      (should (equal "with a picture" (plist-get entry :string)))
+      (should (equal "pixels" (with-temp-buffer (insert-file-contents file) (buffer-string)))))))
+
+(ert-deftest t3-shell-kept-draft-retry-saves-the-text-when-a-file-is-gone ()
+  (t3-shell-kept-draft-test--with-shell
+    (let ((t3-shell-compose--unsaved
+           (list (cons shell (list :string "the text" :files '((:path "/nonexistent/shot.png" :mime "image/png" :temp t))))))
+          said)
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format-message format args)))))
+        (t3-shell-retry-unsent-stash))
+      (should-not t3-shell-compose--unsaved)
+      (should (string-search "shot.png" said)))
+    (should (equal '("the text") (t3-shell-kept-draft-test--texts)))))
+
+;; M-p hides the draft; reading a page or changing composer must not lose it.
+(ert-deftest t3-shell-kept-draft-hidden-by-history-survives-leaving-the-composer ()
+  (dolist (way '(page toggle exit))
+    (t3-shell-kept-draft-test--with-shell
+      (setf (t3-shell-session-projection session)
+            '((thread . ((id . "t1") (title . "Unit")))
+              (visibleTurnItems . (((sourceItemId . "s") (item . ((id . "u") (type . "user_message") (text . "OLD PROMPT") (status . "completed"))))))))
+      (save-window-excursion
+        (switch-to-buffer shell)
+        (if (eq way 'toggle)
+            (progn (goto-char (point-max)) (insert "MY DRAFT") (t3-shell-previous-input 1) (t3-shell-viewport-toggle))
+          (switch-to-buffer (t3-shell-viewport-compose))
+          (insert "MY DRAFT")
+          (t3-shell-viewport-compose-previous-input 1)
+          (t3-shell-viewport-previous-page))
+        (when (eq way 'exit) (run-hooks 'kill-emacs-hook))
+        (unless (eq way 'exit)
+          ;; Coming back, the old prompt still shows, and M-n leads to the draft.
+          (unless (eq way 'toggle) (t3-shell-viewport-reply))
+          (should (equal "OLD PROMPT" (buffer-string)))
+          (t3-shell-viewport-compose-next-input 1)
+          (should (equal "MY DRAFT" (buffer-string)))
+          (t3-shell-viewport-compose-previous-input 1)
+          (unless (eq way 'toggle) (t3-shell-viewport-previous-page))
+          (kill-buffer shell)))
+      (should (equal (list way "MY DRAFT") (cons way (t3-shell-kept-draft-test--texts)))))))
+
 (provide 't3-shell-kept-draft-unit)
 ;;; t3-shell-kept-draft-unit.el ends here

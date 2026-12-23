@@ -83,6 +83,7 @@ Includes optional WORKSPACE, SOURCE thread id, PATH and SUFFIX."
     (user-error "No such file: %s" file))
   (find-file-other-window file)
   (when line
+    (widen)
     (goto-char (point-min))
     (forward-line (1- line))
     (when column (move-to-column (1- column)))

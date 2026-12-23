@@ -364,6 +364,18 @@
   ;; `t3-shell-links-copy-thread-link' copies the link; the old duplicate is gone.
   (should-not (fboundp 't3-shell-copy-link)))
 
+(ert-deftest t3-shell-lifecycle-refused-summary-waits-for-nothing ()
+  (let* ((env (t3-shell-env--make :url "http://127.0.0.1:3773" :state 'connecting))
+         (side (t3-shell-make-session env "side"))
+         (buffer (t3-shell--session-buffer side)))
+    (setf (t3-shell-session-projection side)
+          '((thread . ((id . "side") (lineage . ((parentThreadId . "parent") (relationshipToParent . "fork") (sideChat . t)))))))
+    (unwind-protect
+        (with-current-buffer buffer
+          (should-error (t3-shell-summarize-to-parent) :type 'user-error)
+          (should-not t3-shell-lifecycle--summary-token))
+      (kill-buffer buffer))))
+
 ;;; t3-shell-lifecycle-unit.el ends here
 
 (ert-deftest t3-shell-lifecycle-summary-goes-to-the-parents-draft ()

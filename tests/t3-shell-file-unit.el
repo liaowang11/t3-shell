@@ -403,5 +403,15 @@
       (set-window-configuration configuration)
       (when (buffer-live-p file) (kill-buffer file)))))
 
+(ert-deftest t3-shell-file-opens-a-line-outside-the-narrowing ()
+  (let ((file (make-temp-file "t3-narrow" nil ".txt" (mapconcat (lambda (n) (format "line %d\n" n)) (number-sequence 1 50)))))
+    (unwind-protect
+        (save-window-excursion
+          (with-current-buffer (find-file-noselect file) (narrow-to-region 1 20))
+          (t3-shell-file--open-mapped file 40 nil nil)
+          (should (equal "line 40" (buffer-substring (pos-bol) (pos-eol)))))
+      (when-let* ((buffer (find-buffer-visiting file))) (kill-buffer buffer))
+      (delete-file file))))
+
 (provide 't3-shell-file-unit)
 ;;; t3-shell-file-unit.el ends here

@@ -64,6 +64,8 @@
                    (setq old (t3-shell-diff--header-path (match-string-no-properties 1) "a/"))))
             (forward-line 1))
           (when-let* ((name (or new old
+                                (and (string-match "\\` *\\(\"\\(?:[^\"\\]\\|\\\\.\\)*\"\\) \\(\"\\(?:[^\"\\]\\|\\\\.\\)*\"\\)\\'" header)
+                                     (t3-shell-diff--header-path (match-string 2 header) "b/"))
                                 (and (string-match "\\`a/\\(.+\\) b/\\1\\'" header) (match-string 1 header)))))
             (push (cons name start) files))
           (goto-char next)))
@@ -150,12 +152,18 @@ they had before."
     (unless (equal path (t3-shell-diff--path (max beg (1- end)))) (user-error "Select lines of one file"))
     (save-excursion
       (goto-char beg)
-      (while (< (point) end)
-        (pcase (t3-shell-diff--line (point))
-          (`(?- ,line ,_) (push line old))
-          (`(?\\ . ,_))
-          (`(,_ ,_ ,line) (push line new)))
-        (forward-line 1)))
+      ;; The numbers of the line at point, or nil in a header.
+      (pcase-let ((`(,_ ,before ,after) (t3-shell-diff--line (point))))
+        (while (< (point) end)
+          (if (looking-at "@@ -\\([0-9]+\\)\\(?:,[0-9]+\\)? [+]\\([0-9]+\\)")
+              (setq before (string-to-number (match-string 1)) after (string-to-number (match-string 2)))
+            (when before
+              (pcase (char-after)
+                (?- (push before old) (cl-incf before))
+                (?\\)
+                (?+ (push after new) (cl-incf after))
+                (_ (push after new) (cl-incf before) (cl-incf after)))))
+          (forward-line 1))))
     (let ((lines (or new old (user-error "Move to a changed line"))))
       (cons (format "@%s:L%d%s%s" path (apply #'min lines)
                     (if (cdr lines) (format "-L%d" (apply #'max lines)) "")

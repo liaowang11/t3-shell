@@ -113,12 +113,12 @@ uses an Emacs shell buffer."
                     (t (or (t3-shell-terminal--state-status state) "connecting"))))
            (err (t3-shell-string (t3-shell-terminal--state-error state))))
       (setq header-line-format
-            (format " T3 Terminal · %s · %s (%s) · %s%s"
-                    host
-                    label
-                    tid
-                    status
-                    (if err (concat " — " err) ""))))))
+            (string-replace "%" "%%" (format " T3 Terminal · %s · %s (%s) · %s%s"
+                                             host
+                                             label
+                                             tid
+                                             status
+                                             (if err (concat " — " err) "")))))))
 
 (defun t3-shell-terminal--live-buffers (env-id env-url thread-id)
   "Return live bridged buffers matching ENV-ID, ENV-URL, and THREAD-ID."
@@ -179,9 +179,8 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
                         (open-tag (if (member tid live-ids) " · open" "")))
                    (cons (format "%s [%s%s] (%s)" label status open-tag tid) tid)))
                all-ids))
-             (picked (completing-read (format "T3 terminal on %s: " (t3-shell-env-label env))
-                                      (append (mapcar #'car choices) (list new-choice))
-                                      nil t)))
+             (picked (t3-shell-read-choice (format "T3 terminal on %s: " (t3-shell-env-label env))
+                                           (append (mapcar #'car choices) (list new-choice)))))
         (if (equal picked new-choice)
             (t3-shell-terminal--allocate-id all-ids server-ok)
           (cdr (assoc picked choices))))))))

@@ -317,5 +317,24 @@
     (dolist (command '(t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close))
       (should (funcall (function-get command 'completion-predicate) command (current-buffer))))))
 
+(ert-deftest t3-shell-terminal-choice-needs-an-answer ()
+  (pcase-let ((`(,env . ,session) (t3-terminal-test--session "th-1")))
+    (t3-terminal-test--with-stubs env session
+      (cl-letf (((symbol-function 't3-shell-request-sync)
+                 (lambda (&rest _) '(((threadId . "th-1") (terminalId . "term-1")) ((threadId . "th-1") (terminalId . "term-2")))))
+                ((symbol-function 'completing-read) (lambda (&rest _) "")))
+        (with-temp-buffer
+          (setq-local t3-shell--session session)
+          (should-error (t3-shell-terminal) :type 'user-error))))))
+
+(ert-deftest t3-shell-terminal-header-shows-percent-signs ()
+  (with-temp-buffer
+    (setq t3-shell-terminal--state
+          (t3-shell-terminal--make-state :env (t3-shell-env--make :url "u" :name "box" :state 'connected)
+                                         :terminal-id "term-1" :label "/tmp/a%20b" :error "100% full"))
+    (t3-shell-terminal--update-header-line)
+    (should (string-search "/tmp/a%%20b" header-line-format))
+    (should (string-search "100%% full" header-line-format))))
+
 (provide 't3-shell-terminal-unit)
 ;;; t3-shell-terminal-unit.el ends here

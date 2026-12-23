@@ -65,9 +65,9 @@ the text or nil."
 
 (defun t3-shell-context-region (beg end root)
   "The text BEG..END and its place, for a thread in checkout ROOT."
-  (let* ((l1 (line-number-at-pos beg))
+  (let* ((l1 (line-number-at-pos beg t))
          ;; A region up to the start of a line does not include that line.
-         (l2 (line-number-at-pos (if (and (> end beg) (save-excursion (goto-char end) (bolp))) (1- end) end)))
+         (l2 (line-number-at-pos (if (and (> end beg) (save-excursion (goto-char end) (bolp))) (1- end) end) t))
          (several (/= l1 l2)))
     (concat (if buffer-file-name
                 (format (if several "@%s:L%d-L%d\n" "@%s:L%d\n") (t3-shell-context-path buffer-file-name root) l1 l2)
@@ -93,7 +93,7 @@ the text or nil."
                         (mapcar (lambda (diag)
                                   (save-excursion
                                     (goto-char (flymake-diagnostic-beg diag))
-                                    (list (line-number-at-pos) (1+ (current-column))
+                                    (list (line-number-at-pos nil t) (1+ (current-column))
                                           (flymake-diagnostic-type diag) (flymake-diagnostic-text diag))))
                                 (flymake-diagnostics (point))))
                    (and (bound-and-true-p flycheck-mode)
@@ -109,7 +109,7 @@ the text or nil."
 
 (defun t3-shell-context--line (root)
   (if buffer-file-name
-      (format "@%s:L%d" (t3-shell-context-path buffer-file-name root) (line-number-at-pos))
+      (format "@%s:L%d" (t3-shell-context-path buffer-file-name root) (line-number-at-pos nil t))
     ;; The agent cannot open this buffer, so a place in it says nothing.
     (let ((beg (line-beginning-position)) (end (line-end-position)))
       (unless (string-blank-p (buffer-substring-no-properties beg end))

@@ -372,4 +372,25 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
                                t3-shell-git-toggle-marks t3-shell-git-diff t3-shell-git-action t3-shell-git-open-pr))
               (should-error (call-interactively command) :type 'user-error))))))))
 
+(ert-deftest t3-shell-git-commit-message-belongs-to-one-checkout ()
+  (t3-shell-review-test--git (t3-shell-review-test--status "r" '(("a.txt" 1)))
+    (let (messages)
+      (cl-letf (((symbol-function 'completing-read) (lambda (_ choices &rest _) (car (rassoc "commit" choices)))))
+        (unwind-protect
+            (dolist (checkout '("/work/one" "/work/two" "/work/one"))
+              (with-current-buffer view
+                (setq t3-shell-git--target `((threadId . ,checkout) (checkout . ,checkout)))
+                (cl-letf (((symbol-function 't3-shell-git--marked-paths) (lambda () '("a.txt")))
+                          ((symbol-function 't3-shell-git--check) (lambda () t3-shell-dashboard--env)))
+                  (t3-shell-git-action)))
+              (set-buffer (window-buffer))
+              (push (list checkout (current-buffer) (buffer-string)) messages)
+              (goto-char (point-max))
+              (insert checkout))
+          (dolist (buffer (delete-dups (mapcar #'cadr messages)))
+            (with-current-buffer buffer (set-buffer-modified-p nil))
+            (kill-buffer buffer))))
+      (should (equal '(("/work/one" "") ("/work/two" "") ("/work/one" "/work/one"))
+                     (mapcar (lambda (entry) (list (car entry) (nth 2 entry))) (nreverse messages)))))))
+
 (provide 't3-shell-review-work-unit)

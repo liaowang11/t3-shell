@@ -261,10 +261,11 @@ They are cached per provider and checkout."
             :exit-function
             (lambda (path status)
               (when (memq status '(finished exact sole))
-                (t3-shell-compose--mark-mention session start path)))))))
+                (t3-shell-compose--mark-mention session start path (eq status 'exact))))))))
 
-(defun t3-shell-compose--mark-mention (session start path)
-  "Turn the `@PATH' token at START into a mention of PATH."
+(defun t3-shell-compose--mark-mention (session start path &optional open)
+  "Turn the `@PATH' token at START into a mention of PATH.
+When OPEN is non-nil, more may be typed to name a longer path."
   (t3-shell-compose--sync-cache-checkout session)
   (let* ((end (+ start 1 (length path)))
          (cwd (car (seq-some (lambda (entry) (and (member path (nth 1 entry)) entry))
@@ -275,9 +276,10 @@ They are cached per provider and checkout."
       (add-text-properties start end `(t3-shell-mention ,path t3-shell-mention-cwd ,cwd rear-nonsticky t
                                        face t3-shell-mention font-lock-face t3-shell-mention
                                        help-echo ,(format "Mention of %s" path)))
-      (when (or (= end (point-max)) (not (memq (char-after end) '(?\s ?\n))))
-        (save-excursion (goto-char end) (insert " ")))
-      (when (= (point) end) (forward-char 1)))))
+      (unless open
+        (when (or (= end (point-max)) (not (memq (char-after end) '(?\s ?\n))))
+          (save-excursion (goto-char end) (insert " ")))
+        (when (= (point) end) (forward-char 1))))))
 
 (defun t3-shell-compose-fresh-available (session)
   "Whether /clear can arm a fresh session for SESSION, as in stock ChatView.
@@ -341,7 +343,8 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                       (if (string-empty-p (or (nth 1 entry) "")) "" (concat "  " (nth 1 entry))))))
           :exit-function
           (lambda (name status)
-            (when (memq status '(finished exact sole))
+            ;; `exact' says that a longer name begins with this one.
+            (when (memq status '(finished sole))
               (let ((entry (assoc name entries)) (end (+ start 1 (length name))))
                 (pcase (nth 2 entry)
                   ('skill (t3-shell-compose--replace-token start end (concat "$" name " ")))
@@ -368,7 +371,7 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
               (concat "  " (propertize description 'face 'completions-annotations))))
           :exit-function
           (lambda (name status)
-            (when (memq status '(finished exact sole))
+            (when (memq status '(finished sole))
               (t3-shell-compose--replace-token start (+ start 1 (length name)) (concat "$" name " ")))))))
 
 (defun t3-shell-compose--replace-token (start end replacement)
@@ -407,7 +410,9 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (while (< pos end)
       (let ((next (next-single-property-change pos 't3-shell-mention nil end))
             (path (get-text-property pos 't3-shell-mention)))
-        (when (and path (equal (buffer-substring-no-properties pos next) (concat "@" path)))
+        (when (and path (equal (buffer-substring-no-properties pos next) (concat "@" path))
+                   ;; What follows may make it another path.
+                   (not (save-excursion (goto-char next) (looking-at-p "[A-Za-z0-9_/-]\\|\\.[A-Za-z0-9]"))))
           (let ((here (get-text-property pos 't3-shell-mention-cwd)))
             (when (and cwd (not (equal cwd here)))
               (user-error "Mentions come from two workspaces; remove the older ones"))
@@ -537,7 +542,10 @@ After an empty item, end the list instead.  Pasted text is left alone."
            (kill-buffer output)
            (if (and (buffer-live-p composer) (eq 0 (process-exit-status process))
                     (> (or (file-attribute-size (file-attributes file)) 0) 0))
-               (with-current-buffer composer (t3-shell-compose--stage file t))
+               (with-current-buffer composer
+                 (t3-shell-compose--stage file t)
+                 ;; The compose page may have given way to a page to read.
+                 (when (derived-mode-p 't3-shell-viewport-view-mode) (t3-shell-viewport-park-files)))
              (ignore-errors (delete-file file))
              ;; Leaving the selection with Escape is no failure.
              (message "No screenshot attached%s" (if (string-empty-p said) "" (concat ": " said))))))))))
@@ -739,14 +747,21 @@ A negative N moves to later prompts and, past the newest, back to the draft."
 
 ;;;; Taking and restoring a composition
 
+(defvar t3-shell-compose-origin nil
+  "The viewport whose compose page the shell is sending from, or nil.")
+
+(declare-function t3-shell-viewport-take-back "t3-shell-viewport" (viewport composition))
+(declare-function t3-shell-viewport-park-files "t3-shell-viewport" ())
+
 (defun t3-shell-compose-take ()
   "Empty the prompt and return what it held.
-The value is a plist (:text :string :mentions :files :buffer-temp-dir)."
+The value is a plist (:text :string :mentions :files :origin :buffer-temp-dir)."
   (let* ((string (buffer-substring t3-shell--input-start (point-max)))
          (composition (list :text (string-trim-right (substring-no-properties string))
                             :string string
                             :mentions (t3-shell-compose-mentions)
                             :files t3-shell-compose--files
+                            :origin t3-shell-compose-origin
                             :buffer-temp-dir t3-shell-compose--temp-dir)))
     (setq t3-shell-compose--files nil t3-shell-compose--stashed nil)
     (cl-incf t3-shell-compose--sending)
@@ -801,10 +816,14 @@ After a write error, the recovery entries live in this Emacs session."
   (interactive)
   (unless t3-shell-compose--unsaved (user-error "No unsaved send to recover"))
   (pcase-let* ((`(,source . ,composition) (car t3-shell-compose--unsaved))
-               (dir (plist-get composition :buffer-temp-dir)))
+               (dir (plist-get composition :buffer-temp-dir))
+               (gone (seq-remove (lambda (file) (file-readable-p (plist-get file :path))) (plist-get composition :files))))
     ;; Do not release anything until the retry has actually succeeded.
     (require 't3-shell-stash)
-    (t3-shell-stash-save-composition composition)
+    (unless (and gone (string-blank-p (or (plist-get composition :string) ""))
+                 (= (length gone) (length (plist-get composition :files))))
+      (t3-shell-stash-save-composition
+       (plist-put (copy-sequence composition) :files (seq-difference (plist-get composition :files) gone))))
     (pop t3-shell-compose--unsaved)
     (dolist (file (plist-get composition :files))
       (t3-shell-compose--cleanup-temp-file
@@ -813,7 +832,10 @@ After a write error, the recovery entries live in this Emacs session."
                (not (gethash dir t3-shell-compose--pending-temp-dirs))
                (not (t3-shell-compose--retained-dir-p dir)))
       (ignore-errors (delete-directory dir t)))
-    (message "Saved unsent prompt to stash (%d still retained)" (length t3-shell-compose--unsaved))))
+    (message "Saved unsent prompt to stash (%d still retained)%s" (length t3-shell-compose--unsaved)
+             (if gone (concat "; no longer on disk: "
+                              (mapconcat (lambda (file) (file-name-nondirectory (plist-get file :path))) gone ", "))
+               ""))))
 
 (defun t3-shell-compose-settle (buffer composition failure)
   "After a send from BUFFER, restore or stash COMPOSITION on FAILURE."
@@ -823,17 +845,22 @@ After a write error, the recovery entries live in this Emacs session."
         (with-current-buffer buffer
           (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))
           (if failure
-              (if (and (string-empty-p (t3-shell--input)) (null t3-shell-compose--files))
-                  (progn
-                    (let ((inhibit-read-only t))
-                      (goto-char (point-max))
-                      (insert (plist-get composition :string)))
-                    (setq t3-shell-compose--files (append files t3-shell-compose--files))
-                    (t3-shell-rerender))
+              (cond
+               ((when-let* ((viewport (plist-get composition :origin)))
+                  (t3-shell-viewport-take-back viewport composition)))
+               ((and (string-empty-p (t3-shell--input)) (null t3-shell-compose--files))
+                (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
+                  (save-excursion
+                    (goto-char (point-max))
+                    (insert (plist-get composition :string)))
+                  (unless reading (goto-char (point-max))))
+                (setq t3-shell-compose--files (append files t3-shell-compose--files))
+                (t3-shell-rerender))
+               (t
                 (t3-shell-compose--stash-or-retain buffer composition
                                                    "send failed; saved the unsent prompt to stash")
                 (dolist (file files)
-                  (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files)))
+                  (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
             (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
       (when failure
         (t3-shell-compose--stash-or-retain buffer composition "send failed; saved the unsent prompt to stash"))
@@ -861,6 +888,12 @@ A recalled or queued prompt left as it was is not a draft."
   "Save to the stash the unsent drafts this composer of SESSION still holds.
 PARKED is one more, a composition or nil.  Its buffer is about to die."
   (when t3-shell-compose-keep-drafts
+    ;; A recalled prompt hides the draft on a parked page too.
+    (when (and parked t3-shell-compose--history
+               (equal (plist-get parked :string) (plist-get t3-shell-compose--history :shown)))
+      (setq parked (list :string (or (plist-get t3-shell-compose--history :draft) "") :files (plist-get parked :files)))
+      (when (and (string-blank-p (plist-get parked :string)) (null (plist-get parked :files)))
+        (setq parked nil)))
     (dolist (draft (append (and parked (list parked)) (t3-shell-compose--drafts)))
       (t3-shell-compose--stash-or-retain
        (current-buffer)

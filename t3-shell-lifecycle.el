@@ -266,11 +266,15 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
                            ((or "projection" "turn-complete")
                             (t3-shell-lifecycle--take-summary session parent (or last 0)))
                            ((or "clean-up" "thread-deleted") (t3-shell-lifecycle--end-summary shell)))))))
-    (t3-shell-session-call session "send" `((text . ,(t3-shell-lifecycle--summary-request session)))
-                           (lambda (_result failure)
-                             (if (not failure) (message "Summarizing for the source thread…")
-                               (t3-shell-lifecycle--end-summary shell)
-                               (message "T3: %s" failure))))))
+    (condition-case err
+        (t3-shell-session-call session "send" `((text . ,(t3-shell-lifecycle--summary-request session)))
+                               (lambda (_result failure)
+                                 (if (not failure) (message "Summarizing for the source thread…")
+                                   (t3-shell-lifecycle--end-summary shell)
+                                   (message "T3: %s" failure))))
+      ;; Refused before it was sent: the next answer here is no summary.
+      (error (t3-shell-lifecycle--end-summary shell)
+             (signal (car err) (cdr err))))))
 
 (defun t3-shell-lifecycle--end-summary (shell)
   "Stop waiting for the summary of SHELL's thread."

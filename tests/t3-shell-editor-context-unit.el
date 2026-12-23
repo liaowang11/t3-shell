@@ -327,4 +327,35 @@
                     (should (string-prefix-p "New thread · " (car (nth 2 offered)))))))
               (setq buffer-file-name nil)))
         (delete-directory root t)))))
+(ert-deftest t3-shell-context-target-is-found-below-home-and-through-a-link ()
+  (t3-shell-context-test--with-buffers
+    (let* ((home (file-truename (make-temp-file "t3-ctx-home-" t)))
+           (process-environment (cons (concat "HOME=" home) process-environment))
+           (root (expand-file-name "repo" home)) (link (expand-file-name "link" home))
+           (shell (t3-shell-context-test--buffer "127.0.0.1" "one" "/main" root)))
+      (make-directory root)
+      (make-symbolic-link root link)
+      (t3-shell-context-test--buffer "127.0.0.1" "two" "/main")
+      (unwind-protect
+          (dolist (named (list "~/repo/" (file-name-as-directory link)))
+            (cl-letf (((symbol-function 'project-current) (lambda (&rest _) (cons 'transient named)))
+                      ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail (list "Asked for" named)))))
+              (with-temp-buffer
+                (setq default-directory (file-name-as-directory root))
+                (should (eq shell (t3-shell--target-shell))))))
+        (delete-directory home t)))))
+
+(ert-deftest t3-shell-context-counts-lines-of-the-whole-file ()
+  (require 'flymake)
+  (t3-shell-context-test--in-file (mapconcat (lambda (n) (format "line %d\n" n)) (number-sequence 1 20))
+    (forward-line 9)
+    (narrow-to-region (point) (progn (forward-line 3) (point)))
+    (goto-char (point-min))
+    (should (equal "@src/a.el:L10" (t3-shell-context "/repo")))
+    (should (string-prefix-p "@src/a.el:L10-L11\n" (t3-shell-context-region (point) (pos-bol 3) "/repo")))
+    (setq-local flymake-mode t)
+    (cl-letf (((symbol-function 'flymake-diagnostics)
+               (lambda (&optional beg _end) (list (flymake-make-diagnostic (current-buffer) beg (1+ beg) :error "bad")))))
+      (should (equal "@src/a.el:L10:1 error: bad" (t3-shell-context "/repo"))))))
+
 ;;; t3-shell-editor-context-unit.el ends here

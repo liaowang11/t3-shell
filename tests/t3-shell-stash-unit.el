@@ -171,3 +171,13 @@
        (should (= 1 (length (t3-shell-stash-entries))))))
    (t3-shell-stash-delete (car (t3-shell-stash-entries)))
    (should-not (t3-shell-stash-entries))))
+
+(ert-deftest t3-shell-stash-keeps-any-text-as-written ()
+  (let ((t3-shell-stash-directory (make-temp-file "t3-stash-" t))
+        (texts '("# -*- coding: latin-1 -*-\n中文 é" "a\0b 中文" "\e[31mred\e[0m \e$B$3$s\e(B" "x\r\ny\r\n" "é 🌿")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'select-safe-coding-system-interactively)
+                   (lambda (&rest _) (ert-fail "Asked for a coding system"))))
+          (dolist (text texts) (t3-shell-stash-save-composition (list :string text)))
+          (should (equal (reverse texts) (mapcar (lambda (entry) (plist-get entry :string)) (t3-shell-stash-entries)))))
+      (delete-directory t3-shell-stash-directory t))))
