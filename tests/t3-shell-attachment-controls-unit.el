@@ -174,6 +174,14 @@ A viewport composer's \\`C-c C-x' runs the command in its shell."
         (call-interactively #'newline)
         (should (equal expected (buffer-substring-no-properties start (point-max))))
         (should (eobp))))
+    ;; Splitting an item keeps both halves in the list, also right after the marker.
+    (pcase-dolist (`(,back ,expected) '((3 "- one\n- two") (7 "-\n- one two")))
+      (let ((start (or t3-shell--input-start (point-min))))
+        (delete-region start (point-max))
+        (insert "- one two")
+        (backward-char back)
+        (call-interactively #'newline)
+        (should (equal expected (replace-regexp-in-string " +$" "" (buffer-substring-no-properties start (point-max)))))))
     ;; Text that arrives whole is left alone.
     (let ((start (or t3-shell--input-start (point-min))))
       (delete-region start (point-max))

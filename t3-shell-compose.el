@@ -439,7 +439,7 @@ After an empty item, end the list instead.  Pasted text is left alone."
               (forward-line -1)
               (looking-at "\\([ \t]*\\)\\(?:\\([-*+]\\)\\|\\([0-9]+\\)\\([.)]\\)\\)\\(?: \\(.*\\)\\)?$"))
         ;; `newline' may have trimmed the space after an empty item's marker.
-        (if (string-blank-p (or (match-string 5) "")) (delete-region (match-beginning 0) (match-end 0))
+        (if (and (eolp) (string-blank-p (or (match-string 5) ""))) (delete-region (match-beginning 0) (match-end 0))
           (let ((marker (concat (match-string-no-properties 1)
                                 (or (match-string-no-properties 2)
                                     (format "%d%s" (1+ (string-to-number (match-string 3))) (match-string-no-properties 4)))
