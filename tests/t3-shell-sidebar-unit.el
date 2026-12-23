@@ -980,6 +980,66 @@
           (should (eq (car launched) two))
           (should (equal (cdr launched) "p1")))))))
 
+;; Rows move while a prompt is typed; the project must be the one shown when it began.
+(ert-deftest t3-shell-sidebar-dispatch-settles-the-project-before-the-prompt ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Here" 'projectId "p1")
+            (t3-shell-sidebar-unit--row "b" "There" 'projectId "p2"))
+    (puthash "unit" '(((id . "p1") (title . "alpha")) ((id . "p2") (title . "beta"))) t3-shell--projects)
+    (t3-shell-sidebar-render)
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-row)
+    (let ((project (alist-get 'projectId (cdr (t3-shell-sidebar--entry-at-point)))) sent prompt)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (p &rest _) (setq prompt p) (t3-shell-sidebar-next-row) "Do it"))
+                ((symbol-function 't3-shell-request)
+                 (lambda (_env method params &rest _) (push (cons method params) sent))))
+        (call-interactively #'t3-shell-sidebar-dispatch))
+      (should-not (equal project (alist-get 'projectId (cdr (t3-shell-sidebar--entry-at-point)))))
+      (should (equal project (alist-get 'projectId (cdar sent))))
+      ;; The prompt says where it will run.
+      (should (string-search (t3-shell-project-name env project) prompt)))))
+
+(ert-deftest t3-shell-sidebar-marks-survive-a-lost-connection ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
+    (let ((other (t3-shell-env--make :url "other" :name "box" :state 'connected)))
+      (puthash "other" other t3-shell--environments)
+      (t3-shell--apply-rows other (list (t3-shell-sidebar-unit--row "c" "Third")))
+      (setq t3-shell-sidebar--marks '(("unit" . "a") ("other" . "c")))
+      (setf (t3-shell-env-state other) 'connecting)
+      (t3-shell-sidebar-render)
+      (should (equal '(("unit" . "a") ("other" . "c")) t3-shell-sidebar--marks))
+      ;; Meanwhile the header says what the next command leaves out.
+      (should (string-search "1 marked, 1 more offline" header-line-format))
+      (should (equal '("a") (mapcar (lambda (e) (alist-get 'id (cdr e))) (t3-shell-sidebar--targets))))
+      (setq t3-shell-sidebar--marks '(("other" . "c")))
+      (should-error (t3-shell-sidebar--targets) :type 'user-error)
+      (setf (t3-shell-env-state other) 'connected)
+      (t3-shell-sidebar-render)
+      (should (equal '(("other" . "c")) t3-shell-sidebar--marks))
+      ;; A thread that went away while its server is connected loses its mark.
+      (t3-shell--apply-rows other nil)
+      (t3-shell-sidebar-render)
+      (should-not t3-shell-sidebar--marks))))
+
+(ert-deftest t3-shell-sidebar-scoped-keeps-namesakes-apart ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second" 'projectId "p2"))
+    (let (buffers)
+      (unwind-protect
+          (let ((one (t3-shell-sidebar-scoped "api" '(("unit" . "p1")))))
+            (push one buffers)
+            (let ((two (t3-shell-sidebar-scoped "api" '(("unit" . "p2")))))
+              (push two buffers)
+              (should-not (eq one two))
+              (should (string-search "First" (with-current-buffer one (buffer-string))))
+              (should (string-search "Second" (with-current-buffer two (buffer-string))))
+              ;; Opened again, each project gets its own list back, also with a checkout more.
+              (should (eq one (t3-shell-sidebar-scoped "api" '(("unit" . "p1")))))
+              (should (eq two (t3-shell-sidebar-scoped "api" '(("unit" . "p2") ("else" . "p9")))))))
+        (mapc #'kill-buffer buffers)))))
+
 (provide 't3-shell-sidebar-unit)
 ;;; t3-shell-sidebar-unit.el ends here
 

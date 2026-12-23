@@ -433,7 +433,8 @@ in one response and not cross Markdown markup.  CALLBACK receives
   (interactive
    (progn (t3-shell-links--ensure)
           (unless (use-region-p) (user-error "Select text in a response"))
-          (list (region-beginning) (region-end)
+          ;; Output can move the text while the comment is typed.
+          (list (copy-marker (region-beginning)) (copy-marker (region-end))
                 (and current-prefix-arg (read-string "Comment on this quote: "))))
    t3-shell-mode t3-shell-viewport-view-mode)
   (t3-shell-links--check-input)
@@ -738,7 +739,7 @@ CALLBACK receives (RESULT FAILURE)."
       (kind (funcall fail (format "Cannot open a %s reference" kind))))))
 
 (defconst t3-shell-links--link-regexp
-  (concat "\\(?:t3-citation://\\|t3-thread://\\|t3code://\\|https://app\\.t3\\.codes/\\)[^] \t\n)>\"]+")
+  (concat "\\(?:t3-citation://\\|t3-thread://\\|t3code://\\|https://app\\.t3\\.codes/\\)[^] \t\n)<>`\"]+")
   "A T3 link in plain text.")
 
 (defun t3-shell-links--link-at-point ()
@@ -751,7 +752,11 @@ That is a Markdown link's destination, or one written out on this line."
           (goto-char (line-beginning-position))
           (while (and (re-search-forward t3-shell-links--link-regexp end t) (not (and best (> (match-beginning 0) here))))
             (when (or (null best) (<= (match-beginning 0) here))
-              (setq best (match-string-no-properties 0))))
+              ;; The sentence's punctuation and markup after it are not the link's.
+              (let ((text (buffer-substring-no-properties (line-beginning-position) (match-end 0)))
+                    (from (- (match-beginning 0) (line-beginning-position))))
+                (setq best (substring text from (save-match-data
+                                                  (t3-shell-markdown--bare-url-end text from (length text))))))))
           (and (t3-shell-links-link-kind best) best)))))
 
 (defun t3-shell-links--references-at-point ()
@@ -777,8 +782,12 @@ receives (RESULT FAILURE)."
       (pcase (length records)
         (0 (user-error "No T3 link or reference at point"))
         (1 (t3-shell-links-open-reference (car records) callback))
-        (_ (let* ((choices (mapcar (lambda (r) (cons (format "%s: %s" (alist-get 'kind r) (alist-get 'label r)) r)) records))
-                  (choice (completing-read "Open reference: " choices nil t)))
+        (_ (let* ((labels (mapcar (lambda (r) (format "%s: %s" (alist-get 'kind r) (alist-get 'label r))) records))
+                  (choices (cl-loop for label in labels for r in records for n from 1
+                                    collect (cons (if (> (cl-count label labels :test #'equal) 1)
+                                                      (format "%s (%d)" label n) label)
+                                                  r)))
+                  (choice (t3-shell-read-choice "Open reference: " choices)))
              (t3-shell-links-open-reference (cdr (assoc choice choices)) callback))))))))
 
 ;;;; References, replies and quotes in sent prompts
@@ -1086,7 +1095,7 @@ Return the shell buffer."
 (defun t3-shell-links-menu ()
   "Choose a copy, quote, paste or open action for point."
   (interactive (t3-shell-links--ensure t) t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (let ((choice (completing-read "Link action: " (mapcar #'car t3-shell-links--menu) nil t)))
+  (let ((choice (t3-shell-read-choice "Link action: " (mapcar #'car t3-shell-links--menu))))
     (call-interactively (alist-get choice t3-shell-links--menu nil nil #'equal))))
 
 (defvar-keymap t3-shell-links-map

@@ -244,7 +244,7 @@ A signal from SUBMIT leaves the text as it was.  Return the buffer."
       (t3-shell-dashboard-edit-mode)
       (t3-shell-dashboard--editor env title method params success)
       (setq header-line-format
-            (concat (format " %s · %s   " title (t3-shell-env-display-label env))
+            (concat (t3-shell-mode-line-escape (format " %s · %s   " title (t3-shell-env-display-label env)))
                     (substitute-command-keys
                      "\\<t3-shell-dashboard-edit-mode-map>\\[t3-shell-dashboard-save] save   \
 \\[t3-shell-dashboard-cancel] cancel")))

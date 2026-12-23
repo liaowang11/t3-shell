@@ -637,11 +637,15 @@ The Actions hint shows only when there is room for it."
          (working (seq-count (lambda (e) (and (eq 'working (t3-shell-sidebar-section (cdr e)))
                                               (not (t3-shell-sidebar--listed-parent-p e))))
                              entries))
+         (away (seq-count #'t3-shell-sidebar--mark-offline-p t3-shell-sidebar--marks))
          (line
           (concat
            " T3"
            (if t3-shell-sidebar--marks
-               (propertize (format "  %d marked" (length t3-shell-sidebar--marks)) 'face 't3-shell-sidebar-marked) "")
+               (propertize (concat (format "  %d marked" (- (length t3-shell-sidebar--marks) away))
+                                   (if (> away 0) (format ", %d more offline" away) ""))
+                           'face 't3-shell-sidebar-marked)
+             "")
            (if t3-shell-sidebar--filter (propertize (format "  /%s" t3-shell-sidebar--filter) 'face 't3-shell-dim) "")
            (if t3-shell-sidebar--project-filter
                (propertize (format "  in %s" t3-shell-sidebar--project-filter) 'face 't3-shell-dim) "")
@@ -892,7 +896,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
          (fetch nil)
          (live (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) entries)))
     ;; Marks on rows that went away (deleted, archived, filtered out) no longer apply.
-    (setq t3-shell-sidebar--marks (seq-filter (lambda (key) (member key live)) t3-shell-sidebar--marks))
+    ;; The rows of a server that is reconnecting come back.
+    (setq t3-shell-sidebar--marks
+          (seq-filter (lambda (key) (or (member key live) (t3-shell-sidebar--mark-offline-p key)))
+                      t3-shell-sidebar--marks))
     (erase-buffer)
     (if (null (t3-shell-connected-environments))
         (progn
@@ -1091,16 +1098,24 @@ Point goes to the thread you came from, if the sidebar lists it."
                             (equal id (alist-get 'id (cdr entry)))))
                      t3-shell-sidebar--older))))
 
+(defun t3-shell-sidebar--mark-offline-p (key)
+  "Whether the marked thread KEY is on a server that is not connected now."
+  (when-let* ((env (t3-shell-env-by-url (car key))))
+    (not (eq (t3-shell-env-state env) 'connected))))
+
 (defun t3-shell-sidebar--targets ()
-  "The marked entries, or the entry at point."
+  "The marked entries on connected servers, or the entry at point."
   (cond
    (t3-shell-sidebar--menu-entry (list t3-shell-sidebar--menu-entry))
    (t3-shell-sidebar--marks
+    (when (seq-every-p #'t3-shell-sidebar--mark-offline-p t3-shell-sidebar--marks)
+      (user-error "No server of the marked threads is connected"))
     (delq nil (mapcar (lambda (key)
-                          (when-let* ((env (t3-shell-env-by-url (car key)))
-                                      (row (t3-shell-sidebar--marked-row env (cdr key))))
-                            (cons env row)))
-                        t3-shell-sidebar--marks)))
+                        (when-let* ((env (t3-shell-env-by-url (car key)))
+                                    ((not (t3-shell-sidebar--mark-offline-p key)))
+                                    (row (t3-shell-sidebar--marked-row env (cdr key))))
+                          (cons env row)))
+                      t3-shell-sidebar--marks)))
    (t (list (t3-shell-sidebar--entry)))))
 
 (defun t3-shell-sidebar--row-start-p (pos)
@@ -1452,11 +1467,25 @@ message, paging history in as needed."
                  (finish))))
           (finish))))))
 
+(defun t3-shell-sidebar--scoped-buffer (label scope)
+  "The buffer for the threads of SCOPE under LABEL.
+Another project may have the same name; its list keeps its own buffer.  One
+that shares a checkout with SCOPE is this project, grown or shrunk."
+  (let* ((name (format "*T3 Group: %s*" label))
+         (namesakes (seq-filter (lambda (buffer)
+                                  (string-match-p (format "\\`%s\\(?:<[0-9]+>\\)?\\'" (regexp-quote name))
+                                                  (buffer-name buffer)))
+                                (t3-shell-sidebar--buffers)))
+         (its-scope (lambda (buffer) (buffer-local-value 't3-shell-sidebar--scope buffer))))
+    (or (seq-find (lambda (buffer) (equal scope (funcall its-scope buffer))) namesakes)
+        (seq-find (lambda (buffer) (seq-intersection scope (funcall its-scope buffer))) namesakes)
+        (generate-new-buffer name))))
+
 ;;;###autoload
 (defun t3-shell-sidebar-scoped (label scope)
   "Show a sidebar buffer named after LABEL listing the threads of SCOPE.
 SCOPE is ((URL . PROJECT-ID) ...)."
-  (let ((buffer (get-buffer-create (format "*T3 Group: %s*" label))))
+  (let ((buffer (t3-shell-sidebar--scoped-buffer label scope)))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode))
       (setq t3-shell-sidebar--scope scope)
@@ -2329,14 +2358,19 @@ else one read.  With CHOOSE, read them, offering those as the defaults."
                (cons env (alist-get 'id (t3-shell-read-project env (and (eq env (car here)) (cdr here))))))))))
 
 ;;;###autoload
-(defun t3-shell-sidebar-dispatch (prompt &optional choose)
+(defun t3-shell-sidebar-dispatch (prompt &optional choose target)
   "Start a new thread with PROMPT in the project of the row or shell here.
 No shell is opened for it. The thread runs hidden and shows up in the sidebar;
 RET there opens it.  Elsewhere, or with a prefix argument (CHOOSE), read the
-server and project; the row's or shell's are the defaults."
-  (interactive (list (read-string "Dispatch prompt: ") current-prefix-arg))
+server and project; the row's or shell's are the defaults.
+TARGET is an (ENV . PROJECT-ID) already chosen."
+  ;; The project is settled first: rows move while the prompt is typed.
+  (interactive (let ((target (t3-shell-sidebar--dispatch-project current-prefix-arg)))
+                 (list (read-string (format "Dispatch to a new thread in %s: "
+                                            (t3-shell-project-name (car target) (cdr target))))
+                       nil target)))
   (when (string-blank-p prompt) (user-error "Type a prompt first"))
-  (pcase-let ((`(,env . ,project) (t3-shell-sidebar--dispatch-project choose)))
+  (pcase-let ((`(,env . ,project) (or target (t3-shell-sidebar--dispatch-project choose))))
     (t3-shell-request env "launch" `((projectId . ,project) (text . ,(string-trim prompt)))
                       (lambda (_result failure)
                         (if failure (t3-shell-sidebar--not-sent failure prompt)

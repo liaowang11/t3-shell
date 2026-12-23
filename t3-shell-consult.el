@@ -179,7 +179,8 @@ In a viewport, the page shown, or with ALL-PAGES every loaded page."
                     (marker-position (nth 2 (aref t3-shell-ui--blocks (1+ index))))
                   (marker-position t3-shell-ui--end)))
            (anchor (plist-get record :anchor))
-           (from (if anchor (t3-shell-viewport--property-equal start end 't3-shell-fold anchor) start)))
+           (from (if anchor (t3-shell-viewport--property-equal start end 't3-shell-fold anchor) start))
+           (case-fold-search nil))
       (when from
         (save-excursion
           (goto-char from)

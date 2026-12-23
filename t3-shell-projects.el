@@ -407,11 +407,15 @@ MODE defaults to the project index's."
 
 (defun t3-shell-projects--read-checkout (entries)
   (if (null (cdr entries)) (car entries)
-    (let ((choices (mapcar (lambda (e) (cons (format "%s — %s @ %s" (t3-shell-projects--title e)
-                                                     (abbreviate-file-name (or (alist-get 'workspaceRoot (cdr e)) ""))
-                                                     (t3-shell-env-label (car e)))
-                                             e))
-                           entries)))
+    (let* ((labels (mapcar (lambda (e) (format "%s — %s @ %s" (t3-shell-projects--title e)
+                                               (abbreviate-file-name (or (alist-get 'workspaceRoot (cdr e)) ""))
+                                               (t3-shell-env-label (car e))))
+                           entries))
+           (choices (cl-loop for label in labels for e in entries
+                             collect (cons (if (> (cl-count label labels :test #'equal) 1)
+                                               (format "%s [%s, %s]" label (t3-shell-env-url (car e)) (alist-get 'id (cdr e)))
+                                             label)
+                                           e))))
       (cdr (assoc (t3-shell-read-choice "Checkout: " choices) choices)))))
 
 ;;;; Commands
@@ -451,8 +455,18 @@ With SEVERAL (a prefix), choose several groups and list their threads together."
   "List checkouts instead of groups, or back."
   (interactive nil t3-shell-projects-mode)
   (t3-shell-projects--check)
-  (setq t3-shell-projects--checkouts (not t3-shell-projects--checkouts))
-  (t3-shell-projects--render))
+  (let ((checkout (and (memq (car-safe (tabulated-list-get-id)) '(group checkout))
+                       (car (t3-shell-projects--members)))))
+    (setq t3-shell-projects--checkouts (not t3-shell-projects--checkouts))
+    (t3-shell-projects--render)
+    (when checkout
+      (let ((id (if t3-shell-projects--checkouts
+                    (list 'checkout (t3-shell-env-url (car checkout)) (alist-get 'id (cdr checkout)))
+                  (list 'group (t3-shell-projects--key checkout))))
+            (start (point)))
+        (goto-char (point-min))
+        (while (not (or (eobp) (equal id (tabulated-list-get-id)))) (forward-line 1))
+        (when (eobp) (goto-char start))))))
 
 (defun t3-shell-projects-toggle-archived ()
   "Show or hide archived projects."
@@ -503,14 +517,16 @@ Choose a checkout when it has several."
 
 (defun t3-shell-projects--move (step)
   (unless (eq 'group (car-safe (tabulated-list-get-id))) (user-error "Move groups in the grouped view"))
-  (let* ((keys (mapcar #'car (t3-shell-projects--groups)))
-         (key (cadr (tabulated-list-get-id)))
-         (pos (seq-position keys key))
-         (target (+ pos step)))
-    (unless (and (>= target 0) (< target (length keys))) (user-error "Already at the edge"))
-    (setq keys (copy-sequence keys))
-    (setf (nth pos keys) (nth target keys) (nth target keys) key)
-    (t3-shell-projects--save-order keys)
+  (let* ((key (cadr (tabulated-list-get-id)))
+         (shown (cl-loop for (id) in tabulated-list-entries
+                         when (eq 'group (car-safe id)) collect (cadr id)))
+         (target (+ (seq-position shown key) step))
+         (_ (unless (< -1 target (length shown)) (user-error "Already at the edge")))
+         (neighbor (nth target shown))
+         ;; The groups of servers that are not connected, and those a filter hides, keep their places.
+         (order (remove key (seq-union t3-shell-project-order (mapcar #'car (t3-shell-projects--groups)))))
+         (at (+ (seq-position order neighbor) (if (> step 0) 1 0))))
+    (t3-shell-projects--save-order (append (seq-take order at) (list key) (seq-drop order at)))
     (t3-shell-projects--render)))
 
 (defun t3-shell-projects-move-up ()
@@ -1041,8 +1057,12 @@ project index row at point is used, when there is one."
                                (string-trim (read-string (format "New checkout directory for %s: " name)))
                                (read-string "Project title: " (file-name-nondirectory name))))))
 
-(defun t3-shell-projects--clone-action (method)
-  (pcase-let ((`(,url ,id) (or (tabulated-list-get-id) (user-error "No clone on this line"))))
+(defun t3-shell-projects--clone-id ()
+  (or (tabulated-list-get-id) (user-error "No clone on this line")))
+
+(defun t3-shell-projects--clone-action (method clone)
+  "Call METHOD for CLONE, a (URL PROJECT-ID)."
+  (pcase-let ((`(,url ,id) clone))
     (t3-shell-request (or (t3-shell-env-by-url url) (user-error "That server is gone")) method `((projectId . ,id))
                       (lambda (result failure)
                         (cond (failure (message "T3: %s" failure))
@@ -1052,15 +1072,16 @@ project index row at point is used, when there is one."
   "Cancel the clone at point after confirmation."
   (interactive nil t3-shell-projects-clones-mode)
   (t3-shell-projects--check 't3-shell-projects-clones-mode)
-  (let ((entry (or (tabulated-list-get-entry) (user-error "No clone on this line"))))
-    (when (y-or-n-p (format "Cancel cloning into %s? " (aref entry 0)))
-      (t3-shell-projects--clone-action "clone-cancel"))))
+  ;; The list can redraw while the question waits.
+  (let ((clone (t3-shell-projects--clone-id)))
+    (when (y-or-n-p (format "Cancel cloning into %s? " (aref (tabulated-list-get-entry) 0)))
+      (t3-shell-projects--clone-action "clone-cancel" clone))))
 
 (defun t3-shell-projects-clone-retry ()
   "Retry the failed or cancelled clone at point."
   (interactive nil t3-shell-projects-clones-mode)
   (t3-shell-projects--check 't3-shell-projects-clones-mode)
-  (t3-shell-projects--clone-action "clone-retry"))
+  (t3-shell-projects--clone-action "clone-retry" (t3-shell-projects--clone-id)))
 
 (defun t3-shell-projects-first (env)
   "ENV's first checkout in the saved project order.

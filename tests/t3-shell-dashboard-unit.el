@@ -334,4 +334,14 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
     (should (looking-at "one"))
     (should-error (t3-shell-dashboard-previous-row) :type 'user-error)))
 
+(ert-deftest t3-shell-dashboard-editor-header-shows-a-percent ()
+  (let ((env (t3-shell-env--make :url "https://one.invalid" :name "50%d" :id "one" :state 'connected)))
+    (save-window-excursion
+      (let ((editor (t3-shell-dashboard-edit env "100%s done" "{}" "thing-save" nil)))
+        (unwind-protect
+            (with-current-buffer editor
+              (should (string-search "100%%s done · 50%%d" header-line-format)))
+          (with-current-buffer editor (set-buffer-modified-p nil))
+          (kill-buffer editor))))))
+
 ;;; t3-shell-dashboard-unit.el ends here

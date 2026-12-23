@@ -562,3 +562,21 @@ Shell buffers made in BODY are killed afterwards."
         (run-hook-with-args 't3-shell-client-state-functions env)
         (sleep-for 0.05)
         (should (equal '("Not in a T3 project") messages))))))
+
+;; A title is cut for display only: its last words still find the thread.
+(ert-deftest t3-shell-switch-long-titles-match-past-the-cut ()
+  (let ((title "Rewrite the importer so that it streams rows and never runs out of memory"))
+    (t3-shell-switch-unit--with-rows
+        (list (t3-shell-switch-unit--row "a" title) (t3-shell-switch-unit--row "b" "Short"))
+      (let* ((table (t3-shell-switch--table #'t3-shell-switch--targets))
+             (completion-styles '(substring))
+             (found (completion-all-completions "out of memory" table nil 13)))
+        (when (consp found) (setcdr (last found) nil))
+        (should (= 1 (length found)))
+        (should (equal '("unit" . "a") (t3-shell-switch--candidate-target (car found))))
+        ;; It is still drawn no wider than the column.
+        (with-temp-buffer
+          (insert (car found))
+          (let* ((cut (next-single-property-change (point-min) 'display)))
+            (should (equal "…" (get-text-property cut 'display)))
+            (should (< (1- cut) t3-shell-switch--title-max-width))))))))

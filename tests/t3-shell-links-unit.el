@@ -1049,4 +1049,53 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
         (let ((current-prefix-arg '(4)))
           (should-error (call-interactively command) :type 'user-error))))))
 
+(ert-deftest t3-shell-links-written-link-stops-before-the-prose ()
+  (dolist (link '("https://app.t3.codes/threads/e1/t9" "t3-thread://v1/e1/t9" "t3-citation://v1/abc"
+                  "t3code://new?prompt=hi"))
+    (dolist (around '(("" . ".") ("" . ", and") ("" . "。然后") ("看" . "，好") ("`" . "`") ("**" . "**")
+                      ("\"" . "\"") ("'" . "'") ("(" . ").") ("<" . ">") ("" . "") ("" . "?!")))
+      (with-temp-buffer
+        (insert (car around))
+        (save-excursion (insert link (cdr around)))
+        (should (equal (cons around link) (cons around (t3-shell-links--link-at-point))))))))
+
+;; Output can arrive while the comment is typed and move the selected text.
+(ert-deftest t3-shell-links-quote-takes-the-text-selected-before-the-comment ()
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers '(("build-assistant-citation" . ("[Assistant quote](t3-citation://v1/q)"))))
+           (buffer (t3-shell-links-unit--shell
+                    env "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (messageId . "m1") (text . "First amber-01 tail"))))))
+      (with-current-buffer buffer
+        (t3-shell-links-unit--goto buffer "amber-01")
+        (set-mark (+ (point) 8))
+        (let ((transient-mark-mode t) (mark-active t) (current-prefix-arg '(4)))
+          (cl-letf (((symbol-function 'read-string)
+                     (lambda (&rest _)
+                       (save-excursion (goto-char (point-min))
+                                       (let ((inhibit-read-only t)) (insert "a line more\n")))
+                       "why?")))
+            (call-interactively #'t3-shell-links-quote))))
+      (let ((params (t3-shell-links-unit--request requests "build-assistant-citation")))
+        (should (equal '(6 . 14) (cons (alist-get 'start params) (alist-get 'end params))))
+        (should (equal "why?" (alist-get 'comment params)))))))
+
+(ert-deftest t3-shell-links-choices-are-distinct-and-need-an-answer ()
+  (t3-shell-links-unit--with-envs
+    (let ((buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+          (records '(((kind . "thread") (label . "Fix") (environmentId . "e1") (threadId . "t2"))
+                     ((kind . "thread") (label . "Fix") (environmentId . "e2") (threadId . "t3"))))
+          opened)
+      (with-current-buffer buffer
+        (cl-letf (((symbol-function 't3-shell-links--references-at-point) (lambda () records))
+                  ((symbol-function 't3-shell-links-open-reference) (lambda (r &rest _) (push r opened))))
+          (dolist (n '(0 1))
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (_p choices &rest _) (car (nth n choices)))))
+              (t3-shell-links-open-at-point)))
+          (should (equal records (reverse opened)))
+          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "")))
+            (should (equal "Nothing chosen" (cadr (should-error (t3-shell-links-menu) :type 'user-error))))
+            (should (equal "Nothing chosen" (cadr (should-error (t3-shell-links-open-at-point) :type 'user-error))))))))))
+
 ;;; t3-shell-links-unit.el ends here

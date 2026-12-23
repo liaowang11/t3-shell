@@ -139,5 +139,17 @@
       (should (equal (list (cons 'same shell) (cons 'other shell)) shown))
       (ignore session))))
 
+(ert-deftest t3-shell-consult-tells-lines-apart-by-case ()
+  (t3-viewport-unit--with-shell
+      (session shell (t3-viewport-unit--items '(1 "prompt" "ERROR\n\nerror\n\nError")))
+    (with-current-buffer shell
+      (let ((case-fold-search t))
+        (dolist (line '("ERROR" "error" "Error"))
+          (let ((record (seq-find (lambda (r) (equal line (string-trim (plist-get r :line))))
+                                  (t3-shell-consult--records shell))))
+            (should record)
+            (t3-shell-consult--show record)
+            (should (equal line (string-trim (t3-consult-unit--line-at-point))))))))))
+
 (provide 't3-shell-consult-unit)
 ;;; t3-shell-consult-unit.el ends here

@@ -173,14 +173,17 @@ shells are live; this caps it for a reader who keeps more than that."
            t3-shell-switch--indices))
 
 (defun t3-shell-switch--candidate (target)
-  "The completion candidate for TARGET: its title and its invisible key."
+  "The completion candidate for TARGET: its title and its invisible key.
+A long title is only drawn cut, so its last words can still be matched."
   (let* ((index (or (gethash target t3-shell-switch--indices)
                     (let ((new (cl-incf t3-shell-switch--counter)))
                       (puthash new target t3-shell-switch--index-targets)
                       (puthash target new t3-shell-switch--indices))))
          (text (string-trim (replace-regexp-in-string "[[:space:]\n]+" " " (t3-shell-switch--title (t3-shell-switch--info target))))))
     (concat (if (<= (string-width text) t3-shell-switch--title-max-width) text
-              (propertize (truncate-string-to-width text t3-shell-switch--title-max-width 0 nil t) 'help-echo text))
+              (let ((shown (truncate-string-to-width text (1- t3-shell-switch--title-max-width))))
+                (propertize (concat shown (propertize (substring text (length shown)) 'display "…"))
+                            'help-echo text)))
             (t3-shell-switch--key index))))
 
 (defun t3-shell-switch--candidate-target (candidate)

@@ -314,6 +314,72 @@
                 (should (equal '("one") (mapcar #'car (seq-filter (lambda (c) (equal "project-settings-save" (cadr c))) calls)))))
             (kill-buffer editor)))))))
 
+;; The list redraws while the question waits; the answer is for the clone it named.
+(ert-deftest t3-shell-projects-clone-cancel-takes-the-clone-it-named ()
+  (t3-shell-projects-unit--with nil nil
+    (let ((t3-shell-projects--clones (make-hash-table :test #'equal)) sent named)
+      (unwind-protect
+          (progn
+            (puthash "one" '(((projectId . "p1") (destinationPath . "/w/first") (phase . "running"))
+                             ((projectId . "p2") (destinationPath . "/w/second") (phase . "running")))
+                     t3-shell-projects--clones)
+            (with-current-buffer (t3-shell-projects--clones-buffer)
+              (goto-char (point-min))
+              (setq named (cadr (tabulated-list-get-id)))
+              (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (forward-line 1) t))
+                        ((symbol-function 't3-shell-request) (lambda (_env method params &rest _) (push (cons method params) sent))))
+                (t3-shell-projects-clone-cancel))
+              (should-not (equal named (cadr (tabulated-list-get-id))))
+              (should (equal `(("clone-cancel" (projectId . ,named))) sent))))
+        (when (get-buffer t3-shell-projects--clones-buffer-name) (kill-buffer t3-shell-projects--clones-buffer-name))))))
+
+(ert-deftest t3-shell-projects-move-keeps-what-is-not-shown ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "Alpha app" "/w/a" "k:a"))
+            (cons "one" (t3-shell-projects-unit--project "b" "Beta" "/w/b" "k:b"))
+            (cons "one" (t3-shell-projects-unit--project "c" "Gamma app" "/w/c" "k:c")))
+      nil
+    ;; k:x and k:y are on a server that is not connected.
+    (setq t3-shell-project-order '("k:x" "k:a" "k:y" "k:b" "k:c"))
+    (t3-shell-projects-filter "app")
+    (should (equal '((group "k:a") (group "k:c")) (mapcar #'car tabulated-list-entries)))
+    (goto-char (point-min))
+    (t3-shell-projects-move-down)
+    ;; One step passes the next group shown, not the one the filter hides.
+    (should (equal '((group "k:c") (group "k:a")) (mapcar #'car tabulated-list-entries)))
+    (should (equal '("k:x" "k:y" "k:b" "k:c" "k:a") t3-shell-project-order))
+    (should-error (t3-shell-projects-move-down) :type 'user-error)
+    (t3-shell-projects-move-up)
+    (should (equal '((group "k:a") (group "k:c")) (mapcar #'car tabulated-list-entries)))
+    (should (equal '("k:x" "k:y" "k:b" "k:a" "k:c") t3-shell-project-order))))
+
+(ert-deftest t3-shell-projects-checkout-choices-are-distinct ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "app" "/w/a" "k:a"))
+            (cons "two" (t3-shell-projects-unit--project "b" "app" "/w/a" "k:a")))
+      nil
+    (setf (t3-shell-env-name two) "one")
+    (dolist (n '(0 1))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt choices &rest _) (car (nth n choices)))))
+        (should (eq (nth n t3-shell-projects--data) (t3-shell-projects--read-checkout t3-shell-projects--data)))))))
+
+(ert-deftest t3-shell-projects-toggle-checkouts-stays-on-the-project ()
+  (t3-shell-projects-unit--with
+      (list (cons "one" (t3-shell-projects-unit--project "a" "Alpha" "/w/a" "k:a"))
+            (cons "two" (t3-shell-projects-unit--project "a2" "Alpha" "/w/a2" "k:a"))
+            (cons "one" (t3-shell-projects-unit--project "b" "Beta" "/w/b" "k:b"))
+            (cons "one" (t3-shell-projects-unit--project "c" "Gamma" "/w/c" "k:c")))
+      nil
+    (t3-shell-projects--render)
+    (goto-char (point-min))
+    (forward-line 1)
+    (should (equal '(group "k:b") (tabulated-list-get-id)))
+    (t3-shell-projects-toggle-checkouts)
+    (should (equal '(checkout "one" "b") (tabulated-list-get-id)))
+    (t3-shell-projects-toggle-checkouts)
+    (should (equal '(group "k:b") (tabulated-list-get-id)))))
+
 (provide 't3-shell-projects-unit)
 
 ;; H offers the hosts stock's Add-project palette treats as ready: available and not
