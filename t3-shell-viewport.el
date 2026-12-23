@@ -1160,14 +1160,23 @@ While the agent works, name what each submit key does: steer or queue."
         t3-shell-compose--files nil))
 
 (defun t3-shell-viewport-take-back (viewport composition)
-  "Park COMPOSITION, sent from VIEWPORT and refused, as its draft again.
+  "Make COMPOSITION, sent from VIEWPORT and refused, its draft again.
 Return nil when VIEWPORT is gone or already has another draft."
   (when (buffer-live-p viewport)
     (with-current-buffer viewport
-      (when (and (derived-mode-p 't3-shell-viewport-view-mode) (null t3-shell-viewport--compose-snapshot))
-        (setq t3-shell-viewport--compose-snapshot
-              (list :string (plist-get composition :string) :files (plist-get composition :files)
-                    :point (1+ (length (plist-get composition :string)))))))))
+      (let ((string (plist-get composition :string)) (files (plist-get composition :files)))
+        (cond
+         ;; Refused at once: the page still shows it, and `t3-shell-viewport-compose-send' keeps it.
+         ((eq viewport t3-shell-compose-origin) (setq t3-shell-compose-origin 'refused))
+         ((derived-mode-p 't3-shell-viewport-view-mode)
+          (unless t3-shell-viewport--compose-snapshot
+            (setq t3-shell-viewport--compose-snapshot
+                  (list :string string :files files :point (1+ (length string))))))
+         ((and (= (point-min) (point-max)) (null t3-shell-compose--files))
+          (insert string)
+          (setq t3-shell-compose--files files)
+          (force-mode-line-update)
+          t))))))
 
 (defun t3-shell-viewport--enter-compose (&optional draft files quote)
   "Show the compose page with the parked draft, then DRAFT, FILES and QUOTE."
@@ -1220,10 +1229,7 @@ later, leave SHELL's input empty and signal."
       (user-error "The shell has an unsent prompt or edit; send or clear it first"))
     (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
       (user-error "Start the thread first"))
-    (t3-shell--set-input "")
-    (let ((inhibit-read-only t))
-      (goto-char (point-max))
-      (insert string))
+    (t3-shell--set-input string)
     (setq t3-shell-compose--files files)
     (condition-case err
         (t3-shell-send-input mode)
@@ -1241,12 +1247,15 @@ MODE `queue' queues it behind the running turn."
   (let ((shell (t3-shell-viewport--live-shell))
         (viewport (current-buffer))
         (string (buffer-string))
-        (files t3-shell-compose--files))
+        (files t3-shell-compose--files)
+        refused)
     (when (and (string-blank-p string) (null files)) (user-error "Type a prompt first"))
     ;; Transfer before dispatch, which can invoke hooks or wait for input.
     (setq t3-shell-compose--files nil)
     (condition-case err
-        (let ((t3-shell-compose-origin viewport)) (t3-shell-viewport--dispatch shell string files mode))
+        (let ((t3-shell-compose-origin viewport))
+          (t3-shell-viewport--dispatch shell string files mode)
+          (setq refused (eq t3-shell-compose-origin 'refused)))
       ((error quit)
        ;; If submission was refused, leave the draft in one live composer.
        (when (buffer-live-p viewport)
@@ -1254,10 +1263,11 @@ MODE `queue' queues it behind the running turn."
        (signal (car err) (cdr err))))
     (when (buffer-live-p viewport)
       (with-current-buffer viewport
-        (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--page nil)
-        (t3-shell-compose--history-end)
-        (let ((inhibit-read-only t)) (erase-buffer))
-        (t3-shell-viewport--enter-view 'top)))))
+        (if refused (setq t3-shell-compose--files files)
+          (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--page nil)
+          (t3-shell-compose--history-end)
+          (let ((inhibit-read-only t)) (erase-buffer))
+          (t3-shell-viewport--enter-view 'top))))))
 
 (defun t3-shell-viewport-compose-queue ()
   "Queue the compose page's prompt behind the running turn."
@@ -1545,7 +1555,7 @@ same place; from the compose page, return to the shell's prompt."
   (cond
    ((derived-mode-p 't3-shell-mode)
     (if (t3-shell--in-input-p)
-        (let* ((draft (buffer-substring t3-shell--input-start (point-max)))
+        (let* ((draft (t3-shell-prompt-text))
                (files t3-shell-compose--files)
                (history t3-shell-compose--history)
                (viewport (t3-shell-viewport-buffer (current-buffer))))
@@ -1557,6 +1567,8 @@ same place; from the compose page, return to the shell's prompt."
             (t3-shell-viewport--enter-compose (and (not (string-blank-p draft)) draft) files)
             ;; The draft that a recalled prompt hides moves along, or goes to the kill ring.
             (when history
+              ;; So does the one the page's own recalled prompt hides.
+              (t3-shell-compose--history-end)
               (setq t3-shell-compose--history history)
               (unless (equal (buffer-string) (plist-get history :shown)) (t3-shell-compose--history-end))))
           (switch-to-buffer viewport))

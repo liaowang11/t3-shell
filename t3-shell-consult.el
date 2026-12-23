@@ -210,7 +210,8 @@ was.  Return a function that undoes what this opened and changed."
       ;; Only now: the redraw kept point, but it would have moved a mark.
       (when mark (push-mark nil t))
       (goto-char pos)
-      (dolist (window (get-buffer-window-list buffer nil t))
+      ;; Another window on this buffer is another reading place.
+      (when-let* ((window (if (eq (window-buffer) buffer) (selected-window) (get-buffer-window buffer t))))
         (set-window-point window pos)
         (with-selected-window window (recenter))))
     (lambda ()

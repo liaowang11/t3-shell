@@ -446,11 +446,15 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
                (env (t3-shell-terminal--state-env state)))
     (unless (t3-shell-env-ready-p env)
       (user-error "Reconnect to %s first" (t3-shell-env-label env)))
-    (setf (t3-shell-terminal--state-sequence state) nil
-          (t3-shell-terminal--state-generation state) nil
-          (t3-shell-terminal--state-has-snapshot state) nil)
-    (t3-shell-terminal--setup-ghostel-buffer buf state)
-    (t3-shell-terminal--attach buf state t)))
+    (t3-shell-terminal--start-over buf state)))
+
+(defun t3-shell-terminal--start-over (buf state)
+  "Attach BUF and STATE as if new; T3 starts the terminal if it has ended."
+  (setf (t3-shell-terminal--state-sequence state) nil
+        (t3-shell-terminal--state-generation state) nil
+        (t3-shell-terminal--state-has-snapshot state) nil)
+  (t3-shell-terminal--setup-ghostel-buffer buf state)
+  (t3-shell-terminal--attach buf state t))
 
 (defun t3-shell-terminal-close ()
   "Close the server PTY for the current bridged T3 terminal after confirmation."
@@ -495,11 +499,15 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
                       (lambda (buf)
                         (when-let* ((st (buffer-local-value 't3-shell-terminal--state buf)))
                           (and (equal (t3-shell-terminal--state-terminal-id st) terminal-id)
-                               (not (t3-shell-terminal--state-ended st)))))
+                               ;; An ended one of an earlier server at this URL stays as it is.
+                               (or (not (t3-shell-terminal--state-ended st))
+                                   (equal (t3-shell-terminal--state-env-id st) env-id)))))
                       live))))
     (if existing
         (progn
           (pop-to-buffer existing)
+          (let ((state (buffer-local-value 't3-shell-terminal--state existing)))
+            (when (t3-shell-terminal--state-ended state) (t3-shell-terminal--start-over existing state)))
           existing)
       (let* ((title (t3-shell-session-title session))
              (base (format "*T3 Terminal · %s · %s%s*"
@@ -531,7 +539,8 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
           (let ((t3-shell-terminal--applying-server-size t))
             (with-current-buffer buf
               (ghostel-set-size size))))
-        (t3-shell-terminal--attach buf state nil)
+        ;; An attach that only resumes never starts an ended terminal.
+        (t3-shell-terminal--attach buf state t)
         buf))))
 
 (provide 't3-shell-terminal)

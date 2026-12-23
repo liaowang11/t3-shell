@@ -319,8 +319,8 @@ This is the shell's `t3-shell-context-environment-function'."
       (with-current-buffer buffer
         (t3-shell-mode)
         (setq t3-shell--session session
-              t3-shell--base-buffer-name base
-              default-directory (t3-shell--directory session))
+              t3-shell--base-buffer-name base)
+        (t3-shell--follow-directory)
         (setf (t3-shell-session-buffer session) buffer)
         (setq t3-shell--buffer-subscriptions
               (list (t3-shell-subscribe-to :session session :on-event #'t3-shell--on-session-event)))
@@ -328,12 +328,32 @@ This is the shell's `t3-shell-context-environment-function'."
         (t3-shell-rerender))
       buffer)))
 
+(defun t3-shell--local-checkout (session)
+  "The directory of SESSION's checkout if it is on this machine, or nil."
+  (let ((env (t3-shell-session-env session)))
+    (when-let* (((t3-shell-env-local-p env))
+                (dir (or (alist-get 'worktreePath (t3-shell-session-thread session))
+                         (alist-get 'workspaceRoot (t3-shell-project env (t3-shell-session-project-id session)))))
+                ((file-directory-p dir)))
+      dir)))
+
 (defun t3-shell--directory (session)
-  (let* ((env (t3-shell-session-env session))
-         (thread (t3-shell-session-thread session))
-         (project (t3-shell-project env (t3-shell-session-project-id session)))
-         (dir (or (alist-get 'worktreePath thread) (alist-get 'workspaceRoot project))))
-    (file-name-as-directory (if (and (t3-shell-env-local-p env) dir (file-directory-p dir)) dir default-directory))))
+  (file-name-as-directory (or (t3-shell--local-checkout session) default-directory)))
+
+(defvar-local t3-shell--checkout nil "The checkout `default-directory' was last set to.")
+
+(defun t3-shell--follow-directory ()
+  "Go to the checkout of this shell's thread if it has another one now.
+It becomes known only later for a restored shell or a new worktree.  A `cd'
+of your own lasts as long as the checkout does."
+  (when-let* (((t3-shell-session-p t3-shell--session))
+              (dir (t3-shell--local-checkout t3-shell--session))
+              ((not (equal dir t3-shell--checkout))))
+    (setq t3-shell--checkout dir
+          default-directory (file-name-as-directory dir))
+    (when-let* (((featurep 't3-shell-viewport))
+                (viewport (t3-shell-viewport-buffer (current-buffer) t)))
+      (with-current-buffer viewport (setq default-directory (file-name-as-directory dir))))))
 
 (defun t3-shell--keep-drafts ()
   "Save this shell's unsent drafts to the stash; the buffer is about to die."
@@ -343,10 +363,12 @@ This is the shell's `t3-shell-context-environment-function'."
   "Save the unsent drafts of every shell and viewport; Emacs is about to exit."
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
-      (cond ((derived-mode-p 't3-shell-mode) (t3-shell--keep-drafts))
-            ((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
-             (t3-shell-compose-keep-drafts (bound-and-true-p t3-shell-viewport--session)
-                                           (bound-and-true-p t3-shell-viewport--compose-snapshot)))))))
+      ;; One that fails must not cost the others their drafts.
+      (with-demoted-errors "T3: draft not saved: %S"
+        (cond ((derived-mode-p 't3-shell-mode) (t3-shell--keep-drafts))
+              ((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+               (t3-shell-compose-keep-drafts (bound-and-true-p t3-shell-viewport--session)
+                                             (bound-and-true-p t3-shell-viewport--compose-snapshot))))))))
 
 (add-hook 'kill-emacs-hook #'t3-shell--keep-all-drafts)
 
@@ -443,6 +465,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
       (with-current-buffer (t3-shell-session-buffer session)
         (pcase (plist-get event :event)
           ("projection"
+           (t3-shell--follow-directory)
            (t3-shell-compose-check-edit)
            (t3-shell-schedule-render session #'t3-shell--refresh))
           ((or "connection" "thread-deleted" "error" "provider-banners")
@@ -643,8 +666,9 @@ It counts from the active run's start."
 
 (defun t3-shell--model-entry (selection)
   "The launch-options model entry for SELECTION.
-Fetch options once when missing."
-  (unless (or t3-shell--launch-options t3-shell--options-requested (not t3-shell--session))
+Fetch options once when missing and the server can be asked."
+  (unless (or t3-shell--launch-options t3-shell--options-requested (not t3-shell--session)
+              (not (eq 'connected (t3-shell-env-state (t3-shell-session-env t3-shell--session)))))
     (setq t3-shell--options-requested t)
     (ignore-errors (t3-shell--options (lambda (_) (force-mode-line-update)) t)))
   (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model selection))
@@ -1087,7 +1111,13 @@ It names the thread on another server that delegated SESSION's."
       (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
         (force-mode-line-update)))))
 
+(defun t3-shell--follow-directories ()
+  "Take every shell to its thread's checkout; its project may have loaded now."
+  (dolist (buf (t3-shell-buffers))
+    (with-current-buffer buf (t3-shell--follow-directory))))
+
 (add-hook 't3-shell-rows-changed-hook #'t3-shell--refresh-headers)
+(add-hook 't3-shell-rows-changed-hook #'t3-shell--follow-directories)
 
 (defun t3-shell--header-status (session)
   "SESSION's status icon.
@@ -2102,10 +2132,12 @@ See `t3-shell-figures-attachment-source-function'."
 (defun t3-shell-project-for-directory (directory &optional env)
   "(ENV . PROJECT) of the project whose workspace holds DIRECTORY, or nil.
 Every connected server is searched, or only ENV when given.  The deepest
-workspace root wins; between equal roots, the first server in connected order."
-  (let ((dir (file-truename (file-name-as-directory directory)))
-        best)
-    (dolist (e (if env (list env) (t3-shell-connected-environments)))
+workspace root wins; between equal roots, the first server in connected order.
+A remote DIRECTORY is in none, and its host is not asked."
+  (let* ((local (not (file-remote-p directory)))
+         (dir (and local (file-truename (file-name-as-directory directory))))
+         best)
+    (dolist (e (and local (if env (list env) (t3-shell-connected-environments))))
       (dolist (project (t3-shell-projects e))
         (when-let* ((root (alist-get 'workspaceRoot project))
                     (root (file-truename (file-name-as-directory root)))
@@ -2246,8 +2278,8 @@ the new project offers it.  Nothing is sent or checked out."
       (with-current-buffer buffer
         ;; Completion caches are keyed by a scope that does not name the server.
         (setq t3-shell-compose--file-cache nil t3-shell-compose--commands nil
-              t3-shell-compose--cache-checkout nil
-              default-directory (t3-shell--directory session))
+              t3-shell-compose--cache-checkout nil)
+        (t3-shell--follow-directory)
         (when moved
           (setq t3-shell--launch-options nil t3-shell--options-requested nil
                 ;; Until the new models arrive, a send would carry the old one.
@@ -2476,6 +2508,7 @@ INTERACTIVE."
       (kbd "[ [") #'t3-shell-ui-previous-item)
     (with-eval-after-load 't3-shell-viewport
       (evil-define-key* '(normal motion) t3-shell-viewport-view-mode-map
+        (kbd "q") #'quit-window
         (kbd "g f") #'t3-shell-viewport-next-page
         (kbd "g b") #'t3-shell-viewport-previous-page
         (kbd "g r") #'t3-shell-viewport-reply
@@ -2633,11 +2666,21 @@ holds this directory is a choice too, and the one used when no shell is open."
           (and (derived-mode-p 't3-shell-viewport-compose-mode)
                (or (/= (point-min) (point-max)) t3-shell-compose--files))))))
 
+(defvar t3-shell-context-mapped-root)
+
+(defun t3-shell--mapped-root (session)
+  "Where `t3-shell-remote-file-name-function' puts SESSION's checkout, or nil."
+  (let ((env (t3-shell-session-env session)) (workspace (t3-shell--context-workspace session)))
+    (and workspace t3-shell-remote-file-name-function (not (t3-shell-env-local-p env))
+         (when-let* ((path (funcall t3-shell-remote-file-name-function env workspace ".")))
+           (expand-file-name path)))))
+
 (defun t3-shell--put-editor-context (context target &optional send prompt)
   "Stage in TARGET, or SEND with PROMPT, what CONTEXT returns.
 CONTEXT is called here with the target's checkout, or nil if unknown."
   (let* ((shell (t3-shell--target-shell target (not send)))
-         (text (or (funcall context (t3-shell--context-workspace (t3-shell-buffer-session shell)))
+         (text (or (let ((t3-shell-context-mapped-root (t3-shell--mapped-root (t3-shell-buffer-session shell))))
+                     (funcall context (t3-shell--context-workspace (t3-shell-buffer-session shell))))
                    (user-error "Nothing here to put in a prompt"))))
     (t3-shell--stage-text shell text send prompt)
     (t3-shell--display-buffer shell)
@@ -2663,14 +2706,16 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
     (when (and send (or (t3-shell--pending-question t3-shell--session)
                         (t3-shell--pending-approvals t3-shell--session)))
       (user-error "Resolve the pending request first; nothing sent"))
-    (goto-char (point-max))
-    (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
-    (when (and send prompt (not (string-blank-p prompt))) (insert (string-trim prompt) "\n"))
-    (insert text)
-    ;; The next words must not end up on a closing fence.
-    (cond (send (t3-shell-send-input))
-          ((string-suffix-p "\n" text))
-          (t (insert (if (string-search "\n" text) "\n" " "))))))
+    (save-restriction
+      (widen)
+      (goto-char (point-max))
+      (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
+      (when (and send prompt (not (string-blank-p prompt))) (insert (string-trim prompt) "\n"))
+      (insert text)
+      ;; The next words must not end up on a closing fence.
+      (unless (or send (string-suffix-p "\n" text))
+        (insert (if (string-search "\n" text) "\n" " "))))
+    (when send (t3-shell-send-input))))
 
 ;;;###autoload
 (defun t3-shell-insert-context (&optional target)

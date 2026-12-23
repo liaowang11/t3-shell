@@ -142,7 +142,7 @@ makes room.  Returns the entries count."
 This is stock's composer stash."
   (interactive nil t3-shell-mode)
   (t3-shell-stash--require-prompt)
-  (let* ((string (buffer-substring t3-shell--input-start (point-max)))
+  (let* ((string (t3-shell-prompt-text))
          (files t3-shell-compose--files)
          (count (t3-shell-stash-save-composition (list :string string :files files))))
     (dolist (f files) (t3-shell-compose--cleanup-temp-file f))

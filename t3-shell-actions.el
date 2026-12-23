@@ -413,7 +413,7 @@ A prefix argument is passed on to the chosen command; for example,
          ;; Do not send a different draft that arrived during completion.
          ;; Check only the composer, not streamed changes to the transcript.
          (draft (when (seq-some #'caddr choices)
-                  (cons (buffer-substring t3-shell--input-start (point-max))
+                  (cons (t3-shell-prompt-text)
                         (copy-tree t3-shell-compose--files))))
          (prompt (if session (format "T3 Actions (%s): " (t3-shell--destination-label session)) "T3 Actions: "))
          (table (t3-shell-actions--table
@@ -428,7 +428,7 @@ A prefix argument is passed on to the chosen command; for example,
       (unless (and (eq (current-buffer) buffer) (equal target (t3-shell-actions--target))
                    (member selected (t3-shell-actions--choices))
                    (or (not (nth 2 selected))
-                       (and (equal-including-properties (car draft) (buffer-substring t3-shell--input-start (point-max)))
+                       (and (equal-including-properties (car draft) (t3-shell-prompt-text))
                             (equal (cdr draft) t3-shell-compose--files))))
         (user-error "T3 context changed; reopen Actions before continuing"))
       (call-interactively (t3-shell-actions--command (cadr selected))))))

@@ -41,7 +41,12 @@ Answering no at the confirmation does nothing and returns nil."
                 (cons (if (equal project-dir directory) "T3CODE_WORKTREE_PATH"
                         (concat "T3CODE_WORKTREE_PATH=" (file-local-name directory)))
                       compilation-environment))))
-    (when (yes-or-no-p (format "Run in %s on %s?\n%s\n" directory (t3-shell-env-display-label env) command))
+    (when (yes-or-no-p (format "Run in %s on %s?\n%s\n" directory
+                                ;; A mapped checkout can be a shared folder of this machine.
+                                (if (or (t3-shell-env-local-p env) (file-remote-p directory))
+                                    (t3-shell-env-display-label env)
+                                  "this machine")
+                                command))
       (unless (equal default-directory (t3-shell-tools--directory session)) (user-error "Checkout changed"))
       (unless (file-directory-p default-directory) (user-error "Checkout does not exist"))
       (compilation-start command 'compilation-mode (lambda (_) (generate-new-buffer-name name))))))

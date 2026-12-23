@@ -498,5 +498,38 @@ is non-nil, replies wait in PENDING as functions of no arguments."
     (should (eq env (t3-shell-session-env session)))
     (should (equal "p1" (t3-shell-session-project-id session)))))
 
+(ert-deftest t3-shell-directory-follows-the-checkout-of-the-thread ()
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "t3-follow" t))))
+         (main (expand-file-name "main/" root)) (tree (expand-file-name "tree/" root))
+         (t3-shell--projects (make-hash-table :test #'equal)) (t3-shell--sessions nil)
+         (t3-shell--rows (make-hash-table :test #'equal))
+         (default-directory temporary-file-directory)
+         (env (t3-shell-env--make :url "http://127.0.0.1:9" :state 'connected))
+         (session (t3-shell-make-session env "t1")) shell viewport)
+    (cl-letf (((symbol-function 't3-shell-request) #'ignore))
+      (unwind-protect
+          (progn
+            (make-directory main) (make-directory tree)
+            ;; As after a restart: neither the project nor the thread is known yet.
+            (setq shell (t3-shell--session-buffer session)
+                  viewport (t3-shell-viewport-buffer shell))
+            (setf (t3-shell-session-projection session) '((thread . ((id . "t1") (projectId . "p1")))))
+            (puthash "http://127.0.0.1:9" `(((id . "p1") (title . "App") (workspaceRoot . ,main))) t3-shell--projects)
+            (run-hooks 't3-shell-rows-changed-hook)
+            (should (equal main (buffer-local-value 'default-directory shell)))
+            (should (equal main (buffer-local-value 'default-directory viewport)))
+            ;; Your own cd stays while the checkout does.
+            (with-current-buffer shell (setq default-directory root))
+            (t3-shell--emit "projection" session)
+            (should (equal root (buffer-local-value 'default-directory shell)))
+            ;; The thread moves into its worktree.
+            (setf (t3-shell-session-projection session) `((thread . ((id . "t1") (projectId . "p1") (worktreePath . ,tree)))))
+            (t3-shell--emit "projection" session)
+            (should (equal tree (buffer-local-value 'default-directory shell)))
+            (should (equal tree (buffer-local-value 'default-directory viewport))))
+        (when (buffer-live-p viewport) (kill-buffer viewport))
+        (when (buffer-live-p shell) (kill-buffer shell))
+        (delete-directory root t)))))
+
 (provide 't3-shell-destination-unit)
 ;;; t3-shell-destination-unit.el ends here

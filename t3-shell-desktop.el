@@ -3,8 +3,9 @@
 ;;; Commentary:
 
 ;; With `desktop-save-mode', the thread shells open when Emacs exits come back
-;; in their windows.  T3 keeps the threads, so only the server and thread id
-;; are saved.  A restored shell waits for its server: it loads once you connect.
+;; in their windows.  T3 keeps the threads, so only the thread id, the server and
+;; how to sign in there (never the secret) are saved.  A restored shell waits for
+;; its server: it loads once you connect.
 ;; Unsent drafts have no thread and are not restored here.
 
 ;;; Code:
@@ -19,6 +20,7 @@
               (thread (t3-shell-session-thread-id session))
               (env (t3-shell-session-env session)))
     (list :url (t3-shell-env-url env) :name (t3-shell-env-name env)
+          :auth (t3-shell-env-auth-mode env) :client-label (t3-shell-env-client-label env)
           :environment (or (t3-shell-session-env-id session) (t3-shell-env-id env))
           :thread thread)))
 
@@ -29,7 +31,9 @@ Its thread loads when the server is connected."
   (when-let* ((url (plist-get saved :url)) (thread (plist-get saved :thread)))
     (let* ((env (or (t3-shell-env-by-url url)
                     (puthash (t3-shell--environment-key url)
-                             (t3-shell-env--make :url url :name (plist-get saved :name))
+                             (t3-shell-env--make :url url :name (plist-get saved :name)
+                                                 :auth-mode (or (plist-get saved :auth) 'bearer)
+                                                 :client-label (plist-get saved :client-label))
                              t3-shell--environments)))
            (known (t3-shell-find-session env thread)))
       (cond

@@ -151,5 +151,18 @@
             (t3-shell-consult--show record)
             (should (equal line (string-trim (t3-consult-unit--line-at-point))))))))))
 
+(ert-deftest t3-shell-consult-jump-leaves-the-other-windows ()
+  (t3-viewport-unit--with-shell (session shell t3-consult-unit--items)
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer shell)
+      (let* ((other (split-window)) (place (with-current-buffer shell (goto-char (point-min)) (search-forward "second prompt") (point))))
+        (set-window-point other place)
+        (t3-shell-consult--show (t3-consult-unit--record shell "first reply"))
+        (should (string-search "first reply" (t3-consult-unit--line-at-point)))
+        (with-current-buffer shell
+          (goto-char (window-point other))
+          (should (string-search "second prompt" (t3-consult-unit--line-at-point))))))))
+
 (provide 't3-shell-consult-unit)
 ;;; t3-shell-consult-unit.el ends here

@@ -164,5 +164,27 @@
           (kill-buffer shell)))
       (should (equal (list way "MY DRAFT") (cons way (t3-shell-kept-draft-test--texts)))))))
 
+(ert-deftest t3-shell-kept-draft-of-a-narrowed-shell-is-saved ()
+  (t3-shell-kept-draft-test--with-shell
+    (let* ((narrow (lambda (buffer)
+                     (with-current-buffer buffer
+                       (let ((inhibit-read-only t)) (goto-char (point-min)) (insert "an answer\n"))
+                       (narrow-to-region (point-min) (+ (point-min) 5)))))
+           (other (t3-shell-kept-draft-test--open session "t2")))
+      (t3-shell--set-input "first draft")
+      (funcall narrow shell)
+      (with-current-buffer other (t3-shell--set-input "second draft"))
+      ;; One buffer that fails must not cost the others their drafts.
+      (let ((save (symbol-function 't3-shell-compose-keep-drafts)))
+        (cl-letf (((symbol-function 't3-shell-compose-keep-drafts)
+                   (lambda (&rest args) (if (eq (current-buffer) shell) (error "Broken") (apply save args))))
+                  ((symbol-function 'message) #'ignore))
+          (t3-shell--keep-all-drafts)))
+      (should (equal '("second draft") (t3-shell-kept-draft-test--texts)))
+      (let ((t3-shell-compose-keep-drafts nil)) (kill-buffer other))
+      (kill-buffer shell)
+      (should-not (buffer-live-p shell))
+      (should (equal '("first draft" "second draft") (t3-shell-kept-draft-test--texts))))))
+
 (provide 't3-shell-kept-draft-unit)
 ;;; t3-shell-kept-draft-unit.el ends here

@@ -1435,7 +1435,8 @@ prose or headings keeps the source's spacing."
          (settled (null t3-shell-markdown--parents))
          fence checkpoint
          (para '())
-         para-item)                     ; the (INDENT BULLET) of a paragraph that is a list item
+         note       ; non-nil while indented lines continue a footnote
+         para-item) ; the (INDENT BULLET) of a paragraph that is a list item
     (when (and (null t3-shell-markdown--parents) (listp t3-shell-markdown-notes))
       (setq t3-shell-markdown-notes (and from (t3-shell-markdown--checkpoint-notes from))))
     (cl-labels ((add-blank ()
@@ -1478,9 +1479,12 @@ prose or headings keeps the source's spacing."
                     id)))
       (while lines
         (let* ((line (pop lines)) (items-before items) (blank-before after-blank) details item
-               (indented (and (not para) (t3-shell-markdown--indented line items))))
+               ;; A footnote goes on with the indented lines after it.
+               (_ (when (and note (not (string-blank-p line)) (< (t3-shell-markdown--columns line) 4)) (setq note nil)))
+               (code-here (and (not note) (t3-shell-markdown--indented line items)))
+               (indented (and (not para) code-here)))
           (cl-incf index)
-          (unless para (settle index items after-blank))
+          (unless (or para note) (settle index items after-blank))
           (setq items (t3-shell-markdown--open-items items line after-blank)
                 after-blank (string-blank-p line))
           (cond
@@ -1566,18 +1570,20 @@ prose or headings keeps the source's spacing."
            ((string-match t3-shell-markdown--footnote-regexp line)
             (flush)
             (let* ((label (match-string 1 line))
-                   (note (t3-shell-markdown-inline (match-string 2 line)))
+                   (text (t3-shell-markdown-inline (match-string 2 line)))
                    (mark (apply #'propertize (format "[%s]" label)
                                 't3-shell-markdown-anchor (concat "fn-" (downcase label))
                                 (t3-shell-markdown--link-props (concat "#fnref-" (downcase label))))))
-              (add (concat mark ": " note "\n"))))
+              (add (concat mark ": " text "\n")))
+            (setq note t))
            ((string-match-p t3-shell-markdown--rule-regexp line)
             (flush)
             (add (propertize (concat (make-string 40 ?─) "\n") 'face 't3-shell-markdown-rule)))
            ((setq item (t3-shell-markdown--item line))
             (when para
               (flush)
-              (settle index items-before blank-before))
+              ;; Read on from here, without the paragraph, it could look like code.
+              (unless (or note code-here) (settle index items-before blank-before)))
             (pcase-let ((`(,indent ,marker ,text) item) (task nil))
               (when (and (memq (aref marker 0) '(?- ?* ?+)) (string-match "\\`\\[\\([ xX]\\)\\][ \t]+" text))
                 (setq task (if (equal (match-string 1 text) " ") "☐" "☑") text (substring text (match-end 0))))

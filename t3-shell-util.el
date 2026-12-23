@@ -121,6 +121,14 @@ the top of the buffer still does.  Return the value of BODY."
 
 ;;;; Prompts
 
+(defvar t3-shell--input-start)
+
+(defun t3-shell-prompt-text ()
+  "This composer's prompt with its text properties, also in a narrowed buffer."
+  (save-restriction
+    (widen)
+    (buffer-substring t3-shell--input-start (point-max))))
+
 (defun t3-shell-read-choice (prompt collection &optional predicate default history)
   "Read one of COLLECTION with PROMPT, or signal a `user-error' if none is chosen.
 Default completion returns an empty string for a bare RET even when a match is
@@ -142,8 +150,9 @@ HISTORY are as in `completing-read'."
   (let ((refresh (lookup-key map "g")) (quit (lookup-key map "q")))
     (evil-define-key* '(normal motion) map (kbd "g r")
                       ;; evil-collection takes g out of `special-mode-map'.
-                      (if (commandp refresh) refresh #'revert-buffer))
-    (evil-define-key* '(normal motion) map (kbd "q") (if (commandp quit) quit #'quit-window))
+                      ;; This runs while a file loads: its commands may not be defined yet.
+                      (if (and refresh (symbolp refresh)) refresh #'revert-buffer))
+    (evil-define-key* '(normal motion) map (kbd "q") (if (and quit (symbolp quit)) quit #'quit-window))
     (dolist (key keys)
       (evil-define-key* '(normal motion) map (kbd key) (lookup-key map (kbd key))))))
 

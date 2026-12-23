@@ -119,3 +119,19 @@
               ((symbol-function 't3-shell-dashboard-edit) (lambda (&rest _) (ert-fail "Opened the script editor"))))
       (should-error (t3-shell-project-scripts) :type 'user-error)
       (should-error (t3-shell-browser) :type 'user-error))))
+
+(ert-deftest t3-shell-project-script-names-the-machine-it-runs-on ()
+  (let* ((root (file-name-as-directory (file-truename (make-temp-file "t3-share-" t))))
+         (t3-shell--projects (make-hash-table :test #'equal))
+         (env (t3-shell-env--make :url "https://box.invalid" :id "e" :name "box" :state 'connected))
+         (session (t3-shell-session--make :env env :env-id "e" :thread-id "t"
+                                          :projection '((thread . ((projectId . "p"))))))
+         asked)
+    (puthash "https://box.invalid" '(((id . "p") (workspaceRoot . "/home/me/app"))) t3-shell--projects)
+    (unwind-protect
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (setq asked prompt) nil)))
+          (let ((t3-shell-remote-file-name-function (lambda (_e _w path) (expand-file-name path root))))
+            (t3-shell-tools--run-script session '((name . "t") (command . "make"))))
+          (should (string-search "on this machine" asked))
+          (should-not (string-search "box" asked)))
+      (delete-directory root t))))

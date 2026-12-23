@@ -808,6 +808,67 @@
           (should (equal "next" (buffer-string)))
           (should (equal "MY DRAFT" (with-current-buffer shell (t3-shell--input)))))))))
 
+(ert-deftest t3-shell-viewport-send-through-a-narrowed-shell ()
+  (t3-viewport-unit--with-shell (session shell '(((id . "u") (type . "user_message") (text . "old"))
+                                                 ((id . "a") (type . "assistant_message") (text . "the answer"))))
+    (let ((viewport (save-window-excursion (switch-to-buffer shell) (t3-shell-viewport-compose))))
+      (with-current-buffer shell
+        (goto-char (point-min))
+        (search-forward "the answer")
+        (narrow-to-region (match-beginning 0) (match-end 0)))
+      (with-current-buffer viewport
+        (insert "my prompt")
+        (t3-shell-viewport-compose-send))
+      (should (equal "my prompt" (alist-get 'text (cdr (assoc "send" t3-viewport-unit--requests)))))
+      (with-current-buffer shell
+        (should (equal "the answer" (buffer-string)))
+        (widen)))))
+
+;; A send can fail before it leaves Emacs; the prompt then never left the page.
+(ert-deftest t3-shell-viewport-refused-send-returns-to-the-page-it-came-from ()
+  (t3-viewport-unit--with-shell (session shell '(((id . "u") (type . "user_message") (text . "old"))))
+    (let ((viewport (save-window-excursion (switch-to-buffer shell) (t3-shell-viewport-compose)))
+          (files (list '(:path "/tmp/a.png" :mime "image/png"))) answer)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method _params &optional callback _t)
+                   (when (equal method "send")
+                     (if (eq answer 'now) (funcall callback nil "Could not encode this for T3") (setq answer callback))))))
+        (with-current-buffer viewport
+          (insert "my prompt")
+          (setq t3-shell-compose--files files answer 'now)
+          (t3-shell-viewport-compose-send)
+          (should (derived-mode-p 't3-shell-viewport-compose-mode))
+          (should (equal "my prompt" (buffer-string)))
+          (should (equal files t3-shell-compose--files))
+          (should (equal "" (with-current-buffer shell (t3-shell--input))))
+          (should-not (buffer-local-value 't3-shell-compose--files shell))
+          ;; Refused later, with the empty page open again: back there too.
+          (setq answer nil)
+          (t3-shell-viewport-compose-send)
+          (should (derived-mode-p 't3-shell-viewport-view-mode))
+          (t3-shell-viewport--enter-compose)
+          (funcall answer nil "Overloaded")
+          (should (equal "my prompt" (buffer-string)))
+          (should (equal files t3-shell-compose--files))
+          (should (equal "" (with-current-buffer shell (t3-shell--input))))
+          (setq t3-shell-compose--files nil))))))
+
+(ert-deftest t3-shell-viewport-toggle-keeps-both-hidden-drafts ()
+  (t3-viewport-unit--with-shell (session shell '(((id . "u") (type . "user_message") (text . "old"))))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (let ((viewport (t3-shell-viewport-compose)) (kill-ring nil))
+        (switch-to-buffer viewport)
+        (insert "DRAFT-A")
+        (t3-shell-viewport-compose-previous-input 1)
+        (t3-shell-viewport-toggle)
+        (goto-char (point-max))
+        (insert "DRAFT-B")
+        (t3-shell-previous-input 1)
+        (t3-shell-viewport-toggle)
+        (should (member "DRAFT-A" kill-ring))
+        (should (or (member "DRAFT-B" kill-ring) (equal "DRAFT-B" (plist-get t3-shell-compose--history :draft))))))))
+
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here
 

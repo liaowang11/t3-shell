@@ -314,5 +314,44 @@
       (should (member "T3: The question is closed" said))
       (should (equal "blue" (t3-shell--input))))))
 
+(defmacro t3-shell-compose-review--narrowed (&rest body)
+  "Run BODY in a shell narrowed to a line of its transcript."
+  (declare (indent 0))
+  `(t3-shell-compose-review--with-shell "t1"
+     (let ((inhibit-read-only t)) (goto-char (point-min)) (insert "an answer\n"))
+     (narrow-to-region (point-min) (+ (point-min) 9))
+     ,@body
+     (goto-char (point-min))
+     (should (looking-at-p "an answer"))
+     (should (= (point-max) (+ (point-min) 9)))
+     (widen)))
+
+(ert-deftest t3-shell-compose-review-narrowed-shell-keeps-prompts-out-of-the-transcript ()
+  ;; A refused send.
+  (t3-shell-compose-review--narrowed
+    (cl-incf t3-shell-compose--sending)
+    (t3-shell-compose-settle (current-buffer) '(:text "again" :string "again") "Overloaded")
+    (should (equal "again" (t3-shell--input))))
+  ;; Editor context.
+  (t3-shell-compose-review--narrowed
+    (t3-shell--stage-text (current-buffer) "@a.el:L1")
+    (should (equal "@a.el:L1 " (t3-shell--input))))
+  ;; Sending, history, an edit given up, and a reference.
+  (t3-shell-compose-review--narrowed
+    (t3-shell--set-input "my prompt")
+    (should (equal "my prompt" (plist-get (t3-shell-compose-take) :string))))
+  (t3-shell-compose-review--narrowed
+    (t3-shell--set-input "draft")
+    (setq t3-shell--input-ring (ring-convert-sequence-to-ring '("earlier")))
+    (t3-shell-compose-history-move 1 t3-shell--session)
+    (should (equal "earlier" (t3-shell--input)))
+    (t3-shell-compose-history-move -1 t3-shell--session)
+    (should (equal "draft" (t3-shell--input))))
+  (t3-shell-compose-review--narrowed
+    (t3-shell--set-input "queued")
+    (setq t3-shell-compose--editing (list :run-id "q" :text "queued" :stash "before"))
+    (t3-shell-compose--end-edit t)
+    (should (equal "before" (t3-shell--input)))))
+
 (provide 't3-shell-compose-review-unit)
 ;;; t3-shell-compose-review-unit.el ends here

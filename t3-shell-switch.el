@@ -331,14 +331,11 @@ leaves the list.  UNGROUPED leaves out the group function."
 
 (defun t3-shell-switch--preview-buffer (candidate)
   "The buffer a preview of CANDIDATE shows, or nil.
-Only a live shell previews (or its existing viewport, as
-`t3-shell-consult-buffer' does); a thread with no buffer previews nothing,
-since opening it would subscribe to the thread and make a buffer."
-  (when-let* ((target (and candidate (t3-shell-switch--candidate-target candidate)))
-              (buffer (t3-shell-switch--target-buffer target)))
-    (if (require 't3-shell-consult nil t)
-        (or (t3-shell-consult--shown-buffer (buffer-name buffer)) buffer)
-      buffer)))
+Only a live shell previews, which is what choosing it opens; a thread with no
+buffer previews nothing, since opening it would subscribe to the thread and
+make a buffer."
+  (when-let* ((target (and candidate (t3-shell-switch--candidate-target candidate))))
+    (t3-shell-switch--target-buffer target)))
 
 (defun t3-shell-switch--preview-state ()
   "A Consult state previewing live shells with `consult--buffer-preview'.

@@ -611,5 +611,26 @@ characters of inline text rendered by the growing and by the fresh renders."
                     "\n")
        nil 5))))
 
+(ert-deftest t3-shell-markdown-any-lines-grow-as-from-nothing ()
+  (random "lines")
+  (dotimes (_ 400)
+    (t3-shell-markdown-unit--grow
+     (string-join (cl-loop repeat (+ 2 (random 7))
+                           collect (seq-random-elt '("" "" "text" "    - item" "- item" "  - sub" "    code" "        deep" "\tcode" "# H"
+                                                     "    more" "```" "> q" "[^1]: note" "x[^1]" "| a | b |" "|---|---|" "1. one"
+                                                     "   cont" "---" "      six")))
+                  "\n")
+     nil 6)))
+
+(ert-deftest t3-shell-markdown-indented-lines-of-a-footnote-are-its-text ()
+  (let* ((shown (t3-shell-markdown-render
+                 "Claim[^1].\n\n[^1]: See the note, which\n    explains **why** in [detail](a.md).\n\n    And a second paragraph.\n\nDone.\n\n    code\n"))
+         (at (string-search "explains why in detail" shown)))
+    (should at)
+    (should-not (text-property-not-all at (string-search "Done." shown) 't3-shell-code-block nil shown))
+    (should (get-text-property (string-search "detail" shown at) 't3-shell-link shown))
+    ;; After the note, indented code is code again.
+    (should (get-text-property (string-search "code" shown) 't3-shell-code-block shown))))
+
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here

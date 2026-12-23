@@ -43,12 +43,19 @@ the text or nil."
                          function))
   :group 't3-shell)
 
+(defvar t3-shell-context-mapped-root nil
+  "Where the target thread's checkout is on this machine, if that differs.")
+
 (defun t3-shell-context-path (file root)
   "FILE as the agent of a thread in checkout ROOT names it."
   ;; Purely lexical: do not open a server path or consult TRAMP.
-  (let ((file (file-local-name (expand-file-name file)))
-        (prefix (and root (file-name-as-directory root))))
-    (if (and prefix (string-prefix-p prefix file)) (substring file (length prefix)) file)))
+  (let* ((file (expand-file-name file))
+         (inside (lambda (dir file)
+                   (and dir (string-prefix-p (file-name-as-directory dir) file)
+                        (substring file (length (file-name-as-directory dir)))))))
+    (or (funcall inside t3-shell-context-mapped-root file)
+        (funcall inside root (file-local-name file))
+        (file-local-name file))))
 
 (defun t3-shell-context--language ()
   "Best-effort Markdown fence language name from the current `major-mode'."

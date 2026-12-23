@@ -358,4 +358,20 @@
                (lambda (&optional beg _end) (list (flymake-make-diagnostic (current-buffer) beg (1+ beg) :error "bad")))))
       (should (equal "@src/a.el:L10:1 error: bad" (t3-shell-context "/repo"))))))
 
+(ert-deftest t3-shell-context-names-a-mapped-file-as-the-agent-does ()
+  (t3-shell-context-test--with-buffers
+    (let* ((share (file-name-as-directory (file-truename (make-temp-file "t3-share-" t)))) (file (expand-file-name "src/a.el" share))
+           (shell (t3-shell-context-test--buffer "pn50" "review" "/home/me/app"))
+           (t3-shell-remote-file-name-function (lambda (_env _workspace path) (expand-file-name path share))))
+      (unwind-protect
+          (progn
+            (setf (t3-shell-env-id (t3-shell-session-env (t3-shell-buffer-session shell))) "e")
+            (make-directory (file-name-directory file))
+            (with-temp-file file (insert "one\n"))
+            (with-current-buffer (find-file-noselect file)
+              (t3-shell-insert-context shell)
+              (kill-buffer))
+            (should (equal "@src/a.el:L1 " (with-current-buffer shell (t3-shell--input)))))
+        (delete-directory share t)))))
+
 ;;; t3-shell-editor-context-unit.el ends here

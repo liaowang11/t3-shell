@@ -283,3 +283,31 @@
             t3-shell-forge--detail '((state (name . "Open")) (states . (((name . "Done")))) (writable . t)
                                      (viewerPermissions (setState . t))))
       (should-error (t3-shell-forge-change-state) :type 'user-error))))
+
+(ert-deftest t3-shell-forge-keeps-the-problems-of-every-page ()
+  ;; T3 reports a project it could not read only with the page that asked for it.
+  (with-temp-buffer
+    (t3-shell-forge-mode)
+    (setq t3-shell-dashboard--env (t3-shell-env--make :url "unit" :id "one" :state 'connected)
+          t3-shell-dashboard--id "one" t3-shell-forge--kind 'pr)
+    (cl-letf (((symbol-function 't3-shell-dashboard-read)
+               (lambda (_method params show &rest _)
+                 (funcall show
+                          (if (alist-get 'cursors params) `((entries . (((host . "h") (repository . "r") (number . 2) (title . "two")))))
+                            `((entries . (((host . "h") (repository . "r") (number . 1) (title . "one"))))
+                              (nextCursors . ((p . "c"))) (truncated . t)
+                              (errors . (((projectTitle . "Backend") (message . "rate limited"))))))))))
+      (let ((shown (lambda ()
+                     (goto-char (point-min))
+                     (should (= 1 (how-many "Backend  rate limited")))
+                     (buffer-string))))
+        (t3-shell-forge--fetch)
+        (funcall shown)
+        (t3-shell-forge-next-page)
+        (should (string-search "Results truncated" (funcall shown)))
+        (t3-shell-forge--fetch)
+        (should (string-search "Results truncated" (funcall shown)))
+        ;; A changed query starts over.
+        (cl-letf (((symbol-function 't3-shell-dashboard-read) (lambda (_m _p show &rest _) (funcall show '((entries))))))
+          (t3-shell-forge--query))
+        (should-not (string-search "Backend" (buffer-string)))))))

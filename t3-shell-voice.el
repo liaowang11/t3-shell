@@ -14,11 +14,13 @@
 (defun t3-shell-voice--insert (text position)
   (let ((advance (= position (point))))
     (save-excursion
-      (goto-char position)
-      (unless (or (= position t3-shell--input-start) (memq (char-before) '(?\s ?\t ?\n))) (insert " "))
-      (insert text)
-      (unless (or (eobp) (memq (char-after) '(?\s ?\t ?\n ?. ?, ?! ??))) (insert " "))
-      (setq position (point)))
+      (save-restriction
+        (widen)
+        (goto-char position)
+        (unless (or (= position t3-shell--input-start) (memq (char-before) '(?\s ?\t ?\n))) (insert " "))
+        (insert text)
+        (unless (or (eobp) (memq (char-after) '(?\s ?\t ?\n ?. ?, ?! ??))) (insert " "))
+        (setq position (point))))
     (when advance (goto-char position))))
 
 (defun t3-shell-insert-transcript ()

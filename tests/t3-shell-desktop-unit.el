@@ -57,5 +57,25 @@
      (should (eq (t3-shell-desktop-restore nil "x" saved) (t3-shell-desktop-restore nil "x" saved))))
    (should-not (t3-shell-desktop-restore nil "x" nil))))
 
+(ert-deftest t3-shell-desktop-waits-for-the-server-and-knows-how-to-sign-in ()
+  (let ((env (t3-shell-env--make :url "https://p.invalid" :id "env1" :name "box" :state 'connected
+                                 :auth-mode 'pairing :client-label "Laptop"))
+        saved)
+    (t3-desktop-test--with
+     (with-current-buffer (t3-shell--session-buffer (t3-shell-make-session env "t1"))
+       (setq saved (t3-shell-desktop-save nil))))
+    (should (equal saved (read (prin1-to-string saved))))
+    (t3-desktop-test--with
+     (with-current-buffer (t3-shell-desktop-restore nil "x" saved)
+       (let ((restored (t3-shell-session-env t3-shell--session))
+             (selection '((instanceId . "claude") (model . "claude-x"))))
+         (should (equal '(pairing "Laptop") (list (t3-shell-env-auth-mode restored) (t3-shell-env-client-label restored))))
+         ;; The header asks for the model names once there is a server to ask.
+         (t3-shell--model-entry selection)
+         (should-not (assoc "launch-options" sent))
+         (setf (t3-shell-env-id restored) "env1" (t3-shell-env-state restored) 'connected)
+         (t3-shell--model-entry selection)
+         (should (assoc "launch-options" sent)))))))
+
 (provide 't3-shell-desktop-unit)
 ;;; t3-shell-desktop-unit.el ends here

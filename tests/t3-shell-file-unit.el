@@ -413,5 +413,18 @@
       (when-let* ((buffer (find-buffer-visiting file))) (kill-buffer buffer))
       (delete-file file))))
 
+(ert-deftest t3-shell-file-refresh-of-a-narrowed-file-keeps-its-line ()
+  (with-temp-buffer
+    (insert "one\ntwo\nthree\nfour\n")
+    (t3-shell-remote-file-mode)
+    (let ((env (t3-shell-env--make :url "u" :id "e" :state 'connected)) line)
+      (setq t3-shell-file--remote-context (list :env env :owner-id "e" :path "a" :workspace "/w"))
+      (goto-char (point-min))
+      (forward-line 2)
+      (narrow-to-region (point) (point-max))
+      (cl-letf (((symbol-function 't3-shell-file--view-remote) (lambda (&rest args) (setq line (nth 8 args)))))
+        (t3-shell-remote-file-refresh))
+      (should (equal 3 line)))))
+
 (provide 't3-shell-file-unit)
 ;;; t3-shell-file-unit.el ends here

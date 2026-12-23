@@ -97,7 +97,14 @@
       (define-key map "g" #'ignore)
       (setq bound nil)
       (t3-shell--evil-panel-keys-1 map nil)
-      (should (eq 'ignore (alist-get "g r" bound nil nil #'equal))))))
+      (should (eq 'ignore (alist-get "g r" bound nil nil #'equal)))
+      ;; The keys are bound while the file loads, before it defines the commands.
+      (define-key map "g" 't3-shell-util-unit-defined-later)
+      (define-key map "q" 't3-shell-util-unit-defined-later)
+      (setq bound nil)
+      (t3-shell--evil-panel-keys-1 map nil)
+      (should (eq 't3-shell-util-unit-defined-later (alist-get "g r" bound nil nil #'equal)))
+      (should (eq 't3-shell-util-unit-defined-later (alist-get "q" bound nil nil #'equal))))))
 
 (provide 't3-shell-util-unit)
 ;;; t3-shell-util-unit.el ends here

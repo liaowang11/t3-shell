@@ -406,20 +406,22 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 
 (defun t3-shell-compose-mentions ()
   "Return (CWD . PATHS) for the intact mentions in the input, or nil."
-  (let ((pos t3-shell--input-start) (end (point-max)) cwd paths)
-    (while (< pos end)
-      (let ((next (next-single-property-change pos 't3-shell-mention nil end))
-            (path (get-text-property pos 't3-shell-mention)))
-        (when (and path (equal (buffer-substring-no-properties pos next) (concat "@" path))
-                   ;; What follows may make it another path.
-                   (not (save-excursion (goto-char next) (looking-at-p "[A-Za-z0-9_/-]\\|\\.[A-Za-z0-9]"))))
-          (let ((here (get-text-property pos 't3-shell-mention-cwd)))
-            (when (and cwd (not (equal cwd here)))
-              (user-error "Mentions come from two workspaces; remove the older ones"))
-            (setq cwd here)
-            (cl-pushnew path paths :test #'equal)))
-        (setq pos next)))
-    (and paths (cons cwd (nreverse paths)))))
+  (save-restriction
+    (widen)
+    (let ((pos t3-shell--input-start) (end (point-max)) cwd paths)
+      (while (< pos end)
+        (let ((next (next-single-property-change pos 't3-shell-mention nil end))
+              (path (get-text-property pos 't3-shell-mention)))
+          (when (and path (equal (buffer-substring-no-properties pos next) (concat "@" path))
+                     ;; What follows may make it another path.
+                     (not (save-excursion (goto-char next) (looking-at-p "[A-Za-z0-9_/-]\\|\\.[A-Za-z0-9]"))))
+            (let ((here (get-text-property pos 't3-shell-mention-cwd)))
+              (when (and cwd (not (equal cwd here)))
+                (user-error "Mentions come from two workspaces; remove the older ones"))
+              (setq cwd here)
+              (cl-pushnew path paths :test #'equal)))
+          (setq pos next)))
+      (and paths (cons cwd (nreverse paths))))))
 
 ;;;; Attachments
 
@@ -718,7 +720,7 @@ Prompts sent from its shell come first, then those the thread has loaded."
   "The history cycle in progress, or a new one of SESSION's prompts.
 Text edited since history put it there becomes the new draft; the draft
 it replaces goes to the kill ring."
-  (let ((text (buffer-substring t3-shell--input-start (point-max))))
+  (let ((text (t3-shell-prompt-text)))
     (if (and t3-shell-compose--history (equal (plist-get t3-shell-compose--history :shown) text))
         t3-shell-compose--history
       (t3-shell-compose--history-end)
@@ -728,13 +730,15 @@ it replaces goes to the kill ring."
 (defun t3-shell-compose--history-show (history index)
   "Show prompt INDEX of HISTORY, or its draft when INDEX is -1."
   (let ((text (if (< index 0) (plist-get history :draft) (nth index (plist-get history :items)))))
-    (delete-region t3-shell--input-start (point-max))
-    (goto-char (point-max))
-    (insert text)
+    (save-restriction
+      (widen)
+      (delete-region t3-shell--input-start (point-max))
+      (goto-char (point-max))
+      (insert text))
     (setq t3-shell-compose--history
           (and (>= index 0)
                (plist-put (plist-put history :index index)
-                          :shown (buffer-substring t3-shell--input-start (point-max)))))))
+                          :shown (t3-shell-prompt-text))))))
 
 (defun t3-shell-compose-history-move (n session)
   "Show SESSION's Nth earlier prompt in place of the draft, which is kept.
@@ -748,7 +752,8 @@ A negative N moves to later prompts and, past the newest, back to the draft."
 ;;;; Taking and restoring a composition
 
 (defvar t3-shell-compose-origin nil
-  "The viewport whose compose page the shell is sending from, or nil.")
+  "The viewport whose compose page the shell is sending from, or nil.
+It is `refused' once T3 Shell could not even start that send.")
 
 (declare-function t3-shell-viewport-take-back "t3-shell-viewport" (viewport composition))
 (declare-function t3-shell-viewport-park-files "t3-shell-viewport" ())
@@ -756,7 +761,7 @@ A negative N moves to later prompts and, past the newest, back to the draft."
 (defun t3-shell-compose-take ()
   "Empty the prompt and return what it held.
 The value is a plist (:text :string :mentions :files :origin :buffer-temp-dir)."
-  (let* ((string (buffer-substring t3-shell--input-start (point-max)))
+  (let* ((string (t3-shell-prompt-text))
          (composition (list :text (string-trim-right (substring-no-properties string))
                             :string string
                             :mentions (t3-shell-compose-mentions)
@@ -851,8 +856,10 @@ After a write error, the recovery entries live in this Emacs session."
                ((and (string-empty-p (t3-shell--input)) (null t3-shell-compose--files))
                 (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
                   (save-excursion
-                    (goto-char (point-max))
-                    (insert (plist-get composition :string)))
+                    (save-restriction
+                      (widen)
+                      (goto-char (point-max))
+                      (insert (plist-get composition :string))))
                   (unless reading (goto-char (point-max))))
                 (setq t3-shell-compose--files (append files t3-shell-compose--files))
                 (t3-shell-rerender))
@@ -872,7 +879,7 @@ After a write error, the recovery entries live in this Emacs session."
 (defun t3-shell-compose--drafts ()
   "The unsent drafts this composer holds, as compositions (:string :files).
 A recalled or queued prompt left as it was is not a draft."
-  (let ((text (if t3-shell--input-start (buffer-substring t3-shell--input-start (point-max)) ""))
+  (let ((text (if t3-shell--input-start (t3-shell-prompt-text) ""))
         (history t3-shell-compose--history)
         (editing t3-shell-compose--editing))
     (cond ((and history (equal text (plist-get history :shown)))
@@ -947,7 +954,7 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
                                       :text (or (alist-get 'text result) "")
                                       :stored (append (alist-get 'attachments result) nil)
                                       :attachments (length (alist-get 'attachments result))
-                                      :stash (buffer-substring t3-shell--input-start (point-max))
+                                      :stash (t3-shell-prompt-text)
                                       :stash-files t3-shell-compose--files))
                           (setq t3-shell-compose--files nil)
                           (t3-shell--set-input (or (alist-get 'text result) ""))
@@ -964,9 +971,11 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
     (when restore
       (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
         (save-excursion
-          (delete-region t3-shell--input-start (point-max))
-          (goto-char (point-max))
-          (insert (plist-get editing :stash)))
+          (save-restriction
+            (widen)
+            (delete-region t3-shell--input-start (point-max))
+            (goto-char (point-max))
+            (insert (plist-get editing :stash))))
         (unless reading (goto-char (point-max))))
       (setq t3-shell-compose--files (plist-get editing :stash-files)))
     (t3-shell-rerender)

@@ -131,7 +131,7 @@ ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
        env owner-id (plist-get ctx :source) (plist-get ctx :workspace)
        (plist-get ctx :path) (plist-get ctx :display-path)
        (plist-get ctx :inside-workspace) (or (plist-get ctx :suffix) "")
-       (line-number-at-pos) (1+ (current-column)) nil))))
+       (line-number-at-pos nil t) (1+ (current-column)) nil))))
 
 (defun t3-shell-remote-file-preview ()
   "Open the current remote T3 file via a signed asset URL in the browser."

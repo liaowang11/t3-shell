@@ -317,10 +317,12 @@ A nil POSITION means the end."
                                   'rear-nonsticky '(t3-shell-links-records))
                     text)))
         (save-excursion
-          (goto-char (if position (max position t3-shell--input-start) (point-max)))
-          (let ((start (point)))
-            (insert text)
-            (t3-shell-links--input-chips start (point) records)))
+          (save-restriction
+            (widen)
+            (goto-char (if position (max position t3-shell--input-start) (point-max)))
+            (let ((start (point)))
+              (insert text)
+              (t3-shell-links--input-chips start (point) records))))
         (when (and position (= (point) position)) (goto-char (+ position (length text))))))))
 
 (defconst t3-shell-links--input-reference-regexp
@@ -470,9 +472,11 @@ in one response and not cross Markdown markup.  CALLBACK receives
                   (when (t3-shell-links--input-ready buffer)
                     (with-current-buffer buffer
                       (save-excursion
-                        (goto-char (point-max))
-                        (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
-                        (insert citation))))
+                        (save-restriction
+                          (widen)
+                          (goto-char (point-max))
+                          (unless (or (= (point) t3-shell--input-start) (bolp)) (insert "\n"))
+                          (insert citation)))))
                   (message "Quoted the selection in the prompt")
                   (when callback (funcall callback citation nil)))))))))))))
 
@@ -582,14 +586,16 @@ The value is nil unless this Emacs knows it. Stock shows a thread link
   "Put TEXT in shell BUFFER's input; ask before replacing other unsent text.
 Return non-nil when the input now holds TEXT because of this call."
   (with-current-buffer buffer
-    (let ((current (buffer-substring-no-properties t3-shell--input-start (point-max))))
+    (let ((current (substring-no-properties (t3-shell-prompt-text))))
       (cond ((equal current text))
             ((or (string-blank-p current)
                  (yes-or-no-p "Replace the unsent prompt in this shell with the linked one? "))
-             (let ((inhibit-read-only t))
-               (delete-region t3-shell--input-start (point-max))
-               (goto-char (point-max))
-               (insert text))
+             (save-restriction
+               (widen)
+               (let ((inhibit-read-only t))
+                 (delete-region t3-shell--input-start (point-max))
+                 (goto-char (point-max))
+                 (insert text)))
              t)
             (t (message "Kept the unsent prompt") nil)))))
 

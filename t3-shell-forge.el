@@ -7,6 +7,8 @@
 (defvar-local t3-shell-forge--kind 'pr)
 (defvar-local t3-shell-forge--rows nil)
 (defvar-local t3-shell-forge--cursors nil)
+(defvar-local t3-shell-forge--problems nil
+  "The `errors' and `truncated' of the pages shown, as an alist.")
 (defvar-local t3-shell-forge--pages 1
   "How many pages of results this list shows, for refreshing all of them.")
 (defvar-local t3-shell-forge--state "open")
@@ -45,6 +47,7 @@
     (dolist (row (append (and append-page t3-shell-forge--rows) (alist-get 'entries result)))
       (puthash (t3-shell-forge--reference row) row known))
     (setq t3-shell-forge--cursors (alist-get 'nextCursors result)
+          t3-shell-forge--problems (list (assq 'errors result) (assq 'truncated result))
           t3-shell-forge--rows (sort (hash-table-values known)
                                      :key (lambda (row) (list (alist-get 'updatedAt row) (t3-shell-forge--label row)))
                                      :reverse t :in-place t))
@@ -77,25 +80,30 @@
   (when (and (null t3-shell-forge--cursors) (t3-shell-truthy (alist-get 'truncated result)))
     (insert "Results truncated. Narrow the search.\n")))
 
-(defun t3-shell-forge--read-pages (count cursors entries show)
+(defun t3-shell-forge--read-pages (count cursors before show)
   "Read COUNT pages of this query from CURSORS, then call SHOW with the result.
-ENTRIES are the rows of the pages before.  SHOW sees every row at once."
+BEFORE is the result of the pages before.  SHOW sees every row at once, and the
+problems of every page: T3 reports each only with the page it met it on."
   (t3-shell-dashboard-read
    (format "%s-list" t3-shell-forge--kind)
    `((state . ,t3-shell-forge--state) (involvement . ,t3-shell-forge--involvement) (limit . 50)
      ,@(when t3-shell-forge--query `((query . ,t3-shell-forge--query)))
      ,@(when cursors `((cursors . ,cursors))))
    (lambda (result)
-     (let ((all (append entries (alist-get 'entries result))) (next (alist-get 'nextCursors result)))
+     (let ((all (append `((entries . ,(append (alist-get 'entries before) (alist-get 'entries result) nil))
+                          (errors . ,(append (alist-get 'errors before) (alist-get 'errors result) nil))
+                          (truncated . ,(or (t3-shell-truthy (alist-get 'truncated before)) (alist-get 'truncated result))))
+                        result))
+           (next (alist-get 'nextCursors result)))
        (if (and next (> count 1)) (t3-shell-forge--read-pages (1- count) next all show)
-         (funcall show (cons (cons 'entries all) result)))))))
+         (funcall show all))))))
 
 (defun t3-shell-forge--fetch (&optional more)
   "Read every page shown again, or with MORE only the next one."
   (when (and more (null t3-shell-forge--cursors)) (user-error "No more results"))
   (if more
       (t3-shell-forge--read-pages
-       1 t3-shell-forge--cursors nil
+       1 t3-shell-forge--cursors t3-shell-forge--problems
        (lambda (result) (cl-incf t3-shell-forge--pages) (t3-shell-forge--list result t)))
     (t3-shell-forge--read-pages t3-shell-forge--pages nil nil
                                 (lambda (result) (t3-shell-forge--list result nil)))))

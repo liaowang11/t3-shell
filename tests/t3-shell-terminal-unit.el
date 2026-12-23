@@ -336,5 +336,32 @@
     (should (string-search "/tmp/a%%20b" header-line-format))
     (should (string-search "100%% full" header-line-format))))
 
+(ert-deftest t3-shell-terminal-opens-an-ended-one-again ()
+  (pcase-let ((`(,env . ,session) (t3-terminal-test--session "th-1")))
+    (t3-terminal-test--with-stubs env session
+      (cl-letf (((symbol-function 't3-shell-request-sync) #'ignore)
+                ((symbol-function 't3-shell-request)
+                 (lambda (_env method params &optional _cb _timeout) (push (list 'async method params) rpc-calls))))
+        (let* ((open (lambda () (with-temp-buffer (setq-local t3-shell--session session) (save-current-buffer (t3-shell-terminal)))))
+               (attach (lambda () (nth 2 (seq-find (lambda (c) (equal (nth 1 c) "terminal-attach")) rpc-calls))))
+               (buf (funcall open)))
+          ;; T3 starts nothing for an attach that only resumes.
+          (should-not (assq 'resume (funcall attach)))
+          (should (eq t (alist-get 'restartIfNotRunning (funcall attach))))
+          (dolist (end (list (lambda ()
+                               (t3-shell-terminal--on-event
+                                env `((event . "terminal") (subscriptionId . ,(alist-get 'subscriptionId (funcall attach)))
+                                      (type . "exited") (exitCode . 0))))
+                             (lambda ()
+                               (cl-letf (((symbol-function 'yes-or-no-p) #'always))
+                                 (with-current-buffer buf (t3-shell-terminal-close))))))
+            (funcall end)
+            (should (t3-shell-terminal--state-ended (buffer-local-value 't3-shell-terminal--state buf)))
+            (setq rpc-calls nil)
+            (should (eq buf (funcall open)))
+            (should (eq t (alist-get 'restartIfNotRunning (funcall attach))))
+            (should-not (assq 'afterSequence (funcall attach)))
+            (should-not (t3-shell-terminal--state-ended (buffer-local-value 't3-shell-terminal--state buf)))))))))
+
 (provide 't3-shell-terminal-unit)
 ;;; t3-shell-terminal-unit.el ends here

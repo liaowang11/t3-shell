@@ -181,6 +181,15 @@ Shell buffers made in BODY are killed afterwards."
       (should (eq alpha (window-buffer)))
       (kill-buffer other))))
 
+(ert-deftest t3-shell-switch-previews-what-ret-opens ()
+  (require 't3-shell-viewport)
+  (t3-shell-switch-unit--with-rows (list (t3-shell-switch-unit--row "a" "Alpha"))
+    (let* ((shell (t3-shell-switch-unit--shell env "a")) (viewport (t3-shell-viewport-buffer shell))
+           (candidate (t3-shell-switch--candidate (t3-shell-switch--buffer-target shell))))
+      (should (eq shell (t3-shell-switch--open (t3-shell-switch--candidate-target candidate))))
+      (should (eq shell (t3-shell-switch--preview-buffer candidate)))
+      (kill-buffer viewport))))
+
 (ert-deftest t3-shell-switch-opens-a-bufferless-thread ()
   (t3-shell-switch-unit--with-rows
       (list (t3-shell-switch-unit--row "a" "Alpha") (t3-shell-switch-unit--row "b" "Beta"))
@@ -418,6 +427,14 @@ Shell buffers made in BODY are killed afterwards."
               (should (equal '("unit" . "p1") (funcall hit sub env)))
               (should (equal '("off" . "p4") (funcall hit (expand-file-name "deep/" sub) off)))
               (should-not (funcall hit temporary-file-directory))
+              ;; A remote directory is in no project, and asking its host could hang.
+              (let ((file-name-handler-alist
+                     (list (cons "\\`/t3test:" (lambda (operation &rest args)
+                                                (pcase operation
+                                                  ('file-remote-p "/t3test:box:")
+                                                  ('file-name-as-directory (car args))
+                                                  (_ (error "Contacted the host for %s" operation))))))))
+                (should-not (funcall hit "/t3test:box:/srv/app/")))
               ;; Both callers use it: the shell's environment lookup and the switcher's project scope.
               (with-temp-buffer
                 (setq default-directory (expand-file-name "other/" root))
