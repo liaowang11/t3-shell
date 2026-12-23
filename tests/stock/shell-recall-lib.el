@@ -110,6 +110,9 @@ TABLE-FN is a function that runs the command reading the picker."
                         (setq shot t)
                         (run-at-time 0.8 nil (lambda ()
                                                (apply #'t3-stock-snap name web)
+                                               ;; A click on the test's window selects another one, where
+                                               ;; the answer would go into a read-only transcript.
+                                               (select-window (active-minibuffer-window))
                                                (delete-minibuffer-contents)
                                                (insert answer)
                                                (exit-minibuffer)))
