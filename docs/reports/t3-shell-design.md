@@ -54,7 +54,9 @@ lost draft, then what takes fewer steps.
 | Output of a finished command, diff of an edit | T3 Code: loaded when you open the row | The same, in the row itself. T3 streams neither; before, an opened row showed only the command |
 | Pictures in a tool's output | T3 Code | Drawn in graphical Emacs, named `[image 1]` in a terminal |
 | Paths of files | both: relative to the project | Relative to the checkout; the link still opens the exact file |
-| An answered permission | T3 Shell | The row says "Allowed" or "Not allowed" and names the file or command |
+| An answered permission | T3 Shell | The row says "Allowed" or "Not allowed" and names the file or command. T3 does not keep the decision of Pi, OpenCode and Muse, so there it says "Answered" |
+| A permission sent as JSON | agent-shell: shows the command, file or URL in it. T3 Code shows the JSON | The command or file first, then the other arguments without escapes; the request view also has it as sent |
+| What a permission tells | T3 Code | The tool, the app, the hooks of a push, why a thread with full access still asks, warnings, and the names of characters that do not draw |
 | Single keys above the prompt | agent-shell | `n`, `p`, `TAB`, `S-TAB` move and `r` replies or quotes; in the prompt they type |
 | File names in the changed-files card and Edit rows | T3 Code and agent-shell | Links to the file's diff and to the change |
 | Long errors and requests were cut without a word | T3 Code | A line says how many more lines there are and what shows them |
@@ -122,7 +124,7 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
 
 - The automated runs use local fakes that speak the real protocols. A short run with a signed-in
   Claude covered approvals, a declined command, a question, output, an edit, stopping, a side chat
-  with its summary, and a picture in a prompt. No other live provider was used, and the mouse
-  selection of `C-c M-p` was not tried.
+  with its summary, and a picture in a prompt. A run with Pi covered the same but the question, and
+  steering. No other provider completed a live run, and the mouse selection of `C-c M-p` was not tried.
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
