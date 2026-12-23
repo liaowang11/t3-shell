@@ -1705,6 +1705,30 @@
         (t3-shell--on-session-event (list :event "provider-banners" :session session))
         (should (equal "new" (alist-get 'model (t3-shell--options (lambda (options) (car (alist-get 'models options)))))))))))
 
+;; Until T3 has checked its providers, its default may be one that is not even installed.
+(ert-deftest t3-shell-draft-default-model-follows-the-providers ()
+  (let* ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+         (session (t3-shell-session--make :env env)) (default "codex"))
+    (with-temp-buffer
+      (t3-shell-mode)
+      (setq t3-shell--session session)
+      (setf (t3-shell-session-buffer session) (current-buffer))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method _params callback &rest _)
+                   (when (equal method "launch-options")
+                     (funcall callback `((defaults (modelSelection (instanceId . ,default) (model . "m")))) nil))))
+                ((symbol-function 't3-shell--continue-later) #'ignore))
+        (cl-flet ((instance () (t3-shell--provider-instance-id session))
+                  (checked (now) (setq default now) (t3-shell--on-session-event (list :event "provider-banners" :session session))))
+          (t3-shell--load-draft-defaults session)
+          (should (equal "codex" (instance)))
+          (checked "claudeAgent")
+          (should (equal "claudeAgent" (instance)))
+          ;; The user's own choice stays, even if it is what T3 suggested.
+          (t3-shell--apply-setting :model-selection '((instanceId . "claudeAgent") (model . "m")) nil nil)
+          (checked "pi")
+          (should (equal "claudeAgent" (instance))))))))
+
 (ert-deftest t3-shell-provider-banners-scope-to-active-provider ()
   (let* ((t3-shell--provider-banners (make-hash-table :test #'equal))
          (t3-shell--sessions nil)

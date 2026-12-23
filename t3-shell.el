@@ -475,7 +475,10 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
           ("provider-banners"
            ;; Their models may have changed too: T3 knows those of some only once it has checked them.
            (setq t3-shell--launch-options nil t3-shell--options-requested nil)
-           (t3-shell--refresh))
+           (t3-shell--refresh)
+           ;; And with them the default of a draft whose model nobody chose.
+           (when (and (null (t3-shell-session-thread-id session)) (plist-get (t3-shell-session-draft session) :suggested-model))
+             (t3-shell--load-draft-defaults session)))
           ((or "answers-picked" "item-detail" "notices-changed") (t3-shell-rerender))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
@@ -1859,7 +1862,10 @@ session and launch options live in its shell."
         (t3-shell-session-call session method params
                                (lambda (_r failure) (when failure (message "T3: %s" failure))))
       (setf (t3-shell-session-draft session) (plist-put (t3-shell-session-draft session) key value))
-      (when (eq key :model-selection) (t3-shell-rerender))
+      (when (eq key :model-selection)
+        ;; It is the user's own from now on.
+        (setf (t3-shell-session-draft session) (plist-put (t3-shell-session-draft session) :suggested-model nil))
+        (t3-shell-rerender))
       ;; The shell's header and its viewport's both show the setting.
       (t3-shell--refresh-headers))))
 
@@ -2256,6 +2262,12 @@ that arrives after the draft moved elsewhere is dropped."
                                 (and (seq-find (lambda (m) (equal (alist-get 'instanceId m) (alist-get 'instanceId model)))
                                                models)
                                      (t3-shell-effective-model-selection model models)))))
+             ;; What T3 suggested earlier gives way to what it suggests now.
+             (when (and (alist-get 'modelSelection defaults)
+                        (or (null (plist-get current :model-selection))
+                            (equal (plist-get current :model-selection) (plist-get current :suggested-model))))
+               (setq current (plist-put current :model-selection nil)
+                     current (plist-put current :suggested-model (alist-get 'modelSelection defaults))))
              (dolist (pair `((:model-selection . ,(alist-get 'modelSelection defaults))
                              (:runtime-mode . ,(alist-get 'runtimeMode defaults))
                              (:interaction-mode . ,(alist-get 'interactionMode defaults))))

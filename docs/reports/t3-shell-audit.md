@@ -301,3 +301,4 @@ Antigravity showed that a provider could not be signed in to from Emacs at all.
 | Settings opened while T3 still checked its providers kept the first answer ("not installed") until refreshed | `settings-follow-the-providers-of-their-server`, `shell-provider-sign-in` run five at a time |
 | A shell opened while T3 still checked its providers never offered the models of Pi or OpenCode | `asks-for-the-models-again-when-the-providers-change` |
 | A terminal opened right after `exit` could end before its first prompt (T3's `stty` probe takes its device); one that ended did not say with which code | `terminal-starts-a-shell-that-died-unseen-again`, 1500 terminals under load |
+| A draft opened while T3 still checked its providers kept a default model whose provider may not be installed | `draft-default-model-follows-the-providers` |
