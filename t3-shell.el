@@ -47,6 +47,7 @@
 (autoload 't3-shell-find-next "t3-shell-recall" nil t)
 (autoload 't3-shell-find-previous "t3-shell-recall" nil t)
 (autoload 't3-shell-stash "t3-shell-stash" nil t)
+(autoload 't3-shell-settings "t3-shell-settings" nil t)
 (autoload 't3-shell-command-output "t3-shell-output" nil t)
 (autoload 't3-shell-stash-restore "t3-shell-stash" nil t)
 (autoload 't3-shell-stash-delete "t3-shell-stash" nil t)
@@ -552,7 +553,12 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
                                (t3-shell-string (alist-get 'message banner))))
                    (msg (if detail (format "⚠ %s — %s" title detail) (format "⚠ %s" title))))
               (push (cons (format "banner:%d" (cl-incf idx))
-                          (concat (t3-shell-ui--notice msg 'warning) "\n"))
+                          (concat (t3-shell-ui--indent
+                                   (concat (propertize msg 'face 'warning)
+                                           (and banner-instance
+                                                (concat "  " (t3-shell-ui-button "Settings" (lambda () (t3-shell-settings env banner-instance))
+                                                                                 "Sign in to this provider, enable or refresh it")))))
+                                  "\n\n"))
                     blocks))))))
     (unless (eq (t3-shell-env-state env) 'connected)
       (push (cons "connection"

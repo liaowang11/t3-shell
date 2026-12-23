@@ -155,6 +155,7 @@ function buildProviders(legacy = legacyRolesOnly) {
     // Index 7 reproduces value.providers[7].models[0].capabilities.optionDescriptors[0].role.
     baseProvider(7, "antigravity", {
       displayName: "Antigravity",
+      setup: { canAuthenticate: true, canInstall: false },
       enabled: true,
       installed: true,
       status: "ready",
@@ -522,6 +523,16 @@ server.on("upgrade", (req, socket) => {
           },
         });
         break;
+      case "provider.auth.start": case "provider.auth.respond": case "provider.auth.complete":
+      case "provider.auth.cancel": case "provider.auth.logout":
+        authCalls.push([frame.tag, frame.payload]);
+        wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: frame.payload.flowId === "gone"
+          ? { _tag: "Failure", cause: [{ _tag: "Fail", error: { _tag: "ProviderSetupError", instanceId: "antigravity", operation: "respond", detail: "This sign-in is no longer active in this client." } }] }
+          : { _tag: "Success", value: authStates[0] } });
+        break;
+      case "provider.auth.subscribe":
+        wsSend(socket, { _tag: "Chunk", requestId: frame.id, values: authStates });
+        break;
       case "server.refreshProviders":
         wsSend(socket, {
           _tag: "Exit",
@@ -532,6 +543,9 @@ server.on("upgrade", (req, socket) => {
     }
   });
 });
+
+const authState = (state) => ({ instanceId: "antigravity", phase: "waiting", flowId: "flow", authorizationUrl: null, expiresAt: null, message: null, ...state });
+let authCalls = [], authStates = [];
 
 await new Promise((resolve, reject) => {
   server.once("error", reject);
@@ -638,6 +652,34 @@ try {
   assert.equal((await request("provider-enable", providerToggle)).error, undefined);
   assert.deepEqual(settingWrites[1], { patch: {}, providerInstanceMutation: { operation: "upsert",
     instanceId: "antigravity", instance: { ...buildServerConfig().settings.providerInstances.antigravity, enabled: false } } });
+
+  // Signing in to a provider: each reply is one state, and "wait" answers once it is another.
+  assert.equal(instance.canSignIn, true);
+  assert.equal(prefs.result.providers.find(p => p.instanceId === "cursor").canSignIn, false);
+  authStates = [authState({ phase: "starting", flowId: "flow", message: "Starting." })];
+  const started = await request("provider-auth", { instanceId: "antigravity", action: "start", callbackMode: "client", methodId: "google" });
+  assert.equal(started.error, undefined, started.error);
+  assert.equal(started.result.phase, "starting");
+  assert.deepEqual(authCalls.at(-1), ["provider.auth.start", { instanceId: "antigravity", callbackMode: "client", methodId: "google" }]);
+  authStates.push(authState({ interaction: { type: "credentials", id: "i", fields: [{ name: "key", label: "API key", secret: true }] },
+    methods: [{ id: "google", name: "Google", description: null, type: "agent" }] }));
+  const waited = await request("provider-auth", { instanceId: "antigravity", action: "wait", seen: started.result.revision });
+  assert.equal(waited.result.interaction.fields[0].name, "key", waited.error);
+  assert.equal(waited.result.methods[0].name, "Google");
+  const target = { instanceId: "antigravity", flowId: "flow" };
+  await request("provider-auth", { ...target, action: "respond", interactionId: "i", response: { type: "credentials", values: { key: "k" } } });
+  assert.deepEqual(authCalls.at(-1), ["provider.auth.respond", { ...target, interactionId: "i", response: { type: "credentials", values: { key: "k" } } }]);
+  authStates = [authState({ authorizationUrl: "https://accounts.invalid/o" })];
+  assert.equal((await request("provider-auth", { ...target, action: "wait" })).result.url, "https://accounts.invalid/o");
+  await request("provider-auth", { ...target, action: "complete", callbackUrl: " code " });
+  assert.deepEqual(authCalls.at(-1), ["provider.auth.complete", { ...target, callbackUrl: "code" }]);
+  await request("provider-auth", { ...target, action: "cancel" });
+  assert.equal(authCalls.at(-1)[0], "provider.auth.cancel");
+  await request("provider-auth", { instanceId: "antigravity", action: "logout" });
+  assert.deepEqual(authCalls.at(-1), ["provider.auth.logout", { instanceId: "antigravity" }]);
+  // T3's own words reach the user, and nothing else does.
+  assert.match((await request("provider-auth", { ...target, flowId: "gone", action: "cancel" })).error, /no longer active/);
+  assert.match((await request("provider-auth", { ...target, action: "other" })).error, /Unknown/);
 
   const previews = await request("previews", { threadId: "th", projectId: PROJECT_ID });
   assert.equal(previews.error, undefined, previews.error);

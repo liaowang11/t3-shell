@@ -102,6 +102,7 @@ lost draft, then what takes fewer steps.
 | --- | --- | --- |
 | A hidden thread that finishes or waits said nothing | agent-shell-vertico: one function that you choose | `t3-shell-notify-function`: the echo area, a desktop notification, your function or nothing |
 | Events for threads with no buffer | T3 Code | `t3-shell-thread-status-functions` |
+| A provider that is not signed in: T3 Shell named a page it did not have, T3 Code signs in from its settings | T3 Code | `s` or a button in the settings, and `[ Settings ]` in a thread that cannot start. The steps stay in one row of the buffer; no dialog |
 | A provider that retries | T3 Code | A line while it retries and when it recovers; the red box only when it gives up |
 | An agent that ignores a stop | T3 Code | A line that says so, with Force stop |
 | What still runs in the background | T3 Code | Named above the prompt, with what waits for you first |
@@ -134,14 +135,18 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
   with its summary, and a picture in a prompt. A run with Pi covered the same but the question, and
   steering. The real OpenCode 2, omp and Codex programs did the same steps as Pi, with a scripted model
   in place of a real one: that checks the agent, T3 and T3 Shell together, not a model's own behavior.
-- Antigravity needs a sign-in in the browser and did not run. The mouse selection of `C-c M-p` was not
-  tried; a stand-in picture took the rest of that way.
+- Antigravity's real program did the same steps with a scripted model and a made-up API key. No provider
+  was signed in with a real account: Claude, Codex and Antigravity each got as far as their own page, and
+  the rest ran with a stand-in for `claude auth` (`shell-provider-sign-in`).
+- The mouse selection of `C-c M-p` was not tried; a stand-in picture took the rest of that way.
 - Provider retries, a failed compaction, a frozen agent and an MCP sign-in from the settings page ran with
   the real `claude` and a scripted API (`shell-provider-errors`). T3 kills a frozen `claude` itself, so the
   Force stop button was tried with a frozen Codex. The sign-in button inside a thread ran with a server
   of T3's own whose sign-in was revoked in a turn (`shell-mcp-sign-in`).
 - Remote files, shells and scripts run through TRAMP with a local shell (`shell-tramp`). The same scenario
-  passed over a real SSH login to a Linux container; a slow or broken connection was not tried.
+  passed over a real SSH login to a Linux container, also with 400 ms delay and 5 % loss, and with a host that
+  froze, died and came back. T3 Shell stayed responsive; opening a file on a dead host takes TRAMP's own
+  30 to 60 seconds, and `C-g` ends it.
 - On an overloaded Mac T3 now and then reports a new terminal as exited before its first prompt. The
   server's log shows no input from T3 Shell. Opening the terminal again starts another.
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP

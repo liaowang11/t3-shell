@@ -85,6 +85,8 @@ import {
   ModelCapabilities,
   ModelSelection,
   ProviderInstanceId,
+  type ProviderAuthResponse,
+  type ProviderAuthState,
   RuntimeMode,
   SelectProviderOptionDescriptor,
   ServerConfig,
@@ -2823,6 +2825,50 @@ function preferenceRows(config: PreferencesConfig, groups: boolean) {
   });
 }
 
+/** One step of a provider's sign-in as Emacs shows it. A terminal's output is left out: it cannot be used there. */
+function providerAuthView(state: ProviderAuthState) {
+  const interaction = state.interaction ?? null;
+  const view = {
+    phase: state.phase, flowId: state.flowId, message: state.message,
+    url: interaction && "url" in interaction ? interaction.url : state.authorizationUrl,
+    methods: (state.methods ?? []).map(({ id, name, description, accountEmail }) => ({ id, name, description, accountEmail })),
+    interaction: interaction?.type === "terminal" ? { type: interaction.type, id: interaction.id } : interaction,
+  };
+  return { ...view, revision: JSON.stringify(view) };
+}
+
+/** Read, wait for or change the sign-in of the provider in PARAMS; null when nothing new came in time. */
+async function providerAuth(session: ConnectedSession, params: Params) {
+  const { client } = session;
+  const instanceId = ProviderInstanceId.make(stringParam(params, "instanceId"));
+  const flow = () => ({ instanceId, flowId: stringParam(params, "flowId") });
+  const call = () => {
+    switch (params.action) {
+      case "wait": return client[WS_METHODS.providerAuthSubscribe]({ instanceId }).pipe(
+        Stream.filter((state) => providerAuthView(state).revision !== params.seen), Stream.runHead,
+        Effect.timeoutOption("20 seconds"), Effect.map((state) => Option.getOrUndefined(Option.flatten(state))));
+      case "start": return client[WS_METHODS.providerAuthStart]({ instanceId,
+        // Whether the browser runs on the server's machine, so that the page can come back to it.
+        callbackMode: params.callbackMode === "server" ? "server" : "client",
+        ...(params.methodId == null ? {} : { methodId: stringParam(params, "methodId") }) });
+      case "respond": return client[WS_METHODS.providerAuthRespond]({ ...flow(), interactionId: stringParam(params, "interactionId"),
+        response: params.response as ProviderAuthResponse });
+      case "complete": return client[WS_METHODS.providerAuthComplete]({ ...flow(), callbackUrl: stringParam(params, "callbackUrl").trim() });
+      case "cancel": return client[WS_METHODS.providerAuthCancel](flow());
+      case "logout": return client[WS_METHODS.providerAuthLogout]({ instanceId });
+      default: throw new HelperError("Unknown T3 sign-in action.");
+    }
+  };
+  const state = await runRpc<ProviderAuthState | undefined, unknown>(session, call()).catch((error: unknown) => {
+    if (error instanceof HelperError || error instanceof DpopAuthError) throw error;
+    // A setup error is written for the user and holds no code, address or token.
+    throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This session lacks permission to manage providers."
+      : tag(error) === "ProviderSetupError" && error instanceof Error && error.message ? error.message
+      : "T3 could not confirm this step of the sign-in. Refresh settings before retrying.");
+  });
+  return state ? providerAuthView(state) : null;
+}
+
 function providerRevision(provider: ShellServerProvider) {
   return JSON.stringify([provider.instanceId, provider.driver, provider.displayName, provider.enabled]);
 }
@@ -3060,6 +3106,10 @@ async function handle(method: unknown, params: Params) {
           revision: providerRevision(provider),
           models: provider.models.map(model => ({ name: model.name, model: model.slug })),
           mcpFailures: mcpFailures(provider, config.settings),
+          canSignIn: provider.enabled && provider.installed && provider.setup?.canAuthenticate === true,
+          canSignOut: provider.auth.status === "authenticated" && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true,
+          // These are checked with a stored key, so nobody "signs in".
+          usesKey: provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform",
         })),
       };
       const auth = await readAuthSession(session);
@@ -3106,6 +3156,7 @@ async function handle(method: unknown, params: Params) {
       }
       return null;
     }
+    case "provider-auth": return providerAuth(attached(), params);
     case "previews": {
       const session = attached();
       const projectId = optionalProjectId(params);

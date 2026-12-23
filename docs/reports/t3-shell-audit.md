@@ -289,3 +289,11 @@ middle of a thread (`shell-mcp-sign-in`).
 | An issue or pull request did not say who wrote it or a comment, or when | `forge-detail-says-who-and-when`, `shell-issues` |
 | Nothing said that an agent's own MCP server had not started or needed a sign-in | `settings-list-mcp-servers-that-need-attention`, `shell-provider-errors` |
 | A thread still asked for an MCP sign-in after it was done, and the settings kept listing the server until refreshed | `items-mcp-notice-ends-with-its-sign-in`, `shell-mcp-sign-in` |
+
+A slow, frozen and dead SSH host and the real Antigravity program followed. The host showed nothing to fix;
+Antigravity showed that a provider could not be signed in to from Emacs at all.
+
+| Finding | Fails without the fix |
+| --- | --- |
+| The notice of a provider that is not signed in sent you to settings that had no sign-in | `provider-banner-leads-to-its-settings`, `settings-sign-in-shows-its-steps-in-the-view`, `shell-provider-sign-in` |
+| Rows of providers that are off said so three times, and buttons broke in the middle in a narrow window | `settings-provider-rows-say-each-fact-once` |

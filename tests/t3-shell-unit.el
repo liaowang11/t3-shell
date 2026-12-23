@@ -1655,6 +1655,23 @@
               (should (eq mock-visual (key-binding (kbd "v")))))))
       (when (buffer-live-p buffer) (kill-buffer buffer)))))
 
+(ert-deftest t3-shell-provider-banner-leads-to-its-settings ()
+  (let* ((t3-shell--provider-banners (make-hash-table :test #'equal))
+         (env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)) opened)
+    (puthash "https://one.invalid" '(((instanceId . "agy") (title . "Antigravity is unauthenticated") (message . "Open provider setup to sign in.")))
+             t3-shell--provider-banners)
+    (cl-letf (((symbol-function 't3-shell--provider-instance-id) (lambda (_) "agy"))
+              ((symbol-function 't3-shell-requests-move-block) #'ignore)
+              ((symbol-function 't3-shell-settings) (lambda (&rest args) (setq opened args))))
+      (with-temp-buffer
+        (insert (cdar (t3-shell--status-blocks (t3-shell-session--make :env env))))
+        (goto-char (point-min))
+        (search-forward "sign in.  [ Settings")
+        ;; In a narrow window the button stays under the notice.
+        (should (equal (get-text-property (point-min) 'wrap-prefix) (get-text-property (1- (point)) 'wrap-prefix)))
+        (t3-shell-ui-press)
+        (should (equal (list env "agy") opened))))))
+
 (ert-deftest t3-shell-provider-banners-scope-to-active-provider ()
   (let* ((t3-shell--provider-banners (make-hash-table :test #'equal))
          (t3-shell--sessions nil)

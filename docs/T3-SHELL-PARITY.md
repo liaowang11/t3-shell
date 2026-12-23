@@ -33,7 +33,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. |
 | Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
-| Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Installing and signing in to a provider stay in T3 Code. |
+| Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. Installing a provider, and a sign-in that needs a terminal, stay in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 | Usage limit | Limit ERT, `shell-limit` | A card shows the reset time and resumes or snoozes the thread. |
 | Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
@@ -162,7 +162,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 T3's own workflow runs (their page, definitions and questions) are off by default in T3 and have no
 view here. A paged pull request review (reviewers, labels, viewed files) stays in T3 Code or forge.
 
-Emacs manages appearance and keybindings. T3 Code handles provider installation and sign-in,
+Emacs manages appearance and keybindings. T3 Code handles provider installation,
 secret stores, devices, guest links, mobile notifications, background service and updates.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
 (falling back to an Emacs `shell`), open browser previews and signed file-asset previews in

@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rename
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const HELPER_PROTOCOL = 5;
+export const HELPER_PROTOCOL = 6;
 
 export const HELPER_SOURCE_FILES = [
   'build.mjs',
