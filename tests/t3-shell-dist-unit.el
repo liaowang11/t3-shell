@@ -625,4 +625,16 @@
       (should (equal elisp-hash node-hash)))))
 
 (provide 't3-shell-dist-unit)
+
+(ert-deftest t3-shell-dist-helper-of-0.3.2-is-too-old ()
+  ;; It ignores a side chat's own access mode and does not know `limit-recovery' or `tool-image-url'.
+  (let ((rev (car (t3-shell--source-helper-pin))))
+    (should (eq 'incompatible (t3-shell--meta-staleness `((helperProtocol . 3) (t3CodeRev . ,rev)))))
+    (should-not (t3-shell--meta-staleness `((helperProtocol . ,t3-shell--minimum-helper-protocol) (t3CodeRev . ,rev)))))
+  ;; This checkout builds a helper that its Elisp accepts.
+  (with-temp-buffer
+    (insert-file-contents (expand-file-name "../build.mjs" (file-name-directory (symbol-file 't3-shell-dist-helper-of-0.3.2-is-too-old 'ert--test))))
+    (should (re-search-forward "^export const HELPER_PROTOCOL = \\([0-9]+\\);" nil t))
+    (should (>= (string-to-number (match-string 1)) t3-shell--minimum-helper-protocol))))
+
 ;;; t3-shell-dist-unit.el ends here

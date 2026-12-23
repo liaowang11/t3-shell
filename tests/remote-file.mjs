@@ -360,7 +360,7 @@ try {
   const info = await request("helper-info");
   assert.equal(info.error, undefined, info.error);
   assert.equal(info.result.helperCapabilities.remoteFileAccess, true);
-  assert.equal(info.result.helperProtocol, 3);
+  assert.equal(info.result.helperProtocol, 4);
   assert.equal(info.result.helperProtocol, meta.helperProtocol);
 
   const connected = await request("connect", { url: origin, token: TOKEN });
