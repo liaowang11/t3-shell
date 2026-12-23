@@ -544,6 +544,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
             blocks))
     (when (and (t3-shell-session-projection session) (t3-shell-session-failure session))
       (push (cons "failure" (propertize (format "  ✗ %s\n\n" (t3-shell-session-failure session)) 'face 't3-shell-failed)) blocks))
+    (when-let* ((move (t3-shell-requests-move-block session)))
+      (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
     (when-let* ((compose (t3-shell-compose-block)))
@@ -551,9 +553,30 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
     ;; Stock keeps counting while the run waits on a request.
     (let ((counting (or (eq (t3-shell-session-status session) 'working)
                         (and (eq (t3-shell-session-status session) 'blocked) (t3-shell--active-run-start session)))))
+      (when-let* ((work (t3-shell--background-lines session))) (push (cons "background" work) blocks))
       (when counting (push (cons "working" (t3-shell--working-line session)) blocks))
       (t3-shell--working-timer counting))
     (nreverse blocks)))
+
+(defun t3-shell--background-lines (session)
+  "What SESSION's thread still waits for in the background, or nil.
+Work that only you can end, such as a sign-in, comes first."
+  (when (eq (t3-shell-session-status session) 'background)
+    (let* ((tasks (append (alist-get 'pendingBackgroundTasks (t3-shell-session-row session)) nil))
+           (yours-p (lambda (task) (t3-shell-truthy (alist-get 'needsUserAction task))))
+           (names (lambda (tasks)
+                    (mapconcat (lambda (task)
+                                 (or (when-let* ((text (or (t3-shell-string (alist-get 'description task))
+                                                           (t3-shell-string (alist-get 'command task)))))
+                                       (t3-shell-ui--first-line text 80))
+                                     (pcase (alist-get 'kind task)
+                                       ("subagent" "a subagent") ("command" "a command") ("monitor" "a monitor") (_ "a task"))))
+                               tasks " · ")))
+           (yours (seq-filter yours-p tasks)) (others (seq-remove yours-p tasks)))
+      (when tasks
+        (concat (if yours (propertize (format "  ⚠ Waiting for you to finish: %s\n" (funcall names yours)) 'face 'warning) "")
+                (if others (propertize (format "  ◑ In the background: %s\n" (funcall names others)) 'face 't3-shell-dim) "")
+                "\n")))))
 
 (defun t3-shell--active-run-start (session)
   (seq-some (lambda (run) (and (member (alist-get 'status run) '("running" "starting"))
@@ -1210,6 +1233,12 @@ prompt, this saves the edit."
       (pcase t3-shell--destination-loading
         ('failed (user-error "Could not load the models of this draft's new destination; message not sent"))
         ('t (user-error "Still loading the models of this draft's new destination; send again in a moment"))))
+    (unless builtin (t3-shell-requests-check-moved session))
+    (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing) (not (string-blank-p raw))
+                           (null t3-shell-compose--files) (t3-shell-session-thread-id session)
+                           (t3-shell--pending-question session)))
+                ((t3-shell-ui-question-closed-p (car (alist-get 'questions item)))))
+      (user-error "The question above takes only its options: press the number of one; your text was not sent"))
     ;; The draft has no thread id until launch replies.  Do not consume a
     ;; second composition (or its attachments) and launch a different thread.
     (when (and (null (t3-shell-session-thread-id session))
@@ -1564,22 +1593,58 @@ selected window: the card may be on a viewport page."
           (goto-char pos)
           (set-window-point (selected-window) pos))))))
 
-(defun t3-shell--read-answers (prompt labels multiple)
-  "Read an answer to a question with PROMPT and option LABELS, or your own.
-With MULTIPLE, read answers one at a time, since a label may hold a comma,
-and return the list of them.  Refuse to answer with nothing."
-  (let ((read (lambda (prompt labels &optional default)
-                (let ((answer (completing-read prompt labels nil nil nil nil default)))
-                  (if (string-blank-p answer) (user-error "Nothing chosen; the question is still open") answer)))))
-    (if (not multiple) (funcall read (concat prompt ": ") labels)
-      (let* ((done "[Done]")
-             (answers (list (funcall read (concat prompt " (one at a time): ") labels)))
-             answer)
-        (while (not (equal answer done))
-          (when answer (push answer answers))
-          (setq answer (funcall read (format "%s (%s; RET when done): " prompt (string-join (reverse answers) ", "))
-                                (cons done (seq-difference labels answers)) done)))
-        (delete-dups (nreverse answers))))))
+(defun t3-shell--read-answers (question)
+  "Read an answer to QUESTION: one of its options, or your own where it may be.
+Return nil for nothing.  Where it takes several, read them one at a time, since
+a label may hold a comma, and return the list of them, or `none'."
+  (let* ((prompt (concat (alist-get 'question question) (if (eq :false (alist-get 'required question)) " (optional, RET skips)" "")))
+         (labels (mapcar (lambda (o) (alist-get 'label o)) (alist-get 'options question)))
+         (closed (t3-shell-ui-question-closed-p question))
+         (draft (t3-shell-string (alist-get 'initialAnswer question)))
+         (read (lambda (prompt labels &optional default)
+                 (let ((answer (completing-read prompt labels nil closed nil nil default)))
+                   (and (not (string-blank-p answer)) answer)))))
+    (cond
+     ((null labels) (let ((text (read-string (concat prompt ": ") draft))) (and (not (string-blank-p text)) text)))
+     ((not (t3-shell-truthy (alist-get 'multiSelect question))) (funcall read (concat prompt ": ") labels))
+     (t
+      (let* ((none "[None of these]")
+             (first (funcall read (concat prompt " (one at a time): ")
+                             (if (t3-shell-truthy (alist-get 'required question)) labels (append labels (list none))))))
+        (cond
+         ((null first) nil)
+         ((equal first none) 'none)
+         (t
+          (let ((done "[Done]") (answers (list first)) answer)
+            (while (not (equal answer done))
+              (when answer (push answer answers))
+              (setq answer (or (funcall read (format "%s (%s; RET when done): " prompt (string-join (reverse answers) ", "))
+                                        (cons done (seq-difference labels answers)) done)
+                               done)))
+            (delete-dups (nreverse answers))))))))))
+
+(defun t3-shell--read-question (question picked)
+  "The answer to send for QUESTION, or `skip' to send none.
+PICKED are the labels chosen on its card; without any, read the answer.
+As stock's resolvePendingUserInputAnswer has it, an optional question may stay
+open and one that takes several may get none.  Unlike there, none of several is
+an answer you choose: a stray RET must not give it."
+  (let* ((options (alist-get 'options question))
+         (optional (eq :false (alist-get 'required question)))
+         (least (or (alist-get 'minSelections question) 1))
+         (value (lambda (label)
+                  (or (alist-get 'value (seq-find (lambda (o) (equal (alist-get 'label o) label)) options)) label)))
+         (multiple (and options (t3-shell-truthy (alist-get 'multiSelect question))))
+         (answer (or picked (t3-shell--read-answers question))))
+    (cond
+     ((eq answer 'none) [])
+     ((and answer multiple)
+      (when (< (length answer) least) (user-error "Choose at least %d for: %s" least (alist-get 'question question)))
+      (vconcat (mapcar value answer)))
+     (answer (funcall value (if (consp answer) (car answer) answer)))
+     ((and (null options) (or optional (alist-get 'initialAnswer question))) "")
+     (optional (if multiple [] 'skip))
+     (t (user-error "Nothing chosen; the question is still open")))))
 
 (defun t3-shell-answer (request-id)
   "Send the answers to REQUEST-ID's questions.
@@ -1587,22 +1652,11 @@ Read those not chosen on its card in the minibuffer."
   (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
          (picks (cdr (assoc request-id (t3-shell-session-picks t3-shell--session))))
          (answers
-          (mapcar (lambda (question)
-                    (let* ((options (alist-get 'options question))
-                           (labels (mapcar (lambda (o) (alist-get 'label o)) options))
-                           (value (lambda (label)
-                                    (if-let* ((o (seq-find (lambda (o) (equal (alist-get 'label o) label)) options)))
-                                        (or (alist-get 'value o) label)
-                                      label))))
-                      (cons (intern (alist-get 'id question))
-                            (let* ((multiple (t3-shell-truthy (alist-get 'multiSelect question)))
-                                   (picked (cdr (assoc (alist-get 'id question) picks)))
-                                   (answer (cond ((null picked)
-                                                  (t3-shell--read-answers (alist-get 'question question) labels multiple))
-                                                 (multiple picked)
-                                                 (t (car picked)))))
-                              (if multiple (vconcat (mapcar value answer)) (funcall value answer))))))
-                  questions)))
+          (seq-remove (lambda (answer) (eq 'skip (cdr answer)))
+                      (mapcar (lambda (question)
+                                (cons (intern (alist-get 'id question))
+                                      (t3-shell--read-question question (cdr (assoc (alist-get 'id question) picks)))))
+                              questions))))
     (t3-shell--send-answers request-id answers)))
 
 (defvar t3-shell--html-render-dirs nil
@@ -1660,6 +1714,19 @@ in a sandbox)."
      ((or (not t3-shell-confirm-interrupt) (y-or-n-p "Stop the running turn? "))
       (t3-shell-session-call session "stop" nil
                              (lambda (_r failure) (message (if failure (concat "T3: " failure) "Stopping…"))))))))
+
+(defun t3-shell-force-stop (run-id)
+  "Kill the agent's processes for RUN-ID, which did not answer a stop."
+  (let ((session (t3-shell--require-shell)))
+    (when (yes-or-no-p "Kill the agent's processes? ")
+      (t3-shell-session-call session "force-stop" `((runId . ,run-id))
+                             (lambda (result failure)
+                               (message "T3: %s"
+                                        (or failure
+                                            (pcase (alist-get 'outcome result)
+                                              ("releasing" "stopping the agent; this may take a moment")
+                                              ("shared" "ended this turn; the agent also works for other threads and still runs")
+                                              (_ "the agent was stopped")))))))))
 
 (defun t3-shell-load-earlier ()
   "Load the previous page of this thread's history."

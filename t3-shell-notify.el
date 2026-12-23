@@ -95,7 +95,10 @@ CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
               ('blocked (if (eq 'permission (nth 1 (t3-shell--thread-status row))) "needs approval" "needs an answer"))
               ('failed "failed")
               ('limited "hit its usage limit")
-              ('background "finished; background work goes on")
+              ('background (if (seq-some (lambda (task) (t3-shell-truthy (alist-get 'needsUserAction task)))
+                                         (alist-get 'pendingBackgroundTasks row))
+                               "waits for you to finish something"
+                             "finished; background work goes on"))
               (_ "finished")))))
 
 (defun t3-shell-notify--text (changes)

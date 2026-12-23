@@ -180,7 +180,8 @@ export function threadProjection(id, count, size = 60) {
   };
 }
 
-// Serve one environment.  RPC, when given, may answer a frame itself (SEND streams, REPLY ends it) and return true;
+// Serve one environment.  RPC, when given, may answer a frame itself (SEND streams, REPLY ends it, FAIL ends it with an
+// error) and return true;
 // HISTORY is the older-history page; READ-THREAD, when given, returns the body of a whole-thread read;
 // SETTINGS add to the server settings.
 export async function startServer({ rpc, history, readThread, settings = {}, descriptor = environment, port = 0 } = {}) {
@@ -206,7 +207,9 @@ export async function startServer({ rpc, history, readThread, settings = {}, des
       state.calls.push(frame);
       const send = (...values) => wsSend(socket, { _tag: "Chunk", requestId: frame.id, values });
       const reply = (value) => wsSend(socket, { _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value } });
-      if (rpc?.(frame, send, reply)) return;
+      const fail = (error) => wsSend(socket, { _tag: "Exit", requestId: frame.id,
+        exit: { _tag: "Failure", cause: [{ _tag: "Fail", error }] } });
+      if (rpc?.(frame, send, reply, fail)) return;
       switch (frame.tag) {
         case "orchestration.subscribeShell":
           state.shell = send;

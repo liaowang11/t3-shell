@@ -35,6 +35,7 @@
          (not (or t3-shell-compose--files t3-shell-compose--editing t3-shell-compose--fresh
                   t3-shell-compose--history))
          (not (memq (t3-shell-session-status session) '(working blocked)))
+         (not (member (t3-shell-get (t3-shell-session-row session) 'handoff 'state) '("departing" "departed")))
          (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
          text)))
 

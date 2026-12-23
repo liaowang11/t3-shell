@@ -1525,6 +1525,43 @@ function rpcSignal(session: Session, timeout = INITIAL_TIMEOUT_MS): AbortSignal 
 }
 
 /** One request deadline, cancelled with its session; keep raw errors unless a handler supplies a public message. */
+/** The T3 call [name, input, failure] behind a thread request that only some T3 versions have. */
+function threadExtraCall(method: string, params: Params): [string, Record<string, unknown>, string] {
+  switch (method) {
+    case "force-stop":
+      return ["orchestration.forceStopThread", { runId: RunId.make(stringParam(params, "runId")) },
+        "T3 could not confirm the force stop. Check the thread before trying again."];
+    case "mcp-sign-in":
+    case "mcp-sign-in-complete": {
+      const server = stringParam(params, "server");
+      const target = { providerThreadId: stringParam(params, "providerThreadId"), server };
+      return method === "mcp-sign-in"
+        ? ["provider.mcpSignIn.start", target, `T3 could not start the sign-in to ${server}.`]
+        : ["provider.mcpSignIn.complete", { ...target, callbackUrl: stringParam(params, "callbackUrl").trim() },
+          `T3 could not finish the sign-in to ${server}.`];
+    }
+    case "answer-feedback-request": {
+      if (params.answer !== "send" && params.answer !== "decline") throw new HelperError("Unknown T3 feedback answer.");
+      return ["agentFeedback.answerRequest", { turnItemId: TurnItemId.make(stringParam(params, "itemId")),
+        answer: params.answer, includeConversation: params.includeConversation === true },
+      "T3 could not confirm your answer. Check the card before trying again."];
+    }
+    case "handoff-options":
+      return ["threadHandoff.options", {}, "T3 could not list the machines this thread can move to."];
+    case "start-handoff":
+      return ["threadHandoff.start", { ...(params.itemId == null ? {} : { turnItemId: TurnItemId.make(stringParam(params, "itemId")) }),
+        environmentId: EnvironmentId.make(stringParam(params, "environmentId")),
+        ...(params.projectId == null ? {} : { projectId: ProjectId.make(stringParam(params, "projectId")) }) },
+      "T3 could not confirm the move. Check the thread before trying again."];
+    case "adopt-handoff":
+      return ["threadHandoff.adopt", {}, "T3 could not make this a normal thread."];
+    default:
+      return ["threadHandoff.cancel", { ...(params.itemId == null ? {} : { turnItemId: TurnItemId.make(stringParam(params, "itemId")) }),
+        ...(params.handoffId == null ? {} : { handoffId: stringParam(params, "handoffId") }) },
+        "T3 could not confirm your answer. Check the thread before trying again."];
+  }
+}
+
 function runRpc<A, E>(session: Session, request: Effect.Effect<A, E>, failure?: string): Promise<A> {
   const result = Effect.runPromise(request, { signal: rpcSignal(session) });
   return failure === undefined ? result : result.catch(() => { throw new HelperError(failure); });
@@ -4401,6 +4438,29 @@ async function handle(method: unknown, params: Params) {
             : "T3 could not confirm the link request answer. Check the card before trying again.");
         });
     }
+    case "force-stop":
+    case "mcp-sign-in":
+    case "mcp-sign-in-complete":
+    case "answer-feedback-request":
+    case "handoff-options":
+    case "start-handoff":
+    case "cancel-handoff":
+    case "adopt-handoff": {
+      const session = attached();
+      const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
+      const [name, input, failed] = threadExtraCall(method, params);
+      // Older T3 versions lack some of these, so they are looked up by name.
+      const call = (session.client as unknown as Record<string, ((input: unknown) => Effect.Effect<unknown, unknown>) | undefined>)[name];
+      if (!call) throw new HelperError("This T3 Shell helper was built from a T3 version without this action.");
+      return Effect.runPromise(call({ threadId: id, ...input }), { signal: rpcSignal(session, 60_000) }).catch((error) => {
+        if (error instanceof HelperError || error instanceof DpopAuthError) throw error;
+        // These errors are written for the user and hold no address, code or token.
+        throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This T3 session may not do that."
+          : ["AgentFeedbackRequestError", "ThreadHandoffError", "ProviderMcpSignInError", "OrchestrationV2ForceStopThreadError"].includes(String(tag(error)))
+            && error instanceof Error && error.message ? error.message : failed);
+      });
+    }
     case "set-interaction-mode": {
       const session = attached();
       const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
@@ -4980,6 +5040,8 @@ async function handle(method: unknown, params: Params) {
       for (const question of item.questions) {
         const answer = input && typeof input === "object" && Object.hasOwn(input, question.id)
           ? (input as Params)[question.id] : undefined;
+        // Stock buildPendingUserInputAnswers: an optional choice left open gets no entry.
+        if (answer === undefined && "required" in question && question.required === false) continue;
         if (typeof answer !== "string" && !(Array.isArray(answer) && answer.every((value) => typeof value === "string"))) {
           throw new HelperError("Each T3 question requires an answer.");
         }

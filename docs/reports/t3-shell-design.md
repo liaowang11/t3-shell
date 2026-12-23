@@ -79,6 +79,8 @@ lost draft, then what takes fewer steps.
 | `a` allowed always, next to typing | agent-shell | Removed; only `!` allows always |
 | Several questions on one card | T3 Code: each answer is chosen separately | Digits choose for the question at point, then the next opens; `y` submits and asks only for what is open |
 | Answering for a child thread | T3 Shell | Kept |
+| A question's own rules (options only, optional, a minimum) | T3 Code | Kept to, on the card, at the prompt and in the minibuffer; choosing none of several is a choice, never a stray RET |
+| A report to the T3 team, a move to another machine, an MCP server's sign-in | T3 Code | Cards with the same keys as the other requests. They used to show nothing, or a notice with nothing to press |
 | A request that arrives while you type | none of them | Point moves to it only after two idle seconds |
 
 ## Diffs and review
@@ -98,6 +100,9 @@ lost draft, then what takes fewer steps.
 | --- | --- | --- |
 | A hidden thread that finishes or waits said nothing | agent-shell-vertico: one function that you choose | `t3-shell-notify-function`: the echo area, a desktop notification, your function or nothing |
 | Events for threads with no buffer | T3 Code | `t3-shell-thread-status-functions` |
+| A provider that retries | T3 Code | A line while it retries and when it recovers; the red box only when it gives up |
+| An agent that ignores a stop | T3 Code | A line that says so, with Force stop |
+| What still runs in the background | T3 Code | Named above the prompt, with what waits for you first |
 | Usage limit | T3 Code | A card with the reset time: resume at reset, snooze until reset, resume now |
 | Context almost full | agent-shell: color | Warning above 80 %, error above 95 % |
 | Busy animation | T3 Shell: a still glyph | Kept |
@@ -126,5 +131,7 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
   Claude covered approvals, a declined command, a question, output, an edit, stopping, a side chat
   with its summary, and a picture in a prompt. A run with Pi covered the same but the question, and
   steering. No other provider completed a live run, and the mouse selection of `C-c M-p` was not tried.
+- Provider retries, failed compaction, an unanswered stop and an MCP sign-in were checked with the data T3
+  defines for them. No agent here ran into one.
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.

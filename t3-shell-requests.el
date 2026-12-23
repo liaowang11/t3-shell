@@ -1,14 +1,16 @@
-;;; t3-shell-requests.el --- T3 Shell: secret and link request cards -*- lexical-binding: t; -*-
+;;; t3-shell-requests.el --- T3 Shell: request cards beside approvals and questions -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026
 
 ;;; Commentary:
 
-;; An agent can ask the user for a secret (`request_secret') or to link another machine
-;; (`t3_environment_link').  Stock shows each as a card in the timeline (SecretRequestCard,
-;; LinkRequestCard); once answered, the card becomes a one-line outcome.  This file renders
-;; both cards and answers them through the helper.  A secret is read with `read-passwd',
-;; sent once and cleared; a pairing code is read the same way.  Neither is logged.
+;; An agent can ask the user for a secret (`request_secret'), to link another machine
+;; (`t3_environment_link'), to move the thread to one (`t3_thread_handoff') or to send a
+;; report to the T3 team (`t3_feedback').  Stock shows each as a card in the timeline
+;; (SecretRequestCard, LinkRequestCard, HandoffRequestCard, FeedbackRequestCard); once
+;; answered, the card becomes a one-line outcome.  This file renders the cards and answers
+;; them through the helper.  A secret is read with `read-passwd', sent once and cleared; a
+;; pairing code is read the same way.  Neither is logged.  It also signs in to MCP servers.
 
 ;;; Code:
 
@@ -22,6 +24,7 @@
 (require 't3-shell-util)
 
 (defvar t3-shell--session)
+(declare-function t3-shell-open-thread "t3-shell")
 
 (defconst t3-shell-requests-access-levels
   '(("read-only" . "Read only") ("approval-required" . "Supervised") ("auto-accept-edits" . "Auto-accept edits")
@@ -59,7 +62,7 @@ with optional ACTIONS alist."
         (map (make-sparse-keymap)))
     (when request-id
       (set-keymap-parent map t3-shell-ui-button-map)
-      (pcase-dolist (`(,key . ,action) '(("y" . accept) ("n" . decline)))
+      (pcase-dolist (`(,key . ,action) '(("y" . accept) ("n" . decline) ("v" . view)))
         (when-let* ((run (alist-get action actions)))
           (define-key map key (lambda () (interactive) (t3-shell-requests-check-key) (funcall run)))))
       (add-text-properties 0 (length card)
@@ -477,6 +480,276 @@ Choose a linked machine, a connected server, or an address."
                                                 (cdr (assoc access t3-shell-requests-access-levels)))))
            (t3-shell-requests--link session item-id url access
                                     (read-passwd (format "Pairing code from %s: " (t3-shell-requests--origin url))))))))))
+
+;;;; Reports to the T3 team
+
+(defconst t3-shell-requests--feedback-kinds
+  '(("bug" . "Bug") ("confusing" . "Confusing") ("missing_capability" . "Missing capability")
+    ("wrong_docs" . "Wrong docs") ("other" . "Other"))
+  "Stock's kinds of report and their names.")
+
+(defun t3-shell-requests--feedback-fields (preview)
+  "The filled fields of report PREVIEW, as (LABEL . TEXT)."
+  (seq-filter #'cdr
+              (mapcar (lambda (field) (cons (car field) (t3-shell-string (cdr field))))
+                      `(("Kind" . ,(let ((kind (alist-get 'kind preview)))
+                                     (or (cdr (assoc kind t3-shell-requests--feedback-kinds)) kind)))
+                        ("About" . ,(alist-get 'subject preview))
+                        ("Expected" . ,(alist-get 'expected preview))
+                        ("Happened" . ,(alist-get 'actual preview))
+                        ("Did instead" . ,(alist-get 'workaround preview))))))
+
+(defun t3-shell-requests-feedback-card (item visibility)
+  "Stock's FeedbackRequestCard for ITEM; VISIBILITY is the projected row's."
+  (let* ((id (alist-get 'id item)) (title "Feedback for the T3 team")
+         (view (lambda () (t3-shell-view-feedback-request id)))
+         (send (lambda () (t3-shell-send-feedback-request id)))
+         (decline (lambda () (t3-shell-decline-feedback-request id))))
+    (pcase (alist-get 'feedbackStatus item)
+      ((and "pending" (guard (member visibility '(nil "local"))))
+       (t3-shell-requests--card
+        "Send this report to the T3 team?"
+        (append (mapcar (lambda (field) (concat (car field) ": " (t3-shell-ui--first-line (cdr field) 200)))
+                        (t3-shell-requests--feedback-fields (alist-get 'preview item)))
+                (list (and (t3-shell-get item 'preview 'trace) "Also an outline of the recent turns; View shows it.")))
+        (list (t3-shell-ui-button "View (v)" view "Read everything the report holds")
+              (t3-shell-ui-button "Send… (y)" send "Send it to the makers of T3 Code")
+              (t3-shell-ui-button "Don't send (n)" decline))
+        "Nothing leaves your machine unless you send it."
+        id 'feedback `((accept . ,send) (decline . ,decline) (view . ,view))))
+      ("pending" (t3-shell-requests--outcome "⋯" (concat title " · Waiting in the original thread")))
+      ("sent" (t3-shell-requests--outcome "✓" (concat title " · Sent")))
+      ("declined" (t3-shell-requests--outcome "–" (concat title " · Not sent")))
+      (_ (t3-shell-requests--outcome "–" (concat title " · Closed without sending"))))))
+
+(defun t3-shell-requests--turn-item (session item-id)
+  "The item ITEM-ID of SESSION's transcript."
+  (or (seq-some (lambda (row) (let ((item (alist-get 'item row))) (and (equal item-id (alist-get 'id item)) item)))
+                (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
+      (user-error "This request is no longer in the transcript")))
+
+(defun t3-shell-requests--insert-trace (trace)
+  "Insert the outline TRACE of a report: a line per entry and the text it carries."
+  (dolist (entry (alist-get 'entries trace))
+    (let ((ms (alist-get 'durationMs entry)))
+      (insert (propertize
+               (format "Turn %s · %s\n" (alist-get 'turn entry)
+                       (if (equal "tool" (alist-get 'type entry))
+                           (string-join (delq nil (list (or (alist-get 'tool entry) "tool") (alist-get 'outcome entry)
+                                                        (and ms (format (if (< ms 10000) "%.1f s" "%.0f s") (/ ms 1000.0)))))
+                                        " · ")
+                         (format "%s · %s characters" (if (equal "user" (alist-get 'type entry)) "You" "Agent")
+                                 (or (alist-get 'length entry) 0))))
+               'face 't3-shell-dim))
+      (when-let* ((text (t3-shell-string (alist-get 'text entry)))) (insert text "\n"))))
+  (when (t3-shell-truthy (alist-get 'truncated trace)) (insert (propertize "Shortened to fit.\n" 'face 't3-shell-dim))))
+
+(defun t3-shell-view-feedback-request (item-id)
+  "Show all that the pending report ITEM-ID would send."
+  (let* ((session (t3-shell-requests--session))
+         (item (t3-shell-requests--turn-item session item-id))
+         (preview (alist-get 'preview item)))
+    (with-current-buffer (get-buffer-create (format "*T3 Report: %s*" (t3-shell--one-line (t3-shell-session-title session))))
+      (special-mode)
+      (t3-shell-wrap-lines)
+      (let ((inhibit-read-only t))
+        (erase-buffer)
+        (pcase-dolist (`(,label . ,text) (t3-shell-requests--feedback-fields preview))
+          (insert (propertize label 'face 'bold) "\n" text "\n\n"))
+        (when-let* ((trace (alist-get 'trace preview)))
+          (insert (propertize "Outline of the recent turns" 'face 'bold) "\n")
+          (t3-shell-requests--insert-trace trace))
+        (when-let* ((trace (alist-get 'conversationTrace item)))
+          (insert "\n" (propertize "Sent in its place only if you include the conversation" 'face 'bold) "\n")
+          (t3-shell-requests--insert-trace trace))
+        (goto-char (point-min)))
+      (pop-to-buffer (current-buffer)))))
+
+(defun t3-shell-requests--answer-feedback (item-id answer conversation done)
+  (t3-shell-requests--answer (t3-shell-requests--session) "answer-feedback-request"
+                             `((itemId . ,item-id) (answer . ,answer) (includeConversation . ,(if conversation t :false)))
+                             done))
+
+(defun t3-shell-send-feedback-request (item-id)
+  "Send the pending report ITEM-ID to the T3 team.
+Ask whether the text of the conversation goes with it, when it may."
+  (t3-shell-requests--answer-feedback
+   item-id "send"
+   (and (alist-get 'conversationTrace (t3-shell-requests--turn-item (t3-shell-requests--session) item-id))
+        (y-or-n-p "Also send the text of the conversation? (C-g sends nothing) "))
+   "Sent the report to the T3 team"))
+
+(defun t3-shell-decline-feedback-request (item-id)
+  "Do not send the pending report ITEM-ID."
+  (t3-shell-requests--answer-feedback item-id "decline" nil "The report was not sent"))
+
+;;;; Moving the thread to another machine
+
+(defun t3-shell-requests-move-card (item visibility)
+  "Stock's HandoffRequestCard for ITEM; VISIBILITY is the projected row's."
+  (let* ((id (alist-get 'id item)) (title "Move this thread")
+         (next (t3-shell-string (alist-get 'continuationPrompt item)))
+         (move (lambda () (t3-shell-accept-move-request id)))
+         (decline (lambda () (t3-shell-decline-move-request id))))
+    (pcase (alist-get 'handoffStatus item)
+      ((and "pending" (guard (member visibility '(nil "local"))))
+       (t3-shell-requests--card
+        "Move this thread to another machine?"
+        (list (when-let* ((label (t3-shell-string (alist-get 'label item)))) (concat "The agent suggests " label "."))
+              (and next (concat "It goes on there with: " (t3-shell-ui--first-line next 200))))
+        (list (t3-shell-ui-button "Move… (y)" move "Choose the machine") (t3-shell-ui-button "Not now (n)" decline))
+        "It moves with its conversation and its code, uncommitted changes included. This copy becomes read-only."
+        id 'move `((accept . ,move) (decline . ,decline))))
+      ("pending" (t3-shell-requests--outcome "⋯" (concat title " · Waiting for an answer in the original thread")))
+      ("accepted"
+       (let ((label (or (t3-shell-string (alist-get 'acceptedLabel item)) "another machine"))
+             (failure (t3-shell-string (alist-get 'failure item))))
+         (t3-shell-requests--outcome (if failure "✗" "✓")
+                                     (concat title " · Accepted for " label (if failure (concat ", but it failed: " failure) "")))))
+      ("declined" (t3-shell-requests--outcome "–" (concat title " · Declined")))
+      (_ (t3-shell-requests--outcome "–" (concat title " · Closed"))))))
+
+(defun t3-shell-decline-move-request (item-id)
+  "Leave the thread here, as an answer to the pending request ITEM-ID."
+  (t3-shell-requests--answer (t3-shell-requests--session) "cancel-handoff" `((itemId . ,item-id)) "The thread stays here"))
+
+(defun t3-shell-accept-move-request (item-id)
+  "Choose where the pending request ITEM-ID moves the thread, and move it."
+  (let ((session (t3-shell-requests--session)))
+    (t3-shell-requests--choose-move session (t3-shell-requests--turn-item session item-id))))
+
+;;;###autoload
+(defun t3-shell-move-thread ()
+  "Move this thread, with its conversation and its code, to a linked machine.
+This copy becomes read-only."
+  (interactive nil t3-shell-mode)
+  (t3-shell-requests--choose-move (t3-shell-requests--session) nil))
+
+(defun t3-shell-requests--choose-move (session item)
+  "Ask T3 where SESSION's thread can go, then move it there.
+This answers the request ITEM when it is non-nil."
+  (message "Asking the linked machines…")
+  (t3-shell-session-call session "handoff-options" nil
+                         (lambda (result failure)
+                           (if failure (message "T3: %s" failure)
+                             (t3-shell--continue-later #'t3-shell-requests--move session item
+                                                       (append (alist-get 'options result) nil))))))
+
+(defun t3-shell-requests--move-projects (target)
+  "The projects on machine TARGET a thread can move into.
+T3 names those with this repository; the others are known here when Emacs is
+connected to that machine too."
+  (let ((named (append (alist-get 'projectChoices target) nil))
+        (env (seq-find (lambda (env) (equal (alist-get 'environmentId target) (t3-shell-env-id env))) (t3-shell-connected-environments))))
+    (append named (seq-remove (lambda (project) (seq-some (lambda (other) (equal (alist-get 'id project) (alist-get 'id other))) named))
+                              (and env (t3-shell-projects env))))))
+
+(defun t3-shell-requests--move (session item options)
+  "Move SESSION to one of the machines OPTIONS.
+This answers the request ITEM when it is non-nil."
+  (let* ((open (or (seq-filter (lambda (option) (or (null (alist-get 'reason option))
+                                                    (t3-shell-truthy (alist-get 'projectSelectionRequired option))))
+                               options)
+                   (user-error "No linked machine can take this thread%s"
+                               (if options
+                                   (concat ": " (mapconcat (lambda (o) (format "%s: %s" (alist-get 'label o) (alist-get 'reason o)))
+                                                           options "; "))
+                                 ": link one in T3's settings first"))))
+         (wanted (seq-find (lambda (option) (equal (alist-get 'environmentId item) (alist-get 'environmentId option))) open))
+         (target (seq-find (let ((label (completing-read "Move to machine: " (mapcar (lambda (o) (alist-get 'label o)) open)
+                                                         nil t nil nil
+                                                         ;; Several and no suggestion: none is the obvious one.
+                                                         (alist-get 'label (or wanted (and (null (cdr open)) (car open)))))))
+                             (lambda (option) (equal label (alist-get 'label option))))
+                           open))
+         (environment (alist-get 'environmentId target))
+         ;; The project the agent named holds only for the machine it named.
+         (project (or (and (equal environment (alist-get 'environmentId item)) (t3-shell-string (alist-get 'projectId item)))
+                      (and (t3-shell-truthy (alist-get 'projectSelectionRequired target))
+                           (let ((choices (mapcar (lambda (choice)
+                                                    (cons (format "%s · %s" (alist-get 'title choice) (alist-get 'workspaceRoot choice))
+                                                          (alist-get 'id choice)))
+                                                  (t3-shell-requests--move-projects target))))
+                             (unless choices
+                               (user-error "%s" (or (alist-get 'reason target) "No project is available on that machine")))
+                             (cdr (assoc (completing-read (format "Project on %s: " (alist-get 'label target)) choices nil t)
+                                         choices)))))))
+    (when (yes-or-no-p (format "Move this thread, with its uncommitted changes, to %s? " (alist-get 'label target)))
+      (t3-shell-requests--answer session "start-handoff"
+                                 `(,@(and item `((itemId . ,(alist-get 'id item)))) (environmentId . ,environment)
+                                   ,@(and project `((projectId . ,project))))
+                                 (format "Moving the thread to %s" (alist-get 'label target))))))
+
+(defun t3-shell-requests--handoff (session)
+  "Where SESSION's thread is moving or has moved, or nil."
+  (alist-get 'handoff (t3-shell-session-row session)))
+
+(defun t3-shell-requests-check-moved (session)
+  "Refuse a prompt for SESSION when its thread moves away or is gone."
+  (let ((move (t3-shell-requests--handoff session)))
+    (when (member (alist-get 'state move) '("departing" "departed"))
+      (user-error "This thread %s %s; your text was not sent"
+                  (if (equal "departed" (alist-get 'state move)) "continues on" "is moving to") (alist-get 'label move)))))
+
+(defun t3-shell-requests-move-block (session)
+  "The notice of a move of SESSION's thread, or nil.
+It stands above the prompt, as stock's ThreadHandoffBanner does."
+  (let* ((move (t3-shell-requests--handoff session)) (label (alist-get 'label move))
+         (origin (alist-get 'linkOrigin (t3-shell-session-row session)))
+         (cancel (lambda (done)
+                   (t3-shell-requests--answer session "cancel-handoff" `((handoffId . ,(alist-get 'handoffId move))) done)))
+         (block (lambda (text face &rest buttons)
+                  (concat (propertize (concat "  " text) 'face face) "\n"
+                          (if (remq nil buttons) (concat "  " (string-join (remq nil buttons) "  ") "\n") "") "\n"))))
+    (pcase (alist-get 'state move)
+      ("pending" (funcall block (format "⇄ Moving to %s when this turn ends. A message keeps it here." label) 't3-shell-dim
+                          (t3-shell-ui-button "Keep it here" (lambda () (funcall cancel "The thread stays here")))))
+      ("departing" (funcall block (format "⇄ Moving to %s…" label) 't3-shell-dim))
+      ("departed"
+       (let ((env (seq-find (lambda (env) (equal (alist-get 'environmentId move) (t3-shell-env-id env))) (t3-shell-connected-environments))))
+         (funcall block (concat (format "⇄ This thread continues on %s. This copy is read-only." label)
+                                (if env "" (substitute-command-keys "  (\\[t3-shell-connect] connects to that machine)")))
+                  'warning
+                  (and env (t3-shell-ui-button (concat "Open on " label)
+                                               (lambda () (t3-shell-open-thread env (alist-get 'threadId move) t)))))))
+      ("failed" (funcall block (format "✗ Could not move to %s: %s" label (alist-get 'lastError move)) 't3-shell-failed
+                         (t3-shell-ui-button "Try again" #'t3-shell-move-thread)
+                         (t3-shell-ui-button "Dismiss" (lambda () (funcall cancel "Dismissed")))))
+      ;; Stock's threadAwaitsAdoption: moved here over a link below full access.
+      ((guard (and origin (string-prefix-p "thread:import:" (or (t3-shell-session-thread-id session) ""))
+                   (not (equal "full-access" (alist-get 'access origin)))
+                   (not (t3-shell-truthy (alist-get 'adopted origin)))))
+       (funcall block (format "⇄ Moved here from %s over a limited link: its agent can change only what that machine started here."
+                              (alist-get 'label origin))
+                't3-shell-dim
+                (t3-shell-ui-button "Make it a normal thread"
+                                    (lambda () (t3-shell-requests--answer session "adopt-handoff" nil "This is a normal thread now"))))))))
+
+;;;; Signing in to an MCP server
+
+(defun t3-shell-requests-mcp-sign-in (server provider-thread)
+  "Sign in to MCP SERVER for the agent session PROVIDER-THREAD.
+Open its page in a browser.  When the browser runs on another machine than the
+agent, the last page it opens does not load; its address, pasted here, ends the
+sign-in."
+  (let ((session (t3-shell-requests--session)) (target `((server . ,server) (providerThreadId . ,provider-thread))))
+    (t3-shell-session-call
+     session "mcp-sign-in" target
+     (lambda (result failure)
+       (let ((url (t3-shell-string (alist-get 'authorizationUrl result))))
+         (cond (failure (message "T3: %s" failure))
+               ((not url) (message "Already signed in to %s" server))
+               (t (t3-shell--continue-later #'t3-shell-requests--finish-mcp-sign-in session target url))))))))
+
+(defun t3-shell-requests--finish-mcp-sign-in (session target url)
+  "Open URL, then end SESSION's sign-in to TARGET with the address it led to."
+  (browse-url url)
+  ;; The address carries a code: keep it out of the history.
+  (let ((address (let ((history-add-new-input nil))
+                   (string-trim (read-string "Approve in the browser, then paste the address of the page it ends on: ")))))
+    (when (string-empty-p address) (user-error "Not signed in; the button starts over"))
+    (t3-shell-requests--answer session "mcp-sign-in-complete" `(,@target (callbackUrl . ,address))
+                               (format "Signed in to %s" (alist-get 'server target)))))
 
 (provide 't3-shell-requests)
 ;;; t3-shell-requests.el ends here

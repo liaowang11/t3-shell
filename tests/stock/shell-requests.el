@@ -1,4 +1,4 @@
-;;; shell-requests.el --- T3 Shell: answer secret and link request cards -*- lexical-binding: t; -*-
+;;; shell-requests.el --- T3 Shell: answer secret, report, link and move request cards -*- lexical-binding: t; -*-
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
 
 (defun t3-shell-test-press-last (shell label)
@@ -48,6 +48,22 @@
      (t3-shell-test-wait "the declined outcome" (lambda () (t3-shell-test-text shell "Declined token · Declined")) 60)
      (t3-shell-test-wait "the agent to continue" (lambda () (t3-shell-test-text shell "SECRET-DECLINED-REPLY")) 90)
      (princ "Declined a secret request from its card.\n")
+     ;; Report to the T3 team: read all of it, then do not send it.
+     (t3-shell-test-type shell "report: ask")
+     (t3-shell-test-wait "the report card" (lambda () (t3-shell-test-text shell "Send this report to the T3 team?")) 90)
+     (t3-shell-test-wait "REPORT-ASKED" (lambda () (t3-shell-test-text shell "REPORT-ASKED")) 90)
+     (dolist (text '("Kind: Confusing" "Expected: A clear fixture" "Happened: An unclear fixture" "Nothing leaves your machine unless you send it."))
+       (unless (t3-shell-test-text shell text) (error "The report card lacks %s" text)))
+     (t3-stock-snap "02b-report-card" :path (t3-shell-test-web-path shell) :waitText "Send this report")
+     (save-window-excursion
+       (t3-shell-test-press-last shell "View (v)")
+       (let ((view (seq-find (lambda (buffer) (string-prefix-p "*T3 Report" (buffer-name buffer))) (buffer-list))))
+         (dolist (text '("An unclear fixture" "Outline of the recent turns" "Turn 1 · You · " "only if you include the conversation"))
+           (unless (with-current-buffer view (string-search text (buffer-string))) (error "The report view lacks %s" text)))
+         (kill-buffer view)))
+     (t3-shell-test-press-last shell "Don't send")
+     (t3-shell-test-wait "the unsent outcome" (lambda () (t3-shell-test-text shell "– Feedback for the T3 team · Not sent")) 60)
+     (princ "Read a report to the T3 team in full and declined to send it.\n")
      ;; Link: decline one request.
      (t3-shell-test-type shell "link: decline")
      (t3-shell-test-wait "the link card" (lambda () (t3-shell-test-text shell "Link a machine to this environment")) 90)
@@ -87,4 +103,32 @@
      (t3-shell-test-wait "stock's linked outcome row" (lambda () (>= (t3-shell-test-count shell "✓ Linked ") 2)) 60)
      (t3-stock-snap "04-linked" :path (t3-shell-test-web-path shell) :waitText "LINK-PEER-ASKED")
      (princ "Linked the peer server from a link card with an address and its pairing code.\n")
+     ;; Move the thread: stay the first time.
+     (t3-shell-test-type shell "move: stay")
+     (t3-shell-test-wait "the move card" (lambda () (t3-shell-test-text shell "Move this thread to another machine?")) 90)
+     (t3-shell-test-wait "MOVE-STAY-ASKED" (lambda () (t3-shell-test-text shell "MOVE-STAY-ASKED")) 90)
+     (t3-stock-snap "05-move-card" :path (t3-shell-test-web-path shell) :waitText "Move this thread to another machine")
+     (t3-shell-test-press-last shell "Not now")
+     (t3-shell-test-wait "the thread to stay" (lambda () (t3-shell-test-text shell "– Move this thread · Declined")) 60)
+     ;; Then move it to the peer, whose project has the same repository.
+     (t3-shell-test-type shell "move: go")
+     (t3-shell-test-wait "MOVE-GO-ASKED" (lambda () (t3-shell-test-text shell "MOVE-GO-ASKED")) 90)
+     (let (asked)
+       (cl-letf (((symbol-function 'completing-read)
+                  (lambda (prompt collection &rest _)
+                    (setq asked (cons prompt (all-completions "" collection)))
+                    (cadr asked)))
+                 ((symbol-function 'yes-or-no-p) (lambda (&rest _) t)))
+         (t3-shell-test-press-last shell "Move…")
+         (t3-shell-test-wait "the move to be accepted"
+                             (lambda () (equal "accepted" (t3-shell-test-status-of shell "handoff_request" 1 'handoffStatus))) 90))
+       (unless (and (string-prefix-p "Move to machine" (car asked)) (= 2 (length asked))) (error "Unexpected machines: %S" asked)))
+     (t3-shell-test-wait "the accepted line" (lambda () (t3-shell-test-text shell "✓ Move this thread · Accepted for ")) 60)
+     (t3-stock-snap "06-moved" :path (t3-shell-test-web-path shell))
+     (t3-shell-test-wait "the thread to be away"
+                         (lambda () (t3-shell-test-text shell "This copy is read-only.")) 120)
+     (t3-stock-snap "07-departed" :path (t3-shell-test-web-path shell))
+     (when (condition-case nil (progn (t3-shell-test-type shell "anyone there?") t) (user-error nil))
+       (error "The copy left behind took a prompt"))
+     (princ "Kept a thread here, then moved it to the peer; the copy left behind says where it went and takes no prompt.\n")
      (princ "PASS shell-requests\n"))))

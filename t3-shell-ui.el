@@ -184,6 +184,7 @@ state."
     ("failed" (propertize "✗" 'face 't3-shell-failed))
     ("cancelled" (propertize "⊘" 'face 't3-shell-dim))
     ("interrupted" (propertize "⏹" 'face 't3-shell-dim))
+    ("declined" (propertize "–" 'face 't3-shell-dim))
     (_ (propertize "•" 'face 't3-shell-dim))))
 
 (defun t3-shell-status-glyph (status &optional kind unread)
@@ -345,7 +346,19 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
 
 (defun t3-shell-ui--settled-face (status)
   "`t3-shell-activity-settled' when STATUS is finished without failing."
-  (and (member status '("completed" "idle" "cancelled" "interrupted")) 't3-shell-activity-settled))
+  (and (member status '("completed" "idle" "cancelled" "interrupted" "declined")) 't3-shell-activity-settled))
+
+(defun t3-shell-ui--tool-status (item)
+  "How tool ITEM ended, which its status alone does not always say.
+A command that ran to its end may have failed: its exit code decides, else what
+T3 read in its output.  One you did not allow is declined, not stopped."
+  (let ((status (alist-get 'status item)) (exit (alist-get 'exitCode item)))
+    (cond ((and (equal status "completed") (equal "command_execution" (alist-get 'type item))
+                (if (integerp exit) (not (zerop exit)) (t3-shell-truthy (alist-get 'outputIndicatesFailure item))))
+           "failed")
+          ((and (member status '("cancelled" "interrupted")) (equal "declined" (alist-get 'toolNonExecutionKind item)))
+           "declined")
+          (t status))))
 
 (defconst t3-shell-ui--tool-types
   '("command_execution" "file_change" "file_search" "web_search" "dynamic_tool" "subagent" "reasoning"))
@@ -677,7 +690,7 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
       ("reasoning"
        (list "Thinking" nil nil (propertize (or (alist-get 'text item) "") 'face 't3-shell-thinking)))
       ((guard (t3-shell-ui--t3-tool (alist-get 'toolName item)))
-       (list "T3" (t3-shell-ui--t3-tool-sentence (t3-shell-ui--t3-tool (alist-get 'toolName item)) (alist-get 'status item)) nil
+       (list "T3" (t3-shell-ui--t3-tool-sentence (t3-shell-ui--t3-tool (alist-get 'toolName item)) (t3-shell-ui--tool-status item)) nil
              (concat (t3-shell-ui--tool-input item) (t3-shell-ui--tool-result item))))
       (_
        (list (t3-shell-ui--in-checkout (or title (alist-get 'toolName item) "Tool"))
@@ -1112,6 +1125,10 @@ The question text and its answer, else \"Input requested\"."
                                    (t "")))))
             "\n\n")))
 
+(defun t3-shell-ui-question-closed-p (question)
+  "Non-nil when QUESTION takes only its options, not an answer of your own."
+  (eq :false (alist-get 'allowCustomAnswer question)))
+
 (defun t3-shell-ui--question-lines (question request-id single picked)
   "Lines of QUESTION on the card of REQUEST-ID.
 SINGLE means its card asks nothing else and takes one answer, so choosing an
@@ -1119,7 +1136,12 @@ option sends it.  Else an option is marked, and PICKED lists those that are."
   (let* ((id (alist-get 'id question))
          (marks (if (t3-shell-truthy (alist-get 'multiSelect question)) '("☑ " . "☐ ") '("● " . "○ ")))
          (header (t3-shell-string (alist-get 'header question)))
-         (lines (list (concat (and header (concat (propertize header 'face 'bold) "  ")) (alist-get 'question question)))))
+         (least (alist-get 'minSelections question))
+         (draft (t3-shell-string (alist-get 'initialAnswer question)))
+         (lines (list (concat (and header (concat (propertize header 'face 'bold) "  ")) (alist-get 'question question)
+                              (if (eq :false (alist-get 'required question)) (propertize "  Optional" 'face 't3-shell-dim) "")
+                              (if (and least (> least 1)) (propertize (format "  Choose at least %d" least) 'face 't3-shell-dim) "")))))
+    (when draft (push (propertize (concat "  Suggested: " (t3-shell-ui--first-line draft 120)) 'face 't3-shell-dim) lines))
     (cl-loop for option in (alist-get 'options question)
              for n from 1
              do (let* ((n n) (label (alist-get 'label option)) (on (member label picked)))
@@ -1128,9 +1150,14 @@ option sends it.  Else an option is marked, and PICKED lists those that are."
                                 (propertize label 'face 't3-shell-button 'mouse-face 'highlight
                                             't3-shell-action (if single (lambda () (t3-shell-answer-digit request-id n))
                                                                (lambda () (t3-shell-pick-answer request-id id n))))
-                                (if-let* ((d (t3-shell-string (alist-get 'description option))))
+                                (if-let* ((d (t3-shell-string (alist-get 'description option)))
+                                          ;; Some agents fill it with the label.
+                                          ((not (equal (string-trim d) (string-trim label)))))
                                     (propertize (concat " — " d) 'face 't3-shell-dim) ""))
-                        lines)))
+                        lines)
+                  (when-let* ((preview (t3-shell-string (alist-get 'preview option))))
+                    (dolist (line (t3-shell-ui--capped-lines (format "preview:%s:%s:%d" request-id id n) preview))
+                      (push (concat "     │ " (propertize line 'face 't3-shell-markdown-code)) lines)))))
     (mapcar (lambda (line) (propertize line 't3-shell-question id)) (nreverse lines))))
 
 (defun t3-shell-ui--question-digits (box from to keymap actions options choose)
@@ -1166,11 +1193,15 @@ PICKS maps the ids of its questions to the labels chosen so far."
                                       (list "")))
                             questions))
              (options (seq-some (lambda (question) (alist-get 'options question)) questions))
+             ;; T3 closes a question only when the agent does not wait on it.
+             (dismiss (and (equal "message" (t3-shell-get pending 'responseCapability 'type))
+                           (lambda () (t3-shell-dismiss-question request-id))))
              (buttons (t3-shell-ui--button-lines
-                       (list (propertize (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id)))
+                       (cons (propertize (t3-shell-ui-button "Answer (y)" (lambda () (t3-shell-answer request-id)))
                                          't3-shell-request-answer t)
-                             (t3-shell-ui-button "Dismiss (d)" (lambda () (t3-shell-dismiss-question request-id))))))
-             (hint (cond ((and single options) "Press a number, or type your own answer at the prompt.")
+                             (and dismiss (list (t3-shell-ui-button "Dismiss (d)" dismiss))))))
+             (hint (cond ((and single options (t3-shell-ui-question-closed-p (car questions))) "Press a number.")
+                         ((and single options) "Press a number, or type your own answer at the prompt.")
                          (single "Type your answer at the prompt.")
                          (options "Press numbers to choose, then answer.")))
              (box (t3-shell-ui--box "? Question" (append (when owner (list (concat "Answer goes to: " owner)))
@@ -1178,10 +1209,10 @@ PICKS maps the ids of its questions to the labels chosen so far."
                                                          (and hint (list (propertize hint 'face 't3-shell-dim))))))
              (map (make-sparse-keymap))
              (actions `((accept . ,(lambda () (t3-shell-answer request-id)))
-                        (decline . ,(lambda () (t3-shell-dismiss-question request-id))))))
+                        ,@(and dismiss `((decline . ,dismiss))))))
         (set-keymap-parent map t3-shell-ui-button-map)
         (define-key map (kbd "y") (lambda () (interactive) (t3-shell-answer request-id)))
-        (define-key map (kbd "d") (lambda () (interactive) (t3-shell-dismiss-question request-id)))
+        (when dismiss (define-key map (kbd "d") (lambda () (interactive) (funcall dismiss))))
         (add-text-properties 0 (length box) (list 't3-shell-request request-id 't3-shell-request-kind 'question
                                                   't3-shell-request-actions actions 'keymap map)
                              box)
@@ -1264,6 +1295,24 @@ a shell prefix, matching `agent-shell' viewports.")
         text)
     text))
 
+(defun t3-shell-ui--model-switch (item)
+  "What the model change recorded on user message ITEM changed, or nil.
+Stock's resolveModelSwitchChange: the model, its effort, or both."
+  (when-let* ((switch (alist-get 'modelSwitch item)))
+    (let* ((effort (lambda (selection)
+                     (seq-some (lambda (option)
+                                 (and (member (alist-get 'id option) '("reasoningEffort" "effort" "reasoning" "variant" "reasoning_effort"
+                                                                     "thinking_level" "thought_level" "thinking"))
+                                      (t3-shell-string (alist-get 'value option))))
+                               (alist-get 'options selection))))
+           (from (alist-get 'from switch)) (to (alist-get 'to switch))
+           (old (alist-get 'model from)) (new (alist-get 'model to))
+           (old-effort (funcall effort from)) (new-effort (funcall effort to))
+           (effort-changed (and old-effort new-effort (not (equal old-effort new-effort)))))
+      (cond ((not (equal old new))
+             (if effort-changed (format "%s %s → %s %s" old old-effort new new-effort) (format "%s → %s" old new)))
+            (effort-changed (format "Effort %s → %s" old-effort new-effort))))))
+
 (defun t3-shell-ui--user-block (item)
   (let* ((text (t3-shell-ui-strip-bootstrap (or (alist-get 'text item) "")))
          (records (append (alist-get 'records (alist-get 'context item)) nil))
@@ -1293,6 +1342,9 @@ a shell prefix, matching `agent-shell' viewports.")
                                                 (or (alist-get 'startedAt item) (alist-get 'updatedAt item)))
                         't3-shell-turn t)
             (if files (concat (propertize (concat meta-pad "◈ ") 'face 't3-shell-dim) (string-join files ", ") "\n") "")
+            (if-let* ((change (t3-shell-ui--model-switch item)))
+                (propertize (concat meta-pad "⇄ " change "\n") 'face 't3-shell-dim 'help-echo "This prompt changed the model")
+              "")
             ;; Stock UserMessageIntentMarker.
             (if (member (alist-get 'inputIntent item) '("steer" "promoted_queued_to_steer"))
                 (propertize (if (equal (alist-get 'status item) "pending")
@@ -1340,20 +1392,106 @@ What follows the last block, such as the prompt, counts as one."
                        steps "")
             "\n")))
 
+(declare-function t3-shell-force-stop "t3-shell")
+(declare-function t3-shell-requests-mcp-sign-in "t3-shell-requests")
+
+(defun t3-shell-ui--capped-lines (key text)
+  "The lines of TEXT, those after the eighth folded away under KEY."
+  (let* ((lines (split-string (string-trim-right text) "\n")) (hidden (- (length lines) 8)))
+    (append (seq-take lines 8)
+            (when (> hidden 0)
+              (butlast
+               (split-string (t3-shell-ui-fragment key nil (format "%d more line%s" hidden (if (= hidden 1) "" "s")) nil nil
+                                                   (string-join (nthcdr 8 lines) "\n") t)
+                             "\n"))))))
+
 (defun t3-shell-ui--error-block (item)
+  "The row of error ITEM: a box when it ended something.
+A provider's retry that still runs, worked or was stopped is a notice."
   (let* ((failure (alist-get 'failure item))
          (message (or (alist-get 'message failure) (alist-get 'detail failure) "The provider reported an error."))
-         (lines (split-string (string-trim-right message) "\n")) (hidden (- (length lines) 8)))
-    (t3-shell-ui--box (propertize "✗ Error" 'face 't3-shell-error-box)
-                      (append (seq-take lines 8)
-                              (when (> hidden 0)
-                                (butlast
-                                 (split-string (t3-shell-ui-fragment
-                                                (concat "error:" (alist-get 'id item)) nil
-                                                (format "%d more line%s" hidden (if (= hidden 1) "" "s")) nil nil
-                                                (string-join (nthcdr 8 lines) "\n") t)
-                                               "\n"))))
-                      't3-shell-error-box)))
+         (retry (alist-get 'retry item))
+         (tries (when-let* ((n (alist-get 'attempt retry)))
+                  (if (numberp (alist-get 'maxAttempts retry)) (format "%d/%d" n (alist-get 'maxAttempts retry)) (format "%d" n))))
+         (status (alist-get 'status item))
+         (page (t3-shell-string (alist-get 'verificationUrl failure))))
+    (cond
+     ((and tries (equal status "running"))
+      (let ((delay (alist-get 'retryDelayMs retry)))
+        (t3-shell-ui--notice (format "↻ Retrying the provider (%s)%s: %s" tries
+                                     (if (and (numberp delay) (> delay 0)) (concat " in " (t3-shell-ui-format-duration delay)) "")
+                                     (t3-shell-ui--first-line message 120))
+                             'warning)))
+     ((and tries (equal status "completed"))
+      (t3-shell-ui--notice (format "✓ The provider recovered after %s %s" tries (if (equal tries "1") "retry" "retries"))))
+     ((and tries (member status '("cancelled" "interrupted")))
+      (t3-shell-ui--notice (format "⏹ Provider retry stopped (%s)" tries)))
+     (t
+      (concat
+       (t3-shell-ui--box (propertize (if tries (format "✗ Error after %s %s" tries (if (equal tries "1") "retry" "retries")) "✗ Error")
+                                     'face 't3-shell-error-box)
+                         (append (t3-shell-ui--capped-lines (concat "error:" (alist-get 'id item)) message)
+                                 ;; Google holds an account back until its owner confirms on this page.
+                                 (and page (list (t3-shell-ui-button "Verify Google account" (lambda () (browse-url page)) page))))
+                         't3-shell-error-box)
+       "\n")))))
+
+(defun t3-shell-ui-format-tokens (n)
+  "N tokens in short: 950, 9.4k, 180k or 1.2m."
+  (cond ((< n 1000) (format "%d" n))
+        ((< n 9950) (format "%.1fk" (/ n 1000.0)))
+        ((< n 999500) (format "%dk" (round n 1000)))
+        (t (format "%.1fm" (/ n 1000000.0)))))
+
+(defun t3-shell-ui--compaction (item)
+  "The notice of compaction ITEM."
+  (let ((before (alist-get 'beforeTokenCount item)) (after (alist-get 'afterTokenCount item)))
+    (pcase (alist-get 'status item)
+      ("failed" (t3-shell-ui--notice "✗ Could not compact the conversation" 't3-shell-failed))
+      ((or "cancelled" "interrupted") (t3-shell-ui--notice "⏹ Compaction stopped"))
+      ((or "running" "pending" "waiting") (t3-shell-ui--notice "⇣ Compacting the conversation…"))
+      (_ (t3-shell-ui--notice
+          (concat "⇣ Conversation compacted"
+                  (if (and (numberp before) (numberp after))
+                      (format " · %s → %s tokens" (t3-shell-ui-format-tokens before) (t3-shell-ui-format-tokens after))
+                    "")))))))
+
+(defun t3-shell-ui--handoff (item)
+  "The notice of handoff ITEM: the thread's context goes to another model."
+  (let ((to (or (t3-shell-string (alist-get 'toModel item)) "another model"))
+        (from (t3-shell-string (alist-get 'model (car (append (alist-get 'fromModelSelections item) nil))))))
+    (pcase (alist-get 'status item)
+      ("failed" (t3-shell-ui--notice (format "✗ Could not hand off to %s" to) 't3-shell-failed))
+      ((or "running" "pending" "waiting") (t3-shell-ui--notice (format "⇄ Handing off to %s…" to)))
+      (_ (t3-shell-ui--notice (format "⇄ Handed off %sto %s" (if from (format "from %s " from) "") to))))))
+
+(defun t3-shell-ui--stop-request (item projection)
+  "The notice of stop request ITEM in PROJECTION.
+When the agent does not answer the stop, offer to kill its processes."
+  (let ((run-id (alist-get 'runId item)))
+    (if (or (not (t3-shell-string (alist-get 'unresponsiveAt item)))
+            (equal "cancelled" (alist-get 'status item))
+            (seq-some (lambda (row)
+                        (let ((other (alist-get 'item row)))
+                          (and (equal "run_interrupt_result" (alist-get 'type other)) (equal run-id (alist-get 'runId other)))))
+                      (alist-get 'visibleTurnItems projection)))
+        (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item)))
+      (propertize
+       (concat (t3-shell-ui--notice "⚠ The agent does not answer the stop. Its machine may be short on memory." 'warning)
+               "  " (t3-shell-ui-button "Force stop" (lambda () (t3-shell-force-stop run-id)) "Kill the agent's processes") "\n")
+       't3-shell-notice t))))
+
+(defun t3-shell-ui--system-notice (item)
+  "The notice of ITEM.
+When an MCP server needs a sign-in, offer it."
+  (let ((text (t3-shell-ui--notice (or (alist-get 'message item) (alist-get 'title item) "")))
+        (server (t3-shell-string (t3-shell-get item 'mcpSignIn 'server)))
+        (provider-thread (t3-shell-string (alist-get 'providerThreadId item))))
+    (if (not (and server provider-thread)) text
+      (propertize (concat text "  " (t3-shell-ui-button "Sign in" (lambda () (t3-shell-requests-mcp-sign-in server provider-thread))
+                                                        (format "Sign in to %s in your browser" server))
+                          "\n")
+                  't3-shell-notice t))))
 
 (defvar t3-shell-ui-checkpoint-files-shown 8 "How many changed files a checkpoint card lists.")
 
@@ -1440,6 +1578,8 @@ What follows the last block, such as the prompt, counts as one."
 (declare-function t3-shell-open-html-render "t3-shell")
 (declare-function t3-shell-requests-secret-card "t3-shell-requests")
 (declare-function t3-shell-requests-link-card "t3-shell-requests")
+(declare-function t3-shell-requests-feedback-card "t3-shell-requests")
+(declare-function t3-shell-requests-move-card "t3-shell-requests")
 (declare-function t3-shell-open-child-thread "t3-shell")
 
 ;;;; Turn timing (stock MessagesTimeline "Worked for", TimelineWorkGroupRows "Working for")
@@ -1523,6 +1663,7 @@ That is the target of the last quote or search jump. Stock's revealedMessageId."
 
 (defconst t3-shell-ui--zen-types
   '("user_message" "proposed_plan" "compaction" "fork" "handoff" "link_request" "secret_request"
+    "feedback_request" "handoff_request"
     "run_interrupt_request" "run_interrupt_result" "user_input_request" "approval_request" "error"
     "system_notice" "notification" "checkpoint" "todo_list")
   "Rows Zen keeps besides final answers.")
@@ -1561,7 +1702,7 @@ Like stock, workspace preparation is hidden unless it deferred work."
          (lambda (row)
            (let* ((item (alist-get 'item row)) (type (alist-get 'type item))
                   (tool (member type t3-shell-ui--tool-types))
-                  (failed (or (equal (alist-get 'status item) "failed") (member (alist-get 'sourceItemId row) failures))))
+                  (failed (or (equal (t3-shell-ui--tool-status item) "failed") (member (alist-get 'sourceItemId row) failures))))
              (pcase mode
                ('hide-successful (or (not tool) failed (not (equal (alist-get 'status item) "completed"))))
                ('hide-all (not tool))
@@ -1710,10 +1851,11 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
            (when group
              (let* ((items (nreverse group))
                     (key (concat "g:" (alist-get 'id (car items))))
-                    (statuses (mapcar (lambda (item) (alist-get 'status item)) items))
+                    (statuses (mapcar #'t3-shell-ui--tool-status items))
                     (running (seq-intersection statuses '("running" "pending" "waiting")))
                     (failed (seq-count (lambda (status) (equal status "failed")) statuses))
                     (stopped (seq-count (lambda (status) (member status '("interrupted" "cancelled"))) statuses))
+                    (declined (seq-count (lambda (status) (equal status "declined")) statuses))
                     (status (cond (running "running")
                                   ((seq-every-p (lambda (s) (equal s (car statuses))) statuses) (car statuses))
                                   (t "mixed")))
@@ -1729,9 +1871,9 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                                                  (t3-shell-ui--folded-p (concat "i:" (alist-get 'id item)) t))
                                        (push (gethash (alist-get 'id item) rows-by-id) t3-shell-ui--wanted-details)))
                                    (t3-shell-ui-fragment (concat "i:" (alist-get 'id item))
-                                                         (t3-shell-ui--icon (alist-get 'status item))
+                                                         (t3-shell-ui--icon (t3-shell-ui--tool-status item))
                                                          label title right body t
-                                                         (t3-shell-ui--settled-face (alist-get 'status item)))))
+                                                         (t3-shell-ui--settled-face (t3-shell-ui--tool-status item)))))
                                items "")))
                (if (= (length items) 1)
                    (push (cons key (concat children "\n")) blocks)
@@ -1740,7 +1882,8 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                                       key (t3-shell-ui--icon status) (t3-shell-ui-activity-summary items) nil
                                       (and (equal status "mixed")
                                            (string-join (delq nil (list (and (> failed 0) (format "%d failed" failed))
-                                                                        (and (> stopped 0) (format "%d stopped" stopped))))
+                                                                        (and (> stopped 0) (format "%d stopped" stopped))
+                                                                        (and (> declined 0) (format "%d declined" declined))))
                                                         ", "))
                                       children default-closed
                                       (t3-shell-ui--settled-face status))
@@ -1833,9 +1976,9 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                            ("user_input_request"
                             (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner
                                                         (cdr (assoc (alist-get 'requestId item) (plist-get context :picks)))))
-                           ("error" (concat (t3-shell-ui--error-block item) "\n"))
+                           ("error" (t3-shell-ui--error-block item))
                            ("checkpoint" (t3-shell-ui--checkpoint-block item))
-                           ("run_interrupt_request" (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item))))
+                           ("run_interrupt_request" (t3-shell-ui--stop-request item projection))
                            ("run_interrupt_result" (t3-shell-ui--notice (concat "⏹ " (alist-get 'message item))))
                            ("notification"
                             ;; Stock's work row for a background outcome: its summary, and what it
@@ -1848,14 +1991,15 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                                                                 (t3-shell-ui--output detail) t 't3-shell-dim)
                                           "\n")
                                 (t3-shell-ui--notice (concat icon " " summary)))))
-                           ("system_notice"
-                            (t3-shell-ui--notice (or (alist-get 'message item) (alist-get 'title item) "")))
-                           ("compaction" (t3-shell-ui--notice "⇣ Conversation compacted"))
-                           ("handoff" (t3-shell-ui--notice (format "⇄ Handed off to %s" (or (alist-get 'toModel item) "another model"))))
+                           ("system_notice" (t3-shell-ui--system-notice item))
+                           ("compaction" (t3-shell-ui--compaction item))
+                           ("handoff" (t3-shell-ui--handoff item))
                            ("fork" (t3-shell-ui--notice (concat "⑂ " (or (t3-shell-string (alist-get 'title item)) "Forked"))))
                            ("thread_created" (t3-shell-ui--notice (format "⑂ Started thread with %s" (alist-get 'targetModel item))))
                            ("secret_request" (t3-shell-requests-secret-card item (alist-get 'visibility row)))
-                           ("link_request" (t3-shell-requests-link-card item (alist-get 'visibility row))))))
+                           ("link_request" (t3-shell-requests-link-card item (alist-get 'visibility row)))
+                           ("feedback_request" (t3-shell-requests-feedback-card item (alist-get 'visibility row)))
+                           ("handoff_request" (t3-shell-requests-move-card item (alist-get 'visibility row))))))
               ;; At-point commands (fork, rewind) read the visible row back from the text.
               (push (cons id (propertize text 't3-shell-work-parent (gethash id parents)
                                          't3-shell-row

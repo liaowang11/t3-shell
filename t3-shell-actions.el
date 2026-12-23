@@ -107,7 +107,7 @@
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
     t3-shell-summarize-to-parent t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive
-    t3-shell-delete t3-shell-links-copy-thread-link t3-shell-new-on-branch t3-shell-choose-branch t3-shell-create-branch)
+    t3-shell-delete t3-shell-move-thread t3-shell-links-copy-thread-link t3-shell-new-on-branch t3-shell-choose-branch t3-shell-create-branch)
   "Thread commands that read the shell's session; a viewport runs them there.")
 
 (defun t3-shell-actions--settings-choices (s)
@@ -155,6 +155,8 @@ Commands at point are offered only in the shell, where point is on a row."
          (if (t3-shell-string (alist-get 'archivedAt thread))
              '(("Restore this archived thread" t3-shell-unarchive))
            '(("Archive this thread" t3-shell-archive)))
+         (when (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
+           '(("Move this thread to another machine" t3-shell-move-thread)))
          '(("Delete this thread" t3-shell-delete))
          (when (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id s))
                     (equal "user_message" (alist-get 'type item)))
@@ -192,7 +194,7 @@ Commands at point are offered only in the shell, where point is on a row."
     ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
      t3-shell-viewport-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
-     t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-delete
+     t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
     ("Destination and model" t3-shell-set-destination t3-shell-choose-branch t3-shell-create-branch t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)

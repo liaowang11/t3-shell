@@ -272,3 +272,95 @@ for (const enabled of [true, false]) {
     });
   }
 }
+
+// Requests a thread puts to the user beside approvals, sent as stock sends them.
+{
+  const sent = () => server.calls.at(-1);
+  let server;
+  const replies = {
+    "orchestration.forceStopThread": { outcome: "killed", sharedWithThreadIds: [] },
+    "provider.mcpSignIn.start": { authorizationUrl: "https://auth.example/x", signedInAt: null },
+    "provider.mcpSignIn.complete": { signedInAt: "2026-12-08T00:00:00.000Z" },
+    "threadHandoff.options": { options: [{ environmentId: "env-2", label: "Laptop", projectId: "p", reason: null }] },
+    "threadHandoff.cancel": {},
+    "threadHandoff.adopt": {},
+  };
+  await scenario("Thread requests reach T3 as stock sends them.", {
+    rpc(frame, send, reply, fail) {
+      if (frame.tag === "agentFeedback.answerRequest") {
+        if (frame.payload.answer === "send") fail({ _tag: "AgentFeedbackRequestError", reason: "feedback_off" });
+        else reply(null);
+        return true;
+      }
+      if (!(frame.tag in replies)) return false;
+      reply(replies[frame.tag]);
+      return true;
+    },
+  }, async ({ server: started, helper }) => {
+    server = started;
+    await helper.request("open", { threadId: "a", keep: true });
+    // CI also builds the helper from T3 versions that lack these.
+    if (["v0.1.11", "v0.1.14"].includes((await helper.request("helper-info")).result.t3CodeTag)) {
+      const { error } = await helper.request("mcp-sign-in", { threadId: "a", providerThreadId: "pt", server: "linear" });
+      assert.ok(error === undefined || /without this action/.test(error), error);
+      return;
+    }
+    const call = async (method, params) => {
+      const reply = await helper.request(method, { threadId: "a", ...params });
+      assert.equal(reply.error, undefined, `${method}: ${reply.error}`);
+      return reply.result;
+    };
+    assert.equal((await call("force-stop", { runId: "r" })).outcome, "killed");
+    assert.deepEqual(sent().payload, { threadId: "a", runId: "r" });
+    const target = { providerThreadId: "pt", server: "linear" };
+    assert.equal((await call("mcp-sign-in", target)).authorizationUrl, "https://auth.example/x");
+    assert.deepEqual(sent().payload, { threadId: "a", ...target });
+    await call("mcp-sign-in-complete", { ...target, callbackUrl: " http://localhost:9/cb?code=1 " });
+    assert.deepEqual(sent().payload, { threadId: "a", ...target, callbackUrl: "http://localhost:9/cb?code=1" });
+    assert.equal((await call("handoff-options", {})).options[0].label, "Laptop");
+    await call("cancel-handoff", { itemId: "h" });
+    assert.deepEqual(sent().payload, { threadId: "a", turnItemId: "h" });
+    await call("cancel-handoff", { handoffId: "move-1" });
+    assert.deepEqual(sent().payload, { threadId: "a", handoffId: "move-1" });
+    await call("adopt-handoff", {});
+    assert.deepEqual([sent().tag, sent().payload], ["threadHandoff.adopt", { threadId: "a" }]);
+    await call("answer-feedback-request", { itemId: "f", answer: "decline", includeConversation: false });
+    assert.deepEqual(sent().payload, { threadId: "a", turnItemId: "f", answer: "decline", includeConversation: false });
+    // T3's own words for a refusal, and no call for an answer it does not know.
+    assert.equal((await helper.request("answer-feedback-request", { threadId: "a", itemId: "f", answer: "send" })).error,
+      "Agent feedback is off, so this report was not sent.");
+    const calls = server.calls.length;
+    assert.match((await helper.request("answer-feedback-request", { threadId: "a", itemId: "f", answer: "maybe" })).error, /Unknown/);
+    assert.equal(server.calls.length, calls);
+  });
+}
+
+// An optional choice left open is not in the answers; one that needs an answer is refused.
+{
+  const projection = threadProjection("a", 1);
+  const questions = [{ id: "one", header: "H", question: "One?", options: [{ label: "A", description: "a" }] },
+    { id: "two", header: "H", question: "Two?", options: [{ label: "B", description: "b" }], required: false }];
+  const item = { ...projection.turnItems[0], type: "user_input_request", status: "waiting", requestId: "q", questions };
+  const commands = [];
+  await scenario("An optional question may be skipped.", {
+    rpc(frame, send, reply) {
+      if (frame.tag === "orchestration.dispatchCommand") {
+        commands.push(frame.payload);
+        reply({ sequence: 2 });
+        return true;
+      }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      send({ kind: "snapshot", snapshotSequence: 1, projection: { ...projection, turnItems: [item],
+        visibleTurnItems: [{ ...projection.visibleTurnItems[0], item }],
+        runtimeRequests: [{ id: "q", nodeId: "n", providerTurnId: null, nativeRequestRef: null,
+          kind: "user_input", status: "pending", responseCapability: { type: "live", providerSessionId: "s" }, createdAt: item.updatedAt, resolvedAt: null }] } },
+      { kind: "synchronized" });
+      return true;
+    },
+  }, async ({ helper }) => {
+    await helper.request("open", { threadId: "a", keep: true });
+    assert.match((await helper.request("answer-questions", { threadId: "a", requestId: "q", answers: { two: "B" } })).error, /requires an answer/);
+    assert.equal((await helper.request("answer-questions", { threadId: "a", requestId: "q", answers: { one: "A" } })).error, undefined);
+    assert.deepEqual(commands.map((command) => command.answers), [{ one: "A" }]);
+  });
+}

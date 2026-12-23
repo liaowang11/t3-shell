@@ -62,6 +62,9 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Tool visibility modes (Show all, Hide successful, Hide all, Zen; `C-c M-v`) | shell-visibility, ERT | 01–03 | done | approvals, questions and errors always show, as stock; a quote or recall jump reveals its hidden target in Zen (stock's revealedMessageId) |
 | `html_render`, `send_to_user`, subagent rows | shell-rows, ERT | 01–03 | done | page: stock frames it inline; T3 Shell shows a page row whose button opens a downloaded local copy in a browser (Emacs cannot run the page). Subagent: stock title and one-line detail; `Open agent thread` opens the child thread. No "Worked for" on page/send-only turns, as stock |
 | Secret and link request cards; T3 tool rows | shell-requests, ERT | 01–04 | done | save (read-passwd, value never reaches the agent or the log), decline, Open host; link: decline, link a second server by address and pairing code, use an existing link, or a server connected in Emacs (mint path untested: loopback). Outcome rows and stock notification summaries; T3 tool rows use stock sentences ("Asking for a secret"). A session without access:write gets the helper's refusal, not stock's "Only a session that manages access" line |
+| Report to the T3 team; move a thread to a linked machine | shell-requests, ERT | 02b, 05–07 | done-unpaired | the report is read in full before it is sent, and the scenario only declines it; the thread is really moved to a second server, and the copy left behind says where it went and takes no prompt |
+| Provider retries, compaction, an unanswered stop (Force stop), MCP sign-in, model changes, background work | ERT, helper fixture | — | done-unpaired | rendered from the fields T3 sends; no provider here raised them live |
+| Question rules: options only, optional, a minimum, a suggested answer, previews | ERT, helper fixture | — | done-unpaired | none of several is a choice of its own, so a stray RET does not send it |
 | Option pickers hide Ultrathink and the Plan agent (`C-c C-t`, `C-c C-s`) | ERT | — | done-unpaired | stock selectableProviderOptionChoices and withoutPlanAgentOption; Ultrathink is typed in the prompt |
 | A draft never launches on a replaced environment | ERT | — | done-unpaired | the draft records its environment id; a different server at the same URL is refused and the prompt kept |
 | Elapsed-time line, model/mode display names | shell-conversation, shell-approvals, ERT | — | done | "Worked for" (tool turns only), "You stopped after", live "Working for Ns" also while blocked; `Opus 5.5 Medium`, Supervised/Auto-accept edits/Auto/Full access |
@@ -155,6 +158,9 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | T3 Connect discovery | external | a relay account: stock's web client fixes its relay URL at build time (`VITE_T3CODE_RELAY_URL`) and the relay needs Clerk JWT, DPoP and trusted TLS, so neither client can be pointed at a local fake |
 
 ## Outside T3 Shell's scope
+
+T3's own workflow runs (their page, definitions and questions) are off by default in T3 and have no
+view here. A paged pull request review (reviewers, labels, viewed files) stays in T3 Code or forge.
 
 Emacs manages appearance and keybindings. T3 Code handles provider installation and sign-in,
 secret stores, devices, guest links, mobile notifications, background service and updates.
