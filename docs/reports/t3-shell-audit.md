@@ -297,3 +297,5 @@ Antigravity showed that a provider could not be signed in to from Emacs at all.
 | --- | --- |
 | The notice of a provider that is not signed in sent you to settings that had no sign-in | `provider-banner-leads-to-its-settings`, `settings-sign-in-shows-its-steps-in-the-view`, `shell-provider-sign-in` |
 | Rows of providers that are off said so three times, and buttons broke in the middle in a narrow window | `settings-provider-rows-say-each-fact-once` |
+| A new thread did not show its provider's notice when that arrived before the draft had a model | `provider-banner-shows-once-the-draft-has-its-model` |
+| Settings opened while T3 still checked its providers kept the first answer ("not installed") until refreshed | `settings-follow-the-providers-of-their-server`, `shell-provider-sign-in` run five at a time |

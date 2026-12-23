@@ -1672,6 +1672,23 @@
         (t3-shell-ui-press)
         (should (equal (list env "agy") opened))))))
 
+;; The notice is there before the draft knows its model, so it matches no provider at first.
+(ert-deftest t3-shell-provider-banner-shows-once-the-draft-has-its-model ()
+  (let* ((t3-shell--provider-banners (make-hash-table :test #'equal))
+         (env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+         (session (t3-shell-session--make :env env)) reply)
+    (puthash "https://one.invalid" '(((instanceId . "agy") (title . "Antigravity is unauthenticated"))) t3-shell--provider-banners)
+    (with-temp-buffer
+      (t3-shell-mode)
+      (setq t3-shell--session session)
+      (setf (t3-shell-session-buffer session) (current-buffer))
+      (cl-letf (((symbol-function 't3-shell-request) (lambda (_env _method _params callback &rest _) (setq reply callback))))
+        (t3-shell-rerender)
+        (should-not (string-search "unauthenticated" (buffer-string)))
+        (t3-shell--load-draft-defaults session)
+        (funcall reply '((defaults (modelSelection (instanceId . "agy") (model . "m")))) nil)
+        (should (string-search "Antigravity is unauthenticated" (buffer-string)))))))
+
 (ert-deftest t3-shell-provider-banners-scope-to-active-provider ()
   (let* ((t3-shell--provider-banners (make-hash-table :test #'equal))
          (t3-shell--sessions nil)

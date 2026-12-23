@@ -299,6 +299,22 @@ Only the agent session that reported it can: open its thread first."
 (defun t3-shell-settings--refresh ()
   (t3-shell-dashboard-read "preferences" nil #'t3-shell-settings--render))
 
+(defun t3-shell-settings--follow (event)
+  "Read the settings views of the server in EVENT again: its providers changed.
+T3 checks them for some seconds after it starts, and says little until then."
+  ;; Each open shell gets this event too; the one without a session is for the rest.
+  (unless (plist-get event :session)
+    (let ((env (plist-get (plist-get event :data) :env)))
+      (dolist (buffer (buffer-list))
+        (with-current-buffer buffer
+          (when (and (derived-mode-p 't3-shell-settings-mode) (eq env t3-shell-dashboard--env)
+                     (eq 'connected (t3-shell-env-state env)) (equal (t3-shell-env-id env) t3-shell-dashboard--id))
+            (t3-shell-settings--refresh)))))))
+
+(defvar t3-shell-settings--subscription
+  (t3-shell-subscribe-to :event "provider-banners" :on-event #'t3-shell-settings--follow)
+  "What keeps the settings views up to date.")
+
 (defun t3-shell-settings--read (row)
   "Read a new value for setting ROW, offering its current value as the default."
   (let ((label (alist-get 'label row)) (value (alist-get 'value row)))

@@ -2259,6 +2259,8 @@ that arrives after the draft moved elsewhere is dropped."
                (when (and (cdr pair) (not (plist-get current (car pair))))
                  (setq current (plist-put current (car pair) (cdr pair)))))
              (setf (t3-shell-session-draft session) current)
+             ;; The model decides which provider's notices the shell shows.
+             (when (buffer-live-p buffer) (with-current-buffer buffer (t3-shell-rerender)))
              (t3-shell--refresh-headers)))))))))
 
 (defun t3-shell-retarget-draft (session env project-id &optional strategy)

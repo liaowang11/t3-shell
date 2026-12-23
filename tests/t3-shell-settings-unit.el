@@ -39,6 +39,23 @@
     ;; Its rows hold buttons: they wrap at words.
     (should word-wrap)))
 
+;; T3 checks its providers for a while after it starts: what it says first is not what holds.
+(ert-deftest t3-shell-settings-follow-the-providers-of-their-server ()
+  (let ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+        (other (t3-shell-env--make :url "https://two.invalid" :name "Two" :id "two" :state 'connected)) (reads 0))
+    (with-temp-buffer
+      (t3-shell-settings-mode)
+      (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one")
+      (cl-letf (((symbol-function 't3-shell-request) (lambda (_env method &rest _) (when (equal method "preferences") (cl-incf reads)))))
+        (t3-shell--emit "provider-banners" nil (list :env other))
+        (should (= 0 reads))
+        (t3-shell--emit "provider-banners" nil (list :env env))
+        (should (= 1 reads))
+        ;; The server went meanwhile: nothing to read, and no error.
+        (setf (t3-shell-env-id env) "another")
+        (t3-shell--emit "provider-banners" nil (list :env env))
+        (should (= 1 reads))))))
+
 (ert-deftest t3-shell-settings-cancel-and-clear-model-in-one-host ()
   (with-temp-buffer
     (t3-shell-settings-mode)
