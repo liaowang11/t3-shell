@@ -191,6 +191,12 @@
     (should (equal '("answer-feedback-request" (itemId . "f") (answer . "send") (includeConversation . :false)) (car calls)))
     (t3-shell-items-test--press "Don't send")
     (should (equal '("answer-feedback-request" (itemId . "f") (answer . "decline") (includeConversation . :false)) (car calls))))
+  ;; Without a conversation to ask about, one key must still not send it.
+  (t3-shell-items-test--with ((list (assq-delete-all 'conversationTrace (copy-alist t3-shell-items-test--report))))
+    (cl-letf (((symbol-function 'y-or-n-p) #'ignore)) (t3-shell-items-test--press "Send"))
+    (should-not calls)
+    (cl-letf (((symbol-function 'y-or-n-p) #'always)) (t3-shell-items-test--press "Send"))
+    (should (equal "send" (alist-get 'answer (cdar calls)))))
   (pcase-dolist (`(,status ,shown) '(("sent" "✓ Feedback for the T3 team · Sent") ("declined" "– Feedback for the T3 team · Not sent")
                                      ("cancelled" "– Feedback for the T3 team · Closed without sending")))
     (t3-shell-items-test--with ((list `((feedbackStatus . ,status) ,@t3-shell-items-test--report)))

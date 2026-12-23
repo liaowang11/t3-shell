@@ -2747,8 +2747,9 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
                 provider.appThreadId === detail.id && provider.providerInstanceId === target.provider.providerInstanceId &&
                 !providerIds.has(provider.id))))) {
           // Older T3 versions do not say which repositories had no snapshot to go back to.
-          const thread: { rollbackUnrestored?: { requestId: string; repositories: readonly string[] } | null } = current.thread;
-          return thread.rollbackUnrestored?.requestId === commandId ? thread.rollbackUnrestored.repositories : [];
+          const { rollbackUnrestored: kept } = current.thread as typeof current.thread &
+            { rollbackUnrestored?: { requestId: string; repositories: readonly string[] } | null };
+          return kept?.requestId === commandId ? kept.repositories : [];
         }
         await delay(100);
       }

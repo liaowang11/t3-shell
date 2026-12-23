@@ -573,11 +573,10 @@ Choose a linked machine, a connected server, or an address."
 (defun t3-shell-send-feedback-request (item-id)
   "Send the pending report ITEM-ID to the T3 team.
 Ask whether the text of the conversation goes with it, when it may."
-  (t3-shell-requests--answer-feedback
-   item-id "send"
-   (and (alist-get 'conversationTrace (t3-shell-requests--turn-item (t3-shell-requests--session) item-id))
-        (y-or-n-p "Also send the text of the conversation? (C-g sends nothing) "))
-   "Sent the report to the T3 team"))
+  (let* ((trace (alist-get 'conversationTrace (t3-shell-requests--turn-item (t3-shell-requests--session) item-id)))
+         (yes (y-or-n-p (if trace "Also send the text of the conversation? (C-g sends nothing) " "Send this report to the T3 team? "))))
+    (when (or trace yes)
+      (t3-shell-requests--answer-feedback item-id "send" (and trace yes) "Sent the report to the T3 team"))))
 
 (defun t3-shell-decline-feedback-request (item-id)
   "Do not send the pending report ITEM-ID."

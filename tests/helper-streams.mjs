@@ -253,10 +253,12 @@ for (const enabled of [true, false]) {
     await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce });
     assert.deepEqual(commands.map(({ type, checkpointId }) => [type, checkpointId]), [["checkpoint.rollback", "baseline"]]);
     // T3 names the repositories it had no snapshot of; their files keep the changes.
+    // CI also builds the helper from v0.1.11, which does not.
+    const named = (await helper.request("helper-info")).result.t3CodeTag !== "v0.1.11";
     prepared = await prepare();
     complete = true;
     assert.deepEqual((await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce })).result,
-      { confirmed: true, unrestored: ["docs"] });
+      { confirmed: true, unrestored: named ? ["docs"] : [] });
   });
 }
 
