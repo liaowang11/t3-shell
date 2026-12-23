@@ -761,19 +761,150 @@ Its border is no wider than the window, so only long LINES wrap."
   '(("accept" "y") ("acceptForSession" "!") ("acceptAlways" "!")
     ("decline" "n" "C-c C-c") ("cancel" "C-c C-k")))
 
+(defun t3-shell-ui--decision-keys (decision options)
+  "The keys that answer DECISION on a card with OPTIONS, the shown one first.
+A lasting permission keeps off the key that says this session beside it."
+  (if (and (equal decision "acceptAlways") (assoc "acceptForSession" options))
+      '("+")
+    (cdr (assoc decision t3-shell-ui--decision-keys))))
+
+(defconst t3-shell-ui--undrawn
+  (concat "[\0-\x08\x0B-\x1F\x7F\u0080-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F"
+          "\u200B-\u200F\u2028-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFFB"
+          "\U0001BCA0-\U0001BCA3\U0001D173-\U0001D17A\U000E0000-\U000E0FFF]")
+  "Characters that draw as nothing or a blank box, or turn the text beside them.")
+
+(defun t3-shell-ui--in-emoji-p (text at)
+  "Whether the undrawn character of TEXT at AT only holds an emoji together."
+  (let* ((before (and (> at 0) (aref text (1- at))))
+         (after (and (< (1+ at) (length text)) (aref text (1+ at))))
+         (picture (lambda (char) (and char (or (>= char #x1F000) (<= #x2190 char #x2BFF))))))
+    (pcase (aref text at)
+      (#x200D (and (or (funcall picture before) (eql before #xFE0F)) (funcall picture after)))
+      ((or #xFE0E #xFE0F) (or (funcall picture before) (eql after #x20E3))))))
+
+(defun t3-shell-ui--name-undrawn (text)
+  "TEXT with each character a screen would not draw replaced by its name.
+Those inside an emoji stay.  This follows stock's ApprovalText."
+  (let ((start 0) parts)
+    (while-let ((at (string-match t3-shell-ui--undrawn text start)))
+      (push (substring text start at) parts)
+      (push (if (t3-shell-ui--in-emoji-p text at) (substring text at (1+ at))
+              (propertize (format "<%s>" (or (cdr (assq (aref text at) '((?\r . "\\r") (?\b . "\\b") (?\e . "\\e"))))
+                                             (format "U+%04X" (aref text at))))
+                          'face 'warning))
+            parts)
+      (setq start (1+ at)))
+    (if parts (apply #'concat (nreverse (cons (substring text start) parts))) text)))
+
+(defun t3-shell-ui--json-lines (value)
+  "The lines that show the JSON VALUE, with its text as it is and not escaped."
+  (pcase value
+    ('nil '("{}")) ("" '("\"\"")) (:null '("null")) (:false '("false")) ('t '("true"))
+    ((pred stringp) (split-string value "\n"))
+    ((pred consp) (mapcan #'t3-shell-ui--json-entry value))
+    ('[] '("[]"))
+    ((pred vectorp) (mapcan (lambda (one)
+                              (let ((lines (t3-shell-ui--json-lines one)))
+                                (cons (concat "- " (car lines)) (mapcar (lambda (line) (concat "  " line)) (cdr lines)))))
+                            value))
+    (_ (list (format "%s" value)))))
+
+(defun t3-shell-ui--json-entry (entry)
+  "The lines that show ENTRY, a name and its value in a JSON object."
+  (let ((lines (t3-shell-ui--json-lines (cdr entry))))
+    (if (or (cdr lines) (consp (cdr entry)) (and (vectorp (cdr entry)) (not (equal (cdr entry) []))))
+        (cons (format "%s:" (car entry)) (mapcar (lambda (line) (concat "  " line)) lines))
+      (list (format "%s: %s" (car entry) (car lines))))))
+
+(defun t3-shell-ui--json-arguments (text)
+  "The arguments that TEXT gives as a JSON object, or nil if it is other text."
+  (and (string-prefix-p "{" text)
+       (ignore-errors (json-parse-string text :object-type 'alist :null-object :null :false-object :false))))
+
+(defun t3-shell-ui--request-tool (item)
+  "The tool that the title of approval ITEM names, or nil."
+  (when-let* ((title (t3-shell-string (alist-get 'title item)))
+              ((string-match "\\`\\(?:Allow \\(\\S-+\\)\\?\\|\\(\\S-+\\)\\)\\'" title)))
+    (or (match-string 1 title) (match-string 2 title))))
+
+(defun t3-shell-ui-request-what (item)
+  "What approval ITEM asks for, with the colon or question mark that ends it."
+  (let* ((kind (alist-get 'requestKind item))
+         (title (t3-shell-string (alist-get 'title item)))
+         (prompt (t3-shell-string (alist-get 'prompt item)))
+         (tool (t3-shell-ui--request-tool item))
+         (what (cond ((alist-get 'pushHooks item) "Run this repository's push hooks?")
+                     ((or (null title) (null prompt) (equal title prompt)) nil)
+                     ((null tool) title)
+                     ((and (equal kind "command") (not (member tool '("bash" "shell" "exec" "command"))))
+                      (concat "Use " tool))))
+         (what (or what
+                   (pcase kind
+                     ("command" "Run command") ("file-read" "Read file") ("file-change" "Change files")
+                     ("mcp-elicitation" "Answer a tool request") ("permission" "Allow an app permission")
+                     (_ (or kind "Tool request"))))))
+    (concat (t3-shell-ui--name-undrawn what) (unless (string-match-p "[?:.!]\\'" what) ":"))))
+
+(defun t3-shell-ui-request-text (item)
+  "What approval ITEM would do, as text to read before an answer.
+Some agents send a tool's arguments as JSON.  Those show without its
+escapes, the command or file first; the request's own view has them as sent."
+  (let* ((text (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
+         (hooks (alist-get 'pushHooks item))
+         (arguments (t3-shell-ui--json-arguments text))
+         (main (seq-some (lambda (key) (let ((entry (assq key arguments))) (and (t3-shell-string (cdr entry)) entry)))
+                         '(command cmd path file_path filePath url pattern query code)))
+         ;; Files show their path in the checkout, as elsewhere; View has it all.
+         (place (if (member (alist-get 'requestKind item) '("file-read" "file-change")) #'t3-shell-ui--in-checkout #'identity)))
+    (t3-shell-ui--name-undrawn
+     (cond
+      (hooks
+       (string-join `(,(format "Branch: %s" (alist-get 'branch hooks))
+                      ,@(mapcar (lambda (file) (format "Hook file: %s" file)) (alist-get 'files hooks))
+                      ,@(mapcar (lambda (hook) (format "Configured hook: %s  %s" (alist-get 'name hook) (alist-get 'command hook)))
+                                (alist-get 'commands hooks)))
+                    "\n"))
+      (arguments
+       (string-join (append (when main (list (funcall place (cdr main))))
+                            (mapcan #'t3-shell-ui--json-entry (remq main arguments)))
+                    "\n"))
+      (t (funcall place text))))))
+
+(defun t3-shell-ui-request-notes (item)
+  "Lines that say who asks for approval ITEM, and why.
+As stock does, they also explain a request in a thread with full access."
+  (append
+   (mapcar (lambda (text) (propertize (t3-shell-ui--name-undrawn text) 'face 't3-shell-dim))
+           (delq nil (list (t3-shell-string (alist-get 'appName item))
+                           (t3-shell-string (alist-get 'reason item))
+                           (pcase (alist-get 'fullAccessOverride item)
+                             ("ask_rule" "Full access skips approvals, but an ask rule in the agent's own settings matches this action. Remove or narrow that rule to stop these requests.")
+                             ("provider_check" "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip.")))))
+   (cl-loop for option in (append (alist-get 'options item) nil)
+            for warning = (t3-shell-string (alist-get 'warning option))
+            when warning collect (propertize (format "%s: %s" (alist-get 'label option) warning) 'face 'warning))))
+
+;; T3 0.1.17 keeps the answer itself only while a request waits.
+(defconst t3-shell-ui--undecided-drivers '("pi" "opencode" "muse")
+  "Agents whose adapters finish a request the same way for a yes and a no.")
+
 (defun t3-shell-ui--request-lines (detail where)
   "The first lines of request DETAIL for its card.
 When there are more, say how many, and WHERE to read them: nobody should
 approve text that was cut without a word."
   (let* ((lines (split-string (string-trim detail) "\n")) (hidden (- (length lines) 12)))
-    (append (mapcar (lambda (line) (propertize line 'face 't3-shell-fragment-title)) (seq-take lines 12))
+    (append (mapcar (lambda (line)
+                      (add-face-text-property 0 (length line) 't3-shell-fragment-title t line)
+                      line)
+                    (seq-take lines 12))
             (when (> hidden 0)
               (list (propertize (format "… %d more line%s: %s" hidden (if (= hidden 1) "" "s") where) 'face 'warning))))))
 
 (defun t3-shell-ui--approval-buttons (options respond)
   (mapcar (lambda (option)
             (let ((decision (car option)))
-              (t3-shell-ui-button (format "%s (%s)" (cdr option) (cadr (assoc decision t3-shell-ui--decision-keys)))
+              (t3-shell-ui-button (format "%s (%s)" (cdr option) (car (t3-shell-ui--decision-keys decision options)))
                                   (lambda () (funcall respond decision)))))
           options))
 
@@ -785,7 +916,7 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
     (set-keymap-parent map t3-shell-ui-button-map)
     (dolist (option options)
       (let ((decision (car option)))
-        (dolist (key (cdr (assoc decision t3-shell-ui--decision-keys)))
+        (dolist (key (t3-shell-ui--decision-keys decision options))
           (define-key map (kbd key) (lambda () (interactive) (funcall respond decision))))))
     (dolist (key (if child '("o" "v") '("v")))
       (define-key map (kbd key) (lambda () (interactive) (funcall view))))
@@ -802,33 +933,28 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
 
 (defun t3-shell-ui-approval-block (item pending &optional owner)
   "Permission box for ITEM.  PENDING is its runtime request; OWNER labels it."
-  (let* ((kind (alist-get 'requestKind item))
-         (what (pcase kind
-                 ("command" "Run command") ("file-read" "Read file") ("file-change" "Change files")
-                 ("mcp-elicitation" "Answer a tool request") (_ (or kind "Tool request"))))
-         (detail (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
-         ;; Files show their path in the checkout, as elsewhere; View has it all.
-         (detail (if (member kind '("file-read" "file-change"))
-                     (t3-shell-ui--in-checkout detail)
-                   detail))
+  (let* ((what (t3-shell-ui-request-what item))
+         (detail (t3-shell-ui-request-text item))
          (request-id (alist-get 'requestId item)))
     (if (not pending)
-        (t3-shell-ui--notice (format "%s: %s"
-                                     (pcase (alist-get 'status item)
-                                       ("completed" (concat "✓ Allowed · " what))
-                                       ;; Declined, or withdrawn with its turn.
-                                       ("cancelled" (concat "✗ Not allowed · " what))
-                                       (_ (concat "⚠ " what)))
-                                     (t3-shell-ui--first-line detail 90)))
+        (t3-shell-ui--notice
+         (format "%s%s %s"
+                 (pcase (alist-get 'status item)
+                   ((and "completed" (guard (member (t3-shell-get item 'nativeItemRef 'driver) t3-shell-ui--undecided-drivers)))
+                    "• Answered · ")
+                   ("completed" "✓ Allowed · ")
+                   ;; Declined, or withdrawn with its turn.
+                   ("cancelled" "✗ Not allowed · ")
+                   (_ "⚠ "))
+                 what (t3-shell-ui--first-line detail 90)))
       (let* ((options (t3-shell-ui--approval-options item))
              (respond (lambda (decision) (t3-shell-respond request-id decision)))
              (view (lambda () (t3-shell-view-request request-id)))
              (keyed (t3-shell-ui--approval-buttons options respond))
              (body (append (when owner (list (concat "Responds in: " owner)))
-                    (list (propertize (concat what ":") 'face 'bold))
+                    (list (propertize what 'face 'bold))
                     (t3-shell-ui--request-lines detail "View (v) shows all")
-                    (when-let* ((reason (t3-shell-string (alist-get 'reason item))))
-                      (list (propertize reason 'face 't3-shell-dim)))
+                    (t3-shell-ui-request-notes item)
                     (list "")
                     (t3-shell-ui--button-lines (cons (t3-shell-ui-button "View (v)" view) keyed))
                     ;; Stock's composer placeholder while an approval is pending.
@@ -860,7 +986,6 @@ detail arrives."
   (let* ((id (alist-get 'id row))
          (request-id (alist-get 'id request))
          (title (or (t3-shell-string (alist-get 'title row)) "a subagent"))
-         (detail (or (t3-shell-string (alist-get 'prompt item)) (alist-get 'kind request) ""))
          (live (equal "live" (alist-get 'type (alist-get 'responseCapability request))))
          (options (and live (t3-shell-ui--approval-options item)))
          ;; Closures can outlive a projection (e.g. a parked viewport).  Never
@@ -880,11 +1005,11 @@ detail arrives."
                     (t3-shell-ui-child-respond env id request-id decision)))
          (open (lambda () (funcall check-owner) (t3-shell-open-thread env id t)))
          (body (append
-                (t3-shell-ui--request-lines detail "Open thread (o) shows all")
-                (when-let* ((app (t3-shell-string (alist-get 'appName item)))) (list (propertize app 'face 't3-shell-dim)))
+                (list (propertize (t3-shell-ui-request-what (or item `((requestKind . ,(alist-get 'kind request))))) 'face 'bold))
+                (when item (t3-shell-ui--request-lines (t3-shell-ui-request-text item) "Open thread (o) shows all"))
                 (unless live
                   (list (propertize "Provider process is gone. Interrupt or restart the child thread to respond." 'face 'warning)))
-                (when-let* ((reason (t3-shell-string (alist-get 'reason item)))) (list (propertize reason 'face 't3-shell-dim)))
+                (t3-shell-ui-request-notes item)
                 (list "")
                 (t3-shell-ui--button-lines (append (t3-shell-ui--approval-buttons options respond)
                                                    (list (t3-shell-ui-button "Open thread (o)" open))))))

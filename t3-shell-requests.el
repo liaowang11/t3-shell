@@ -96,8 +96,9 @@ and readable buffer names need not be unique.")
   :doc "Keymap for `t3-shell-request-view-mode'."
   "y" #'t3-shell-request-view-allow
   "!" #'t3-shell-request-view-always-allow
+  "+" #'t3-shell-request-view-allow-for-good
   "n" #'t3-shell-request-view-reject)
-(t3-shell--evil-panel-keys t3-shell-request-view-mode-map "y" "!" "n")
+(t3-shell--evil-panel-keys t3-shell-request-view-mode-map "y" "!" "+" "n")
 
 (define-derived-mode t3-shell-request-view-mode special-mode "T3 Request"
   "Read one T3 approval request in full and answer it.
@@ -126,15 +127,23 @@ and readable buffer names need not be unique.")
 (defconst t3-shell-requests--view-decisions
   '((t3-shell-request-view-allow "accept")
     (t3-shell-request-view-always-allow "acceptForSession" "acceptAlways")
+    (t3-shell-request-view-allow-for-good "acceptAlways")
     (t3-shell-request-view-reject "decline" "cancel"))
   "The decisions each command of the request view stands for, best first.")
+
+(defun t3-shell-requests--view-decision (command options)
+  "The entry of OPTIONS that COMMAND answers with, or nil."
+  (if (eq command 't3-shell-request-view-allow-for-good)
+      ;; Without a choice for the session, that is what always allow means.
+      (and (assoc "acceptForSession" options) (assoc "acceptAlways" options))
+    (seq-some (lambda (decision) (assoc decision options)) (alist-get command t3-shell-requests--view-decisions))))
 
 (defun t3-shell-requests--view-header ()
   (let ((options (t3-shell-requests--view-options)))
     (concat " "
             (if (null options) (propertize "Already answered" 'face 'warning)
-              (mapconcat (pcase-lambda (`(,command . ,decisions))
-                           (when-let* ((option (seq-some (lambda (d) (assoc d options)) decisions)))
+              (mapconcat (pcase-lambda (`(,command . ,_))
+                           (when-let* ((option (t3-shell-requests--view-decision command options)))
                              (substitute-command-keys (format "\\[%s] %s   " command (cdr option)))))
                          t3-shell-requests--view-decisions))
             (if options "" "   ")
@@ -143,7 +152,7 @@ and readable buffer names need not be unique.")
 (defun t3-shell-requests--view-answer (command)
   "Answer this buffer's request as COMMAND does, and close the buffer."
   (let* ((options (or (t3-shell-requests--view-options) (user-error "This request was already answered")))
-         (decision (or (seq-find (lambda (d) (assoc d options)) (alist-get command t3-shell-requests--view-decisions))
+         (decision (or (car (t3-shell-requests--view-decision command options))
                        (user-error "This request does not offer that")))
          (request-id (car (last t3-shell-requests--view)))
          (shell (t3-shell-session-buffer (car t3-shell-requests--view))))
@@ -164,6 +173,13 @@ and readable buffer names need not be unique.")
   "Allow the request shown here, and others like it."
   (interactive nil t3-shell-request-view-mode)
   (t3-shell-requests--view-answer 't3-shell-request-view-always-allow))
+
+(defun t3-shell-request-view-allow-for-good ()
+  "Allow the request shown here and others like it, also after this session.
+This is for a request that offers both; else use
+`t3-shell-request-view-always-allow'."
+  (interactive nil t3-shell-request-view-mode)
+  (t3-shell-requests--view-answer 't3-shell-request-view-allow-for-good))
 
 (defun t3-shell-request-view-reject ()
   "Reject the request shown here."
@@ -206,16 +222,22 @@ It tells when the view is out of date."
   (pcase-let* ((`(,session ,origin ,env-id ,thread-id ,request-id) t3-shell-requests--view)
                (item (or (t3-shell-requests--item session request-id)
                          (user-error "Approval %s is no longer in this transcript" request-id)))
-               (inhibit-read-only t))
+               (inhibit-read-only t)
+               (start nil))
     (erase-buffer)
-    (insert (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) "") "\n")
-    (when-let* ((reason (t3-shell-string (alist-get 'reason item)))) (insert "\n" reason "\n"))
+    (let ((text (t3-shell-ui-request-text item)) (sent (t3-shell-string (alist-get 'prompt item))))
+      (insert (propertize (t3-shell-ui-request-what item) 'face 'bold) "\n")
+      (setq start (point))
+      (insert text "\n")
+      (when-let* ((notes (t3-shell-ui-request-notes item))) (insert "\n" (string-join notes "\n") "\n"))
+      (when (and sent (not (equal sent (substring-no-properties text))))
+        (insert "\n" (propertize "As the agent sent it:" 'face 'bold) "\n" sent "\n")))
     (t3-shell-requests--insert-change session item)
     (insert "\n" (propertize (concat (format "Environment: %s\nOrigin: %s\n" (t3-shell-env-label (t3-shell-session-env session)) origin)
                                      (if env-id (format "Environment ID: %s\n" env-id) "")
                                      (format "Thread: %s\nRequest: %s\n" thread-id request-id))
                              'face 't3-shell-dim))
-    (goto-char (point-min))
+    (goto-char start)
     (set-buffer-modified-p nil)))
 
 (defun t3-shell-requests--update-view ()

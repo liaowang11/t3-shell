@@ -422,7 +422,7 @@ removes a staged attachment. A newline (`C-j`) after a list item starts the
 next one; after an empty item it ends the list. You can also drop local files onto
 either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
-Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
+Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
 A delegated approval names the child thread and host that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 

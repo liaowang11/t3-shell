@@ -2014,13 +2014,10 @@ The value is (REQUEST . ITEM)."
                        (format "1-9 answer  %s reply" (t3-shell-sidebar--peek-key 't3-shell-sidebar-peek-reply))
                      (format "Inspect the form in its thread  %s reply" (t3-shell-sidebar--peek-key 't3-shell-sidebar-peek-reply))))))
      (pending
-      (let ((what (pcase (alist-get 'requestKind item)
-                    ("command" "Run command") ("file-read" "Read file") ("file-change" "Change files")
-                    (_ "Tool request"))))
-        (setq lines (append lines (list (concat (propertize (concat what ":") 'face 'bold) " "
-                                                (or (t3-shell-string (alist-get 'prompt item))
-                                                    (t3-shell-string (alist-get 'title item)) "")))
-                            (list "")))
+      (let ((t3-shell-ui--checkout (and session (t3-shell-ui--session-checkout session))))
+        (setq lines (append lines (list (concat (propertize (t3-shell-ui-request-what item) 'face 'bold) " "
+                                                (t3-shell-ui-request-text item)))
+                            (t3-shell-ui-request-notes item) (list "")))
         (let ((options (t3-shell-sidebar--peek-decisions pending)))
           ;; ! in the peek has always meant *this session*.  Never silently
           ;; substitute a persistent acceptAlways; open the card to choose it.
