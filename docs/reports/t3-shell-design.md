@@ -132,8 +132,13 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
 - The automated runs use local fakes that speak the real protocols. A short run with a signed-in
   Claude covered approvals, a declined command, a question, output, an edit, stopping, a side chat
   with its summary, and a picture in a prompt. A run with Pi covered the same but the question, and
-  steering. No other provider completed a live run, and the mouse selection of `C-c M-p` was not tried.
+  steering. The real OpenCode 2, omp and Codex programs did the same steps as Pi, with a scripted model
+  in place of a real one: that checks the agent, T3 and T3 Shell together, not a model's own behavior.
+- Antigravity needs a sign-in in the browser and did not run. The mouse selection of `C-c M-p` was not
+  tried; a stand-in picture took the rest of that way.
 - Provider retries, failed compaction, an unanswered stop and an MCP sign-in were checked with the data T3
   defines for them. No agent here ran into one.
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
+
+The [audit](t3-shell-audit.md) lists every problem found, with the test that shows it.
