@@ -1186,17 +1186,17 @@ a shell prefix, matching `agent-shell' viewports.")
   (propertize (concat (propertize (t3-shell-ui--indent text) 'face (or face 't3-shell-dim)) "\n") 't3-shell-notice t))
 
 (defun t3-shell-ui--space-notices (blocks)
-  "Add a blank line where a run of one-line notices meets a full block."
+  "Add a blank line where a run of one-line notices meets a full block.
+What follows the last block, such as the prompt, counts as one."
   (let ((previous nil))
-    (mapcar (lambda (block)
-              (let* ((text (cdr block))
-                     (notice (and (> (length text) 0) (get-text-property 0 't3-shell-notice text)))
-                     (out (if (and previous (not notice) (not (string-prefix-p "\n" text)))
-                              (cons (car block) (concat "\n" text))
-                            block)))
-                (setq previous notice)
-                out))
-            blocks)))
+    (cl-loop for (block . more) on blocks
+             for text = (cdr block)
+             for notice = (and (> (length text) 0) (get-text-property 0 't3-shell-notice text))
+             collect (cond ((and previous (not notice) (not (string-prefix-p "\n" text)))
+                            (cons (car block) (concat "\n" text)))
+                           ((and notice (not more)) (cons (car block) (concat text "\n")))
+                           (t block))
+             do (setq previous notice))))
 
 (defun t3-shell-ui--plan-block (item)
   (let ((steps (alist-get 'steps item)))

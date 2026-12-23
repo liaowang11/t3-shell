@@ -2046,6 +2046,14 @@ deadline per open thread it replays."
     (should (equal '(user-error "T3 said no 100%")
                    (condition-case err (t3-shell-request-sync 'env "projects" nil 1) (error err))))))
 
+(ert-deftest t3-shell-ui-last-notice-keeps-its-distance ()
+  ;; "Stopped by user" used to touch the prompt, an attachment and the working line below it.
+  (let ((spaced (t3-shell-ui--space-notices (list (cons "a" (t3-shell-ui--notice "Not allowed"))
+                                                  (cons "b" (t3-shell-ui--notice "Stopped by user"))))))
+    (should (equal "  Not allowed\n  Stopped by user\n\n" (substring-no-properties (mapconcat #'cdr spaced "")))))
+  (should (equal '(("a" . "text\n\n")) (t3-shell-ui--space-notices (list (cons "a" "text\n\n")))))
+  (should-not (t3-shell-ui--space-notices nil)))
+
 ;; A long notice or card line used to continue at the window's left edge.
 (ert-deftest t3-shell-ui-indented-lines-wrap-under-themselves ()
   (dolist (text (list (string-trim-right (t3-shell-ui--notice "Could not rename the branch"))

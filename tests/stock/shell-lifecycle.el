@@ -103,7 +103,7 @@
            (t3-shell-test-in side "C-c C-x M")
            (t3-shell-test-wait "the summary in the parent's draft"
                                (lambda () (with-current-buffer source
-                                            (string-match-p "\\`Then:\nFrom the side chat \".+\":\n\nSUMMARY-ANSWER the side chat found the cause\\.\n\\'"
+                                            (string-match-p "\\`Then:\nFrom the side chat\\(?: \".+\"\\)?:\n\nSUMMARY-ANSWER the side chat found the cause\\.\n\\'"
                                                             (t3-shell--input))))
                                60)
            (unless (eq (window-buffer (selected-window)) source) (error "The parent's draft is not shown"))

@@ -404,7 +404,7 @@
             (t3-shell--set-input "unsent")
             (t3-shell-summarize-to-parent)
             (should (equal "send" (caar calls)))
-            (should (equal t3-shell-summary-prompt (alist-get 'text (cdar calls))))
+            (should (string-prefix-p t3-shell-summary-prompt (alist-get 'text (cdar calls))))
             ;; A second request would send the prompt twice.
             (should-error (t3-shell-summarize-to-parent) :type 'user-error)
             ;; Earlier history loaded meanwhile brings runs that are not the answer.
@@ -461,3 +461,32 @@
             (switch-to-buffer parent-buffer)
             (should-error (t3-shell-summarize-to-parent) :type 'user-error)))
       (kill-buffer side-buffer) (kill-buffer parent-buffer))))
+
+(ert-deftest t3-shell-lifecycle-summary-request-marks-where-the-side-chat-starts ()
+  ;; The agent also has the copied history; unmarked, it reports the parent's work as its own.
+  (let* ((env (t3-shell-env--make :url "http://127.0.0.1:3773" :state 'connected))
+         (side (t3-shell-make-session env "side"))
+         (request (lambda (more &rest rows)
+                    (setf (t3-shell-session-history side) `((hasMoreHistory . ,more))
+                          (t3-shell-session-projection side)
+                          `((visibleTurnItems
+                             . ,(mapcar (lambda (row) `((visibility . ,(car row)) (item . ((type . ,(cadr row)) (text . ,(caddr row))))))
+                                        rows))))
+                    (t3-shell-lifecycle--summary-request side)))
+         (rows '(("inherited" "user_message" "Edit notes.txt") ("local" "assistant_message" "Hm")
+                 ("local" "user_message" "What is\nin it?") ("local" "user_message" "And then?")))
+         (text (apply request nil rows)))
+    (should (string-prefix-p t3-shell-summary-prompt text))
+    (should (string-search "starts at the message \"What is in it?\"" text))
+    (should-not (string-search "Edit notes.txt" text))
+    (should-not (string-search "And then?" text))
+    ;; The first message may not be loaded; naming a later one would hide what came before it.
+    (let ((text (apply request t rows)))
+      (should (string-search "copy of the other thread" text))
+      (should-not (string-search "What is in it?" text)))
+    (should (< (length (funcall request nil (list "local" "user_message" (make-string 5000 ?x)))) 1000))))
+
+(ert-deftest t3-shell-lifecycle-summary-heading-skips-the-default-title ()
+  (should (equal "From the side chat \"Aside\":" (t3-shell-lifecycle--summary-heading t "Aside")))
+  (should (equal "From the side chat:" (t3-shell-lifecycle--summary-heading t "Side chat")))
+  (should (equal "From the fork \"Side chat\":" (t3-shell-lifecycle--summary-heading nil "Side chat"))))

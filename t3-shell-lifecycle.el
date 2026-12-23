@@ -207,11 +207,36 @@ This transfers conversation context, not Git commits or files."
 (defcustom t3-shell-summary-prompt
   "Summarize this conversation for the thread it came from: what was asked, what you found, and \
 what that thread should act on. State facts and name files. Leave out any preamble."
-  "Prompt with which `t3-shell-summarize-to-parent' asks a side chat for a summary."
+  "Prompt with which `t3-shell-summarize-to-parent' asks a side chat for a summary.
+A sentence that tells the agent where the side chat starts follows it."
   :type 'string :group 't3-shell)
 
 (defvar-local t3-shell-lifecycle--summary-token nil
   "Subscription that waits for this shell's summary, or nil.")
+
+(defun t3-shell-lifecycle--summary-request (session)
+  "The request for a summary of SESSION's own part of its conversation.
+The agent also has the history copied from the source, and would report the
+source's work as this thread's."
+  (let* ((projection (t3-shell-session-projection session))
+         (history (t3-shell-session-history session))
+         ;; With history still to load, the oldest message here is not the first.
+         (first (unless (or (t3-shell-truthy (alist-get 'hasMoreHistory history)) (alist-get 'historyCursor history))
+                  (seq-find (lambda (row) (and (member (alist-get 'visibility row) '(nil "local"))
+                                               (equal "user_message" (t3-shell-get row 'item 'type))))
+                            (alist-get 'visibleTurnItems projection))))
+         (text (t3-shell--one-line (t3-shell-get first 'item 'text))))
+    (concat t3-shell-summary-prompt "\n\nThis conversation began as a copy of the other thread. "
+            (if (string-empty-p text) "Report only what happened after the copy was made"
+              (format "Your part of it starts at the message \"%s\"" (truncate-string-to-width text 200 nil nil "…")))
+            ". Everything before that is the other thread's own work, which it knows already: do not report it as yours.")))
+
+(defun t3-shell-lifecycle--summary-heading (side title)
+  "The line above a summary from the thread TITLE, a side chat if SIDE.
+A side chat has the title \"Side chat\" until T3 names it."
+  (cond ((not side) (format "From the fork \"%s\":" title))
+        ((equal title "Side chat") "From the side chat:")
+        (t (format "From the side chat \"%s\":" title))))
 
 (defun t3-shell-summarize-to-parent ()
   "Ask this side chat or fork for a summary and put it in its source's draft.
@@ -241,7 +266,7 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
                            ((or "projection" "turn-complete")
                             (t3-shell-lifecycle--take-summary session parent (or last 0)))
                            ((or "clean-up" "thread-deleted") (t3-shell-lifecycle--end-summary shell)))))))
-    (t3-shell-session-call session "send" `((text . ,t3-shell-summary-prompt))
+    (t3-shell-session-call session "send" `((text . ,(t3-shell-lifecycle--summary-request session)))
                            (lambda (_result failure)
                              (if (not failure) (message "Summarizing for the source thread…")
                                (t3-shell-lifecycle--end-summary shell)
@@ -282,10 +307,11 @@ A draft that cannot take it now leaves the summary where it was written."
                       (eq session (t3-shell-current-session)))))
          (shell (t3-shell-open-thread (t3-shell-session-env session) parent)))
     (condition-case err
-        (t3-shell--stage-text shell (format "From the %s \"%s\":\n\n%s\n"
-                                            (if (t3-shell-truthy (t3-shell-get (t3-shell-session-thread session) 'lineage 'sideChat))
-                                                "side chat" "fork")
-                                            (t3-shell-session-title session) (string-trim text)))
+        (t3-shell--stage-text shell (format "%s\n\n%s\n"
+                                            (t3-shell-lifecycle--summary-heading
+                                             (t3-shell-truthy (t3-shell-get (t3-shell-session-thread session) 'lineage 'sideChat))
+                                             (t3-shell-session-title session))
+                                            (string-trim text)))
       (user-error (user-error "The summary stays in \"%s\": %s"
                               (t3-shell-session-title session) (error-message-string err))))
     (if (not here) (message "The summary is in the draft of %s" (buffer-name shell))

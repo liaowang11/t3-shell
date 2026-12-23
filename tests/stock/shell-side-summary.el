@@ -9,7 +9,7 @@
           (project (t3-shell-test-project env (getenv "T3_TEST_LIFECYCLE")))
           (source (t3-shell-new env project '(:runtime-mode "full-access") t))
           (idle (lambda (shell) (t3-shell-test-wait "the end of the turn" (lambda () (eq 'done (t3-shell-test-status shell))) 60)))
-          (summary "From the side chat \"Side chat\":\n\nSUMMARY-ANSWER the side chat found the cause.\n")
+          (summary "From the side chat:\n\nSUMMARY-ANSWER the side chat found the cause.\n")
           id side)
      (t3-shell-test-type source "lifecycle: answer")
      (t3-shell-test-wait "the answer" (lambda () (t3-shell-test-text source "LIFECYCLE-ANSWER")) 90)
