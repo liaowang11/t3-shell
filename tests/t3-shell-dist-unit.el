@@ -345,7 +345,8 @@
 (ert-deftest t3-shell-dist-setup-loads-modules ()
   (t3-shell-setup)
   (dolist (feature '(t3-shell t3-shell-links t3-shell-projects t3-shell-switch
-                              t3-shell-sidebar t3-shell-recall t3-shell-queue))
+                              t3-shell-sidebar t3-shell-recall t3-shell-queue
+                              t3-shell-desktop t3-shell-menu t3-shell-notify))
     (should (featurep feature))))
 
 (defun t3-shell-dist-test--write-meta (helper-path meta)

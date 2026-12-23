@@ -509,5 +509,57 @@
     (t3-shell-items-test--press "Sign in")
     (should (equal "source" (alist-get 'itemThreadId (cdar calls))))))
 
+;; The answer to a picker can come after you went elsewhere.
+(ert-deftest t3-shell-items-late-model-list-asks-nothing-elsewhere ()
+  (t3-shell-items-test--with (nil)
+    (let (asked said)
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format format args)))))
+        (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil (list shell 't3-shell-set-model))
+        (should asked)
+        (setq asked nil said nil)
+        (with-temp-buffer
+          (set-window-buffer (selected-window) (current-buffer))
+          (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil (list shell 't3-shell-set-model))
+          (should-not asked)
+          (should (string-prefix-p "T3's model list is here: " said))
+          ;; What needs no answer goes on.
+          (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil nil)
+          (should asked))))))
+
+(ert-deftest t3-shell-items-question-without-a-header-shows ()
+  (let ((question '((id . "a") (question . "Which one?") (options . (((label . "One")) ((label . "Two")))))))
+    (dolist (header '(nil ((header . :null)) ((header . "Pick"))))
+      (let ((text (substring-no-properties
+                   (t3-shell-ui-question-block `((requestId . "q") (type . "user_input_request") (questions . ((,@header ,@question))))
+                                               '((id . "q") (responseCapability . ((type . "live"))))))))
+        (should (string-search (if (equal "Pick" (alist-get 'header header)) "  Pick  Which one?" "\n  Which one?") text))))))
+
+;; Evil's shield hides the card's own keys, but its digits answer it.
+(ert-deftest t3-shell-items-evil-shield-passes-digits-to-a-question ()
+  (with-temp-buffer
+    (let ((card (make-sparse-keymap)) (answer (lambda () (interactive))))
+      (define-key card "2" answer)
+      (insert (propertize "card" 'keymap card) " text")
+      (use-local-map (t3-shell-ui--evil-shield-map 'normal))
+      (cl-flet ((bound (key) (let ((map (current-local-map))) (lookup-key map (kbd key)))))
+        (goto-char (point-min))
+        (should (eq answer (bound "2")))
+        (should-not (bound "3"))
+        (goto-char (point-max))
+        (should-not (bound "2"))))))
+
+(ert-deftest t3-shell-items-answer-names-the-next-request ()
+  (t3-shell-items-test--with ((list '((id . "i1") (type . "approval_request") (requestId . "r1") (requestKind . "command") (prompt . "ls"))
+                                    '((id . "i2") (type . "approval_request") (requestId . "r2") (requestKind . "command") (prompt . "rm")))
+                              '((runtimeRequests . (((id . "r1") (status . "pending")) ((id . "r2") (status . "pending"))))))
+    (let (said)
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (and format (apply #'format format args))))))
+        (t3-shell--hint-next-request session "r1")
+        (should (string-prefix-p "Another request needs your answer: " said))
+        (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) '(((id . "r1") (status . "pending"))))
+        (setq said nil)
+        (t3-shell--hint-next-request session "r1")
+        (should-not said)))))
+
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here
