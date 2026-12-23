@@ -363,5 +363,27 @@
             (should-not (assq 'afterSequence (funcall attach)))
             (should-not (t3-shell-terminal--state-ended (buffer-local-value 't3-shell-terminal--state buf)))))))))
 
+(ert-deftest t3-shell-terminal-says-why-an-installed-ghostel-is-not-used ()
+  ;; An old build loads but lacks the bridge functions: a local shell opened with no word of it.
+  (pcase-let* ((`(,env . ,session) (t3-terminal-test--session "th-1"))
+               (said nil))
+    (unwind-protect
+        (t3-terminal-test--with-stubs env session
+          (cl-letf (((symbol-function 'ghostel-make-terminal) nil)
+                    ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+            (with-temp-buffer
+              (setq-local t3-shell--session session)
+              ;; Without Ghostel there is nothing to repair.
+              (t3-shell-terminal)
+              (should (= 1 (length shell-calls)))
+              (should-not said)
+              (provide 'ghostel)
+              (t3-shell-terminal)
+              (should (= 2 (length shell-calls)))
+              (should (string-match-p "Ghostel.*ghostel-make-terminal.*local shell" (or (car said) "")))
+              (let ((t3-shell-terminal-backend 'ghostel))
+                (should (string-match-p "ghostel-make-terminal" (cadr (should-error (t3-shell-terminal) :type 'user-error))))))))
+      (setq features (remq 'ghostel features)))))
+
 (provide 't3-shell-terminal-unit)
 ;;; t3-shell-terminal-unit.el ends here

@@ -110,9 +110,11 @@ Uses Ghostel bridged to T3 Code's server PTY when available and enabled via
      ((and use-ghostel (t3-shell-terminal--ghostel-ready-p))
       (t3-shell-terminal--open-ghostel session fresh))
      ((and use-ghostel (eq t3-shell-terminal-backend 'ghostel))
-      (user-error "Ghostel is not available for T3 terminal bridging"))
+      (user-error "%s" (or (t3-shell-terminal--ghostel-problem) "Ghostel is not available for T3 terminal bridging")))
      (t
-      (t3-shell-tools--open-shell session fresh)))))
+      (prog1 (t3-shell-tools--open-shell session fresh)
+        (when-let* (use-ghostel (problem (t3-shell-terminal--ghostel-problem)))
+          (message "%s.  Opened a local shell instead" problem)))))))
 
 (defun t3-shell-tools--preview-url (session address)
   "Resolve ADDRESS for the system browser without confusing two hosts."

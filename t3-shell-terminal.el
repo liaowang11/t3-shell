@@ -71,11 +71,20 @@ uses an Emacs shell buffer."
           (ghostel-ensure-module)
         (user-error nil)
         (error nil)))
-    (and (fboundp 'ghostel-make-terminal)
-         (fboundp 'ghostel-write-output)
-         (fboundp 'ghostel-set-size)
-         (fboundp 'ghostel-end-terminal)
-         (fboundp 'ghostel--new))))
+    (not (t3-shell-terminal--ghostel-missing))))
+
+(defun t3-shell-terminal--ghostel-missing ()
+  "Return the first function the bridge needs that Ghostel lacks, or nil.
+An old build, or old compiled files, lack the first four; without its module
+Ghostel lacks the last."
+  (seq-find (lambda (function) (not (fboundp function)))
+            '(ghostel-make-terminal ghostel-write-output ghostel-set-size ghostel-end-terminal ghostel--new)))
+
+(defun t3-shell-terminal--ghostel-problem ()
+  "Return why the Ghostel that is installed cannot show a T3 terminal, or nil."
+  (when-let* (((featurep 'ghostel)) (missing (t3-shell-terminal--ghostel-missing)))
+    (if (eq missing 'ghostel--new) "Ghostel's native module is not loaded"
+      (format "This Ghostel has no `%s'; update or recompile it" missing))))
 
 (defun t3-shell-terminal--bridge-supported-p (session)
   "Return non-nil when SESSION and its helper support T3 PTY bridging."

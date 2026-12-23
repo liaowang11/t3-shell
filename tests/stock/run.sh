@@ -32,7 +32,7 @@ export PATH="$FIXTURE/no-host-cli:$PATH" GH_CONFIG_DIR="$FIXTURE/no-gh-config"
 # caller's profile would shadow the hidden and faked CLIs above. Give it a shell without a profile.
 printf '#!/bin/sh\nexec /bin/bash --noprofile --norc "$@"\n' > "$FIXTURE/plain-shell"
 chmod +x "$FIXTURE/plain-shell"
-export SHELL="$FIXTURE/plain-shell"
+export SHELL="$FIXTURE/plain-shell" T3CODE_TERMINAL_SHELL="$FIXTURE/plain-shell"
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST GITLAB_TOKEN
 export FIXTURE GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
   GIT_AUTHOR_NAME=t3-fixture GIT_AUTHOR_EMAIL=fixture@example.invalid \

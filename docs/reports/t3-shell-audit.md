@@ -11,7 +11,8 @@ have one now, and each fails when its fix is undone. The other 8 say why in the 
 
 **What it does not show.** A list of found problems is no proof that none are left. The last round is a
 good example: the package already passed every scenario when real agents and a second reader found
-twelve more, listed at the end.
+twelve more. Then six more readers, each with one part of the package and the rule "run code that
+shows it or drop it", found more than 50 others. Both lists are at the end.
 
 ## Shell and commands
 
@@ -198,3 +199,76 @@ Found by a second reader of the newest code, each reproduced first:
 10. A prompt from another thread kept that thread's old title.
 11. A command of 270,000 characters without a space stopped the transcript from rendering.
 12. In a fork, "Sign in" on an inherited notice named the wrong thread. From T3's source; not reproduced live.
+
+## Six more readers
+
+Four read the whole package, one read the fixes that followed, and one drove what the first four had
+not reached in a real Emacs terminal. Everything here was reproduced before it was changed. Test names
+leave out the leading `t3-shell-`.
+
+### Transcript and helper
+
+| Finding | Fails without the fix |
+| --- | --- |
+| Chinese and other non-ASCII text in tool data, a new scheduled task, scripts and settings showed as `\344\270` | `items-tool-data-shows-as-json`, `scheduled-new-task-shows-what-was-typed` |
+| Half an emoji from the server stopped the helper's output line from being read | `helper-streams.mjs` |
+| U+2028 in a prompt broke the request; a byte that is not text failed without saying why | `request-writes-one-line-and-names-text-it-cannot-send` |
+| A thread whose opening was cut off by a lost connection never opened again | `reconnect-reopens-a-thread-whose-open-was-cut-off` |
+| Failed pairing left an idle helper running | `auth-failed-pairing-leaves-no-idle-helper` |
+| Tool input that is not an object raised an error | `items-tool-input-need-not-be-an-object` |
+| "Read N files" counted tools that do not read | `items-only-reading-tools-count-as-reads` |
+| Live output with carriage returns or very long lines drew old frames, or overflowed | `output-frames-are-drawn-afresh` |
+| A redraw while the shell was narrowed left the rest of the transcript as it was | `redraw-while-narrowed-changes-the-whole-transcript`, `redraw-narrowed-shell-still-reads-its-prompt` |
+| The request view went stale when its thread reopened | `request-view-follows-a-reopened-thread` |
+| Indented code was rendered as prose | `markdown-indented-code-stays-as-written` |
+| That fix, at first, turned a streamed indented list and a footnote's second line into code | `markdown-any-lines-grow-as-from-nothing`, `markdown-indented-lines-of-a-footnote-are-its-text` |
+
+### Composing
+
+| Finding | Fails without the fix |
+| --- | --- |
+| An image in a draft was lost with its shell; a retry gave up the text when a file was gone | `kept-draft-of-a-killed-shells-compose-page-keeps-its-image`, `kept-draft-retry-saves-the-text-when-a-file-is-gone` |
+| A draft hidden by M-p was lost on leaving the compose page, or on switching to the shell and back | `kept-draft-hidden-by-history-survives-leaving-the-composer`, `viewport-toggle-keeps-both-hidden-drafts` |
+| A send refused later, or at once, left the compose page and landed in the shell's hidden prompt | `viewport-send-that-fails-later-returns-to-the-compose-page`, `viewport-refused-send-returns-to-the-page-it-came-from` |
+| A screenshot that arrived late was dropped | `viewport-late-screenshot-joins-the-parked-draft` |
+| Undo on the compose page brought back the page before it | `viewport-compose-undo-stops-at-the-empty-page` |
+| Completion took a name that could go on | `compose-review-a-name-that-could-go-on-is-not-taken` |
+| A refused answer did not say why; a failed send moved the reader | `compose-review-refused-answer-says-why`, `compose-review-failed-send-leaves-the-reader-in-place` |
+| A narrowed shell could not be killed, sent prompts into its transcript, and on exit cost every other shell its draft | `kept-draft-of-a-narrowed-shell-is-saved`, `compose-review-narrowed-shell-keeps-prompts-out-of-the-transcript`, `viewport-send-through-a-narrowed-shell` |
+| The stash changed text that looked like a coding cookie | `stash-keeps-any-text-as-written` |
+| Editor context gave line numbers of the narrowed part, and missed a shell below `~` or behind a link | `context-counts-lines-of-the-whole-file`, `context-target-is-found-below-home-and-through-a-link` |
+| Context from a shared remote checkout named a path the agent does not have | `context-names-a-mapped-file-as-the-agent-does` |
+
+### Diffs, files, terminal and tools
+
+| Finding | Fails without the fix |
+| --- | --- |
+| A server terminal that had ended could not be opened again; each try left one more dead buffer | `terminal-opens-an-ended-one-again`, stock scenario `shell-terminal` |
+| With a Ghostel too old for the bridge, `t3-shell-terminal` opened a plain local shell and did not say why | `terminal-says-why-an-installed-ghostel-is-not-used` |
+| A shell's directory stayed at the main checkout after its thread got a worktree, and at `~` after a restart | `directory-follows-the-checkout-of-the-thread` |
+| The diff index missed quoted names without hunks and was slow on long ranges | `diff-indexes-quoted-names-without-hunks`, `diff-range-of-many-lines-takes-one-pass` |
+| Opening or refreshing a file in a narrowed buffer went to the wrong line | `file-opens-a-line-outside-the-narrowing`, `file-refresh-of-a-narrowed-file-keeps-its-line` |
+| Two checkouts shared one commit message buffer | `git-commit-message-belongs-to-one-checkout` |
+| A refused summary waited for ever | `lifecycle-refused-summary-waits-for-nothing` |
+| `%` in a title vanished from the terminal and editor headers; an empty terminal choice went on | `terminal-header-shows-percent-signs`, `dashboard-editor-header-shows-a-percent`, `terminal-choice-needs-an-answer` |
+| A script run in a shared folder said it would run on the server | `project-script-names-the-machine-it-runs-on` |
+
+### Lists, projects and links
+
+| Finding | Fails without the fix |
+| --- | --- |
+| Dispatch chose the project after the prompt was typed, so a moved row started it elsewhere | `sidebar-dispatch-settles-the-project-before-the-prompt` |
+| Cancelling a clone cancelled the one that had moved under point | `projects-clone-cancel-takes-the-clone-it-named` |
+| Marks were lost when their server dropped for a moment | `sidebar-marks-survive-a-lost-connection` |
+| Moving a project forgot the order of servers not connected, and swapped with hidden rows under a filter | `projects-move-keeps-what-is-not-shown` |
+| Two projects or checkouts of one name could not be told apart | `sidebar-scoped-keeps-namesakes-apart`, `projects-checkout-choices-are-distinct` |
+| TAB in the project index lost the place | `projects-toggle-checkouts-stays-on-the-project` |
+| A link in plain text took the punctuation after it | `links-written-link-stops-before-the-prose` |
+| A quote with a comment took other text if output arrived meanwhile | `links-quote-takes-the-text-selected-before-the-comment` |
+| Two references of one name; an empty answer to the link menu | `links-choices-are-distinct-and-need-an-answer` |
+| Search went to a line that differed in case, and moved every window on the shell | `consult-tells-lines-apart-by-case`, `consult-jump-leaves-the-other-windows` |
+| The last words of a long title could not be searched in the switcher; its preview showed another buffer than RET opened | `switch-long-titles-match-past-the-cut`, `switch-previews-what-ret-opens` |
+| From a buffer on an unreachable host, `t3-shell` and the switcher failed or hung | `project-for-directory-across-servers` |
+| "Could not read project" vanished from pull requests and issues with the next page | `forge-keeps-the-problems-of-every-page` |
+| A restored shell asked a server that was not connected for models, never again, and forgot how to sign in | `desktop-waits-for-the-server-and-knows-how-to-sign-in` |
+| With Evil loaded first, `q` in the peek left its shell behind and `g r` failed; `q` on a viewport page recorded a macro | `util-evil-panel-keys`; the last one was seen in a terminal, without a test |
