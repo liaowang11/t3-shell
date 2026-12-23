@@ -2177,19 +2177,24 @@ With OTHER-WINDOW, use `switch-to-buffer-other-window'."
   (when (or (eq (t3-shell-env-state env) 'connecting) (t3-shell-env-handshake-in-flight env))
     (user-error "T3 server %s is connecting; try again when it is ready" (t3-shell-env-label env))))
 
-(defun t3-shell-open-thread (env thread-id &optional display)
+(defun t3-shell-open-thread (env thread-id &optional display then)
   "Show THREAD-ID of ENV in a T3 Shell buffer, reusing a live one.
-DISPLAY non-nil means pop to it.  Returns the buffer."
+DISPLAY non-nil means pop to it.  THEN runs in the buffer once the thread is
+open.  Returns the buffer."
   (t3-shell--check-opening-host env)
   (let* ((session (or (t3-shell-find-session env thread-id)
                       (t3-shell-make-session env thread-id)))
-         (buffer (t3-shell--session-buffer session)))
-    (unless (or (t3-shell-session-opened session) (t3-shell-session-opening session))
-      (t3-shell-open-session session (lambda (s _failure)
+         (buffer (t3-shell--session-buffer session))
+         (opened (t3-shell-session-opened session)))
+    (unless (or opened (and (t3-shell-session-opening session) (not then)))
+      (t3-shell-open-session session (lambda (s failure)
                                        (when (t3-shell-session-live-p s)
-                                         (with-current-buffer (t3-shell-session-buffer s) (t3-shell-rerender))))
+                                         (with-current-buffer (t3-shell-session-buffer s)
+                                           (t3-shell-rerender)
+                                           (when (and then (not failure)) (funcall then)))))
                              (not display)))
     (when display (t3-shell--display-buffer buffer))
+    (when (and opened then) (with-current-buffer buffer (funcall then)))
     buffer))
 
 (defun t3-shell-new (env &optional project-id draft display)

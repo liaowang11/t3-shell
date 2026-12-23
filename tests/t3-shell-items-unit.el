@@ -42,6 +42,8 @@
   (pcase-dolist (`(,fields ,shown)
                  '((((status . "running")) "Compacting the conversation…")
                    (((status . "failed")) "Could not compact the conversation")
+                   (((status . "failed") (summary . "Error during compaction: API Error: 400 No summary today"))
+                    "Could not compact the conversation: API Error: 400 No summary today")
                    (((status . "interrupted")) "Compaction stopped")
                    (((status . "completed")) "Conversation compacted")
                    (((status . "completed") (beforeTokenCount . 180400) (afterTokenCount . 9400))
@@ -57,9 +59,9 @@
                   (retry . ,retry)))))
     (pcase-dolist (`(,status ,shown ,box)
                    '(("running" "Retrying the provider (2/5) in 1.5s: Overloaded" nil)
-                     ("completed" "The provider recovered after 2/5 retries" nil)
+                     ("completed" "The provider recovered after 2 retries" nil)
                      ("cancelled" "Provider retry stopped (2/5)" nil)
-                     ("failed" "Error after 2/5 retries" t)))
+                     ("failed" "Error after 2 retries" t)))
       (t3-shell-items-test--with ((list (funcall item status '(attempt . 2) '(maxAttempts . 5) '(retryDelayMs . 1500))))
         (t3-shell-items-test--has shown)
         (should (eq box (and (string-search "╭" (t3-shell-items-test--text)) t)))))
@@ -585,6 +587,27 @@
       (should (equal (list name "Read a file") (list name (funcall summary name)))))
     (dolist (name '("mcp__t3-code__create_threads" "t3_thread_read" "spreadsheet_update" "preview_open" "review_pr"))
       (should (equal (list name "Used a tool") (list name (funcall summary name)))))))
+
+;; Claude Code reports an API error as its answer and as the failure.
+(ert-deftest t3-shell-items-an-error-is-shown-once ()
+  (let ((items (lambda (answer)
+                 `(((id . "a") (type . "assistant_message") (runId . "r") (status . "completed") (text . ,answer))
+                   ((id . "x") (type . "error") (runId . "r") (status . "failed") (failure . ((message . "API Error: 400 No"))))))))
+    (t3-shell-items-test--with ((funcall items "API Error: 400 No\n"))
+      (should (= 2 (length (split-string (t3-shell-items-test--text) "API Error: 400 No"))))
+      (t3-shell-items-test--has "✗ Error"))
+    ;; An answer that says more stays.
+    (t3-shell-items-test--with ((funcall items "I tried. API Error: 400 No"))
+      (t3-shell-items-test--has "I tried. API Error: 400 No")
+      (t3-shell-items-test--has "✗ Error"))))
+
+(ert-deftest t3-shell-items-compaction-keeps-its-summary-folded ()
+  (t3-shell-items-test--with ('(((id . "c") (type . "compaction") (status . "completed") (summary . "We fixed the parser.\nNext: tests."))))
+    (t3-shell-items-test--has "Conversation compacted")
+    (t3-shell-items-test--lacks "We fixed the parser."))
+  (let ((t3-shell-ui-all-open t))
+    (t3-shell-items-test--with ('(((id . "c") (type . "compaction") (status . "completed") (summary . "We fixed the parser.\nNext: tests."))))
+      (t3-shell-items-test--has "Next: tests."))))
 
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here

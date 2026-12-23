@@ -136,8 +136,12 @@ These would cost more than they give in Emacs: goals, artist mode and the traffi
   in place of a real one: that checks the agent, T3 and T3 Shell together, not a model's own behavior.
 - Antigravity needs a sign-in in the browser and did not run. The mouse selection of `C-c M-p` was not
   tried; a stand-in picture took the rest of that way.
-- Provider retries, failed compaction, an unanswered stop and an MCP sign-in were checked with the data T3
-  defines for them. No agent here ran into one.
+- Provider retries, a failed compaction, a frozen agent and an MCP sign-in from the settings page ran with
+  the real `claude` and a scripted API (`shell-provider-errors`). T3 kills a frozen `claude` itself, so the
+  Force stop button was tried with a frozen Codex. The sign-in button inside a thread was checked only
+  with the data T3 defines for it.
+- Remote files, shells and scripts ran through TRAMP with a local shell in place of a real SSH login
+  (`shell-tramp`).
 - In T3 0.1.17 Codex and Claude send a diff only after the answer, so no client can show it earlier. ACP
   agents send it first, and `shell-file-approval` reads it in the request view.
 

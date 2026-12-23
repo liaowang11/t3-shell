@@ -1570,6 +1570,17 @@ function threadExtraCall(method: string, params: Params): [string, Record<string
   }
 }
 
+/** MCP servers that did not start in PROVIDER's agents, without those the user turned off. */
+function mcpFailures(provider: unknown, settings: ServerSettings) {
+  // T3 v0.1.11 has neither field.
+  const { mcpStartupFailures = [] } = provider as { mcpStartupFailures?: ReadonlyArray<{ name: string; definedBy: string;
+    projectId: string | null; signIn?: { threadId: string; providerThreadId: string } }> };
+  const { disabledAgentMcpServers = [] } = settings as { disabledAgentMcpServers?: ReadonlyArray<string> };
+  return mcpStartupFailures
+    .filter(({ name, definedBy }) => definedBy !== "agent" || !disabledAgentMcpServers.includes(name))
+    .map(({ name, projectId, signIn }) => ({ name, projectId, ...(signIn && { signIn }) }));
+}
+
 function runRpc<A, E>(session: Session, request: Effect.Effect<A, E>, failure?: string): Promise<A> {
   const result = Effect.runPromise(request, { signal: rpcSignal(session) });
   return failure === undefined ? result : result.catch(() => { throw new HelperError(failure); });
@@ -3048,6 +3059,7 @@ async function handle(method: unknown, params: Params) {
           installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status,
           revision: providerRevision(provider),
           models: provider.models.map(model => ({ name: model.name, model: model.slug })),
+          mcpFailures: mcpFailures(provider, config.settings),
         })),
       };
       const auth = await readAuthSession(session);

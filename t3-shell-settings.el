@@ -2,6 +2,10 @@
 
 ;;; Code:
 (require 't3-shell-dashboard)
+(require 't3-shell-ui)
+
+(declare-function t3-shell-open-thread "t3-shell")
+(declare-function t3-shell-requests-mcp-sign-in "t3-shell-requests")
 
 (defvar-local t3-shell-settings--providers nil)
 (defvar-local t3-shell-settings--saving nil)
@@ -33,7 +37,10 @@
                         (alist-get 'status provider) (alist-get 'auth provider)
                         (if (t3-shell-truthy (alist-get 'installed provider))
                             (or (alist-get 'version provider) "installed") "not installed")))
-        (put-text-property start (point) 't3-shell-setting provider)))
+        (put-text-property start (point) 't3-shell-setting provider))
+      (when (t3-shell-truthy (alist-get 'enabled provider))
+        (seq-do (lambda (failure) (t3-shell-settings--insert-mcp-failure provider failure))
+                (alist-get 'mcpFailures provider))))
     (unless t3-shell-settings--providers (insert "  No providers reported\n"))
     (dolist (row settings)
       (unless (equal section (alist-get 'section row))
@@ -42,6 +49,33 @@
       (let ((start (point)))
         (insert (format "  %-34s %s\n" (alist-get 'label row) (t3-shell-settings--value (alist-get 'value row))))
         (put-text-property start (point) 't3-shell-setting row)))))
+
+(defun t3-shell-settings--insert-mcp-failure (provider failure)
+  "Insert a row for FAILURE, an MCP server that did not start in PROVIDER."
+  (let* ((start (point)) (name (alist-get 'name failure))
+         (row `((key . ,(list "mcp" (alist-get 'instanceId provider) name (alist-get 'projectId failure)))
+                (mcpFailure . ,failure)))
+         (project (alist-get 'projectId failure)))
+    (insert (propertize (format "       MCP server %s%s %s" (t3-shell--one-line name)
+                                (if (t3-shell-project t3-shell-dashboard--env project)
+                                    (format " (%s)" (t3-shell--one-line (t3-shell-project-name t3-shell-dashboard--env project)))
+                                  "")
+                                (if (alist-get 'signIn failure) "needs a sign-in" "did not start"))
+                        'face 'warning))
+    (when (alist-get 'signIn failure)
+      (insert "  " (t3-shell-ui-button "Sign in" (lambda () (t3-shell-settings--mcp-sign-in failure))
+                                       "Open the thread that reported it and sign in")))
+    (insert "\n")
+    (put-text-property start (point) 't3-shell-setting row)))
+
+(defun t3-shell-settings--mcp-sign-in (failure)
+  "Sign in to the MCP server of FAILURE.
+Only the agent session that reported it can: open its thread first."
+  (let* ((name (alist-get 'name failure))
+         (target (or (alist-get 'signIn failure)
+                     (user-error "%s did not start.  Check its command or address, then run the agent again" name))))
+    (t3-shell-open-thread (t3-shell-dashboard-host) (alist-get 'threadId target) t
+                          (lambda () (t3-shell-requests-mcp-sign-in name (alist-get 'providerThreadId target))))))
 
 (defun t3-shell-settings--refresh ()
   (t3-shell-dashboard-read "preferences" nil #'t3-shell-settings--render))
@@ -96,9 +130,16 @@
        (when failure (message "T3: %s" failure))))))
 
 (defun t3-shell-settings-edit ()
-  "Change one preference or toggle the selected provider after confirmation."
+  "Change one preference or toggle the selected provider after confirmation.
+On an MCP server that needs a sign-in, sign in."
   (interactive nil t3-shell-settings-mode)
   (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
+  (if-let* ((failure (alist-get 'mcpFailure (get-text-property (point) 't3-shell-setting))))
+      (t3-shell-settings--mcp-sign-in failure)
+    (t3-shell-settings--change)))
+
+(defun t3-shell-settings--change ()
+  "Change the setting or provider at point after confirmation."
   (let* ((env (t3-shell-dashboard-host))
          (row (or (get-text-property (point) 't3-shell-setting) (user-error "Select a provider or preference")))
          (id (alist-get 'instanceId row)) (revision (alist-get 'revision row))

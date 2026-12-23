@@ -272,3 +272,18 @@ leave out the leading `t3-shell-`.
 | "Could not read project" vanished from pull requests and issues with the next page | `forge-keeps-the-problems-of-every-page` |
 | A restored shell asked a server that was not connected for models, never again, and forgot how to sign in | `desktop-waits-for-the-server-and-knows-how-to-sign-in` |
 | With Evil loaded first, `q` in the peek left its shell behind and `g r` failed; `q` on a viewport page recorded a macro | `util-evil-panel-keys`; the last one was seen in a terminal, without a test |
+
+## What the untested parts showed
+
+The parts that earlier rounds listed as not checked were then run: API errors, compaction, a frozen
+agent and an MCP sign-in with the real `claude` (`shell-provider-errors`), issues on a local GitHub
+(`shell-issues`), and files, shells and scripts over TRAMP (`shell-tramp`).
+
+| Finding | Fails without the fix |
+| --- | --- |
+| Going between a shell and its compose page with the same prompt in both joined it twice | `viewport-toggle-does-not-join-the-same-prompt-twice` |
+| A refused request showed its error twice | `items-an-error-is-shown-once`, `shell-provider-errors` |
+| "Recovered" and "Error" did not count the retries | `items-provider-retries` |
+| A failed compaction did not say why, and a finished one dropped its summary | `items-compaction-says-how-it-went`, `items-compaction-keeps-its-summary-folded` |
+| An issue or pull request did not say who wrote it or a comment, or when | `forge-detail-says-who-and-when`, `shell-issues` |
+| Nothing said that an agent's own MCP server had not started or needed a sign-in | `settings-list-mcp-servers-that-need-attention`, `shell-provider-errors` |

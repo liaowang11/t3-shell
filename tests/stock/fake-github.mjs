@@ -2,16 +2,20 @@
 //   node fake-github.mjs --socket PATH --config FIXTURE.json --log REQUESTS.jsonl --token-file FILE
 // Stock routes every GitHub REST and GraphQL request over the socket that `gh config get
 // http_unix_socket` names (tests/stock/fake-gh), as plain HTTP with the original Host. This
-// server answers only what the hosted-clone and pull-request paths read:
+// server answers only what the hosted-clone, pull-request and issue paths read:
 //   GET  /user                       → { login }
 //   GET  /repos/OWNER/NAME           → config.repos["OWNER/NAME"] (full_name, html_url, ssh_url, …)
 //   POST /graphql PullRequestByNumber, PullRequestSummary, PullRequestsByHead (single or aliased)
 //                                    → config.pulls
+//   POST /graphql IssueViewer, IssueSearch, IssueDetail, IssueComments, IssueNodeId, IssueStatuses
+//   POST /repos/OWNER/NAME/issues/N/comments, PATCH /repos/OWNER/NAME/issues/N
+//                                    → config.issues (three comments a page); writes go to FIXTURE.json
 // Anything else gets 404 with a GitHub-shaped error. Each request is logged as one JSON line
 // (method, host, path, GraphQL operation and variables, whether the token matched); the token
 // itself is never logged. A request without the expected token gets 401.
-// FIXTURE.json: { "login": "...", "repos": { "o/n": {...} }, "pulls": { "o/n": [ {PullRequestNode}... ] } }
-import { appendFileSync, readFileSync, rmSync } from "node:fs";
+// FIXTURE.json: { "login": "...", "repos": { "o/n": {...} }, "pulls": { "o/n": [ {PullRequestNode}... ] },
+//   "issues": { "o/n": [ { number, title, body, state, comments: [text...] }... ] } }
+import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, arg, i, all) =>
@@ -74,6 +78,44 @@ function answer(query, variables) {
   return found ? data : null;
 }
 
+// Issues.  Comments page backwards from the newest, three at a time; a cursor is the index before it.
+const actor = (login) => ({ __typename: "User", login, avatarUrl: "http://127.0.0.1:9/avatar.png", name: null });
+const none = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+function issueNode(issue, repo, before) {
+  const url = `https://github.com/${repo}/issues/${issue.number}`, comments = issue.comments ?? [];
+  const end = before === undefined ? comments.length : Number(before), start = Math.max(0, end - 3);
+  return { __typename: "Issue", id: `I_${issue.number}`, number: issue.number, title: issue.title, url, body: issue.body ?? "",
+    state: issue.state ?? "OPEN", stateReason: issue.stateReason ?? null, createdAt: "2026-11-20T10:00:00Z",
+    updatedAt: "2026-11-20T10:00:00Z", closedAt: null, author: actor("contributor"), status: null,
+    assignees: none, labels: none, closedByPullRequestsReferences: none, timelineItems: { nodes: [] },
+    viewerCanUpdate: true, viewerCanClose: true, viewerCanReopen: true, viewerCanSetStatus: false, reactionGroups: [],
+    comments: { totalCount: comments.length, pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
+      nodes: comments.slice(start, end).map((body, i) => ({ id: `C_${start + i}`, author: actor("contributor"), body,
+        createdAt: `2026-11-20T10:${String(start + i).padStart(2, "0")}:00Z`, url: `${url}#c${start + i}`, reactionGroups: [] })) } };
+}
+function answerIssues(operation, variables) {
+  const { login, issues = {} } = config(), viewer = { login };
+  if (operation === "IssueViewer") return { viewer };
+  if (/^IssueSearch/.test(operation)) {
+    const nodes = Object.entries(issues).flatMap(([repo, list]) => list
+      .filter((i) => !/state:open|is:open/.test(variables.q) || (i.state ?? "OPEN") === "OPEN").map((i) => issueNode(i, repo)));
+    return { search: { ...none, nodes } };
+  }
+  if (!/^Issue(Detail|Comments|NodeId|Statuses)/.test(operation)) return null;
+  const repo = `${variables.owner}/${variables.name}`.toLowerCase(), found = issues[repo]?.find((i) => i.number === variables.number);
+  return { viewer, repository: { viewerPermission: "WRITE", planningStatuses: { nodes: [] },
+    issue: found ? issueNode(found, repo, variables.cursor) : null } };
+}
+function writeIssue(method, path, body) {
+  const [, repo, number, comments] = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)(\/comments)?$/.exec(path) ?? [];
+  const c = config(), issue = c.issues?.[repo?.toLowerCase()]?.find((i) => i.number === Number(number));
+  if (!issue || method !== (comments ? "POST" : "PATCH")) return null;
+  if (comments) (issue.comments ??= []).push(body.body);
+  else if (body.state) { issue.state = body.state.toUpperCase(); issue.stateReason = body.state_reason?.toUpperCase() ?? null; }
+  writeFileSync(args.config, JSON.stringify(c));
+  return { number: issue.number, id: 1, html_url: `https://github.com/${repo}/issues/${number}`, state: body.state ?? "open", labels: [], assignees: [] };
+}
+
 const server = createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => { body += chunk; });
@@ -99,11 +141,13 @@ const server = createServer((req, res) => {
       return found ? send(res, 200, { name: key.split("/")[1], private: false, ...found }) : send(res, 404, notFound);
     }
     if (graphql) {
-      const data = answer(graphql.query ?? "", graphql.variables ?? {});
+      const data = answerIssues(entry.operation ?? "", graphql.variables ?? {}) ?? answer(graphql.query ?? "", graphql.variables ?? {});
       if (data) return send(res, 200, { data });
       appendFileSync(args.log, JSON.stringify({ unanswered: graphql.query ?? null }) + "\n");
       return send(res, 200, { data: null, errors: [{ message: `fake-github does not answer ${entry.operation ?? "this query"}` }] });
     }
+    const written = body && writeIssue(req.method, path, JSON.parse(body));
+    if (written) return send(res, req.method === "POST" ? 201 : 200, written);
     return send(res, 404, notFound);
   });
 });

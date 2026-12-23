@@ -155,11 +155,18 @@ problems of every page: T3 reports each only with the page it met it on."
     (unless (and url (string-match-p "\\`https?://" url)) (user-error "No web URL"))
     (browse-url url)))
 
+(defun t3-shell-forge--body (text)
+  "TEXT, a Markdown body or nil, as it shows on one of these pages."
+  (string-trim-right (t3-shell-markdown-align-tables (t3-shell-markdown-render (or text ""))) "\n+"))
+
 (defun t3-shell-forge--insert-comment (comment)
-  (let ((start (point)))
+  (let ((start (point)) (age (t3-shell-age (alist-get 'createdAt comment))))
     (insert "\n" (propertize (or (t3-shell-get comment 'author 'login) "Unknown") 'face 'bold)
-            (if (t3-shell-truthy (alist-get 'internal comment)) " · internal" "") "\n"
-            (t3-shell-markdown-align-tables (t3-shell-markdown-render (or (alist-get 'body comment) ""))) "\n")
+            (if (t3-shell-truthy (alist-get 'internal comment)) " · internal" "")
+            (if age (propertize (concat " · " age) 'face 'shadow 'help-echo
+                                (format-time-string "Written %a %F %T" (t3-shell-time (alist-get 'createdAt comment))))
+              "")
+            "\n" (t3-shell-forge--body (alist-get 'body comment)) "\n")
     (put-text-property start (point) 't3-shell-forge-comment (or (alist-get 'id comment) (alist-get 'body comment)))))
 
 (defun t3-shell-forge--render (detail)
@@ -173,7 +180,10 @@ problems of every page: T3 reports each only with the page it met it on."
 (defun t3-shell-forge--insert-detail (detail)
   "Insert DETAIL with its checks, comments and review threads."
   (insert (propertize (t3-shell--one-line (alist-get 'title detail)) 'face 'bold) "\n"
-          (t3-shell-forge--state-label detail) " · " (alist-get 'url detail) "\n"
+          (string-join (delq nil (list (t3-shell-forge--state-label detail) (t3-shell-get detail 'author 'login)
+                                       (t3-shell-age (alist-get 'createdAt detail)) (alist-get 'url detail)))
+                       " · ")
+          "\n"
           (propertize (substitute-command-keys
                        (concat "\\<t3-shell-forge-detail-mode-map>\\[t3-shell-forge-comment] comment   "
                                "\\[t3-shell-forge-change-state] change state   \\[t3-shell-forge-browse] browser   "
@@ -182,13 +192,14 @@ problems of every page: T3 reports each only with the page it met it on."
   (if (eq t3-shell-forge--kind 'pr)
       (insert (format "%s → %s   +%d −%d   %s\n" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
                       (alist-get 'additions detail) (alist-get 'deletions detail) (alist-get 'mergeability detail)))
-    (insert "Assignees  " (mapconcat (lambda (a) (alist-get 'login a)) (alist-get 'assignees detail) ", ") "\n"))
+    (when-let* ((people (alist-get 'assignees detail)))
+      (insert "Assignees  " (mapconcat (lambda (a) (alist-get 'login a)) people ", ") "\n")))
   (when-let* ((labels (alist-get 'labels detail)))
     (insert "Labels  " (mapconcat (lambda (l) (alist-get 'name l)) labels ", ") "\n"))
   (when-let* ((sha (alist-get 'headSha detail))) (insert "Head  " sha "\n"))
   (dolist (check (alist-get 'checks detail))
     (insert (format "  %-14s %s\n" (alist-get 'status check) (alist-get 'name check))))
-  (insert "\n" (t3-shell-markdown-align-tables (t3-shell-markdown-render (alist-get 'body detail))) "\n")
+  (insert "\n" (t3-shell-forge--body (alist-get 'body detail)) "\n")
   (when (t3-shell-truthy (alist-get 'commentsUnavailable detail)) (insert "Comments unavailable.\n"))
   (when (alist-get 'commentsCursor detail)
     (t3-shell-forge--insert-more "Load older comments" #'t3-shell-forge-more-comments))

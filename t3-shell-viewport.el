@@ -1186,7 +1186,9 @@ Return nil when VIEWPORT is gone or already has another draft."
     (unless active (t3-shell-viewport-compose-mode))
     (setq t3-shell-viewport--compose-snapshot nil)
     (let* ((parts (seq-remove #'string-empty-p
-                              (list (or (plist-get snapshot :string) "") (or draft "")
+                              ;; The shell and the page can both show the same recalled prompt.
+                              (list (or (plist-get snapshot :string) "")
+                                    (if (member draft (list (buffer-string) (plist-get snapshot :string))) "" (or draft ""))
                                     (if quote (concat (t3-shell-viewport--block-quote quote) "\n\n") ""))))
            (text (string-join parts "\n\n")))
       ;; Reopening an already-active compose buffer must not overwrite what is

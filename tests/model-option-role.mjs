@@ -5,6 +5,7 @@ import { rewindFixture } from "./rewind-protocol-fixture.mjs";
 const rewind = rewindFixture();
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -227,6 +228,10 @@ function buildProviders(legacy = legacyRolesOnly) {
           options: [{ id: "code", label: "Code", isDefault: true }],
         }],
       }],
+      mcpStartupFailures: [
+        { name: "wiki", canDisable: true, definedBy: "agent", projectId: null, signIn: { threadId: "th", providerThreadId: "pt" } },
+        { name: "tracker", canDisable: false, definedBy: "project", projectId: PROJECT_ID },
+        { name: "turned-off", canDisable: true, definedBy: "agent", projectId: null }],
       ...(!legacy && { supportedRuntimeModes: ["approval-required", "future-runtime"] }),
     }),
   ];
@@ -260,6 +265,7 @@ function buildServerConfig(legacy = legacyRolesOnly) {
         fixture: { kind: "http", label: "Fixture", url: "http://127.0.0.1:9/usage", enabled: false },
       } }),
       threadGroupsEnabled: true,
+      disabledAgentMcpServers: ["turned-off"],
       projectSettingsOverrides: { [PROJECT_ID]: { defaultProjectScripts: [
         { id: "check", name: "Check", command: "npm run check", icon: "test", runOnWorktreeCreate: false },
       ] } },
@@ -609,6 +615,10 @@ try {
   assert.doesNotMatch(JSON.stringify(prefs.result), /private\/provider|SENSITIVE|projectSettingsOverrides/);
   const instance = prefs.result.providers.find(p => p.instanceId === "antigravity");
   assert.equal(instance.auth, "authenticated");
+  // The contracts of T3 v0.1.14 and older do not have them.
+  const { tag } = JSON.parse(readFileSync(new URL("../t3code.lock.json", import.meta.url), "utf8"));
+  if (!["v0.1.11", "v0.1.14"].includes(tag)) assert.deepEqual(instance.mcpFailures, [
+    { name: "wiki", projectId: null, signIn: { threadId: "th", providerThreadId: "pt" } }, { name: "tracker", projectId: PROJECT_ID }]);
   assert.ok(instance.models.some(m => m.model === "gemini-4-carbon"));
   const workspace = prefs.result.settings.find(s => s.key === "defaultThreadEnvMode");
   assert.equal(workspace.value, "worktree");

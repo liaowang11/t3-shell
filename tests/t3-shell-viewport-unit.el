@@ -869,6 +869,26 @@
         (should (member "DRAFT-A" kill-ring))
         (should (or (member "DRAFT-B" kill-ring) (equal "DRAFT-B" (plist-get t3-shell-compose--history :draft))))))))
 
+(ert-deftest t3-shell-viewport-toggle-does-not-join-the-same-prompt-twice ()
+  (t3-viewport-unit--with-shell (session shell '(((id . "u") (type . "user_message") (text . "old"))))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (let ((viewport (t3-shell-viewport-compose)))
+        ;; Both sides recall it with M-p.
+        (switch-to-buffer viewport)
+        (t3-shell-viewport-compose-previous-input 1)
+        (t3-shell-viewport-toggle)
+        (goto-char (point-max))
+        (t3-shell-previous-input 1)
+        (t3-shell-viewport-toggle)
+        (should (equal "old" (buffer-string)))
+        ;; Another prompt still joins.
+        (t3-shell-viewport-toggle)
+        (goto-char (point-max))
+        (insert "and this")
+        (t3-shell-viewport-toggle)
+        (should (equal "old\n\nand this" (buffer-string)))))))
+
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here
 

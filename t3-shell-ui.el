@@ -1516,6 +1516,7 @@ A provider's retry that still runs, worked or was stopped is a notice."
          (retry (alist-get 'retry item))
          (tries (when-let* ((n (alist-get 'attempt retry)))
                   (if (numberp (alist-get 'maxAttempts retry)) (format "%d/%d" n (alist-get 'maxAttempts retry)) (format "%d" n))))
+         (retries (when-let* ((n (alist-get 'attempt retry))) (if (= n 1) "1 retry" (format "%d retries" n))))
          (status (alist-get 'status item))
          (page (t3-shell-string (alist-get 'verificationUrl failure))))
     (cond
@@ -1526,12 +1527,12 @@ A provider's retry that still runs, worked or was stopped is a notice."
                                      (t3-shell-ui--first-line message 120))
                              'warning)))
      ((and tries (equal status "completed"))
-      (t3-shell-ui--notice (format "✓ The provider recovered after %s %s" tries (if (equal tries "1") "retry" "retries"))))
+      (t3-shell-ui--notice (concat "✓ The provider recovered after " retries)))
      ((and tries (member status '("cancelled" "interrupted")))
       (t3-shell-ui--notice (format "⏹ Provider retry stopped (%s)" tries)))
      (t
       (concat
-       (t3-shell-ui--box (propertize (if tries (format "✗ Error after %s %s" tries (if (equal tries "1") "retry" "retries")) "✗ Error")
+       (t3-shell-ui--box (propertize (if tries (concat "✗ Error after " retries) "✗ Error")
                                      'face 't3-shell-error-box)
                          (append (t3-shell-ui--capped-lines (concat "error:" (alist-get 'id item)) message)
                                  ;; Google holds an account back until its owner confirms on this page.
@@ -1550,14 +1551,23 @@ A provider's retry that still runs, worked or was stopped is a notice."
   "The notice of compaction ITEM."
   (let ((before (alist-get 'beforeTokenCount item)) (after (alist-get 'afterTokenCount item)))
     (pcase (alist-get 'status item)
-      ("failed" (t3-shell-ui--notice "✗ Could not compact the conversation" 't3-shell-failed))
+      ("failed"
+       (let ((why (t3-shell-string (alist-get 'summary item))))
+         (t3-shell-ui--notice
+          (concat "✗ Could not compact the conversation"
+                  (and why (concat ": " (t3-shell-ui--first-line (string-remove-prefix "Error during compaction: " why) 160))))
+          't3-shell-failed)))
       ((or "cancelled" "interrupted") (t3-shell-ui--notice "⏹ Compaction stopped"))
       ((or "running" "pending" "waiting") (t3-shell-ui--notice "⇣ Compacting the conversation…"))
-      (_ (t3-shell-ui--notice
-          (concat "⇣ Conversation compacted"
-                  (if (and (numberp before) (numberp after))
-                      (format " · %s → %s tokens" (t3-shell-ui-format-tokens before) (t3-shell-ui-format-tokens after))
-                    "")))))))
+      (_ (let ((said (concat "Conversation compacted"
+                             (if (and (numberp before) (numberp after))
+                                 (format " · %s → %s tokens" (t3-shell-ui-format-tokens before) (t3-shell-ui-format-tokens after))
+                               ""))))
+           (if-let* ((summary (t3-shell-string (alist-get 'summary item))))
+               (concat (t3-shell-ui-fragment (concat "i:" (alist-get 'id item)) "⇣" said nil nil
+                                             (t3-shell-ui--output summary) t 't3-shell-dim)
+                       "\n")
+             (t3-shell-ui--notice (concat "⇣ " said))))))))
 
 (defun t3-shell-ui--handoff (item)
   "The notice of handoff ITEM: the thread's context goes to another model."
@@ -1792,6 +1802,24 @@ This is stock's turnItemIsWorkspacePreparation."
     ("command_execution" (equal (alist-get 'input item) "Preparing workspace"))
     ("error" (and (equal (alist-get 'status item) "cancelled")
                   (equal (alist-get 'code (alist-get 'failure item)) "workspace_preparation_failed")))))
+
+(defun t3-shell-ui--drop-repeated-errors (rows)
+  "ROWS without each answer that the error after it repeats word for word.
+Claude Code gives an API error as its answer and as the turn's failure."
+  (let (kept)
+    (dolist (row rows)
+      (let* ((item (alist-get 'item row)) (before (alist-get 'item (car kept)))
+             (message (and (equal (alist-get 'type item) "error") (alist-get 'message (alist-get 'failure item)))))
+        (when (and (t3-shell-string message)
+                   (equal (alist-get 'type before) "assistant_message")
+                   (equal (alist-get 'runId before) (alist-get 'runId item))
+                   (equal (string-trim (or (t3-shell-string (alist-get 'text before)) "")) (string-trim message))
+                   ;; Someone jumped to it from a search.
+                   (not (and t3-shell-ui-revealed-message
+                             (member t3-shell-ui-revealed-message (list (alist-get 'id before) (alist-get 'messageId before))))))
+          (pop kept))
+        (push row kept)))
+    (nreverse kept)))
 
 (defun t3-shell-ui--visible-rows (rows projection)
   "ROWS that `t3-shell-ui-tool-visibility' shows for PROJECTION.
@@ -2251,7 +2279,8 @@ reuse their blocks."
                                  t3-shell-ui--markdown-cache))
          ;; One generation, so unloaded/replaced history does not retain old strings.
          (next-markdown (make-hash-table :test #'equal))
-         (rows (t3-shell-ui--visible-rows (alist-get 'visibleTurnItems projection) projection))
+         (rows (t3-shell-ui--drop-repeated-errors
+                (t3-shell-ui--visible-rows (alist-get 'visibleTurnItems projection) projection)))
          (sent (alist-get 'sentMessages projection))
          (pages (alist-get 'htmlRenders projection))
          (runs (alist-get 'runs projection))
