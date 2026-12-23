@@ -167,6 +167,9 @@
         (should (string-search "◐ Ran 2 commands  1 failed" mixed))
         (should (string-search "exit 71" mixed))
         (should (string-search "exit 0" mixed)))
+      ;; A stopped step explains the mixed mark as a failed one does.
+      (should (string-search "◐ Ran 2 commands  1 stopped" (render '("interrupted" "completed"))))
+      (should (string-search "◐ Ran 4 commands  1 failed, 2 stopped" (render '("failed" "interrupted" "completed" "cancelled"))))
       (should (string-search "✗ Ran 2 commands" (render '("failed" "failed"))))
       (should (string-search "✓ Ran 2 commands" (render '("completed" "completed"))))
       (should (string-search "◔" (render '("failed" "running"))))

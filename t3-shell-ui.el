@@ -1588,6 +1588,7 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                     (statuses (mapcar (lambda (item) (alist-get 'status item)) items))
                     (running (seq-intersection statuses '("running" "pending" "waiting")))
                     (failed (seq-count (lambda (status) (equal status "failed")) statuses))
+                    (stopped (seq-count (lambda (status) (member status '("interrupted" "cancelled"))) statuses))
                     (status (cond (running "running")
                                   ((seq-every-p (lambda (s) (equal s (car statuses))) statuses) (car statuses))
                                   (t "mixed")))
@@ -1612,7 +1613,10 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                  (push (cons key
                              (concat (t3-shell-ui-fragment
                                       key (t3-shell-ui--icon status) (t3-shell-ui-activity-summary items) nil
-                                      (and (equal status "mixed") (> failed 0) (format "%d failed" failed))
+                                      (and (equal status "mixed")
+                                           (string-join (delq nil (list (and (> failed 0) (format "%d failed" failed))
+                                                                        (and (> stopped 0) (format "%d stopped" stopped))))
+                                                        ", "))
                                       children default-closed
                                       (t3-shell-ui--settled-face status))
                                      "\n"))
