@@ -275,13 +275,19 @@ The run is the first one after ordinal LAST; loaded history is before it."
 
 (defun t3-shell-lifecycle--deliver-summary (session parent text)
   "Append summary TEXT of SESSION to the draft of thread PARENT.
-Show that draft if the user is still at SESSION's thread."
-  (let* ((here (eq session (t3-shell-buffer-session (window-buffer))))
+Show that draft if the user is still at SESSION's thread or its viewport.
+A draft that cannot take it now leaves the summary where it was written."
+  (let* ((here (with-current-buffer (window-buffer)
+                 (and (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+                      (eq session (t3-shell-current-session)))))
          (shell (t3-shell-open-thread (t3-shell-session-env session) parent)))
-    (t3-shell--stage-text shell (format "From the %s \"%s\":\n\n%s\n"
-                                         (if (t3-shell-truthy (t3-shell-get (t3-shell-session-thread session) 'lineage 'sideChat))
-                                             "side chat" "fork")
-                                         (t3-shell-session-title session) (string-trim text)))
+    (condition-case err
+        (t3-shell--stage-text shell (format "From the %s \"%s\":\n\n%s\n"
+                                            (if (t3-shell-truthy (t3-shell-get (t3-shell-session-thread session) 'lineage 'sideChat))
+                                                "side chat" "fork")
+                                            (t3-shell-session-title session) (string-trim text)))
+      (user-error (user-error "The summary stays in \"%s\": %s"
+                              (t3-shell-session-title session) (error-message-string err))))
     (if (not here) (message "The summary is in the draft of %s" (buffer-name shell))
       (t3-shell--display-buffer shell)
       (dolist (window (get-buffer-window-list shell nil t))
