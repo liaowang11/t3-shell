@@ -1327,12 +1327,18 @@ PARAMS is an alist (or nil).  Returns the request id."
                                     (t3-shell--finish env entry nil
                                                       (format "T3 did not answer %s in time; it may still have run" method)))))))
         (puthash id (cons timer callback) (t3-shell-env-pending env))
-        (condition-case nil
-            (process-send-string process (concat (json-serialize `((id . ,id) (method . ,method)
-                                                                    (params . ,(or params t3-shell--empty-object))))
-                                                 "\n"))
-          (error (remhash id (t3-shell-env-pending env))
-                 (t3-shell--finish env (cons timer callback) nil "Could not write to the T3 helper")))))
+        (when-let* ((failure
+                     (condition-case nil
+                         (let ((line (json-serialize `((id . ,id) (method . ,method)
+                                                       (params . ,(or params t3-shell--empty-object))))))
+                           ;; Node's readline ends a line at U+2028 and U+2029 too.
+                           (pcase-dolist (`(,bytes . ,escape) '(("\xe2\x80\xa8" . "\\u2028") ("\xe2\x80\xa9" . "\\u2029")))
+                             (setq line (string-replace bytes escape line)))
+                           (condition-case nil (progn (process-send-string process (concat line "\n")) nil)
+                             (error "Could not write to the T3 helper")))
+                       (error "Could not encode this for T3; it may hold a byte that is not text"))))
+          (remhash id (t3-shell-env-pending env))
+          (t3-shell--finish env (cons timer callback) nil failure))))
     id))
 
 (defun t3-shell-request-sync (env method &optional params timeout)
@@ -1778,7 +1784,9 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
                      (lambda (result failure)
                        (if failure
                            (progn
-                             (when ephemeral (t3-shell--stop-helper rpc-env))
+                             (unless (or (t3-shell-env-wanted rpc-env)
+                                         (memq (t3-shell-env-state rpc-env) '(connected connecting retrying)))
+                               (t3-shell--stop-helper rpc-env))
                              (if callback (funcall callback nil failure)
                                (message "T3 pairing failed: %s" failure)))
                          (let* ((origin (or (alist-get 'origin result) guessed-origin))

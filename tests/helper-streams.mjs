@@ -383,3 +383,19 @@ for (const enabled of [true, false]) {
     assert.deepEqual(commands.map((command) => command.answers), [{ one: "A" }]);
   });
 }
+
+// T3 cuts some texts by length, which can split an emoji.  Emacs refuses JSON with half of one.
+await scenario("Half an emoji does not make a frame unreadable.", {
+  rpc(frame, send) {
+    if (frame.tag !== "orchestration.subscribeThread") return false;
+    const projection = threadProjection("a", 1);
+    const item = { ...projection.turnItems[0], text: "cut \ud83d, whole \u{1f33f}, written \\ud83d" };
+    send({ kind: "snapshot", snapshotSequence: 1, projection: { ...projection, turnItems: [item],
+      visibleTurnItems: [{ ...projection.visibleTurnItems[0], item }] } }, { kind: "synchronized" });
+    return true;
+  },
+}, async ({ helper }) => {
+  await helper.request("open", { threadId: "a", keep: true });
+  const shown = helper.events.findLast((event) => event.event === "thread").projection.visibleTurnItems[0].item.text;
+  assert.equal(shown, "cut \ufffd, whole \u{1f33f}, written \\ud83d");
+});

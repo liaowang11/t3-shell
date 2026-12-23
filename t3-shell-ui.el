@@ -262,23 +262,32 @@ they are, so copying the text copies no indentation.  Modifies TEXT."
       text)))
 
 (defun t3-shell-ui--output (text)
-  "The end of command output TEXT as a terminal leaves it.
+  "The end of command output TEXT as a terminal leaves it."
+  (t3-shell-ui-terminal-text (t3-shell-ui--tail text)))
+
+(defun t3-shell-ui-terminal-text (text)
+  "Command output TEXT as a terminal leaves it.
 Colors become faces, and a rewritten line shows its last state."
-  (let ((text (t3-shell-ui--tail text)))
-    (when (string-search "\e" text)
-      (setq text (let ((ansi-color-context nil)) (ansi-color-apply text)))
-      (let ((pos 0))
-        (while (< pos (length text))
-          (let ((next (next-single-property-change pos 'font-lock-face text (length text))))
-            (when-let* ((face (get-text-property pos 'font-lock-face text)))
-              (put-text-property pos next 'face face text)
-              (remove-text-properties pos next '(font-lock-face nil) text))
-            (setq pos next)))))
-    (if (string-search "\r" text)
-        (thread-last text
-                     (replace-regexp-in-string "\r+\\(\n\\|\\'\\)" "\\1")
-                     (replace-regexp-in-string "^.*\r" ""))
-      text)))
+  (when (string-search "\e" text)
+    (setq text (let ((ansi-color-context nil)) (ansi-color-apply text)))
+    (let ((pos 0))
+      (while (< pos (length text))
+        (let ((next (next-single-property-change pos 'font-lock-face text (length text))))
+          (when-let* ((face (get-text-property pos 'font-lock-face text)))
+            (put-text-property pos next 'face face text)
+            (remove-text-properties pos next '(font-lock-face nil) text))
+          (setq pos next)))))
+  (if (string-search "\r" text)
+      ;; A regexp would run out of stack on a long line.
+      (with-temp-buffer
+        (insert text)
+        (goto-char (point-min))
+        (while (search-forward "\r" nil t)
+          (let ((from (1- (point))))
+            (skip-chars-forward "\r")
+            (delete-region (if (memq (char-after) '(nil ?\n)) from (pos-bol)) (point))))
+        (buffer-string))
+    text))
 
 (defvar t3-shell-ui-all-open nil
   "Non-nil while rendering every fragment open, as a transcript search does.
@@ -425,10 +434,9 @@ maps the blocks T3 serves as images to the text that stands for them."
 (defun t3-shell-ui--json-preview (value)
   (cond ((stringp value) value)
         ((null value) "")
-        (t (condition-case nil
-               (let ((json (json-serialize value)))
-                 (if (> (length json) 2000) (concat (substring json 0 2000) "…") json))
-             (error (format "%S" value))))))
+        (t (let ((text (condition-case nil (t3-shell-json-text (t3-shell-json-ready value))
+                         (error (format "%S" value)))))
+             (if (> (length text) 2000) (concat (substring text 0 2000) "…") text)))))
 
 (defvar t3-shell-ui--checkout nil
   "The checkout of the thread being rendered, as its host names it, or nil.
@@ -739,10 +747,11 @@ command as it was sent instead."
       (_
        (list (t3-shell-ui--in-checkout (or title (alist-get 'toolName item) "Tool"))
              (let* ((input (alist-get 'input item))
-                    (detail (or (alist-get 'command input) (alist-get 'file_path input)
-                                (alist-get 'path input) (alist-get 'pattern input)
-                                (alist-get 'url input) (alist-get 'description input)
-                                (and (stringp input) input))))
+                    ;; It may be of any type, and T3 sends a very long one as a cut string.
+                    (detail (if (consp input)
+                                (seq-some (lambda (key) (alist-get key input))
+                                          '(command file_path path pattern url description))
+                              input)))
                ;; T3 titles some tools with it already: "Read a.el".
                (unless (and title (stringp detail) (string-search detail title))
                  (t3-shell-ui--first-line (and (stringp detail) (t3-shell-ui--in-checkout detail)) 80)))
@@ -757,7 +766,8 @@ command as it was sent instead."
                     ("command_execution" 'command) ("file_change" 'edit) ("file_search" 'search)
                     ("web_search" 'web) ("subagent" 'agent) ("reasoning" 'thought)
                     (_ (let ((name (downcase (or (alist-get 'toolName item) (alist-get 'title item) ""))))
-                         (cond ((string-match-p "read\\|view" name) 'read)
+                         (cond ((or (string-prefix-p "t3_" name) (t3-shell-ui--t3-tool name)) 'tool)
+                               ((string-match-p "\\(?:\\`\\|[^a-z]\\)\\(?:read\\|view\\)\\(?:file\\)?\\(?:[^a-z]\\|\\'\\)" name) 'read)
                                ((string-match-p "todo" name) 'todo)
                                (t 'tool)))))))
         (setf (alist-get kind counts) (1+ (alist-get kind counts 0)))))
@@ -2565,6 +2575,12 @@ Return the new value of `t3-shell-ui--blocks'."
   "Show BLOCKS, a list of (KEY . STRING), above the prompt.
 Rewrite only the text that differs, so point, the region and every window
 stay on the text they are on; one after the last line stays there."
+  (save-restriction
+    (widen)
+    (t3-shell-ui--update blocks)))
+
+(defun t3-shell-ui--update (blocks)
+  "Do `t3-shell-ui-update' with BLOCKS in a widened buffer."
   (let* ((old t3-shell-ui--blocks)
          (new (vconcat blocks))
          (first (let ((i 0))

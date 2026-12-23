@@ -56,7 +56,7 @@
                         (if (eq (alist-get 'truncated frame) t) " · older output omitted" ""))))
         (when (stringp text)
           (erase-buffer)
-          (insert (ansi-color-apply text))
+          (insert (t3-shell-ui-terminal-text text))
           (goto-char (if follow (point-max) (min offset (point-max))))
           (pcase-dolist (`(,window ,point ,start ,at-end) windows)
             (if at-end

@@ -561,5 +561,30 @@
         (t3-shell--hint-next-request session "r1")
         (should-not said)))))
 
+;; T3 types a tool's input as unknown, and sends one that is too long as a cut string.
+(ert-deftest t3-shell-items-tool-input-need-not-be-an-object ()
+  (dolist (input '("{\"content\":\"xx…" t 42 ("a" "b")))
+    (t3-shell-items-test--with ((list `((id . "tool") (type . "dynamic_tool") (toolName . "publish") (status . "completed") (input . ,input))
+                                      '((id . "say") (type . "assistant_message") (text . "after the tool"))))
+      (t3-shell-items-test--has "publish")
+      (t3-shell-items-test--has "after the tool"))))
+
+(ert-deftest t3-shell-items-tool-data-shows-as-json ()
+  (let ((shown (lambda (json)
+                 (substring-no-properties
+                  (t3-shell-ui--tool-input `((input . ,(json-parse-string json :object-type 'alist :array-type 'list
+                                                                          :null-object nil :false-object :false))))))))
+    (dolist (json '("{\"path\":\"中文/文件.txt\"}" "{\"tags\":[\"a\",\"b\"],\"ids\":[1,2]}" "{\"files\":[{\"as\":\"index.html\"}]}"
+                    "{\"limit\":null,\"deep\":false}"))
+      (should (equal (concat json "\n") (funcall shown json))))
+    (should (< (length (funcall shown (format "[%s]" (string-join (make-list 9000 "\"word\"") ",")))) 2100))))
+
+(ert-deftest t3-shell-items-only-reading-tools-count-as-reads ()
+  (let ((summary (lambda (name) (t3-shell-ui-activity-summary `(((type . "dynamic_tool") (toolName . ,name)))))))
+    (dolist (name '("Read" "read_file" "ReadFile" "mcp__fs__read_text_file" "view" "view_image"))
+      (should (equal (list name "Read a file") (list name (funcall summary name)))))
+    (dolist (name '("mcp__t3-code__create_threads" "t3_thread_read" "spreadsheet_update" "preview_open" "review_pr"))
+      (should (equal (list name "Used a tool") (list name (funcall summary name)))))))
+
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here

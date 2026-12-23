@@ -181,5 +181,34 @@
         (when view (kill-buffer view))
         (kill-buffer shell)))))
 
+(ert-deftest t3-shell-request-view-follows-a-reopened-thread ()
+  (let* ((ask '((id . "a") (type . "approval_request") (status . "waiting") (requestId . "r1") (requestKind . "file-change")
+                (prompt . "edit x") (nativeItemRef . ((nativeId . "n1")))))
+         (change '((id . "c") (type . "file_change") (status . "running") (fileName . "x.el") (nativeItemRef . ((nativeId . "n1")))
+                   (diffStr . "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+brand new line\n")))
+         (env (t3-shell-env--make :url "https://reopened" :id "e" :state 'connected))
+         (open (lambda ()
+                 (let ((session (t3-shell-make-session env "th")))
+                   (setf (t3-shell-session-projection session)
+                         `((runtimeRequests . (((id . "r1") (status . "pending")))) (visibleTurnItems . (((item . ,ask))))))
+                   (t3-shell--session-buffer session)
+                   (t3-shell-requests-view session "r1")
+                   session)))
+         view)
+    (cl-letf (((symbol-function 't3-shell-request) #'ignore))
+      (save-window-excursion
+        (unwind-protect
+            (progn
+              (let ((first (funcall open)))
+                (setq view (current-buffer))
+                (kill-buffer (t3-shell-session-buffer first)))
+              (let ((session (funcall open)))
+                (should (eq view (current-buffer)))
+                (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session)) `(((item . ,change)) ((item . ,ask))))
+                (t3-shell--emit "projection" session)
+                (should (string-search "brand new line" (with-current-buffer view (buffer-string))))
+                (kill-buffer (t3-shell-session-buffer session))))
+          (when (buffer-live-p view) (kill-buffer view)))))))
+
 (provide 't3-shell-request-details-unit)
 ;;; t3-shell-request-details-unit.el ends here

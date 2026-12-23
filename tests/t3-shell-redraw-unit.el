@@ -173,5 +173,29 @@
       (undo-redo)
       (should (equal "aa " (funcall input))))))
 
+(ert-deftest t3-shell-redraw-while-narrowed-changes-the-whole-transcript ()
+  (let ((blocks (lambda (last) (append (mapcar (lambda (n) (cons (format "k%d" n) (format "message number %d\n\n" n))) '(1 2 3 4))
+                                       (list (cons "last" last))))))
+    (t3-redraw-unit--with (funcall blocks "working\n")
+      (goto-char (point-min))
+      (search-forward "number 2")
+      (narrow-to-region (line-beginning-position) (line-end-position))
+      (t3-shell-ui-update (funcall blocks "done, at length\n"))
+      (should (equal "message number 2" (buffer-string)))
+      (widen)
+      (should (equal (t3-redraw-unit--contents (funcall blocks "done, at length\n")) (buffer-string))))))
+
+(ert-deftest t3-shell-redraw-narrowed-shell-still-reads-its-prompt ()
+  (with-temp-buffer
+    (t3-shell-mode)
+    (let ((inhibit-read-only t)) (goto-char (point-min)) (insert "transcript\n"))
+    (goto-char (point-max))
+    (insert "my draft")
+    (narrow-to-region (point-min) (+ 5 (point-min)))
+    (should (equal "my draft" (t3-shell--input)))
+    (t3-shell--set-input "another")
+    (should (equal "trans" (buffer-string)))
+    (should (equal "another" (t3-shell--input)))))
+
 (provide 't3-shell-redraw-unit)
 ;;; t3-shell-redraw-unit.el ends here

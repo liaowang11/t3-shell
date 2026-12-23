@@ -404,6 +404,24 @@
                    "http://box.example/other" "http://box.example?x" "http://box.example#fragment"))
       (should-not (t3-shell--configured-server url)))))
 
+(ert-deftest t3-shell-auth-failed-pairing-leaves-no-idle-helper ()
+  (let ((url "https://box.example"))
+    (pcase-dolist (`(,state ,wanted ,stops) '((disconnected nil 1) (connected t 0) (retrying t 0)))
+      (let* ((t3-shell--environments (make-hash-table :test #'equal))
+             (env (t3-shell-env--make :url url :state state :wanted wanted :auth-mode 'pairing))
+             (stopped 0) failure)
+        (puthash url env t3-shell--environments)
+        (cl-letf (((symbol-function 't3-shell--start-helper) #'ignore)
+                  ((symbol-function 't3-shell--stop-helper) (lambda (_) (cl-incf stopped)))
+                  ((symbol-function 't3-shell-request)
+                   (lambda (_env method _params &optional callback _timeout)
+                     (if (equal method "helper-info")
+                         (funcall callback '((helperCapabilities . ((renewablePairing . t)))) nil)
+                       (funcall callback nil "That code was used already")))))
+          (t3-shell-pair url "ABCD" nil (lambda (_ why) (setq failure why))))
+        (should (equal "That code was used already" failure))
+        (should (equal (list state stops) (list state stopped)))))))
+
 (provide 't3-shell-auth-unit)
 ;;; t3-shell-auth-unit.el ends here
 

@@ -257,6 +257,78 @@
         (t3-shell-connect-configured)
         (should (= 2 asked))))))
 
+;; Each frame is the whole output so far; colour or an escape cut at its end is not the next one's.
+(ert-deftest t3-shell-output-frames-are-drawn-afresh ()
+  (require 't3-shell-output)
+  (with-temp-buffer
+    (puthash "frames" (current-buffer) t3-shell-output--views)
+    (unwind-protect
+        (let ((show (lambda (text)
+                      (t3-shell-output--update "frames" `((running . t) (text . ,text)))
+                      (should-not (get-text-property (point-min) 'font-lock-face))
+                      (buffer-substring-no-properties (point-min) (point-max)))))
+          (should (equal "plain red" (funcall show "plain \e[31mred")))
+          (should (equal "plain red done" (funcall show "plain \e[31mred\e[0m done")))
+          (funcall show "ab\e[3")
+          (should (equal "abgreen" (funcall show "ab\e[32mgreen\e[0m")))
+          (should (equal "Progress 100%\nend" (funcall show "Progress 10%\rProgress 20%\rProgress 100%\r\nend")))
+          ;; This buffer is where all of it can be read.
+          (let ((long (make-string (* 2 t3-shell-tool-output-limit) ?x)))
+            (should (equal long (funcall show long))))
+          (should (equal "done" (funcall show (concat (make-string 400000 ?x) "\rdone")))))
+      (remhash "frames" t3-shell-output--views))))
+
+(ert-deftest t3-shell-reconnect-reopens-a-thread-whose-open-was-cut-off ()
+  (let* ((buffer (t3-shell-reconnect-unit--shell 'connected))
+         (session (buffer-local-value 't3-shell--session buffer))
+         (env (t3-shell-session-env session))
+         (reopens (lambda (fail)
+                    (let (opened)
+                      (cl-letf (((symbol-function 't3-shell-refresh-rows) #'ignore)
+                                ((symbol-function 't3-shell-request)
+                                 (lambda (_env method _params &optional callback _timeout)
+                                   (when (equal method "open")
+                                     (setq opened t)
+                                     (funcall callback nil fail)))))
+                        (setf (t3-shell-env-state env) 'disconnected)
+                        (t3-shell--on-state env)
+                        (setf (t3-shell-env-state env) 'connected)
+                        (t3-shell--on-state env))
+                      opened))))
+    (unwind-protect
+        (progn
+          (should (funcall reopens "The T3 WebSocket disconnected."))
+          (should (t3-shell-session-failure session))
+          (should (funcall reopens nil))
+          (should (t3-shell-session-opened session))
+          (should-not (t3-shell-session-failure session))
+          ;; Another server answers for a while, then this one is back.
+          (setf (t3-shell-env-id env) "e2")
+          (should-not (funcall reopens nil))
+          (should (string-search "different T3 environment" (t3-shell-session-failure session)))
+          (setf (t3-shell-env-id env) "e1")
+          (should (funcall reopens nil))
+          (should-not (t3-shell-session-failure session)))
+      (let ((kill-buffer-query-functions nil)) (kill-buffer buffer)))))
+
+(ert-deftest t3-shell-request-writes-one-line-and-names-text-it-cannot-send ()
+  (let* ((env (t3-shell-env--make :url "https://one" :id "e" :state 'connected))
+         (process (make-pipe-process :name "unit" :noquery t)) sent failures)
+    (setf (t3-shell-env-process env) process)
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-send-string) (lambda (_process text) (push text sent))))
+          ;; Node's readline also ends a line at these two.
+          (t3-shell-request env "send" '((text . "中\u2028two\u2029three")) #'ignore)
+          (let ((line (decode-coding-string (car sent) 'utf-8)))
+            (should-not (string-match-p "[\u2028\u2029]" line))
+            (should (equal "中\u2028two\u2029three" (alist-get 'text (alist-get 'params (json-parse-string line :object-type 'alist))))))
+          (t3-shell-request env "send" `((text . ,(concat "bad " (string-to-multibyte "\xff")))) (lambda (_ failure) (push failure failures)))
+          (should (= 1 (length sent)))
+          (should (= 1 (length failures)))
+          (should (string-search "not text" (car failures))))
+      (delete-process process)
+      (maphash (lambda (_ entry) (cancel-timer (car entry))) (t3-shell-env-pending env)))))
+
 (provide 't3-shell-reconnect-unit)
 ;;; t3-shell-reconnect-unit.el ends here
 

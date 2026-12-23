@@ -477,8 +477,14 @@ const commandOutputSubscriptions = new Map<string, AbortController>();
 const terminalSubscriptions = new Map<string, AbortController>();
 const terminalWriteQueues = new Map<string, Promise<void>>();
 
+// T3 cuts some texts by length, which can leave half an emoji.  Emacs refuses a frame with one.
+function frame(value: object): string {
+  const json = JSON.stringify(value);
+  return `${/\\ud[89a-f]/.test(json) ? json.replace(/\\(?:(ud[89a-f][0-9a-f]{2})|.)/g, (escape, half) => half ? "\ufffd" : escape) : json}\n`;
+}
+
 function emit(value: object): void {
-  if (!closing) stdout.write(`${JSON.stringify(value)}\n`);
+  if (!closing) stdout.write(frame(value));
 }
 
 function connection(state: "connecting" | "connected" | "disconnected", message?: string, code?: string): void {
@@ -1104,11 +1110,11 @@ async function writeDetail(session: Session, detail: Detail): Promise<void> {
   if (active !== session || !session.connected || session.details.get(detail.id) !== detail || projection === undefined || closing) return;
   // Read the current projection at publication time so reconnect cannot publish behind the live tail.
   // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
-  const line = JSON.stringify({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
+  const line = frame({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
     projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [], visibleTurnItems: shownTurnItems(projection.visibleTurnItems) })), turnItems: undefined,
       ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
-  stdout.write(`${line}\n`, () => resolve());
+  stdout.write(line, () => resolve());
   offerSuggestion(session, detail);
   return promise;
 }

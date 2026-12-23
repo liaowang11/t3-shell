@@ -72,15 +72,6 @@ WITH-COMPOSE also accepts a viewport's compose page.  Return nil."
     (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
     session))
 
-(defun t3-shell-links--json (value)
-  "VALUE, parsed with lists for arrays, made fit for `json-serialize' again.
-An alist stays an object, any other list becomes an array, nil becomes null."
-  (cond ((null value) :null)
-        ((and (consp value) (consp (car value)) (symbolp (caar value)))
-         (mapcar (lambda (pair) (cons (car pair) (t3-shell-links--json (cdr pair)))) value))
-        ((consp value) (vconcat (mapcar #'t3-shell-links--json value)))
-        (t value)))
-
 (defun t3-shell-links--env-by-id (id)
   "The connected environment whose T3 environment id is ID, or nil."
   (seq-find (lambda (env) (equal (t3-shell-env-id env) id)) (t3-shell-connected-environments)))
@@ -369,7 +360,7 @@ A reference RECORDS resolve reads @TITLE; any other is stock's dashed
 (defun t3-shell-links--references-params (composition)
   "Params for the thread and response references COMPOSITION's text carries."
   (when-let* ((records (t3-shell-links-records (or (plist-get composition :string) ""))))
-    `((threadReferences . ,(vconcat (mapcar #'t3-shell-links--json records))))))
+    `((threadReferences . ,(vconcat (mapcar #'t3-shell-json-ready records))))))
 
 (add-hook 't3-shell-compose-params-functions #'t3-shell-links--references-params)
 

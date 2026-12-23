@@ -783,7 +783,7 @@ Also the JSON text of the overrides all share."
              common)
     (list (cl-mapcar (lambda (target snapshot) (list (car target) (cadr target) (alist-get 'revision snapshot)))
                      targets snapshots)
-          (json-serialize common))))
+          (t3-shell-json-text common))))
 
 (defun t3-shell-projects--settings-show (text)
   (erase-buffer)

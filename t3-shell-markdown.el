@@ -1134,6 +1134,18 @@ item's own end it."
                     items)))
       (if item (cons (cons (nth 3 item) (nth 4 item)) outer) outer))))
 
+(defun t3-shell-markdown--indented (line items)
+  "(COLUMNS . OPEN) when LINE, which continues no paragraph, starts indented code.
+COLUMNS come off each of its lines; OPEN are those of the list ITEMS open
+before LINE that hold it.  In a list, a deep item stays an item."
+  (unless (string-blank-p line)
+    (let* ((column (t3-shell-markdown--columns line))
+           (open (seq-drop-while (lambda (open) (> (car open) column)) items))
+           (from (+ 4 (or (caar open) 0))))
+      (and (>= column from)
+           (not (and items (t3-shell-markdown--item line)))
+           (cons from open)))))
+
 (defun t3-shell-markdown--fence (line &optional items)
   "(INDENT FENCE LANGUAGE CONTENT HANG ITEM) when LINE opens a code fence.
 ITEMS are the list items open at LINE.  Inside one the fence may be indented
@@ -1465,7 +1477,8 @@ prose or headings keeps the source's spacing."
                     (push id slugs)
                     id)))
       (while lines
-        (let ((line (pop lines)) (items-before items) (blank-before after-blank) details item)
+        (let* ((line (pop lines)) (items-before items) (blank-before after-blank) details item
+               (indented (and (not para) (t3-shell-markdown--indented line items))))
           (cl-incf index)
           (unless para (settle index items after-blank))
           (setq items (t3-shell-markdown--open-items items line after-blank)
@@ -1491,6 +1504,20 @@ prose or headings keeps the source's spacing."
                                       block))
                   (when language (remove-text-properties 0 (string-search "\n" block) '(line-prefix nil) block)))
                 (add block))))
+           (indented
+            (let ((code (list (t3-shell-markdown--dedent line (car indented)))) (blanks 0) next)
+              (setq items (cdr indented))
+              ;; Blank lines belong to it when more of it follows.
+              (while (progn (setq next (nth blanks lines)) (and next (string-blank-p next))) (cl-incf blanks))
+              (while (and next (>= (t3-shell-markdown--columns next) (car indented)))
+                (dotimes (_ (1+ blanks))
+                  (push (t3-shell-markdown--dedent (pop lines) (car indented)) code)
+                  (cl-incf index))
+                (setq blanks 0)
+                (while (progn (setq next (nth blanks lines)) (and next (string-blank-p next))) (cl-incf blanks)))
+              ;; Text still to come may go on with it.
+              (unless next (setq settled nil))
+              (add (t3-shell-markdown--hang (t3-shell-markdown--code-block nil (nreverse code)) (or (cdar items) 0)))))
            ((and (< (length t3-shell-markdown--parents) 16)
                  (or (setq details (t3-shell-markdown--details line lines index))
                      ;; One still without its end may take in all that follows.

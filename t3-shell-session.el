@@ -31,8 +31,8 @@
   ;; :interaction-mode :workspace-strategy.
   draft
   opening opened failure
-  ;; Non-nil when the helper reported the thread's stream failed (`thread-failed'); the thread
-  ;; is reopened when its environment reconnects.
+  ;; Non-nil when the thread's stream or its opening failed, or another environment took over
+  ;; the address; the thread is reopened when its environment reconnects.
   lost
   ;; Item id -> status string, to report tool and message progress once.
   (seen (make-hash-table :test #'equal))
@@ -793,7 +793,7 @@ With NO-FOCUS non-nil, do not change the helper's focused thread."
      (lambda (_result failure)
        (setf (t3-shell-session-opening session) nil
              (t3-shell-session-opened session) (not failure)
-             (t3-shell-session-lost session) (and failure (t3-shell-session-lost session))
+             (t3-shell-session-lost session) (and failure t)
              (t3-shell-session-failure session) failure)
        (unless failure (t3-shell--emit "session-restored" session))
        (when callback (funcall callback session failure))))))
@@ -983,8 +983,9 @@ Its thread was deleted."
          ((and connected (not handshake-pending)
                (t3-shell-session-env-id session) new-id
                (not (equal (t3-shell-session-env-id session) new-id)))
-          (setf (t3-shell-session-opened session) nil
-                (t3-shell-session-lost session) nil
+          ;; Its own server may be back after the next reconnect.
+          (setf (t3-shell-session-lost session) (or (t3-shell-session-opened session) (t3-shell-session-lost session))
+                (t3-shell-session-opened session) nil
                 (t3-shell-session-failure session) "A different T3 environment now answers at this URL.")
           (t3-shell--emit "error" session (list :message (t3-shell-session-failure session))))
          ;; A restarted helper holds no subscriptions (a reconnected one replays its own), and a

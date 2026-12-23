@@ -279,13 +279,17 @@ This is the shell's `t3-shell-context-environment-function'."
     (setq buffer-undo-list nil)))
 
 (defun t3-shell--input ()
-  (buffer-substring-no-properties t3-shell--input-start (point-max)))
+  (save-restriction
+    (widen)
+    (buffer-substring-no-properties t3-shell--input-start (point-max))))
 
 (defun t3-shell--set-input (text)
-  (let ((inhibit-read-only t))
-    (delete-region t3-shell--input-start (point-max))
-    (goto-char (point-max))
-    (insert text)))
+  (save-restriction
+    (widen)
+    (let ((inhibit-read-only t))
+      (delete-region t3-shell--input-start (point-max))
+      (goto-char (point-max))
+      (insert text))))
 
 (defun t3-shell--in-input-p (&optional pos)
   (>= (or pos (point)) t3-shell--input-start))

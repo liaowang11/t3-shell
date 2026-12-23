@@ -590,5 +590,26 @@ characters of inline text rendered by the growing and by the fresh renders."
                  80 20)))
     (should (< (* 10 (car counts)) (cdr counts)))))
 
+;; CommonMark's indented code, as stock's renderer shows it.
+(ert-deftest t3-shell-markdown-indented-code-stays-as-written ()
+  (let ((code (lambda (text)
+                (let ((shown (t3-shell-markdown-render text)))
+                  (when-let* ((pos (text-property-not-all 0 (length shown) 't3-shell-code-block nil shown)))
+                    (get-text-property pos 't3-shell-code shown))))))
+    (should (equal "x = __init__ + a[1](2)\n- not a list\n\n  <b>&amp;</b>"
+                   (funcall code "Run this:\n\n    x = __init__ + a[1](2)\n    - not a list\n\n      <b>&amp;</b>\n\nThen.\n")))
+    (should (equal "rm *.o *.a" (funcall code "1. step\n\n       rm *.o *.a\n")))
+    (should (equal "tabbed" (funcall code "\ttabbed\n")))
+    ;; A paragraph goes on, and so does a list, however deep it is indented.
+    (dolist (text '("Some prose\n    goes on.\n" "- item\n\n    second paragraph\n" "- a\n\n        - deep\n" "- a\n    - b\n        - c\n"))
+      (should-not (funcall code text)))
+    ;; As it grows, too.
+    (random "indented")
+    (dotimes (_ 60)
+      (t3-shell-markdown-unit--grow
+       (string-join (cl-loop repeat 12 collect (seq-random-elt '("" "" "text" "    code *a*" "      more" "- item" "  under" "       in item" "# Head" "```" "\tx")))
+                    "\n")
+       nil 5))))
+
 (provide 't3-shell-markdown-unit)
 ;;; t3-shell-markdown-unit.el ends here

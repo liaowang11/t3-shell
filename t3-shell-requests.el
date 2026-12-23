@@ -266,8 +266,9 @@ It tells when the view is out of date."
       (user-error "Approval %s is no longer in this transcript" request-id))
     (pop-to-buffer (or known (generate-new-buffer (format "*T3 Request: %s*"
                                                           (t3-shell--one-line (t3-shell-session-title session))))))
-    (unless known
-      (t3-shell-request-view-mode)
+    (unless known (t3-shell-request-view-mode))
+    ;; A reopened thread is another session.
+    (unless (eq session (car t3-shell-requests--view))
       ;; Answered elsewhere: the header says so.
       (let ((token (let ((buffer (current-buffer)))
                      (t3-shell-subscribe-to :session session

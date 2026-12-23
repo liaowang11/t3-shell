@@ -106,7 +106,7 @@ Git counts no lines for untracked, binary and renamed files."
 
 (defun t3-shell-git--path-label (path)
   "PATH on one line, quoted when it holds control characters."
-  (if (string-match-p "[[:cntrl:]]" path) (json-serialize path) path))
+  (if (string-match-p "[[:cntrl:]]" path) (t3-shell-json-text path) path))
 
 (defun t3-shell-git--refresh ()
   (t3-shell-git--check)

@@ -160,3 +160,25 @@
           (should-error (t3-shell-scheduled-new) :type 'user-error))))
     (should (eq 't3-shell-scheduled-delete (key-binding "D")))
     (should-not (commandp (lookup-key t3-shell-scheduled-mode-map "d")))))
+
+(ert-deftest t3-shell-scheduled-new-task-shows-what-was-typed ()
+  (let ((env (t3-shell-env--make :url "https://unit" :name "Builder" :id "host" :state 'connected)) edit)
+    (save-window-excursion
+      (with-temp-buffer
+        (t3-shell-scheduled-mode)
+        (setq t3-shell-dashboard--env env t3-shell-dashboard--id "host")
+        (cl-letf (((symbol-function 't3-shell-read-project) (lambda (&rest _) '((id . "p"))))
+                  ((symbol-function 't3-shell-request-sync)
+                   (lambda (&rest _) '((defaults . ((modelSelection . ((instanceId . "codex") (model . "gpt-5"))))))))
+                  ((symbol-function 'read-string) (lambda (prompt &rest _) (if (string-prefix-p "Task" prompt) "每日回顾" "列出 “改动” 🌿")))
+                  ((symbol-function 't3-shell-read-choice) (lambda (&rest _) "webhook")))
+          (t3-shell-scheduled-new)
+          (setq edit (current-buffer)))
+        (unwind-protect
+            (let ((value (t3-shell-dashboard--json)))
+              (should (string-search "每日回顾" (buffer-string)))
+              (should (equal "每日回顾" (gethash "title" value)))
+              (should (equal "列出 “改动” 🌿" (gethash "prompt" value))))
+          (with-current-buffer edit (set-buffer-modified-p nil))
+          (kill-buffer edit))))))
+

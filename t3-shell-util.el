@@ -37,6 +37,21 @@ these lines are paragraphs, as in `visual-line-mode'."
                   (setq digits (concat (match-string 1 digits) "," (match-string 2 digits) (substring digits (match-end 0)))))
                 (concat digits " tokens"))))
 
+;;;; JSON
+
+(defun t3-shell-json-ready (value)
+  "VALUE, parsed with lists for arrays, made fit for `json-serialize' again.
+An alist stays an object, any other list becomes an array, nil becomes null."
+  (cond ((null value) :null)
+        ((and (consp value) (consp (car value)) (symbolp (caar value)))
+         (mapcar (lambda (pair) (cons (car pair) (t3-shell-json-ready (cdr pair)))) value))
+        ((consp value) (vconcat (mapcar #'t3-shell-json-ready value)))
+        (t value)))
+
+(defun t3-shell-json-text (value)
+  "VALUE as JSON to show or edit; `json-serialize' returns encoded bytes."
+  (decode-coding-string (json-serialize value) 'utf-8 t))
+
 ;;;; Redraw
 
 (defun t3-shell-redraw--row-start (key-function)

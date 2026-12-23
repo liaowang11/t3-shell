@@ -65,7 +65,7 @@ Answering no at the confirmation does nothing and returns nil."
           (let* ((name (read-string "Name: ")) (command (read-string "Command: "))
                  (item `((id . ,(secure-hash 'sha1 (format "%s%s" name (current-time))))
                          (name . ,name) (command . ,command) (icon . "play") (runOnWorktreeCreate . :false))))
-            (setq text (json-serialize (vconcat (json-parse-string text) (vector item))))))
+            (setq text (t3-shell-json-text (vconcat (json-parse-string text) (vector item))))))
         (t3-shell-dashboard-edit (t3-shell-tools--host session) (concat "scripts for " (t3-shell-project-name env id))
                                  text "project-scripts-save" `((projectId . ,id) (revision . ,(alist-get 'revision result))))))))
 

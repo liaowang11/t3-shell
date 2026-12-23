@@ -94,7 +94,7 @@ The project of the task at point is the default."
                      ("interval" `((everyMs . ,(* 60000 (read-number "Minutes: " 60)))))
                      ("once" `((runAt . ,(read-string "ISO date/time with offset: ")))))))
     (t3-shell-scheduled--edit
-     (json-serialize `((title . ,title) (prompt . ,prompt) (enabled . :false) (projectId . ,project)
+     (t3-shell-json-text `((title . ,title) (prompt . ,prompt) (enabled . :false) (projectId . ,project)
                        (schedule . ((type . ,kind) ,@schedule)) (workspaceStrategy . ((type . "root")))
                        (modelSelection . ,(t3-shell--json-selection model))
                        (runtimeMode . ,(alist-get 'runtimeMode defaults)) (interactionMode . "default"))))))

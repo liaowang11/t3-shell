@@ -98,7 +98,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
   (let ((record '((kind . "response") (contextId . "c1")
                   (subagents ((threadId . "a") (title . "A")) ((threadId . "b") (title . "B")))
                   (citation (environmentId . "e1") (threadId . "t1")) (title))))
-    (should (equal (json-parse-string (json-serialize (t3-shell-links--json record)) :object-type 'alist)
+    (should (equal (json-parse-string (json-serialize (t3-shell-json-ready record)) :object-type 'alist)
                    '((kind . "response") (contextId . "c1")
                      (subagents . [((threadId . "a") (title . "A")) ((threadId . "b") (title . "B"))])
                      (citation (environmentId . "e1") (threadId . "t1")) (title . :null))))))
@@ -177,7 +177,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
         (t3-shell-send-input))
       (let ((send (t3-shell-links-unit--request requests "send")))
         (should (equal "See [Source](t3-context://v1/thread/c1)" (alist-get 'text send)))
-        (should (equal (vector (t3-shell-links--json record)) (alist-get 'threadReferences send)))))))
+        (should (equal (vector (t3-shell-json-ready record)) (alist-get 'threadReferences send)))))))
 
 (ert-deftest t3-shell-links-plain-sends-carry-no-references ()
   (t3-shell-links-unit--with-envs
@@ -199,7 +199,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
         (goto-char (point-max))
         (t3-shell-links-yank)
         (t3-shell-send-input))
-      (should (equal (vector (t3-shell-links--json record))
+      (should (equal (vector (t3-shell-json-ready record))
                      (alist-get 'threadReferences (t3-shell-links-unit--request requests "launch"))))
       (should-not (t3-shell-links-unit--request requests "send")))))
 
@@ -221,7 +221,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
                        (t3-shell-links-unit--request requests "build-response-record")))
         (should (equal "[FIRST-ANSWER](t3-context://v1/response/r1) why?" (t3-shell-links-unit--input buffer)))
         (t3-shell-send-input))
-      (should (equal (vector (t3-shell-links--json record))
+      (should (equal (vector (t3-shell-json-ready record))
                      (alist-get 'threadReferences (t3-shell-links-unit--request requests "send")))))))
 
 (ert-deftest t3-shell-links-quote-maps-the-rendered-selection-to-the-source ()
