@@ -572,11 +572,13 @@ Choose a linked machine, a connected server, or an address."
 
 (defun t3-shell-send-feedback-request (item-id)
   "Send the pending report ITEM-ID to the T3 team.
-Ask whether the text of the conversation goes with it, when it may."
-  (let* ((trace (alist-get 'conversationTrace (t3-shell-requests--turn-item (t3-shell-requests--session) item-id)))
-         (yes (y-or-n-p (if trace "Also send the text of the conversation? (C-g sends nothing) " "Send this report to the T3 team? "))))
-    (when (or trace yes)
-      (t3-shell-requests--answer-feedback item-id "send" (and trace yes) "Sent the report to the T3 team"))))
+Then ask whether the text of the conversation goes with it, when it may."
+  (when (y-or-n-p "Send this report to the T3 team? ")
+    (t3-shell-requests--answer-feedback
+     item-id "send"
+     (and (alist-get 'conversationTrace (t3-shell-requests--turn-item (t3-shell-requests--session) item-id))
+          (y-or-n-p "Also send the text of the conversation? (C-g sends nothing) "))
+     "Sent the report to the T3 team")))
 
 (defun t3-shell-decline-feedback-request (item-id)
   "Do not send the pending report ITEM-ID."
@@ -643,6 +645,16 @@ connected to that machine too."
     (append named (seq-remove (lambda (project) (seq-some (lambda (other) (equal (alist-get 'id project) (alist-get 'id other))) named))
                               (and env (t3-shell-projects env))))))
 
+(defun t3-shell-requests--machine-names (options)
+  "An alist (NAME . OPTION) of OPTIONS, where machines of one name differ by id."
+  (mapcar (lambda (option)
+            (let ((label (alist-get 'label option)))
+              (cons (if (cdr (seq-filter (lambda (other) (equal label (alist-get 'label other))) options))
+                        (format "%s (%s)" label (alist-get 'environmentId option))
+                      label)
+                    option)))
+          options))
+
 (defun t3-shell-requests--move (session item options)
   "Move SESSION to one of the machines OPTIONS.
 This answers the request ITEM when it is non-nil."
@@ -654,13 +666,12 @@ This answers the request ITEM when it is non-nil."
                                    (concat ": " (mapconcat (lambda (o) (format "%s: %s" (alist-get 'label o) (alist-get 'reason o)))
                                                            options "; "))
                                  ": link one in T3's settings first"))))
-         (wanted (seq-find (lambda (option) (equal (alist-get 'environmentId item) (alist-get 'environmentId option))) open))
-         (target (seq-find (let ((label (completing-read "Move to machine: " (mapcar (lambda (o) (alist-get 'label o)) open)
-                                                         nil t nil nil
-                                                         ;; Several and no suggestion: none is the obvious one.
-                                                         (alist-get 'label (or wanted (and (null (cdr open)) (car open)))))))
-                             (lambda (option) (equal label (alist-get 'label option))))
-                           open))
+         (machines (t3-shell-requests--machine-names open))
+         (wanted (seq-find (lambda (machine) (equal (alist-get 'environmentId item) (alist-get 'environmentId (cdr machine)))) machines))
+         (name (t3-shell-read-choice "Move to machine: " (mapcar #'car machines) nil
+                                     ;; Several and no suggestion: none is the obvious one.
+                                     (car (or wanted (and (null (cdr machines)) (car machines))))))
+         (target (cdr (assoc name machines)))
          (environment (alist-get 'environmentId target))
          ;; The project the agent named holds only for the machine it named.
          (project (or (and (equal environment (alist-get 'environmentId item)) (t3-shell-string (alist-get 'projectId item)))
@@ -671,13 +682,13 @@ This answers the request ITEM when it is non-nil."
                                                   (t3-shell-requests--move-projects target))))
                              (unless choices
                                (user-error "%s" (or (alist-get 'reason target) "No project is available on that machine")))
-                             (cdr (assoc (completing-read (format "Project on %s: " (alist-get 'label target)) choices nil t)
+                             (cdr (assoc (t3-shell-read-choice (format "Project on %s: " name) choices)
                                          choices)))))))
-    (when (yes-or-no-p (format "Move this thread, with its uncommitted changes, to %s? " (alist-get 'label target)))
+    (when (yes-or-no-p (format "Move this thread, with its uncommitted changes, to %s? " name))
       (t3-shell-requests--answer session "start-handoff"
                                  `(,@(and item `((itemId . ,(alist-get 'id item)))) (environmentId . ,environment)
                                    ,@(and project `((projectId . ,project))))
-                                 (format "Moving the thread to %s" (alist-get 'label target))))))
+                                 (format "Moving the thread to %s" name)))))
 
 (defun t3-shell-requests--handoff (session)
   "Where SESSION's thread is moving or has moved, or nil."
@@ -726,12 +737,14 @@ It stands above the prompt, as stock's ThreadHandoffBanner does."
 
 ;;;; Signing in to an MCP server
 
-(defun t3-shell-requests-mcp-sign-in (server provider-thread)
+(defun t3-shell-requests-mcp-sign-in (server provider-thread &optional thread)
   "Sign in to MCP SERVER for the agent session PROVIDER-THREAD.
+THREAD is the id of its thread; a fork also shows the notices of its source.
 Open its page in a browser.  When the browser runs on another machine than the
 agent, the last page it opens does not load; its address, pasted here, ends the
 sign-in."
-  (let ((session (t3-shell-requests--session)) (target `((server . ,server) (providerThreadId . ,provider-thread))))
+  (let ((session (t3-shell-requests--session)) (target `((server . ,server) (providerThreadId . ,provider-thread)
+                                                           ,@(and thread `((itemThreadId . ,thread))))))
     (t3-shell-session-call
      session "mcp-sign-in" target
      (lambda (result failure)

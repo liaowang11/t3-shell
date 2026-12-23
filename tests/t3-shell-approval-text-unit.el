@@ -89,6 +89,7 @@
   ;; A long script does not exhaust the regexp matcher.
   (let ((script (apply #'concat (make-list 40000 "a\\\"b "))))
     (should (equal (string-replace "\\" "" (string-trim script)) (t3-shell-ui-command-text (format "bash -c \"%s\"" script)))))
+  (let ((text (make-string 400000 ?x))) (should (equal text (t3-shell-ui-command-text text))))
   (let* ((sent "/etc/profiles/bin/zsh -lc 'mkfifo a'")
          (item (lambda (status prompt) `((status . ,status) (nativeItemRef . ((driver . "codex")))
                                          ,@(t3-shell-approval-test--item '(title . nil) `(prompt . ,prompt)))))

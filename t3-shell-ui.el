@@ -671,9 +671,11 @@ Nil when a quote does not close, or when TEXT goes on after the word."
   "COMMAND as a person would type it: without the shell that Codex wraps it in.
 Stock's commandDisplayText.  A request that waits for an answer shows the
 command as it was sent instead."
-  (let ((text (string-trim (or command ""))))
+  (let* ((text (string-trim (or command "")))
+         ;; The shell and its options are short; a script can be huge.
+         (start (substring text 0 (min 1000 (length text)))))
     (or (and (let ((case-fold-search nil))
-               (string-match "\\`\\(?:[^ \t\n'\"\\]*/\\)?\\(?:ba\\|z\\|fi\\|da\\|k\\)?sh\\(?: +-[eilux]+\\)* +-[eilux]*c +" text))
+               (string-match "\\`\\(?:[^ \t\n'\"\\]*/\\)?\\(?:ba\\|z\\|fi\\|da\\|k\\)?sh\\(?: +-[eilux]+\\)* +-[eilux]*c +" start))
              (t3-shell-string (string-trim (or (t3-shell-ui--shell-word text (match-end 0)) ""))))
         text)))
 
@@ -1392,6 +1394,13 @@ Stock's resolveUserMessagePresentation."
               (title (concat "From the agent of " (t3-shell--one-line title)))
               (t "From the agent of another thread")))))))
 
+(defun t3-shell-ui--sender-key (item)
+  "What the sender line of prompt ITEM shows now, for the caches.
+The other thread's title, and whether it opens here, change on their own."
+  (when-let* ((sender (t3-shell-ui--sender item)))
+    (cons (substring-no-properties sender)
+          (and (text-property-not-all 0 (length sender) 't3-shell-action nil sender) t))))
+
 (defun t3-shell-ui--user-block (item)
   (let* ((text (t3-shell-ui-strip-bootstrap (or (t3-shell-get item 'context 'guest 'text) (alist-get 'text item) "")))
          (records (append (alist-get 'records (alist-get 'context item)) nil))
@@ -1549,12 +1558,25 @@ A provider's retry that still runs, worked or was stopped is a notice."
       ((or "running" "pending" "waiting") (t3-shell-ui--notice (format "⇄ Handing off to %s…" to)))
       (_ (t3-shell-ui--notice (format "⇄ Handed off %sto %s" (if from (format "from %s " from) "") to))))))
 
+(defun t3-shell-ui--stoppable-run (projection)
+  "The id of the run of PROJECTION that a stop is for.  Stock's presentRunStop.
+That is the active run, else the last one that started."
+  (let ((latest (lambda (statuses keep)
+                  (car (seq-reduce (lambda (best run)
+                                     (let ((ordinal (or (alist-get 'ordinal run) 0)))
+                                       (if (and (eq keep (and (member (alist-get 'status run) statuses) t)) (> ordinal (cdr best)))
+                                           (cons (alist-get 'id run) ordinal)
+                                         best)))
+                                   (alist-get 'runs projection) '(nil . -1))))))
+    (or (funcall latest '("preparing" "starting" "running") t) (funcall latest '("queued") nil))))
+
 (defun t3-shell-ui--stop-request (item projection)
   "The notice of stop request ITEM in PROJECTION.
 When the agent does not answer the stop, offer to kill its processes."
   (let ((run-id (alist-get 'runId item)))
     (if (or (not (t3-shell-string (alist-get 'unresponsiveAt item)))
             (equal "cancelled" (alist-get 'status item))
+            (not (member (t3-shell-ui--stoppable-run projection) (list nil run-id)))
             (seq-some (lambda (row)
                         (let ((other (alist-get 'item row)))
                           (and (equal "run_interrupt_result" (alist-get 'type other)) (equal run-id (alist-get 'runId other)))))
@@ -1572,7 +1594,8 @@ When an MCP server needs a sign-in, offer it."
         (server (t3-shell-string (t3-shell-get item 'mcpSignIn 'server)))
         (provider-thread (t3-shell-string (alist-get 'providerThreadId item))))
     (if (not (and server provider-thread)) text
-      (propertize (concat text "  " (t3-shell-ui-button "Sign in" (lambda () (t3-shell-requests-mcp-sign-in server provider-thread))
+      (propertize (concat text "  " (t3-shell-ui-button "Sign in" (lambda () (t3-shell-requests-mcp-sign-in server provider-thread
+                                                                                                             (t3-shell-string (alist-get 'threadId item))))
                                                         (format "Sign in to %s in your browser" server))
                           "\n")
                   't3-shell-notice t))))
@@ -1882,6 +1905,7 @@ Text that only grew is rendered from where it grew."
    (list 'prompt (alist-get 'id item))
    ;; Copy the item: callers may still edit this projection in place.
    (list (copy-tree item) t3-shell-ui-show-prompt-prefix t3-shell-ui-prompt-chips-function
+         (t3-shell-ui--sender-key item)
          (bound-and-true-p t3-shell-links-card-width))
    previous next
    (lambda (_state)
@@ -2164,6 +2188,9 @@ PAGES and SENT are the projection's html pages and sent messages by source."
           (when-let* ((entry (or (assoc-string source (plist-get context :pages))
                                  (assoc-string source (plist-get context :sent)))))
             (push entry sources)))
+        (pcase (alist-get 'type item)
+          ("user_message" (push (t3-shell-ui--sender-key item) details))
+          ("run_interrupt_request" (push (t3-shell-ui--stoppable-run (plist-get context :projection)) details)))
         (when (member (alist-get 'type item) '("approval_request" "user_input_request"))
           (push (cons (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
                       (cdr (assoc (alist-get 'requestId item) (plist-get context :picks))))

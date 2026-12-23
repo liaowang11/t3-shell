@@ -333,6 +333,9 @@ for (const enabled of [true, false]) {
     assert.deepEqual(sent().payload, { threadId: "a", ...target });
     await call("mcp-sign-in-complete", { ...target, callbackUrl: " http://localhost:9/cb?code=1 " });
     assert.deepEqual(sent().payload, { threadId: "a", ...target, callbackUrl: "http://localhost:9/cb?code=1" });
+    // A fork also shows the notices of its source; that thread has the agent session.
+    await call("mcp-sign-in", { ...target, itemThreadId: "source" });
+    assert.deepEqual(sent().payload, { threadId: "source", ...target });
     assert.equal((await call("handoff-options", {})).options[0].label, "Laptop");
     await call("cancel-handoff", { itemId: "h" });
     assert.deepEqual(sent().payload, { threadId: "a", turnItemId: "h" });

@@ -1534,7 +1534,9 @@ function threadExtraCall(method: string, params: Params): [string, Record<string
     case "mcp-sign-in":
     case "mcp-sign-in-complete": {
       const server = stringParam(params, "server");
-      const target = { providerThreadId: stringParam(params, "providerThreadId"), server };
+      // A fork shows its source's notices; the agent session belongs to the item's own thread.
+      const target = { providerThreadId: stringParam(params, "providerThreadId"), server,
+        ...(params.itemThreadId == null ? {} : { threadId: ThreadId.make(stringParam(params, "itemThreadId")) }) };
       return method === "mcp-sign-in"
         ? ["provider.mcpSignIn.start", target, `T3 could not start the sign-in to ${server}.`]
         : ["provider.mcpSignIn.complete", { ...target, callbackUrl: stringParam(params, "callbackUrl").trim() },

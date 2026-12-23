@@ -141,6 +141,7 @@ Thread and connection:
   \"session-restored\"     the thread is open, also after a reconnect
   \"title-changed\"        :title
   \"shelf-changed\"        :shelf
+  \"notices-changed\"      the thread moves, or its background work changed
   \"thread-deleted\"       :message
   \"clean-up\"             the session is closed
   \"connection\"           :state (`connecting', `connected', `disconnected')
@@ -738,7 +739,9 @@ A thread whose subagents or awaited threads do the work is not in a long step."
   (when (and before (not (equal (alist-get 'title before) (alist-get 'title after))))
     (t3-shell--emit "title-changed" session (list :title (alist-get 'title after))))
   (when (and before (not (equal (alist-get 'shelf before) (alist-get 'shelf after))))
-    (t3-shell--emit "shelf-changed" session (list :shelf (alist-get 'shelf after)))))
+    (t3-shell--emit "shelf-changed" session (list :shelf (alist-get 'shelf after))))
+  (unless (seq-every-p (lambda (key) (equal (alist-get key before) (alist-get key after))) '(handoff linkOrigin pendingBackgroundTasks))
+    (t3-shell--emit "notices-changed" session)))
 
 ;;;; Sessions
 
