@@ -149,6 +149,7 @@ This is the shell's `t3-shell-context-environment-function'."
 (defvar-local t3-shell--input-ring nil "Previously sent prompts.")
 (defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
 (defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
+(defvar-local t3-shell--options-requested nil "Non-nil once launch options were requested for the header.")
 (defvar-local t3-shell--base-buffer-name nil "Last un-uniquified buffer name requested for this shell.")
 (defvar t3-shell--destination-loading) ; Defined with the draft destination code below.
 
@@ -469,7 +470,11 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
            (t3-shell--follow-directory)
            (t3-shell-compose-check-edit)
            (t3-shell-schedule-render session #'t3-shell--refresh))
-          ((or "connection" "thread-deleted" "error" "provider-banners")
+          ((or "connection" "thread-deleted" "error")
+           (t3-shell--refresh))
+          ("provider-banners"
+           ;; Their models may have changed too: T3 knows those of some only once it has checked them.
+           (setq t3-shell--launch-options nil t3-shell--options-requested nil)
            (t3-shell--refresh))
           ((or "answers-picked" "item-detail" "notices-changed") (t3-shell-rerender))
           ((or "state-changed" "title-changed")
@@ -667,8 +672,6 @@ It counts from the active run's start."
 
 (defun t3-shell--runtime-mode-label (mode)
   (or (cdr (assoc mode t3-shell--runtime-mode-labels)) mode "Default access"))
-
-(defvar-local t3-shell--options-requested nil "Non-nil once launch options were requested for the header.")
 
 (defun t3-shell--model-entry (selection)
   "The launch-options model entry for SELECTION.

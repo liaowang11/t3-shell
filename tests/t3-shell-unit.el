@@ -1689,6 +1689,22 @@
         (funcall reply '((defaults (modelSelection (instanceId . "agy") (model . "m")))) nil)
         (should (string-search "Antigravity is unauthenticated" (buffer-string)))))))
 
+;; A provider that T3 has not checked yet may list no models.
+(ert-deftest t3-shell-asks-for-the-models-again-when-the-providers-change ()
+  (let* ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+         (session (t3-shell-session--make :env env)))
+    (with-temp-buffer
+      (t3-shell-mode)
+      (setq t3-shell--session session t3-shell--options-requested t
+            t3-shell--launch-options '((models ((instanceId . "claudeAgent") (model . "old")))))
+      (setf (t3-shell-session-buffer session) (current-buffer))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method _params callback &rest _)
+                   (when (equal method "launch-options") (funcall callback '((models ((instanceId . "pi") (model . "new")))) nil))))
+                ((symbol-function 't3-shell--continue-later) #'funcall))
+        (t3-shell--on-session-event (list :event "provider-banners" :session session))
+        (should (equal "new" (alist-get 'model (t3-shell--options (lambda (options) (car (alist-get 'models options)))))))))))
+
 (ert-deftest t3-shell-provider-banners-scope-to-active-provider ()
   (let* ((t3-shell--provider-banners (make-hash-table :test #'equal))
          (t3-shell--sessions nil)

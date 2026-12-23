@@ -299,3 +299,4 @@ Antigravity showed that a provider could not be signed in to from Emacs at all.
 | Rows of providers that are off said so three times, and buttons broke in the middle in a narrow window | `settings-provider-rows-say-each-fact-once` |
 | A new thread did not show its provider's notice when that arrived before the draft had a model | `provider-banner-shows-once-the-draft-has-its-model` |
 | Settings opened while T3 still checked its providers kept the first answer ("not installed") until refreshed | `settings-follow-the-providers-of-their-server`, `shell-provider-sign-in` run five at a time |
+| A shell opened while T3 still checked its providers never offered the models of Pi or OpenCode | `asks-for-the-models-again-when-the-providers-change` |
