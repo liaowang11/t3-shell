@@ -75,6 +75,33 @@
                                           ("abcdefgh\nb" 5 "abcd…") ("abcde\nb" 5 "abcde …")))
     (should (equal shown (t3-shell-ui--first-line text limit)))))
 
+;; Codex runs everything as /path/to/zsh -lc '...'.
+(ert-deftest t3-shell-command-shows-without-its-shell ()
+  (pcase-dolist (`(,sent ,shown)
+                 '(("/etc/profiles/bin/zsh -lc 'mkfifo a'" "mkfifo a")
+                   ("bash -c \"echo \\\"hi\\\" \\$HOME\"" "echo \"hi\" $HOME")
+                   ("/bin/zsh -lc 'git status\nsed -n '\"'1,20p' a.el\"" "git status\nsed -n '1,20p' a.el")
+                   ("sh -e -c ls\\ -l" "ls -l")
+                   ;; What the script is cannot be told, or there is more than the script.
+                   ("zsh -lc 'echo it's'" nil) ("zsh -lc \"echo" nil) ("bash -c 'ls' extra" nil) ("bash -c 'ls'; rm -r x" nil)
+                   ("bash -o pipefail -c 'ls'" nil) ("bash -c ''" nil) ("bash run.sh" nil) ("mybash -c 'ls'" nil) ("ls -c 'a'" nil) ("bash -c $x" nil)))
+    (should (equal (or shown sent) (t3-shell-ui-command-text sent))))
+  ;; A long script does not exhaust the regexp matcher.
+  (let ((script (apply #'concat (make-list 40000 "a\\\"b "))))
+    (should (equal (string-replace "\\" "" (string-trim script)) (t3-shell-ui-command-text (format "bash -c \"%s\"" script)))))
+  (let* ((sent "/etc/profiles/bin/zsh -lc 'mkfifo a'")
+         (item (lambda (status prompt) `((status . ,status) (nativeItemRef . ((driver . "codex")))
+                                         ,@(t3-shell-approval-test--item '(title . nil) `(prompt . ,prompt)))))
+         (label (t3-shell-ui-tool-label `((type . "command_execution") (input . ,sent)))))
+    (should (equal "mkfifo a" (nth 1 label)))
+    (should (string-prefix-p "$ mkfifo a\n" (nth 3 label)))
+    (should (equal "✓ Allowed · Run command: mkfifo a"
+                   (t3-shell-approval-test--row (funcall item "completed" (concat sent "\ncwd /p")))))
+    (should (equal "✗ Not allowed · Run command: mkfifo a …"
+                   (t3-shell-approval-test--row (funcall item "cancelled" (concat sent "\ncwd /p\nnetwork https example.com")))))
+    ;; Before the answer everything shows as it was sent: /tmp/evil/bash is no bash.
+    (t3-shell-approval-test--has (t3-shell-approval-test--card (funcall item "pending" (concat sent "\ncwd /p"))) sent "cwd /p")))
+
 (ert-deftest t3-shell-approval-explains-itself-as-t3-does ()
   (let ((card (t3-shell-approval-test--card
                (t3-shell-approval-test--item '(prompt . "rm -rf $X") '(appName . "Linear") '(fullAccessOverride . "provider_check")

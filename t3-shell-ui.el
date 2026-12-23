@@ -637,17 +637,57 @@ No \"Subagent:\" prefix, and a /root/ path as its name."
                              string-trim)))
       (unless (string-empty-p text) text))))
 
+(defun t3-shell-ui--shell-word (text start)
+  "The shell word of TEXT from START to its end, without quotes, or nil.
+Nil when a quote does not close, or when TEXT goes on after the word."
+  (let ((pos start) (end (length text)) (parts nil))
+    (while (and pos (< pos end))
+      (pcase (aref text pos)
+        (?' (let ((close (string-search "'" text (1+ pos))))
+              (when close (push (substring text (1+ pos) close) parts))
+              (setq pos (and close (1+ close)))))
+        (?\" (cl-incf pos)
+             (let (closed next)
+               (while (and (not closed) (setq next (string-match-p "[\"\\]" text pos)))
+                 (push (substring text pos next) parts)
+                 (if (eq ?\" (aref text next)) (setq closed t pos (1+ next))
+                   (let ((char (and (< (1+ next) end) (aref text (1+ next)))))
+                     (push (pcase char
+                             ('nil "") (?\n "")
+                             ((or ?\" ?\\ ?$ ?`) (string char))
+                             (_ (string ?\\ char)))
+                           parts)
+                     (setq pos (min end (+ 2 next))))))
+               (unless closed (setq pos nil))))
+        (?\\ (if (< (1+ pos) end) (push (string (aref text (1+ pos))) parts))
+             (setq pos (and (< (1+ pos) end) (+ 2 pos))))
+        ((or ?\s ?\t ?\n ?\; ?& ?| ?< ?> ?\( ?\) ?$ ?`) (setq pos nil))
+        (_ (let ((next (or (string-match-p "[] \t\n'\"\\;&|<>()$`]" text pos) end)))
+             (setq next (max next (1+ pos)))
+             (push (substring text pos next) parts) (setq pos next)))))
+    (and pos (apply #'concat (nreverse parts)))))
+
+(defun t3-shell-ui-command-text (command)
+  "COMMAND as a person would type it: without the shell that Codex wraps it in.
+Stock's commandDisplayText.  A request that waits for an answer shows the
+command as it was sent instead."
+  (let ((text (string-trim (or command ""))))
+    (or (and (let ((case-fold-search nil))
+               (string-match "\\`\\(?:[^ \t\n'\"\\]*/\\)?\\(?:ba\\|z\\|fi\\|da\\|k\\)?sh\\(?: +-[eilux]+\\)* +-[eilux]*c +" text))
+             (t3-shell-string (string-trim (or (t3-shell-ui--shell-word text (match-end 0)) ""))))
+        text)))
+
 (defun t3-shell-ui-tool-label (item)
   "Return (LABEL TITLE RIGHT BODY) describing tool ITEM."
   (let ((type (alist-get 'type item))
         (title (t3-shell-string (alist-get 'title item))))
     (pcase type
       ("command_execution"
-       (let ((exit (alist-get 'exitCode item)))
-         (list "Command" (t3-shell-ui--first-line (alist-get 'input item))
+       (let ((exit (alist-get 'exitCode item)) (command (t3-shell-ui-command-text (alist-get 'input item))))
+         (list "Command" (t3-shell-ui--first-line command)
                (and (integerp exit) (propertize (format "exit %d" exit) 'face
                                                 (if (zerop exit) 't3-shell-dim 't3-shell-failed)))
-               (concat (propertize (concat "$ " (string-trim (or (alist-get 'input item) "")) "\n") 'face 't3-shell-dim)
+               (concat (propertize (concat "$ " command "\n") 'face 't3-shell-dim)
                        (t3-shell-ui--output (alist-get 'output item))))))
       ("file_change"
        (list "Edit"
@@ -865,7 +905,8 @@ Those inside an emoji stay.  This follows stock's ApprovalText."
   "What approval ITEM would do, as text to read before an answer.
 Some agents send a tool's arguments as JSON.  Those show without its
 escapes, the command or file first; the request's own view has them as sent.
-With BRIEF, leave out the arguments beside that command or file."
+With BRIEF, leave out what is beside that command or file: other
+arguments, the shell around a command, and where Codex runs it."
   (let* ((text (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
          (hooks (alist-get 'pushHooks item))
          (arguments (t3-shell-ui--json-arguments text))
@@ -885,6 +926,11 @@ With BRIEF, leave out the arguments beside that command or file."
        (string-join (append (when main (list (funcall place (cdr main))))
                             (unless (and brief main) (mapcan #'t3-shell-ui--json-entry (remq main arguments))))
                     "\n"))
+      ((and brief (equal "command" (alist-get 'requestKind item)))
+       (if (string-match "\\(?:\ncwd [^\n]+\\)\\(\nnetwork [^\n]+\\)?\\'" text)
+           (let ((network (match-string 1 text)))
+             (concat (t3-shell-ui-command-text (substring text 0 (match-beginning 0))) network))
+         (t3-shell-ui-command-text text)))
       (t (funcall place text))))))
 
 (defun t3-shell-ui-request-notes (item)
@@ -2024,6 +2070,8 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                             (let ((icon (pcase (alist-get 'outcome item) ("completed" "✓") ("failed" "✗") (_ "–")))
                                   (summary (or (t3-shell-string (alist-get 'summary item)) (alist-get 'message item) ""))
                                   (detail (t3-shell-string (alist-get 'detail item))))
+                              (when detail
+                                (setq summary (string-replace detail (t3-shell-ui-command-text detail) summary)))
                               (if (and detail (not (equal (string-trim detail) (string-trim summary))))
                                   (concat (t3-shell-ui-fragment (concat "i:" id) icon (t3-shell-ui--first-line summary 90) nil nil
                                                                 (t3-shell-ui--output detail) t 't3-shell-dim)

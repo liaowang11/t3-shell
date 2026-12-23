@@ -377,7 +377,7 @@
 (ert-deftest t3-shell-items-background-work-is-named ()
   (t3-shell-items-test--with ((list '((id . "m") (type . "user_message") (status . "completed") (text . "Go"))))
     (setf (t3-shell-session-status session) 'background)
-    (cl-letf (((symbol-function 't3-shell-session-row) (lambda (_) '((pendingBackgroundTasks . (((taskId . "1") (kind . "command") (description . "npm run dev"))
+    (cl-letf (((symbol-function 't3-shell-session-row) (lambda (_) '((pendingBackgroundTasks . (((taskId . "1") (kind . "command") (description . "/bin/zsh -lc 'npm run dev'"))
                                                                                                 ((taskId . "2") (kind . "command") (description . "gh auth login") (needsUserAction . t))
                                                                                                 ((taskId . "3") (kind . "subagent"))))))))
       (t3-shell-rerender))
@@ -409,6 +409,13 @@
                                           ("declined" "https://peer.example/pair#token=x" "– Link https://peer.example · Declined")
                                           ("expired" nil "– Link a machine · Request ended")))
     (should (string-search shown (t3-shell-requests-link-card `((id . "l") (linkStatus . ,status) (url . ,url)) "local")))))
+
+;; Codex wraps its commands in a shell, and T3 puts that whole in the summary.
+(ert-deftest t3-shell-items-finished-command-shows-without-its-shell ()
+  (let ((command "/etc/profiles/per-user/me/bin/zsh -lc 'sleep 12; echo woke'"))
+    (t3-shell-items-test--with ((list `((id . "n") (type . "notification") (status . "completed") (outcome . "completed")
+                                        (summary . ,(format "Command \"%s\" finished (exit 0)" command)) (detail . ,command))))
+      (t3-shell-items-test--has "✓ Command \"sleep 12; echo woke\" finished (exit 0)"))))
 
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here

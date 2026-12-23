@@ -412,7 +412,7 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   "One line for activity ITEM.
 Its title and input (a command), else its text or type."
   (let ((title (t3-shell-string (alist-get 'title item)))
-        (input (and (stringp (alist-get 'input item)) (t3-shell-string (alist-get 'input item)))))
+        (input (and (stringp (alist-get 'input item)) (t3-shell-string (t3-shell-ui-command-text (alist-get 'input item))))))
     (t3-shell--one-line
      (cond ((and title input (not (equal title input))) (concat title " · " input))
            ((or title input))

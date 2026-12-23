@@ -150,7 +150,7 @@ This is stock's output panel."
       (unless buffer
         (unless (and (t3-shell-env-ready-p env) (equal (car key) (t3-shell-env-id env)))
           (user-error "Command output disconnected"))
-        (let ((command (or (t3-shell-string (alist-get 'input item)) "command")))
+        (let ((command (or (t3-shell-string (t3-shell-ui-command-text (alist-get 'input item))) "command")))
           (setq buffer (generate-new-buffer (format "*T3 Output: %s*" (truncate-string-to-width command 40 nil nil "…")))))
         (with-current-buffer buffer
           (special-mode)

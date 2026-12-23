@@ -568,7 +568,7 @@ Work that only you can end, such as a sign-in, comes first."
                     (mapconcat (lambda (task)
                                  (or (when-let* ((text (or (t3-shell-string (alist-get 'description task))
                                                            (t3-shell-string (alist-get 'command task)))))
-                                       (t3-shell-ui--first-line text 80))
+                                       (t3-shell-ui--first-line (t3-shell-ui-command-text text) 80))
                                      (pcase (alist-get 'kind task)
                                        ("subagent" "a subagent") ("command" "a command") ("monitor" "a monitor") (_ "a task"))))
                                tasks " · ")))
