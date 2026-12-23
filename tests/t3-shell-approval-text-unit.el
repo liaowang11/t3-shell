@@ -60,7 +60,20 @@
     (should (equal "✓ Allowed · Run command: make" (t3-shell-approval-test--row (funcall item "completed" "claudeAgent"))))
     (should (equal "✗ Not allowed · Run command: make" (t3-shell-approval-test--row (funcall item "cancelled" "pi"))))
     (dolist (driver '("pi" "opencode" "muse"))
-      (should (equal "• Answered · Run command: make" (t3-shell-approval-test--row (funcall item "completed" driver)))))))
+      (should (equal "• Answered · Run command: make" (t3-shell-approval-test--row (funcall item "completed" driver)))))
+    ;; OpenCode 2 lists its choices and closes a refused request as cancelled; Muse only lists them.
+    (pcase-dolist (`(,driver ,shown) '(("opencode" "✓ Allowed · Run command: make") ("muse" "• Answered · Run command: make")))
+      (should (equal shown (t3-shell-approval-test--row (append '((options ((decision . "accept") (label . "Approve"))))
+                                                                (funcall item "completed" driver))))))))
+
+;; OpenCode asks for the parts of `a; b' on separate lines; a script has many.
+(ert-deftest t3-shell-one-line-row-marks-the-lines-it-leaves-out ()
+  (should (equal "✓ Allowed · Run command: sleep 12 …"
+                 (t3-shell-approval-test--row `((status . "completed") (nativeItemRef . ((driver . "claudeAgent")))
+                                                ,@(t3-shell-approval-test--item '(title . "shell") '(prompt . "sleep 12\necho woke"))))))
+  (pcase-dolist (`(,text ,limit ,shown) '(("ls\n" nil "ls") ("ls" nil "ls") ("a\n\nb" nil "a …") ("" nil "") (nil nil "")
+                                          ("abcdefgh\nb" 5 "abcd…") ("abcde\nb" 5 "abcde …")))
+    (should (equal shown (t3-shell-ui--first-line text limit)))))
 
 (ert-deftest t3-shell-approval-explains-itself-as-t3-does ()
   (let ((card (t3-shell-approval-test--card

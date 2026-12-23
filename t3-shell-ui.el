@@ -233,8 +233,10 @@ thread.  `unlisted' is the switcher's status for a draft."
     (if (commandp action) (call-interactively action) (funcall action))))
 
 (defun t3-shell-ui--first-line (text &optional limit)
-  (let ((line (car (split-string (string-trim (or text "")) "\n"))))
-    (truncate-string-to-width (or line "") (or limit 100) nil nil "…")))
+  "The first line of TEXT, at most LIMIT columns, with … for what it leaves out."
+  (let* ((lines (split-string (string-trim (or text "")) "\n"))
+         (line (truncate-string-to-width (car lines) (or limit 100) nil nil "…")))
+    (if (and (cdr lines) (not (string-suffix-p "…" line))) (concat line " …") line)))
 
 (defun t3-shell-ui-prefix-lines (text prefix &optional start end)
   "Indent TEXT from START to END by PREFIX for display only; return TEXT.
@@ -859,10 +861,11 @@ Those inside an emoji stay.  This follows stock's ApprovalText."
                      (_ (or kind "Tool request"))))))
     (concat (t3-shell-ui--name-undrawn what) (unless (string-match-p "[?:.!]\\'" what) ":"))))
 
-(defun t3-shell-ui-request-text (item)
+(defun t3-shell-ui-request-text (item &optional brief)
   "What approval ITEM would do, as text to read before an answer.
 Some agents send a tool's arguments as JSON.  Those show without its
-escapes, the command or file first; the request's own view has them as sent."
+escapes, the command or file first; the request's own view has them as sent.
+With BRIEF, leave out the arguments beside that command or file."
   (let* ((text (or (t3-shell-string (alist-get 'prompt item)) (t3-shell-string (alist-get 'title item)) ""))
          (hooks (alist-get 'pushHooks item))
          (arguments (t3-shell-ui--json-arguments text))
@@ -880,7 +883,7 @@ escapes, the command or file first; the request's own view has them as sent."
                     "\n"))
       (arguments
        (string-join (append (when main (list (funcall place (cdr main))))
-                            (mapcan #'t3-shell-ui--json-entry (remq main arguments)))
+                            (unless (and brief main) (mapcan #'t3-shell-ui--json-entry (remq main arguments))))
                     "\n"))
       (t (funcall place text))))))
 
@@ -901,6 +904,13 @@ As stock does, they also explain a request in a thread with full access."
 ;; T3 0.1.17 keeps the answer itself only while a request waits.
 (defconst t3-shell-ui--undecided-drivers '("pi" "opencode" "muse")
   "Agents whose adapters finish a request the same way for a yes and a no.")
+
+(defun t3-shell-ui--undecided-p (item)
+  "Non-nil when a completed request ITEM does not say what the answer was."
+  (let ((driver (t3-shell-get item 'nativeItemRef 'driver)))
+    (and (member driver t3-shell-ui--undecided-drivers)
+         ;; OpenCode 2 cancels a refused request.  Only OpenCode 1 lists no options.
+         (not (and (equal driver "opencode") (alist-get 'options item))))))
 
 (defun t3-shell-ui--request-lines (detail where)
   "The first lines of request DETAIL for its card.
@@ -947,13 +957,13 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
 (defun t3-shell-ui-approval-block (item pending &optional owner)
   "Permission box for ITEM.  PENDING is its runtime request; OWNER labels it."
   (let* ((what (t3-shell-ui-request-what item))
-         (detail (t3-shell-ui-request-text item))
+         (detail (t3-shell-ui-request-text item (not pending)))
          (request-id (alist-get 'requestId item)))
     (if (not pending)
         (t3-shell-ui--notice
          (format "%s%s %s"
                  (pcase (alist-get 'status item)
-                   ((and "completed" (guard (member (t3-shell-get item 'nativeItemRef 'driver) t3-shell-ui--undecided-drivers)))
+                   ((and "completed" (guard (t3-shell-ui--undecided-p item)))
                     "• Answered · ")
                    ("completed" "✓ Allowed · ")
                    ;; Declined, or withdrawn with its turn.
