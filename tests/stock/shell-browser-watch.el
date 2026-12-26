@@ -23,6 +23,17 @@
   (t3-shell-test-type shell prompt)
   (t3-shell-test-wait (concat prompt " to finish") (lambda () (t3-shell-test-text shell (concat "DONE " prompt))) 90))
 
+(defun t3-watch-stock--open (shell address)
+  "Have SHELL's agent open ADDRESS, again while T3 still installs its browser."
+  (let ((deadline (+ (float-time) 200)) (n 0) again)
+    (while (progn
+             (t3-watch-stock--agent shell (format "browser: open %d." (cl-incf n)) "preview_open" `((url . ,address)))
+             (setq again (string-search "installing its headless browser"
+                                        (format "%s" (alist-get 'toolResult (car (last (seq-filter (lambda (request) (alist-get 'toolResult request))
+                                                                                                    (t3-shell-test-fake-requests)))))))))
+      (when (< deadline (float-time)) (error "T3 did not install its browser in time"))
+      (sleep-for 10))))
+
 (defun t3-watch-stock--windows ()
   "Do what redisplay does after windows change; batch Emacs never redraws."
   (when noninteractive (run-hooks 'window-state-change-hook)))
@@ -61,7 +72,7 @@
      (condition-case err (progn (funcall watch) (error "Watched a tab that is not there"))
        (user-error (princ (format "Without a tab: %s\n" (error-message-string err)))))
 
-     (t3-watch-stock--agent shell "browser: open" "preview_open" `((url . ,address)))
+     (t3-watch-stock--open shell address)
      (unless (display-graphic-p)
        (cl-letf (((symbol-function 'browse-url-default-browser) (lambda (url &rest _) (push url opened))))
          (funcall watch))
