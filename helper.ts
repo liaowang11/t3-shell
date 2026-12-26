@@ -1,4 +1,5 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
+import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
@@ -119,6 +120,7 @@ import {
   EnvironmentId,
   GitStackedAction,
   type PeerLinkRequestAnswerInput,
+  type PreviewSessionSnapshot,
   OrchestrationV2Command,
   type ComposerContextRecord,
   type OrchestrationV2OlderSettledCursor,
@@ -225,7 +227,7 @@ declare const __T3_CODE_REV__: string | undefined;
 
 function helperMeta() {
   return {
-    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true },
+    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true, browserWatch: true },
     helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
     helperProtocol: typeof __T3_HELPER_PROTOCOL__ === "number" ? __T3_HELPER_PROTOCOL__ : 1,
     helperSourceHash: typeof __T3_HELPER_SOURCE_HASH__ === "string" ? __T3_HELPER_SOURCE_HASH__ : null,
@@ -443,6 +445,7 @@ interface Session {
   settledPage?: SettledPageState;
   gitWrites?: Set<string>;
   watchingClones?: boolean;
+  serverBrowser?: boolean;
   cloneFrame?: object;
   client?: Client;
   connected: boolean;
@@ -480,6 +483,17 @@ let closing = false;
 const commandOutputSubscriptions = new Map<string, AbortController>();
 const terminalSubscriptions = new Map<string, AbortController>();
 const terminalWriteQueues = new Map<string, Promise<void>>();
+// Kept until Emacs unwatches: a watch that ended still owns its last pictures.
+const browserWatches = new Map<string, { readonly watch: BrowserWatch; readonly lifetime: AbortController }>();
+
+function removeBrowserWatch(subscriptionId: string): void {
+  const entry = browserWatches.get(subscriptionId);
+  if (entry === undefined) return;
+  browserWatches.delete(subscriptionId);
+  entry.lifetime.abort();
+  entry.watch.end();
+  entry.watch.removeFiles();
+}
 
 // T3 cuts some texts by length, which can leave half an emoji.  Emacs refuses a frame with one.
 function frame(value: object): string {
@@ -527,7 +541,8 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
 // What the connect reply says of the server: Emacs offers only what it has.
 function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
-    capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups } };
+    capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
+      serverBrowser: session.serverBrowser } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -564,6 +579,10 @@ function closeSession(session: Session, reason: string, code?: string): void {
   for (const controller of terminalSubscriptions.values()) controller.abort();
   terminalSubscriptions.clear();
   terminalWriteQueues.clear();
+  for (const { watch, lifetime } of browserWatches.values()) {
+    lifetime.abort();
+    watch.end();
+  }
   if (session.rowsTimer !== undefined) clearTimeout(session.rowsTimer);
   session.lifetime.abort(error);
 }
@@ -766,11 +785,16 @@ async function authedFetch(session: Session, target: string | URL, init?: Reques
   return sendSigned(renewed);
 }
 
-async function fetchTicket(session: Session): Promise<AuthWebSocketTicketResult> {
+async function fetchTicket(session: Session, use: "rpc" | "media" = "rpc"): Promise<AuthWebSocketTicketResult> {
   const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(15_000)]);
   let response: Response;
   try {
-    response = await authedFetch(session, "/api/auth/websocket-ticket/rpc", { method: "POST", signal });
+    response = await authedFetch(session, `/api/auth/websocket-ticket/${use}`, { method: "POST", signal });
+    if (use === "media" && response.status === 404) {
+      // An older server has one kind of ticket, at the bare path (stock issueWebSocketTicketWithFallback).
+      void response.body?.cancel().catch(() => {});
+      response = await authedFetch(session, "/api/auth/websocket-ticket", { method: "POST", signal });
+    }
   } catch (error) {
     if (error instanceof DpopAuthError || error instanceof HelperError) throw error;
     throw new HelperError("Could not obtain a T3 WebSocket ticket. Check the server URL and connectivity.");
@@ -813,6 +837,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.freshContext = descriptor.capabilities.freshContext === true;
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
+  session.serverBrowser = descriptor.capabilities.serverBrowser === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.issues = descriptor.capabilities.issues === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
@@ -1520,6 +1545,12 @@ function stringParam(params: Params, key: string): string {
   return value;
 }
 
+function numberParam(params: Params, key: string): number {
+  const value = params[key];
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new HelperError(`Missing or invalid ${key}.`);
+  return value;
+}
+
 function optionalProjectId(params: Params): ProjectId | undefined {
   return params.projectId == null ? undefined : ProjectId.make(stringParam(params, "projectId"));
 }
@@ -1539,6 +1570,89 @@ function sessionUrl(session: Session, relativeUrl: string, prefix = "/"): URL | 
     return undefined;
   }
   return url.origin === session.origin && url.pathname.startsWith(prefix) ? url : undefined;
+}
+
+/** A browser tab as Emacs lists it. */
+function browserTab(tab: PreviewSessionSnapshot) {
+  const nav = tab.navStatus;
+  const openerTabId = (tab as typeof tab & { openerTabId?: string }).openerTabId;
+  return {
+    tabId: tab.tabId,
+    status: nav._tag,
+    ...(nav._tag === "Idle" ? {} : { url: nav.url, title: nav.title }),
+    ...(nav._tag === "LoadFailed" ? { error: nav.description } : {}),
+    ...(openerTabId === undefined ? {} : { openerTabId }),
+  };
+}
+
+async function browserTabs(session: ConnectedSession, threadId: ThreadId) {
+  const { sessions } = await runRpc(session, session.client[WS_METHODS.previewList]({ threadId }),
+    "Could not list this thread's browser tabs.");
+  return sessions.filter((tab) => tab.threadId === threadId).map(browserTab);
+}
+
+/** Streams a tab's pictures into DIRECTORY and tells Emacs what becomes of the tab. */
+function watchBrowser(session: ConnectedSession, params: Params) {
+  if (session.serverBrowser !== true) throw new HelperError("This T3 server cannot show its browser tabs elsewhere.");
+  const subscriptionId = stringParam(params, "subscriptionId");
+  const threadId = ThreadId.make(stringParam(params, "threadId"));
+  const tabId = stringParam(params, "tabId");
+  removeBrowserWatch(subscriptionId);
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([session.lifetime.signal, lifetime.signal]);
+  const tell = (event: object) => emit({ event: "browser-watch", subscriptionId, ...event });
+  let gone = false;
+  const closed = (event: object) => {
+    if (gone || signal.aborted) return;
+    gone = true;
+    lifetime.abort();
+    watch.end();
+    tell(event);
+  };
+  const watch = watchBrowserTab({
+    threadId,
+    tabId,
+    directory: stringParam(params, "directory"),
+    frameRate: Math.min(60, Math.max(0.1, numberParam(params, "frameRate"))),
+    maxWidth: numberParam(params, "maxWidth"),
+    maxHeight: numberParam(params, "maxHeight"),
+    paused: params.paused === true,
+    ready: () => !stdout.writableNeedDrain,
+    describe: (error) => message(error, "Could not open the browser stream."),
+    emit: tell,
+    async access() {
+      const httpBase = new URL("/api/preview-stream", session.origin).toString();
+      const { ticket } = await fetchTicket(session, "media");
+      return { httpBase, wsBase: httpBase.replace(/^http/, "ws"), query: { wsTicket: Redacted.value(ticket) }, credentials: false };
+    },
+    onGone() {
+      // T3 lists a tab that only a desktop app draws, and has no picture of it.
+      void browserTabs(session, threadId).then((tabs) => tabs.some((tab) => tab.tabId === tabId), () => false)
+        .then((listed) => closed(listed
+          ? { type: "failed", message: "Only the T3 desktop app that opened this tab can show it." }
+          : { type: "closed" }));
+    },
+  });
+  browserWatches.set(subscriptionId, { watch, lifetime });
+  const popups = new Set<string>();
+  void Effect.runPromise(session.client[WS_METHODS.subscribePreviewEvents]({}).pipe(Stream.runForEach((change) => Effect.sync(() => {
+    if (change.threadId !== threadId) return;
+    if ("snapshot" in change) {
+      const tab = browserTab(change.snapshot);
+      if (tab.tabId === tabId) tell({ type: "tab", tab });
+      else if (tab.openerTabId === tabId && !popups.has(tab.tabId)) {
+        popups.add(tab.tabId);
+        tell({ type: "popup", tab });
+      }
+    } else if (change.tabId !== tabId) return;
+    else if (change.type === "closed") closed({ type: "closed" });
+    else if (change.type === "failed") {
+      tell({ type: "tab", tab: { tabId, status: "LoadFailed", url: change.url, title: change.title, error: change.description } });
+    }
+  }))), { signal }).catch(() => {
+    // The pictures go on without it; the page's title and address then stay as they were.
+  });
+  return null;
 }
 
 function rpcSignal(session: Session, timeout = INITIAL_TIMEOUT_MS): AbortSignal {
@@ -3175,6 +3289,21 @@ async function handle(method: unknown, params: Params) {
       }
       return Array.from(choices, ([url, name]) => ({ url, name }));
     }
+    case "browser-tabs":
+      return browserTabs(attached(), ThreadId.make(stringParam(params, "threadId")));
+    case "browser-watch":
+      return watchBrowser(attached(), params);
+    case "browser-watch-update": {
+      browserWatches.get(stringParam(params, "subscriptionId"))?.watch.update({
+        ...(typeof params.paused === "boolean" ? { paused: params.paused } : {}),
+        ...(params.maxWidth === undefined ? {} : { maxWidth: numberParam(params, "maxWidth") }),
+        ...(params.maxHeight === undefined ? {} : { maxHeight: numberParam(params, "maxHeight") }),
+      });
+      return null;
+    }
+    case "browser-unwatch":
+      removeBrowserWatch(stringParam(params, "subscriptionId"));
+      return null;
     case "project-scripts":
     case "project-scripts-save": {
       const session = attached();
@@ -5226,6 +5355,7 @@ function shutdown(): void {
   const session = active;
   active = undefined;
   if (session !== undefined) closeSession(session, "The T3 helper closed.");
+  for (const subscriptionId of [...browserWatches.keys()]) removeBrowserWatch(subscriptionId);
   input.close();
   stdin.pause();
 }
@@ -5233,3 +5363,10 @@ function shutdown(): void {
 input.on("close", shutdown);
 input.on("error", shutdown);
 stdout.on("error", shutdown);
+// Emacs sends SIGHUP when it exits; without a handler the pictures would stay behind.
+for (const [signal, code] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const) {
+  process.once(signal, () => {
+    shutdown();
+    process.exit(code);
+  });
+}

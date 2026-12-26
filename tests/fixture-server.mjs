@@ -34,6 +34,20 @@ export function wsSend(socket, value) {
   socket.write(Buffer.concat([header, payload]));
 }
 
+/** One binary message, as the browser stream sends a picture. */
+export function wsSendBinary(socket, data) {
+  const header = Buffer.alloc(10);
+  header[0] = 0x82;
+  header[1] = 127;
+  header.writeBigUInt64BE(BigInt(data.length), 2);
+  socket.write(Buffer.concat([header, data]));
+}
+
+export function wsClose(socket, code, reason = "") {
+  const payload = Buffer.concat([Buffer.from([code >> 8, code & 0xff]), Buffer.from(reason)]);
+  socket.end(Buffer.concat([Buffer.from([0x88, payload.length]), payload]));
+}
+
 export function attachWsReader(socket, onMessage) {
   let buffer = Buffer.alloc(0);
   socket.on("data", (chunk) => {
@@ -183,24 +197,27 @@ export function threadProjection(id, count, size = 60) {
 // Serve one environment.  RPC, when given, may answer a frame itself (SEND streams, REPLY ends it, FAIL ends it with an
 // error) and return true;
 // HISTORY is the older-history page; READ-THREAD, when given, returns the body of a whole-thread read;
-// SETTINGS add to the server settings.
-export async function startServer({ rpc, history, readThread, settings = {}, descriptor = environment, port = 0 } = {}) {
+// SETTINGS add to the server settings.  PREVIEW takes the upgrade requests of the browser stream, and
+// TICKET (PATH) the requests for a ticket other than the RPC one; it returns a body, or nothing for a 404.
+export async function startServer({ rpc, history, readThread, preview, ticket, settings = {}, descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
   const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
   const server = http.createServer(async (req, res) => {
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
+      : req.url.startsWith("/api/auth/websocket-ticket") ? ticket?.(req.url)
       : req.url.includes("/history") ? history
       : /^\/api\/orchestration\/threads\/[^/]+$/.test(req.url) ? await readThread?.() : undefined;
     if (body === undefined) return res.writeHead(404).end();
     res.writeHead(200, { "Content-Type": "application/json", Connection: "close" }).end(JSON.stringify(body));
   });
   server.on("upgrade", (req, socket) => {
-    acceptUpgrade(req, socket);
     sockets.add(socket);
     socket.on("error", () => {});
     socket.on("close", () => sockets.delete(socket));
+    if (preview && req.url.startsWith("/api/preview-stream/")) return preview(req, socket);
+    acceptUpgrade(req, socket);
     attachWsReader(socket, (frame) => {
       if (frame._tag === "Ping") return wsSend(socket, { _tag: "Pong" });
       if (frame._tag !== "Request") return;
