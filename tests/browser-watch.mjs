@@ -243,21 +243,29 @@ await scenario("A server that cannot change the size gets a new stream with it."
   await until("the first one's end", () => !world.viewers[0].open);
 });
 
+await scenario("A page that moved on before the watch began is told too.", {}, async ({ world, mine, watch }) => {
+  world.tabs[0] = tab("t1", "http://localhost:5173/loaded", "Loaded meanwhile");
+  await watch();
+  await until("the page", () => mine("tab").some((event) => event.tab.title === "Loaded meanwhile"));
+  assert.equal(mine("tab").length, 1);
+});
+
 await scenario("A page that moves on and opens a popup is told; a closed tab ends the watch once.", {}, async ({ world, helper, directory, mine, watch }) => {
   await watch();
   await helper.event((event) => event.type === "viewport");
   await until("the events", () => world.events);
+  await until("the page as it is", () => mine("tab").length === 1);
   world.viewers[0].frame(1);
   await helper.event((event) => event.type === "frame");
   world.events("navigated", "t1", { snapshot: tab("t1", "http://localhost:5173/next", "Next page") });
   world.events("navigated", "other", { snapshot: tab("other", "http://localhost:9/", "Another tab") });
-  assert.equal((await helper.event((event) => event.type === "tab")).tab.title, "Next page");
+  await until("the next page", () => mine("tab").at(-1).tab.title === "Next page");
   const popup = { snapshot: tab("t9", "https://example.com/", "Popup", { openerTabId: "t1" }) };
   world.events("opened", "t9", popup);
   world.events("opened", "t9", popup);
   world.events("failed", "t1", { url: "http://localhost:5173/bad", title: "", code: -102, description: "Refused" });
   await until("the failure", () => mine("tab").at(-1).tab.error === "Refused");
-  assert.equal(mine("tab").length, 2);
+  assert.equal(mine("tab").length, 3);
   // Until v0.1.14 T3's contract did not name a popup's opener.
   const { t3CodeTag } = (await helper.request("helper-info")).result;
   assert.deepEqual(mine("popup").map((event) => event.tab.tabId), ["v0.1.11", "v0.1.14"].includes(t3CodeTag) ? [] : ["t9"]);

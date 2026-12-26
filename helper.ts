@@ -1635,11 +1635,16 @@ function watchBrowser(session: ConnectedSession, params: Params) {
   });
   browserWatches.set(subscriptionId, { watch, lifetime });
   const popups = new Set<string>();
+  let current = false;
+  const page = (tab: object) => {
+    current = true;
+    tell({ type: "tab", tab });
+  };
   void Effect.runPromise(session.client[WS_METHODS.subscribePreviewEvents]({}).pipe(Stream.runForEach((change) => Effect.sync(() => {
     if (change.threadId !== threadId) return;
     if ("snapshot" in change) {
       const tab = browserTab(change.snapshot);
-      if (tab.tabId === tabId) tell({ type: "tab", tab });
+      if (tab.tabId === tabId) page(tab);
       else if (tab.openerTabId === tabId && !popups.has(tab.tabId)) {
         popups.add(tab.tabId);
         tell({ type: "popup", tab });
@@ -1647,11 +1652,16 @@ function watchBrowser(session: ConnectedSession, params: Params) {
     } else if (change.tabId !== tabId) return;
     else if (change.type === "closed") closed({ type: "closed" });
     else if (change.type === "failed") {
-      tell({ type: "tab", tab: { tabId, status: "LoadFailed", url: change.url, title: change.title, error: change.description } });
+      page({ tabId, status: "LoadFailed", url: change.url, title: change.title, error: change.description });
     }
   }))), { signal }).catch(() => {
     // The pictures go on without it; the page's title and address then stay as they were.
   });
+  // The page may have loaded after Emacs was told of the tab and before the subscription began.
+  void browserTabs(session, threadId).then((tabs) => {
+    const tab = tabs.find((tab) => tab.tabId === tabId);
+    if (tab !== undefined && !current && !signal.aborted) page(tab);
+  }, () => {});
   return null;
 }
 
