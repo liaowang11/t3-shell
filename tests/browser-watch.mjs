@@ -1,7 +1,7 @@
 // Watching a thread's browser tab through the built helper, against an in-process stand-in for
 // T3's preview stream: tickets, pictures as files, pauses, sizes, closed tabs and what is left behind.
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -86,6 +86,7 @@ async function scenario(name, options, run) {
   } finally {
     helper.stop();
     await server.stop();
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 
