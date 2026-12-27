@@ -109,7 +109,7 @@
     (should (equal "my staged text" (t3-shell--input)))
     (should-not calls)))
 
-(ert-deftest t3-shell-actions-does-not-submit-a-special-or-parked-composition ()
+(ert-deftest t3-shell-actions-does-not-submit-a-special-composition ()
   (t3-actions-test--with-shell
     (dolist (special '(t3-shell-compose--editing t3-shell-compose--opening-edit
                        t3-shell-lifecycle--rewind-pending t3-shell-compose--fresh))
@@ -119,11 +119,14 @@
     (should-not (t3-shell-actions--submission session))
     (t3-shell--set-input "")
     (with-current-buffer (t3-shell-viewport-compose)
-      (insert "do not combine")
-      (with-current-buffer shell (t3-shell--set-input "parked"))
+      (insert "/model")
       (should-not (t3-shell-actions--submission session))
-      (should (equal "do not combine" (buffer-string))))
-    (should (equal "parked" (t3-shell--input)))
+      ;; Text in the shell does not keep the page from sending its own.
+      (erase-buffer)
+      (insert "do not combine")
+      (with-current-buffer shell (t3-shell--set-input "in the shell"))
+      (should (t3-shell-actions--submission session)))
+    (should (equal "in the shell" (t3-shell--input)))
     (should-not calls)))
 
 (ert-deftest t3-shell-actions-refuses-a-new-row-under-the-menu ()

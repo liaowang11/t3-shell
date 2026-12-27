@@ -88,8 +88,7 @@
                (with-current-buffer shell
                  (not (or t3-shell-compose--editing t3-shell-compose--opening-edit
                           t3-shell-lifecycle--rewind-pending t3-shell-compose--fresh
-                          (and (not (t3-shell-session-thread-id session)) (> t3-shell-compose--sending 0))
-                          (and viewport (or t3-shell-compose--files (not (string-blank-p (t3-shell--input)))))))))
+                          (and (not (t3-shell-session-thread-id session)) (> t3-shell-compose--sending 0))))))
       (if-let* ((busy (with-current-buffer shell (t3-shell--busy-key-actions))))
           (list (list "Steer running turn now" send (if (eq 'steer (car busy)) primary alt))
                 (list "Queue prompt after this turn" queue (if (eq 'queue (car busy)) primary alt)))

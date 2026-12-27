@@ -152,7 +152,7 @@
       (unwind-protect
           (with-temp-buffer
             (insert "selected")
-            (with-current-buffer v (t3-shell-viewport--enter-compose "viewport draft"))
+            (with-current-buffer v (t3-shell-viewport--enter-compose) (insert "viewport draft"))
             (should-error (t3-shell-send-region 1 9 nil b) :type 'user-error)
             (with-current-buffer v
               (should (equal "viewport draft" (buffer-string)))

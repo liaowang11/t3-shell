@@ -336,16 +336,79 @@
           (should (derived-mode-p 't3-shell-viewport-view-mode))
           (should (string-empty-p (with-current-buffer shell (t3-shell--input)))))))))
 
-(ert-deftest t3-shell-viewport-compose-refuses-over-a-shell-draft ()
+(defun t3-viewport-unit--drafts (shell)
+  "The unsent text in SHELL, on its compose page and parked behind its view page."
+  (let ((viewport (t3-shell-viewport-buffer shell t)))
+    (list (with-current-buffer shell (t3-shell--input))
+          (and viewport (with-current-buffer viewport
+                          (and (derived-mode-p 't3-shell-viewport-compose-mode) (buffer-string))))
+          (and viewport (plist-get (buffer-local-value 't3-shell-viewport--compose-snapshot viewport) :string)))))
+
+(ert-deftest t3-shell-viewport-compose-send-leaves-a-shell-draft-alone ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply")))
-    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
-      (with-current-buffer shell (goto-char (point-max)) (insert "shell draft"))
+    (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))) (files '((:path "/tmp/a.png"))))
+      (with-current-buffer shell
+        (goto-char (point-max)) (insert "shell draft")
+        (setq t3-shell-compose--files files))
       (with-current-buffer viewport
         (insert "compose text")
-        (should-error (t3-shell-viewport-compose-send) :type 'user-error)
-        (should (equal "compose text" (buffer-string))))
-      (should (equal "shell draft" (with-current-buffer shell (t3-shell--input))))
-      (should-not (assoc "send" t3-viewport-unit--requests)))))
+        (t3-shell-viewport-compose-send))
+      (let ((params (cdr (assoc "send" t3-viewport-unit--requests))))
+        (should (equal "compose text" (alist-get 'text params)))
+        (should (seq-empty-p (alist-get 'files params))))
+      (should (equal '("shell draft" nil nil) (t3-viewport-unit--drafts shell)))
+      (should (equal files (buffer-local-value 't3-shell-compose--files shell)))
+      (with-current-buffer shell (setq t3-shell-compose--files nil)))))
+
+(ert-deftest t3-shell-viewport-draft-follows-the-composer ()
+  "One draft: it is in the shell or on the compose page, wherever you write."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply")))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (goto-char (point-max))
+      (insert "half a thought")
+      (setq t3-shell-compose--files '((:path "/tmp/a.png")))
+      ;; Reading a page moves nothing; replying from it takes the draft.
+      (goto-char (point-min))
+      (search-forward "first reply")
+      (t3-shell-viewport-toggle)
+      (should (equal '("half a thought" nil nil) (t3-viewport-unit--drafts shell)))
+      (t3-shell-viewport-reply)
+      (should (equal '("" "half a thought" nil) (t3-viewport-unit--drafts shell)))
+      (should (equal '((:path "/tmp/a.png")) t3-shell-compose--files))
+      ;; Parked, then back to the shell from the page: the draft is in its prompt.
+      (goto-char 5)
+      (t3-shell-viewport-previous-page)
+      (should (equal '("" nil "half a thought") (t3-viewport-unit--drafts shell)))
+      (t3-shell-viewport-toggle)
+      (should (eq (window-buffer) shell))
+      (should (equal '("half a thought" nil nil) (t3-viewport-unit--drafts shell)))
+      (should (equal '((:path "/tmp/a.png")) t3-shell-compose--files))
+      ;; From the compose page point stays on the same word.
+      (goto-char (point-max))
+      (t3-shell-viewport-toggle)
+      (goto-char 6)
+      (t3-shell-viewport-toggle)
+      (should (equal '("half a thought" nil nil) (t3-viewport-unit--drafts shell)))
+      (should (looking-at-p "a thought"))
+      (setq t3-shell-compose--files nil))))
+
+(ert-deftest t3-shell-viewport-draft-stays-out-of-a-queued-edit ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply")))
+    (save-window-excursion
+      (switch-to-buffer (with-current-buffer shell (t3-shell-viewport-compose)))
+      (insert "my draft")
+      (with-current-buffer shell
+        (setq t3-shell-compose--editing (list :run-id "q" :text "queued" :stash "" :stash-files nil))
+        (t3-shell--set-input "queued"))
+      (should-error (t3-shell-viewport-compose-send) :type 'user-error)
+      (t3-shell-viewport-toggle)
+      (should (equal '("queued" "my draft" nil) (t3-viewport-unit--drafts shell)))
+      (with-current-buffer (t3-shell-viewport-buffer shell)
+        (t3-shell-viewport-previous-page)
+        (t3-shell-viewport-reply))
+      (should (equal '("queued" "my draft" nil) (t3-viewport-unit--drafts shell)))
+      (with-current-buffer shell (setq t3-shell-compose--editing nil)))))
 
 (ert-deftest t3-shell-viewport-toggle-keeps-the-place ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply") '(2 "second prompt" "second reply")))
@@ -928,28 +991,24 @@
         (insert "DRAFT-B")
         (t3-shell-previous-input 1)
         (t3-shell-viewport-toggle)
-        (should (member "DRAFT-A" kill-ring))
-        (should (or (member "DRAFT-B" kill-ring) (equal "DRAFT-B" (plist-get t3-shell-compose--history :draft))))))))
+        (dolist (draft '("DRAFT-A" "DRAFT-B"))
+          (should (or (member draft kill-ring) (string-search draft (t3-shell--input))
+                      (string-search draft (or (plist-get t3-shell-compose--history :draft) "")))))))))
 
 (ert-deftest t3-shell-viewport-toggle-does-not-join-the-same-prompt-twice ()
   (t3-viewport-unit--with-shell (session shell '(((id . "u") (type . "user_message") (text . "old"))))
     (save-window-excursion
       (switch-to-buffer shell)
-      (let ((viewport (t3-shell-viewport-compose)))
-        ;; Both sides recall it with M-p.
-        (switch-to-buffer viewport)
-        (t3-shell-viewport-compose-previous-input 1)
-        (t3-shell-viewport-toggle)
-        (goto-char (point-max))
-        (t3-shell-previous-input 1)
-        (t3-shell-viewport-toggle)
-        (should (equal "old" (buffer-string)))
-        ;; Another prompt still joins.
-        (t3-shell-viewport-toggle)
-        (goto-char (point-max))
-        (insert "and this")
-        (t3-shell-viewport-toggle)
-        (should (equal "old\n\nand this" (buffer-string)))))))
+      (switch-to-buffer (t3-shell-viewport-compose))
+      (t3-shell-viewport-compose-previous-input 1)
+      ;; Both sides hold the same recalled prompt.
+      (with-current-buffer shell (t3-shell--set-input "old"))
+      (t3-shell-viewport-toggle)
+      (should (equal "old" (t3-shell--input)))
+      ;; Another prompt still joins.
+      (with-current-buffer (t3-shell-viewport-buffer shell) (t3-shell-viewport--park-text "and this"))
+      (t3-shell-viewport-toggle)
+      (should (equal "and this\n\nold" (buffer-string))))))
 
 (provide 't3-shell-viewport-unit)
 ;;; t3-shell-viewport-unit.el ends here
@@ -1261,7 +1320,8 @@
       (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
         (t3-viewport-unit--reading "busy follow-up"
           (call-interactively #'t3-shell-viewport-follow-up)
-          (should (string-match-p (if (eq profile 'agent-shell) "[Qq]ueue" "[Ss]teer") (car prompts)))))
+          ;; The page shows the thread and what it does; the prompt says only what RET does.
+          (should (equal (if (eq profile 'agent-shell) "Queue: " "Steer: ") (car prompts)))))
       (should (equal (if (eq profile 'agent-shell) "queue" "steer")
                      (alist-get 'mode (cdr (assoc "send" t3-viewport-unit--requests))))))))
 
@@ -1302,11 +1362,12 @@
       (with-current-buffer viewport
         (insert "parked draft")
         (t3-shell-viewport-previous-page)
-        ;; A parked compose draft: refuse before reading anything.
-        (t3-viewport-unit--reading "lost?"
-          (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)
-          (should-not prompts))
-        (should (equal "parked draft" (plist-get t3-shell-viewport--compose-snapshot :string)))
+        ;; A parked compose draft stays parked beside the follow-up.
+        (t3-viewport-unit--reading "beside a parked draft"
+          (call-interactively #'t3-shell-viewport-follow-up))
+        (should (equal "beside a parked draft" (alist-get 'text (cdr (assoc "send" t3-viewport-unit--requests)))))
+        (should (equal '("" nil "parked draft") (t3-viewport-unit--drafts shell)))
+        (setq t3-viewport-unit--requests nil)
         (t3-shell-viewport-reply)
         (erase-buffer)
         (t3-shell-viewport-compose-cancel)
@@ -1320,14 +1381,22 @@
         (should (equal "keep me" (buffer-string)))
         (erase-buffer)
         (t3-shell-viewport-compose-cancel)
-        ;; A shell draft: refuse before reading, leave it alone.
+        ;; So does a shell draft, whether the follow-up goes or is refused.
         (with-current-buffer shell (goto-char (point-max)) (insert "shell draft"))
+        (t3-viewport-unit--reading "beside a shell draft"
+          (call-interactively #'t3-shell-viewport-follow-up))
+        (should (equal "beside a shell draft" (alist-get 'text (cdr (assoc "send" t3-viewport-unit--requests)))))
+        (should (equal '("shell draft" nil nil) (t3-viewport-unit--drafts shell)))
+        (cl-letf (((symbol-function 't3-shell-send-input) (lambda (&rest _) (user-error "Refused"))))
+          (t3-viewport-unit--reading "keep me too"
+            (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)))
+        (should (equal '("shell draft" nil "keep me too") (t3-viewport-unit--drafts shell)))
+        ;; An edit of a queued prompt is no draft: refuse before reading.
+        (with-current-buffer shell (setq t3-shell-compose--editing (list :run-id "q")))
         (t3-viewport-unit--reading "unused"
           (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)
           (should-not prompts))
-        (should (equal "shell draft" (with-current-buffer shell (t3-shell--input))))
-        (should-not t3-shell-viewport--compose-snapshot)
-        (should-not (assoc "send" t3-viewport-unit--requests))))))
+        (with-current-buffer shell (setq t3-shell-compose--editing nil))))))
 
 ;;;; Header
 

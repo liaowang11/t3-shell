@@ -93,15 +93,20 @@
     (t3-shell--set-input "hidden by M-p")
     (ring-insert t3-shell--input-ring "sent before")
     (t3-shell-previous-input 1)
+    ;; The compose page takes the recalled prompt and the draft it hides.
     (with-current-buffer (save-window-excursion (t3-shell-viewport-compose))
-      (insert "parked")
+      (goto-char (point-max))
+      (insert ", edited and parked")
       (t3-shell-viewport-previous-page)
-      ;; Killing the viewport alone keeps its draft as well.
+      ;; Killing the viewport alone keeps both.
       (kill-buffer))
-    (should (equal '("parked") (t3-shell-kept-draft-test--texts)))
+    (should (equal '("hidden by M-p" "sent before, edited and parked")
+                   (sort (t3-shell-kept-draft-test--texts) #'string<)))
     ;; Emacs exits without killing its buffers.
+    (t3-shell--set-input "typed later")
     (run-hooks 'kill-emacs-hook)
-    (should (equal '("hidden by M-p" "parked") (t3-shell-kept-draft-test--texts)))))
+    (should (member "typed later" (t3-shell-kept-draft-test--texts)))
+    (should (= 3 (length (t3-shell-kept-draft-test--texts))))))
 
 (ert-deftest t3-shell-kept-draft-that-cannot-be-stashed-waits-for-a-retry ()
   (t3-shell-kept-draft-test--with-shell

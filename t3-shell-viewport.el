@@ -1213,30 +1213,81 @@ Return nil when VIEWPORT is gone or already has another draft."
           (force-mode-line-update)
           t))))))
 
-(defun t3-shell-viewport--enter-compose (&optional draft files quote)
-  "Show the compose page with the parked draft, then DRAFT, FILES and QUOTE."
+(defun t3-shell-viewport--edit-in-shell-p (shell)
+  "Whether SHELL's prompt holds an edit of a queued prompt, not a draft."
+  (or (buffer-local-value 't3-shell-compose--editing shell)
+      (buffer-local-value 't3-shell-compose--opening-edit shell)))
+
+(defun t3-shell-viewport--take-shell-draft (shell)
+  "Take the unsent prompt out of SHELL and return it, or nil.
+It is a plist (:string :files :history :point); see
+`t3-shell-viewport--add-draft'."
+  (with-current-buffer shell
+    (let ((string (t3-shell-prompt-text)))
+      (unless (or (t3-shell-viewport--edit-in-shell-p shell)
+                  (and (string-blank-p string) (null t3-shell-compose--files) (null t3-shell-compose--history)))
+        (prog1 (list :string string :files t3-shell-compose--files :history t3-shell-compose--history
+                     :point (and (t3-shell--in-input-p) (1+ (- (point) t3-shell--input-start))))
+          (setq t3-shell-compose--files nil t3-shell-compose--history nil)
+          (t3-shell--set-input "")
+          (t3-shell-rerender))))))
+
+(defun t3-shell-viewport--add-draft (draft)
+  "Put DRAFT in this composer, a shell or a compose page, after what it holds.
+DRAFT is a plist (:string :files :history :point) or nil.  POINT counts from
+the start of STRING, and only matters when this composer was empty."
+  (when draft
+    (let* ((string (or (plist-get draft :string) ""))
+           (held (t3-shell--input))
+           (history (plist-get draft :history))
+           (inhibit-read-only t))
+      (save-restriction
+        (widen)
+        ;; The shell and the page can both show the same recalled prompt.
+        (unless (or (string-blank-p string) (equal held (substring-no-properties string)))
+          (goto-char (point-max))
+          (unless (string-empty-p held) (insert "\n\n"))
+          (insert string)))
+      (setq t3-shell-compose--files (append t3-shell-compose--files (plist-get draft :files)))
+      ;; The draft that a recalled prompt hides moves along, or goes to the kill ring.
+      (when history
+        (t3-shell-compose--history-end)
+        (setq t3-shell-compose--history history)
+        (unless (equal (t3-shell--input) (plist-get history :shown)) (t3-shell-compose--history-end)))
+      (when-let* (((string-empty-p held)) (point (plist-get draft :point)))
+        (goto-char (min (+ t3-shell--input-start point -1) (point-max)))))))
+
+(defun t3-shell-viewport--give-draft (shell)
+  "Move this viewport's draft, shown or parked, to SHELL's prompt.
+Do nothing while a queued prompt is edited there."
+  (unless (t3-shell-viewport--edit-in-shell-p shell)
+    (t3-shell-viewport--park-draft)
+    (let ((draft (and (or t3-shell-viewport--compose-snapshot t3-shell-compose--history)
+                      (append (list :history t3-shell-compose--history) t3-shell-viewport--compose-snapshot))))
+      (setq t3-shell-viewport--compose-snapshot nil t3-shell-compose--history nil)
+      (when (derived-mode-p 't3-shell-viewport-compose-mode) (t3-shell-viewport--enter-view 'remembered))
+      (when draft
+        (with-current-buffer shell
+          (t3-shell-viewport--add-draft draft)
+          (t3-shell-rerender))))))
+
+(defun t3-shell-viewport--enter-compose (&optional quote)
+  "Show the compose page with the thread's draft, then QUOTE.
+The draft is the parked one and what the shell's prompt holds."
   (t3-shell-viewport--remember-point)
   (let ((snapshot t3-shell-viewport--compose-snapshot)
-        (active (derived-mode-p 't3-shell-viewport-compose-mode)))
+        (active (derived-mode-p 't3-shell-viewport-compose-mode))
+        (typed (t3-shell-viewport--take-shell-draft (t3-shell-viewport--live-shell))))
     (unless active (t3-shell-viewport-compose-mode))
     (setq t3-shell-viewport--compose-snapshot nil)
-    (let* ((parts (seq-remove #'string-empty-p
-                              ;; The shell and the page can both show the same recalled prompt.
-                              (list (or (plist-get snapshot :string) "")
-                                    (if (member draft (list (buffer-string) (plist-get snapshot :string))) "" (or draft ""))
-                                    (if quote (concat (t3-shell-viewport--block-quote quote) "\n\n") ""))))
-           (text (string-join parts "\n\n")))
-      ;; Reopening an already-active compose buffer must not overwrite what is
-      ;; there.  Shell and viewport can both acquire drafts while toggling.
-      (setq t3-shell-compose--files (append t3-shell-compose--files (plist-get snapshot :files) files))
-      (unless (string-empty-p text)
-        (goto-char (point-max))
-        (unless (= (point-min) (point-max)) (insert "\n\n"))
-        (insert text))
-      (when (and snapshot (not draft) (not quote))
-        (goto-char (min (plist-get snapshot :point) (point-max))))
-      ;; Undo would bring back the page that was here before.
-      (unless active (setq buffer-undo-list nil)))
+    (t3-shell-viewport--add-draft snapshot)
+    (t3-shell-viewport--add-draft typed)
+    (when quote
+      (goto-char (point-max))
+      (unless (= (point-min) (point-max)) (insert "\n\n"))
+      (insert (t3-shell-viewport--block-quote quote) "\n\n"))
+    ;; Undo would bring back the page that was here before.
+    (unless active (setq buffer-undo-list nil))
     (force-mode-line-update)))
 
 (defun t3-shell-viewport--block-quote (text)
@@ -1257,24 +1308,35 @@ Return nil when VIEWPORT is gone or already has another draft."
   (interactive (t3-shell-viewport--ensure-compose) t3-shell-viewport-compose-mode)
   (t3-shell-viewport--submit-key t))
 
+(defun t3-shell-viewport--check-no-edit (shell)
+  "Signal while SHELL's prompt holds an edit of a queued prompt."
+  (when (t3-shell-viewport--edit-in-shell-p shell)
+    (user-error "Finish editing the queued prompt first")))
+
 (defun t3-shell-viewport--dispatch (shell string files mode)
   "Send STRING and FILES through SHELL's own input with MODE.
-Refuse when SHELL has an unsent prompt or edit.  When the send is refused
-later, leave SHELL's input empty and signal."
+A draft in SHELL is there again afterwards.  Refuse while SHELL edits a queued
+prompt.  When the send is refused later, take STRING out of SHELL and signal."
+  (t3-shell-viewport--check-no-edit shell)
   (with-current-buffer shell
-    (when (or (not (string-blank-p (t3-shell--input))) t3-shell-compose--files t3-shell-compose--editing)
-      (user-error "The shell has an unsent prompt or edit; send or clear it first"))
     (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
       (user-error "Start the thread first"))
-    (t3-shell--set-input string)
-    (setq t3-shell-compose--files files)
-    (condition-case err
-        (t3-shell-send-input mode)
-      ((error quit)
-       (when (buffer-live-p shell)
-         (setq t3-shell-compose--files nil)
-         (t3-shell--set-input ""))
-       (signal (car err) (cdr err))))))
+    (let ((aside (t3-shell-viewport--take-shell-draft shell)))
+      (unwind-protect
+          (progn
+            (t3-shell--set-input string)
+            (setq t3-shell-compose--files files)
+            (condition-case err
+                (t3-shell-send-input mode)
+              ((error quit)
+               (when (buffer-live-p shell)
+                 (setq t3-shell-compose--files nil)
+                 (t3-shell--set-input ""))
+               (signal (car err) (cdr err)))))
+        (when (and aside (buffer-live-p shell))
+          (with-current-buffer shell
+            (t3-shell-viewport--add-draft aside)
+            (t3-shell-rerender)))))))
 
 (defun t3-shell-viewport-compose-send (&optional mode)
   "Send the compose page's prompt through the shell, independent of key profiles.
@@ -1354,7 +1416,7 @@ On a view page with an active region, quote the region in the draft."
                                    "")))
                              (alist-get 'visibleTurnItems (t3-shell-session-projection t3-shell-viewport--session)))))))
     (when (string-blank-p text) (user-error "Nothing to quote"))
-    (t3-shell-viewport--enter-compose nil nil text)))
+    (t3-shell-viewport--enter-compose text)))
 
 ;;;; Prompt history on the compose page
 
@@ -1430,35 +1492,25 @@ The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
 (defun t3-shell-viewport--follow-up-prompt (action)
   "The minibuffer prompt naming the follow-up ACTION."
   (pcase action
-    ('answer "Answer the pending question: ")
-    ('decline "Reply to the pending approval (declines it): ")
-    ('queue "Queue a follow-up: ")
-    ('steer "Steer the running turn: ")
+    ('answer "Answer: ")
+    ('decline "Decline and reply: ")
+    ('queue "Queue: ")
+    ('steer "Steer: ")
     ('send "Follow up: ")))
-
-(defun t3-shell-viewport--check-follow-up (shell)
-  "Signal when a follow-up would collide with a draft of SHELL or its viewport."
-  (when (t3-shell--context-viewport-draft-p shell)
-    (user-error (substitute-command-keys
-                 "This viewport has a compose draft; open it with \\[t3-shell-viewport-reply]")))
-  (with-current-buffer shell
-    (when (or (not (string-blank-p (t3-shell--input))) t3-shell-compose--files
-              t3-shell-compose--editing t3-shell-compose--opening-edit)
-      (user-error "The shell has an unsent prompt or edit; send or clear it first"))))
 
 (defun t3-shell-viewport-follow-up (&optional text)
   "Send a short follow-up TEXT, read in the minibuffer, keeping this page in view.
 It goes through the shell like the compose page's submit key: while the
 agent works it steers or queues as the busy-key profile says, and with a
-pending question or approval it answers it.  Refuse while a compose or
-shell draft exists; a send that is refused keeps TEXT as the compose draft."
+pending question or approval it answers it.  The thread's draft stays as it
+is; a send that is refused adds TEXT to the compose draft."
   (interactive nil t3-shell-viewport-view-mode)
   (t3-shell-viewport--ensure-view)
   (let* ((shell (t3-shell-viewport--live-shell))
          (viewport (current-buffer))
          (target (t3-shell-viewport--follow-up-target shell)))
     (unless text
-      (t3-shell-viewport--check-follow-up shell)
+      (t3-shell-viewport--check-no-edit shell)
       (let ((t3-shell-viewport--follow-up-history (t3-shell-compose-prompt-history t3-shell-viewport--session)))
         (setq text (read-string (t3-shell-viewport--follow-up-prompt (car target)) nil
                                 't3-shell-viewport--follow-up-history))))
@@ -1469,7 +1521,6 @@ shell draft exists; a send that is refused keeps TEXT as the compose draft."
           (unless (and (eq shell (t3-shell-viewport--live-shell))
                        (equal target (t3-shell-viewport--follow-up-target shell)))
             (user-error "The follow-up action or destination changed while you were typing"))
-          (t3-shell-viewport--check-follow-up shell)
           (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue")))
       (quit (with-current-buffer viewport (t3-shell-viewport--park-text text))
             (signal (car err) (cdr err)))
@@ -1588,40 +1639,32 @@ Return the viewport."
 ;;;###autoload
 (defun t3-shell-viewport-toggle ()
   "Switch between a T3 Shell and its viewport, keeping the place.
-From the shell's prompt, open the compose page with the unsent draft; from the
-transcript, the page under point.  From a view page, return to the shell at the
-same place; from the compose page, return to the shell's prompt."
+From the shell's prompt, open the compose page; from the transcript, the page
+under point.  From a view page, return to the shell at the same place; from the
+compose page, to its prompt.  The unsent draft goes where you can write it."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (cond
    ((derived-mode-p 't3-shell-mode)
     (if (t3-shell--in-input-p)
-        (let* ((draft (t3-shell-prompt-text))
-               (files t3-shell-compose--files)
-               (history t3-shell-compose--history)
-               (viewport (t3-shell-viewport-buffer (current-buffer))))
-          (when t3-shell-compose--editing (user-error "Finish editing the queued prompt first"))
-          (setq t3-shell-compose--files nil t3-shell-compose--history nil)
-          (t3-shell--set-input "")
-          (t3-shell-rerender)
-          (with-current-buffer viewport
-            (t3-shell-viewport--enter-compose (and (not (string-blank-p draft)) draft) files)
-            ;; The draft that a recalled prompt hides moves along, or goes to the kill ring.
-            (when history
-              ;; So does the one the page's own recalled prompt hides.
-              (t3-shell-compose--history-end)
-              (setq t3-shell-compose--history history)
-              (unless (equal (buffer-string) (plist-get history :shown)) (t3-shell-compose--history-end))))
+        (let ((viewport (t3-shell-viewport-buffer (current-buffer))))
+          (t3-shell-viewport--check-no-edit (current-buffer))
+          (with-current-buffer viewport (t3-shell-viewport--enter-compose))
           (switch-to-buffer viewport))
       (t3-shell-viewport-view (t3-shell-viewport--block-key-at (point)))))
    ((derived-mode-p 't3-shell-viewport-view-mode)
     (let ((location (t3-shell-viewport--block-key-at (point)))
           (shell (t3-shell-viewport--live-shell)))
+      (t3-shell-viewport--give-draft shell)
       (switch-to-buffer shell)
       (goto-char (or (and location (t3-shell-viewport--block-pos (car location) (cdr location)))
                      (point-max)))))
    ((derived-mode-p 't3-shell-viewport-compose-mode)
-    (switch-to-buffer (t3-shell-viewport--live-shell))
-    (goto-char (point-max)))
+    (let ((shell (t3-shell-viewport--live-shell)))
+      (t3-shell-viewport--give-draft shell)
+      ;; The window remembers another place in the shell.
+      (let ((pos (with-current-buffer shell (if (t3-shell--in-input-p) (point) (point-max)))))
+        (switch-to-buffer shell)
+        (goto-char pos))))
    (t (user-error "Not in a T3 Shell or viewport buffer"))))
 
 (provide 't3-shell-viewport)
