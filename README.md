@@ -459,6 +459,13 @@ discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 draft is kept, and `M-n` past the newest prompt brings it back. `C-c ?` lists
 the keys.
 
+The compose page draws your Markdown as you type it, quoted replies included:
+bold, italics, code, links, headings, lists and quotes look as they do in the
+transcript, and their markup shows only around point (with Evil, only outside
+normal state). The text that is sent does not change. Tables, images and code
+fences stay as typed. Set `t3-shell-viewport-markdown-preview` to nil to turn
+it off, or use `t3-shell-markdown-preview-mode` for one buffer.
+
 With Evil, a card's letters stay Evil's in normal state: `g y`, `g !`, `g n` and `g v` answer it, and `g a` goes to it. The digits still choose an option. View pages also get `g f`/`g b` (pages), `] ]`/`[ [` (items),
 `g r`/`g R` (reply), `g m` (follow up), `g a` (pending request) and `g y`,
 `g !`, `g n`, `g v` (request responses). `TAB` and `RET` keep their meaning.

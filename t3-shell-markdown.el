@@ -97,6 +97,22 @@ thread's title, as stock does.")
   "Non-nil while rendering text whose `<a href>' labels stock links.
 That is assistant text.")
 
+;; `t3-shell-markdown-preview' draws this rendering over the text being typed.
+(defvar t3-shell-markdown--constructs 'unused
+  "Bind to nil to collect the constructs `t3-shell-markdown-inline' renders.
+Its text then carries `t3-shell-markdown-source', the position of each
+character in a buffer.  The value becomes a list of (START . END), such as
+the two ends of a bold span with its markers.  What it would draw as other
+text (images, entities, short file names) then stays as typed.")
+
+(defun t3-shell-markdown--construct (first &optional last)
+  "Collect the construct from the start of string FIRST to the end of LAST.
+LAST defaults to FIRST."
+  (let ((last (or last first)))
+    (push (cons (get-text-property 0 't3-shell-markdown-source first)
+                (1+ (get-text-property (1- (length last)) 't3-shell-markdown-source last)))
+          t3-shell-markdown--constructs)))
+
 (defconst t3-shell-markdown--inline-regexp
   (rx (or (group-n 1 (+ "`"))                                   ; code span opener
           (group-n 2 (? "!") "[")                               ; link, image, reference or footnote
@@ -187,7 +203,7 @@ DEST may be in angle brackets, or bare with balanced or escaped parentheses."
                                            (seq "'" (* (or (seq "\\" nonl) (not (any "'\\\n")))) "'")
                                            (seq "(" (* (or (seq "\\" nonl) (not (any "()\\\n")))) ")")))
                                 (* blank) ")")
-                            (substring text i))
+                            (substring-no-properties text i))
           (cons (t3-shell-markdown--decode-entities
                  (replace-regexp-in-string (rx "\\" (group (any "()\\"))) "\\1" dest))
                 (+ i (match-end 0))))))))
@@ -595,6 +611,7 @@ javascript: or zed: are not."
 With LINKS-ONLY, only links become live and lose their markup; emphasis
 and code markers stay as typed (sent prompts)."
   (let ((out '()) (pos 0) (n (length text)) open brackets unclosed-tags
+        (preview (listp t3-shell-markdown--constructs))
         (unclosed (list 'unclosed))
         (prose (t3-shell-markdown--prose-links text)))
     (cl-labels ((emit (string &rest props)
@@ -621,6 +638,7 @@ and code markers stay as typed (sent prompts)."
                            (not (memq left '(?\s ?\t ?\n))))
                       (cl-loop for tail on out until (eq tail (cdr pending))
                                do (add-face-text-property 0 (length (car tail)) face t (car tail)))
+                      (when preview (t3-shell-markdown--construct (cadr pending) marker))
                       (setcar (cdr pending) "")
                       (setq open (delq pending open)))
                      (t
@@ -634,7 +652,10 @@ and code markers stay as typed (sent prompts)."
                     (while (and prose (<= (caar prose) (or found n)))
                       (pcase-let ((`(,start ,label ,dest ,end) (pop prose)))
                         (when (< pos start) (emit (substring text pos start)))
-                        (save-match-data (emit-link (or label (t3-shell-markdown-file-label dest)) dest))
+                        (save-match-data (emit-link (cond (preview (substring text start end))
+                                                          (label)
+                                                          ((t3-shell-markdown-file-label dest)))
+                                                    dest))
                         (setq pos end)
                         (while (and prose (< (caar prose) pos)) (pop prose))
                         (when (and found (< found pos))
@@ -660,7 +681,8 @@ and code markers stay as typed (sent prompts)."
                           (code (if (and (not links-only) (> (length raw) 1) (string-prefix-p " " raw) (string-suffix-p " " raw)
                                          (string-match-p "[^ ]" raw))
                                     (substring raw 1 -1) raw))
-                          (path (t3-shell-markdown-inline-code-file-path code)))
+                          (path (and (not preview) (t3-shell-markdown-inline-code-file-path code))))
+                     (when preview (t3-shell-markdown--construct (substring text mstart end)))
                      (when links-only (emit ticks))
                      (cond ((and path links-only)
                             (emit code 't3-shell-link path 'mouse-face 'highlight 'keymap t3-shell-markdown-link-map
@@ -682,6 +704,10 @@ and code markers stay as typed (sent prompts)."
                       (label-text (and close (substring text mend close)))
                       (dest (and close (t3-shell-markdown--link-destination text (1+ close)))))
                  (cond
+                  ;; These show text that is not in the source.
+                  ((and preview (or (and image dest) (equal label-text "") (string-prefix-p "^" (or label-text ""))))
+                   (setq next (if dest (cdr dest) (1+ close)))
+                   (emit (substring text mstart next)))
                   ;; [^label]: a footnote call, when the document defines it.
                   ((and close (not image) (string-prefix-p "^" label-text)
                         (member (downcase (substring label-text 1)) t3-shell-markdown--footnotes)
@@ -703,7 +729,8 @@ and code markers stay as typed (sent prompts)."
                            ((t3-shell-markdown-link-target-p (car dest))
                             (emit-link (if (string-empty-p label) (car dest) label) (car dest)))
                            (t (emit label)))
-                     (setq next (cdr dest))))
+                     (setq next (cdr dest))
+                     (when preview (t3-shell-markdown--construct (substring text mstart next)))))
                   ;; Full, collapsed and shortcut references.
                   ((and close (not image)
                         (let* ((after (1+ close))
@@ -718,14 +745,15 @@ and code markers stay as typed (sent prompts)."
                             (let ((label (t3-shell-markdown-inline label-text nil links-only)))
                               (if (t3-shell-markdown-link-target-p target) (emit-link label target) (emit label)))
                             (setq next (if ref (cdr ref) (1+ close)))
+                            (when preview (t3-shell-markdown--construct (substring text mstart next)))
                             t))))
                   (t (emit sub)))))
               ((or 3 4)                 ; <autolink>
                (let ((href (substring sub 1 -1)))
                  (cond ((and (= group 3) (not (string-match-p t3-shell-markdown--autolink-schemes href)))
                         (emit sub))
-                       ((= group 4) (emit-link href (concat "mailto:" href)))
-                       (t (emit-link href href)))))
+                       (t (when preview (t3-shell-markdown--construct sub))
+                          (emit-link href (if (= group 4) (concat "mailto:" href) href))))))
               (9                        ; <a href="...">label</a>
                (let ((close (and t3-shell-markdown--raw-html (not links-only)
                                  (string-match "</[aA][ \t\n]*>" text mend) (match-beginning 0)))
@@ -763,7 +791,7 @@ and code markers stay as typed (sent prompts)."
                             (setq next end))
                    (emit (substring text mstart (1+ mstart))) (setq next (1+ mstart)))))
               (8                        ; :codex-file-citation[...]{...}
-               (let ((link (and (not (memq before '(?: ?\\)))
+               (let ((link (and (not preview) (not (memq before '(?: ?\\)))
                                 (string-match "\\`\\(?:\\[[^]\n]*\\]\\)?{\\(.*\\)}\\'" sub)
                                 (t3-shell-markdown--codex-citation
                                  (t3-shell-markdown--directive-attributes (match-string 1 sub))))))
@@ -771,12 +799,14 @@ and code markers stay as typed (sent prompts)."
                    (emit (substring text mstart (1+ mstart))) (setq next (1+ mstart)))))
               (_
                (cond
-                (links-only (emit matched))
+                ((or links-only (and preview (memq group '(14 15)))) (emit matched))
                 ((= group 10) (delimiter sub mstart mend 'bold))
                 ((= group 11) (delimiter sub mstart mend '((:strike-through t))))
                 ((= group 12) (delimiter sub mstart mend 'italic))
                 ;; An escaped `<' is only a `<': a web URL after it is still a bare link (stock).
-                ((= group 13) (emit (substring sub 1)))
+                ((= group 13)
+                 (when preview (t3-shell-markdown--construct sub))
+                 (emit (substring sub 1)))
                 ((= group 14) (emit (t3-shell-markdown--decode-entities sub)))
                 ((= group 15) (emit "\n"))
                 ((not t3-shell-markdown--raw-html) (emit sub))

@@ -20,7 +20,7 @@ Package prefix: `t3-shell` (mirrors `agent-shell`).
 | Shell | `t3-shell.el`, `t3-shell-ui.el`, `t3-shell-markdown.el`, `t3-shell-figures.el` | The session buffer, fragments, rendering, inline images and Mermaid diagrams, input, pickers, completion, attachments. |
 | Projects | `t3-shell-projects.el`, `t3-shell-acp.el` | Project index and management (add, clone, hosted clone, settings, groups, order), Claude/Codex session import, ACP registry sessions. |
 | Command output | `t3-shell-output.el` | Live output of a command (stock's output panel). |
-| Viewport | `t3-shell-viewport.el` | View/compose pages, one per interaction. |
+| Viewport | `t3-shell-viewport.el`, `t3-shell-markdown-preview.el` | View/compose pages, one per interaction; the Markdown of a draft, drawn as it is typed. |
 | Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
 | Vertico features | `t3-shell-switch.el`, `-consult.el`, `-links.el`, `-sidebar.el`, `-resume.el`, `-recall.el`, `-queue.el`, `-program-status.el` | Native versions of the agent-shell-vertico modules, reading the session layer. Vertico, Consult, Marginalia, Embark stay optional (`declare-function`, feature checks). |
 

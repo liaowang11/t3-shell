@@ -32,6 +32,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 't3-shell)
+(require 't3-shell-markdown-preview)
 
 (declare-function t3-shell-imenu-create-index "t3-shell")
 (declare-function t3-shell-review-work "t3-shell-review")
@@ -1076,6 +1077,12 @@ instead."
 
 ;;;; Compose mode
 
+(defcustom t3-shell-viewport-markdown-preview t
+  "Whether the compose page shows Markdown as a transcript does while you type.
+See `t3-shell-markdown-preview-mode'."
+  :type 'boolean
+  :group 't3-shell)
+
 (defun t3-shell-viewport--submit-hints ()
   "Hints for this compose page's submit and cancel keys, as shown.
 While the agent works, name what each submit key does: steer or queue."
@@ -1133,6 +1140,7 @@ While the agent works, name what each submit key does: steer or queue."
   (setq-local t3-shell-context-environment-function #'t3-shell-viewport--context-env)
   (t3-shell-compose-setup-attachments)
   (t3-shell-compose-continue-lists)
+  (when t3-shell-viewport-markdown-preview (t3-shell-markdown-preview-mode 1))
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
