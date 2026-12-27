@@ -24,6 +24,8 @@
                                            (t3-recall-test-runs shell "interrupted"))))
                          60)
      (when (file-exists-p (expand-file-name "slow-finished" (getenv "T3_TEST_QUEUE"))) (error "The stopped command finished"))
+     (unless (and (t3-shell-test-text shell "Start (s)") (not (t3-shell-test-text shell "Steer (s)")))
+       (error "The held queue must offer Start instead of Steer"))
      ;; The picker offers the held queue in order, marked held, with [Resume queue] and [Remove all].
      (with-current-buffer shell
        (t3-recall-test-show-picker "01-held-queue" (list :path (t3-shell-test-web-path shell) :waitText "QUEUE three")

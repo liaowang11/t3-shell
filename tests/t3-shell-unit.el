@@ -1350,6 +1350,8 @@
           (goto-char (point-min))
           (should (search-forward "[ Cancel (C-c C-k) ]" nil t))
           (should (search-forward "Queued (1)" nil t))
+          (should (string-search "Start (s)" (buffer-string)))
+          (should-not (string-search "Steer (s)" (buffer-string)))
           (cl-letf (((symbol-function 't3-shell-queue-action)
                      (lambda (action run-id) (push (list action run-id) queue-calls)))
                     ((symbol-function 't3-shell-queue-edit)
@@ -1360,7 +1362,7 @@
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "e")))
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "d")))
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "r")))
-            (should (equal '(("resume" nil) ("cancel" "run-q") ("edit" "run-q") ("promote" "run-q"))
+            (should (equal '(("resume" nil) ("cancel" "run-q") ("edit" "run-q") ("start" "run-q"))
                            queue-calls))))
       (kill-buffer buffer))))
 

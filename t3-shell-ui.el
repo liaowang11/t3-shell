@@ -1668,14 +1668,24 @@ When an MCP server needs a sign-in, offer it."
          "")
        "\n"))))
 
-(defun t3-shell-ui--remove-queued (run-id text)
-  "Remove queued RUN-ID, whose prompt is TEXT, after confirmation."
-  (when (y-or-n-p (format "Remove “%s”? " (t3-shell-ui--first-line text 40)))
-    (t3-shell-queue-action "cancel" run-id)))
+(autoload 't3-shell-queue-act "t3-shell-queue")
+
+(defun t3-shell-ui-queue-delivery (projection)
+  "How to send a queued prompt now: `start', `steer' or nil.
+Use the active run in PROJECTION, as T3 does.  The helper checks whether
+that run and its provider can accept the particular prompt."
+  (let ((thread (alist-get 'thread projection)))
+    (unless (or (t3-shell-string (alist-get 'archivedAt thread)) (t3-shell-string (alist-get 'deletedAt thread)))
+      (let ((active (cl-find-if (lambda (run) (member (alist-get 'status run) '("preparing" "starting" "running" "waiting")))
+                                (alist-get 'runs projection) :from-end t)))
+        (cond ((not active) 'start)
+              ((not (equal (alist-get 'status active) "waiting")) 'steer))))))
 
 (defun t3-shell-ui--queue-block (projection)
   (let* ((queued (t3-shell--queued-entries projection))
-         (held (seq-some (lambda (entry) (t3-shell-truthy (alist-get 'queueHeld (car entry)))) queued)))
+         (delivery (and queued (t3-shell-ui-queue-delivery projection)))
+         (held (and (eq delivery 'start)
+                    (seq-some (lambda (entry) (t3-shell-truthy (alist-get 'queueHeld (car entry)))) queued))))
     (when queued
       (let* ((header-map (when held
                            (let ((m (make-sparse-keymap)))
@@ -1688,19 +1698,19 @@ When an MCP server needs a sign-in, offer it."
                        collect
                        (let* ((run-id (alist-get 'id run))
                               (map (make-sparse-keymap))
+                              (send (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id delivery)))
+                              (remove (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id 'remove)))
                               (line (concat "    "
                                             (propertize (format "%d. " n) 'face 't3-shell-markdown-bullet)
                                             (t3-shell-ui--first-line (alist-get 'text message) 70) "  "
-                                            (t3-shell-ui-button "Steer (s)" (lambda () (t3-shell-queue-action "promote" run-id))) " "
+                                            (when delivery
+                                              (concat (t3-shell-ui-button (if (eq delivery 'start) "Start (s)" "Steer (s)") send) " "))
                                             (t3-shell-ui-button "Edit (e)" (lambda () (t3-shell-queue-edit run-id))) " "
-                                            (t3-shell-ui-button "Remove (d)" (lambda () (t3-shell-ui--remove-queued
-                                                                                          run-id (alist-get 'text message))))
-                                            "\n")))
+                                            (t3-shell-ui-button "Remove (d)" remove) "\n")))
                          (set-keymap-parent map t3-shell-ui-button-map)
-                         (define-key map (kbd "s") (lambda () (interactive) (t3-shell-queue-action "promote" run-id)))
+                         (when delivery (define-key map (kbd "s") send))
                          (define-key map (kbd "e") (lambda () (interactive) (t3-shell-queue-edit run-id)))
-                         (define-key map (kbd "d") (lambda () (interactive)
-                                                     (t3-shell-ui--remove-queued run-id (alist-get 'text message))))
+                         (define-key map (kbd "d") remove)
                          (when held
                            (define-key map (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil))))
                          (add-text-properties 0 (length line) (list 't3-shell-queue run-id 'keymap map) line)
