@@ -134,7 +134,10 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
       (_
        (let ((entry (t3-shell-queue--live-run buffer run-id)))
          (pcase action
-           ('edit (pop-to-buffer buffer t3-shell-display-action) (t3-shell-queue-edit run-id))
+           ('edit
+            ;; A visible viewport hands over its draft when the edit arrives.
+            (unless (eq buffer (t3-shell--shell-read)) (pop-to-buffer buffer t3-shell-display-action))
+            (t3-shell-queue-edit run-id))
            ((or 'steer 'start)
             (unless (eq action (t3-shell-ui-queue-delivery (t3-shell-session-projection t3-shell--session)))
               (user-error "The turn changed; check the queue again"))
