@@ -829,13 +829,140 @@
         (setq keys (list ?2 ?1))
         (t3-shell-sidebar-jump-by-key)
         (should (equal '("c") opened))
-        (should (equal (nreverse seen) '(("11" "12" "21") (nil nil "1"))))
+        (should (equal (nreverse seen) '(("11" "12" "21") (nil nil " 1"))))
         (should (equal (nreverse prompts) '("Jump to thread (key): " "Jump to thread (key): 2")))
         (should-not (overlays-in (point-min) (point-max)))
         ;; A second key that completes no label signals and cleans up.
         (setq keys (list ?1 ?9))
         (should-error (t3-shell-sidebar-jump-by-key) :type 'user-error)
         (should-not (overlays-in (point-min) (point-max)))))))
+
+(defun t3-shell-sidebar-unit--with-jump-key (check key)
+  "Run `t3-shell-sidebar-jump-by-key', calling CHECK while it reads, then press KEY.
+Return the id of the thread it opened."
+  (let (opened)
+    (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+               (lambda (entry &rest _) (setq opened (alist-get 'id (cdr entry)))))
+              ((symbol-function 'read-key) (lambda (&rest _) (funcall check) (if (eq key 'quit) (signal 'quit nil) key))))
+      (condition-case nil (t3-shell-sidebar-jump-by-key) (quit (setq opened 'quit))))
+    opened))
+
+(defun t3-shell-sidebar-unit--dimmed (buffer)
+  "Overlays that dim BUFFER."
+  (with-current-buffer buffer
+    (seq-filter (lambda (o) (eq 't3-shell-sidebar-jump-dimmed (overlay-get o 'face)))
+                (overlays-in (point-min) (point-max)))))
+
+;; As in agent-shell-vertico: you stay where you are while the key is read, the rest of the
+;; frame is dimmed, and a sidebar shown only for the jump goes again.
+(ert-deftest t3-shell-sidebar-jump-by-key-stays-in-your-window ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
+    (let ((t3-shell-sidebar--current nil)
+          (t3-shell-sidebar--buffer-name " *t3 sidebar unit*")
+          (t3-shell-sidebar-jump-keys '(?1 ?2))
+          (window-selection-change-functions nil) (window-buffer-change-functions nil)
+          (t3-shell-client-state-functions nil)
+          (file (generate-new-buffer "file")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer file)
+            ;; More than a window of text: showing the sidebar can scroll it after it is dimmed.
+            (dotimes (_ 200) (insert "some text\n"))
+            (let* ((home (selected-window))
+                   (shown (lambda () (get-buffer-window t3-shell-sidebar--buffer-name)))
+                   (check (lambda ()
+                            (should (eq home (selected-window)))
+                            (should (eq file (window-buffer home)))
+                            (should (funcall shown))
+                            (should (equal '("1" "2")
+                                           (with-current-buffer t3-shell-sidebar--buffer-name
+                                             (mapcar #'car (t3-shell-sidebar-unit--label-displays)))))
+                            (let ((dimmed (t3-shell-sidebar-unit--dimmed file)))
+                              (should (= 1 (length dimmed)))
+                              (should (eq home (overlay-get (car dimmed) 'window)))
+                              (with-current-buffer file
+                                (should (= (point-min) (overlay-start (car dimmed))))
+                                (should (= (point-max) (overlay-end (car dimmed))))
+                                ;; Output that arrives meanwhile is dimmed too.
+                                (goto-char (point-max))
+                                (insert "more\n")
+                                (should (= (point-max) (overlay-end (car dimmed))))))
+                            ;; Both rows have a key, so neither is dimmed.
+                            (should-not (t3-shell-sidebar-unit--dimmed t3-shell-sidebar--buffer-name))))
+                   (after (lambda (visible)
+                            (should (eq home (selected-window)))
+                            (should (eq visible (and (funcall shown) t)))
+                            (should-not (t3-shell-sidebar-unit--dimmed file)))))
+              (should (equal "b" (t3-shell-sidebar-unit--with-jump-key check ?2)))
+              (funcall after nil)
+              (should (eq 'quit (t3-shell-sidebar-unit--with-jump-key check 'quit)))
+              (funcall after nil)
+              ;; A sidebar that was open stays, with its point where it was.
+              (t3-shell-sidebar)
+              (t3-shell-sidebar--goto-key '("unit" . "b"))
+              (let ((point (point)))
+                (select-window home)
+                (should (equal "a" (t3-shell-sidebar-unit--with-jump-key check ?1)))
+                (funcall after t)
+                (should (= point (window-point (funcall shown)))))
+              (let ((t3-shell-sidebar-jump-dim-others nil))
+                (t3-shell-sidebar-unit--with-jump-key
+                 (lambda () (should-not (t3-shell-sidebar-unit--dimmed file))) ?1))))
+        (kill-buffer file)
+        (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
+
+;; A parent's triangle and a marked row's star stand before the status glyph, so a key on the
+;; first character of a row would not line up with the others.
+(ert-deftest t3-shell-sidebar-jump-keys-line-up-on-the-status-glyph ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Plain")
+            (t3-shell-sidebar-unit--row "b" "Parent")
+            (t3-shell-sidebar-unit--row "c" "Child" 'lineage '((sideChat . t) (parentThreadId . "b")))
+            (t3-shell-sidebar-unit--row "d" "Marked"))
+    (setq t3-shell-sidebar--marks '(("unit" . "d")) t3-shell-sidebar--expanded '(("unit" . "b")))
+    (t3-shell-sidebar-render)
+    (let* ((drawn (lambda ()
+                    ;; (KEY FACE COLUMN-OF-LAST-KEY COLUMN-OF-TITLE), top first.
+                    (mapcar (lambda (o)
+                              (goto-char (overlay-start o))
+                              (let* ((start (current-column)) (display (overlay-get o 'display)))
+                                (list display (overlay-get o 'face)
+                                      (+ start -1 (length display))
+                                      (- (+ start (length display) (progn (re-search-forward "Plain\\|Parent\\|Child\\|Marked")
+                                                                          (- (match-beginning 0) (overlay-end o))))
+                                         0))))
+                            (sort (seq-filter (lambda (o) (overlay-get o 't3-shell-sidebar-jump-key))
+                                              (overlays-in (point-min) (point-max)))
+                                  :key #'overlay-start))))
+           (key 't3-shell-sidebar-jump-key)
+           seen)
+      (let ((t3-shell-sidebar-jump-keys '(?1 ?2 ?3 ?4)))
+        (t3-shell-sidebar-unit--with-jump-key (lambda () (setq seen (funcall drawn))) ?1)
+        (should (equal `(("1" ,key 1 3) ("2" ,key 1 3) ("3" ,key 3 5) ("4" ,key 1 3)) seen)))
+      ;; Two keys end on the same column and push no title.
+      (let ((t3-shell-sidebar-jump-keys '(?1 ?2)))
+        (t3-shell-sidebar-unit--with-jump-key (lambda () (unless seen (setq seen (funcall drawn)))) (progn (setq seen nil) ?1))
+        (should (equal `(("11" ,key 1 3) ("12" ,key 1 3) ("21" ,key 3 5) ("22" ,key 1 3)) seen))))))
+
+(ert-deftest t3-shell-sidebar-jump-dims-rows-without-a-key ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One") (t3-shell-sidebar-unit--row "b" "Two" 'lastError "why" 'status "failed"))
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-render)
+      (let ((t3-shell-sidebar-jump-keys '(?1)) (buffer (current-buffer)) seen)
+        (t3-shell-sidebar-unit--with-jump-key
+         (lambda () (setq seen (mapcar (lambda (o) (buffer-substring-no-properties (overlay-start o) (overlay-end o)))
+                                       (t3-shell-sidebar-unit--dimmed buffer))))
+         ?1)
+        (should (= 1 (length seen)))
+        ;; The whole row, its detail lines too.
+        (should (string-match-p "\\`.*Two.*\n\\(?:.*\n\\)+\\'" (car seen)))
+        (should-not (string-search "One" (car seen)))
+        (should-not (t3-shell-sidebar-unit--dimmed buffer))))))
 
 (ert-deftest t3-shell-sidebar-dispatch-launches-without-a-buffer ()
   (t3-shell-sidebar-unit--with-rows

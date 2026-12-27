@@ -401,7 +401,7 @@ instance; `:project' is in the project group's or the checkout's name; each
          (prefix (concat indent (cond (marked (propertize "*" 'face 't3-shell-sidebar-marked))
                                       (children (if (t3-shell-sidebar--expanded-p key) "▾" "▸"))
                                       (t " "))
-                         (t3-shell-sidebar--glyph row) " "))
+                         (propertize (t3-shell-sidebar--glyph row) 't3-shell-sidebar-glyph t) " "))
          (quiet (t3-shell-sidebar--quiet-p row))
          (label (and (not quiet) (t3-shell-sidebar-status-label row)))
          (age (cond (label (propertize label 'face (t3-shell-sidebar--label-face label)))
@@ -1056,27 +1056,34 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   (add-hook 'window-buffer-change-functions #'t3-shell-sidebar--follow)
   (t3-shell-sidebar--schedule-wake))
 
+(defun t3-shell-sidebar--show ()
+  "Show the T3 sidebar in its side window and return that window, not selected.
+Point goes to the thread you are in, if the sidebar lists it."
+  (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
+    (with-current-buffer buffer
+      (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
+    (t3-shell-sidebar--watch)
+    (t3-shell-sidebar--follow (selected-frame))
+    (let ((window (or (display-buffer-in-side-window
+                       buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
+                                (preserve-size . (t . nil))
+                                (window-parameters . ((no-delete-other-windows . t)))))
+                      (user-error "No room for the T3 sidebar"))))
+      (with-selected-window window
+        (t3-shell-sidebar-render)
+        (when t3-shell-sidebar--current (t3-shell-sidebar--goto-key t3-shell-sidebar--current)))
+      window)))
+
 ;;;###autoload
 (defun t3-shell-sidebar ()
   "Show the T3 sidebar in a side window and select it; hide it when it is selected.
 Point goes to the thread you came from, if the sidebar lists it."
   (interactive)
-  (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
-    (if (eq (window-buffer) buffer)
-        ;; As the only window it cannot go, so it shows what was there before.
-        (if (eq t (window-deletable-p)) (delete-window) (quit-window))
-      (with-current-buffer buffer
-        (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
-      (t3-shell-sidebar--watch)
-      (t3-shell-sidebar--follow (selected-frame))
-      (let ((window (display-buffer-in-side-window
-                     buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
-                              (preserve-size . (t . nil))
-                              (window-parameters . ((no-delete-other-windows . t)))))))
-        (select-window window)
-        (t3-shell-sidebar-render)
-        (when t3-shell-sidebar--current (t3-shell-sidebar--goto-key t3-shell-sidebar--current))))
-    buffer))
+  (if (eq (window-buffer) (get-buffer t3-shell-sidebar--buffer-name))
+      ;; As the only window it cannot go, so it shows what was there before.
+      (if (eq t (window-deletable-p)) (delete-window) (quit-window))
+    (select-window (t3-shell-sidebar--show)))
+  (get-buffer t3-shell-sidebar--buffer-name))
 
 ;;;; Navigation
 
@@ -2237,6 +2244,18 @@ While it works or waits, the prompt steers it."
 More rows than keys get two-key labels, so N keys reach N*N rows."
   :type '(repeat character))
 
+(defcustom t3-shell-sidebar-jump-dim-others t
+  "Whether `t3-shell-sidebar-jump-by-key' dims what you cannot choose.
+That is the frame's other windows and any row without a key.  Rows with a key
+keep their colours, since you choose one by reading it."
+  :type 'boolean)
+
+(defface t3-shell-sidebar-jump-key '((t :inherit (bold error default)))
+  "Face for the key drawn over a row's status while a jump reads it.
+`default' comes last, to give back the ordinary background.")
+(defface t3-shell-sidebar-jump-dimmed '((t :inherit shadow))
+  "Face for what `t3-shell-sidebar-jump-by-key' dims.")
+
 (defun t3-shell-sidebar--display-places ()
   "Every entry this buffer lists, in the order it draws them, with its heading.
 Each is (ENTRY SECTION . GROUP-ID).  Threads in folded sections and groups are
@@ -2288,52 +2307,103 @@ thread in another window."
     (when (t3-shell-sidebar--row-start-p (point-min)) (push (point-min) starts))
     (sort starts #'<)))
 
+;; Drawn as agent-shell-vertico's sidebar draws its own: a key takes the cell of the status
+;; glyph, so the keys stand in one column whatever comes before the glyph.
+
+(defun t3-shell-sidebar--jump-labels (starts)
+  "(KEYS . START) for the rows at STARTS, in order.
+KEYS is one key when every row can have its own, else two.  Rows past
+those get none."
+  (let* ((keys t3-shell-sidebar-jump-keys) (n (length keys)))
+    (if (<= (length starts) n)
+        (cl-mapcar (lambda (key start) (cons (string key) start)) keys starts)
+      (cl-loop for start in starts for i below (* n n)
+               collect (cons (string (nth (/ i n) keys) (nth (% i n) keys)) start)))))
+
+(defun t3-shell-sidebar--draw-jump-label (label)
+  "Draw LABEL, a (KEYS . START), and return its overlay.
+Two keys also take the cell before the glyph, so the title does not move."
+  (pcase-let* ((`(,keys . ,start) label)
+               (glyph (text-property-any start (point-max) 't3-shell-sidebar-glyph t))
+               (overlay (make-overlay (- glyph (1- (length keys))) (1+ glyph))))
+    (overlay-put overlay 't3-shell-sidebar-jump-key keys)
+    (overlay-put overlay 'display keys)
+    (overlay-put overlay 'face 't3-shell-sidebar-jump-key)
+    ;; Above any dimming.
+    (overlay-put overlay 'priority 100)
+    overlay))
+
+(defun t3-shell-sidebar--jump-dim (window starts labels)
+  "Dim WINDOW's frame but for it, and the rows at STARTS that LABELS lack.
+Return the overlays.  WINDOW is nil when no window shows the sidebar."
+  (when t3-shell-sidebar-jump-dim-others
+    (let ((dim (lambda (start end)
+                 (let ((overlay (make-overlay start end nil nil t)))
+                   (overlay-put overlay 'face 't3-shell-sidebar-jump-dimmed)
+                   overlay))))
+      (append
+       (mapcar (lambda (other)
+                 ;; All of the buffer: showing the sidebar may yet scroll this window.
+                 (let ((overlay (with-current-buffer (window-buffer other)
+                                  (funcall dim (point-min) (point-max)))))
+                   ;; A buffer shown twice is dimmed in this window only.
+                   (overlay-put overlay 'window other)
+                   overlay))
+               (and window (remq window (window-list (window-frame window) 'nomini))))
+       (mapcar (lambda (start)
+                 (funcall dim start (next-single-property-change start 't3-shell-sidebar-row nil (point-max))))
+               (seq-remove (lambda (start) (rassq start labels)) starts))))))
+
+(defun t3-shell-sidebar--read-jump (window)
+  "Draw a key on each row of this sidebar, shown in WINDOW, and read one.
+Return the row's entry."
+  (let (overlays)
+    (unwind-protect
+        (let* ((t3-shell-sidebar--held (current-buffer))
+               (starts (t3-shell-sidebar--row-starts))
+               (labels (or (t3-shell-sidebar--jump-labels starts) (user-error "No threads")))
+               (prompt "Jump to thread (key): "))
+          (setq overlays (t3-shell-sidebar--jump-dim window starts labels))
+          (dolist (label labels) (push (t3-shell-sidebar--draw-jump-label label) overlays))
+          (let* ((first (read-key prompt))
+                 (keys (and (characterp first) (string first))))
+            (when (and keys (seq-some (lambda (label) (and (> (length (car label)) 1)
+                                                           (string-prefix-p keys (car label))))
+                                      labels))
+              (dolist (overlay overlays)
+                (when-let* ((label (overlay-get overlay 't3-shell-sidebar-jump-key)))
+                  (if (string-prefix-p keys label)
+                      (overlay-put overlay 'display (concat " " (substring label 1)))
+                    ;; No longer an answer, so the row gets its status back.
+                    (overlay-put overlay 'display nil)
+                    (overlay-put overlay 'face nil))))
+              (let ((second (read-key (concat prompt keys))))
+                (setq keys (and (characterp second) (string first second)))))
+            (get-text-property (or (cdr (assoc keys labels)) (user-error "No thread on that key"))
+                               't3-shell-sidebar-row)))
+      (mapc #'delete-overlay overlays)
+      (when t3-shell-sidebar--stale (t3-shell-sidebar-render)))))
+
 ;;;###autoload
 (defun t3-shell-sidebar-jump-by-key (&optional other-window)
   "Show a thread by the key drawn on its row, `ace-window' style.
 With a prefix argument, show it in another window.  When there are more
 rows than `t3-shell-sidebar-jump-keys', every row gets two keys instead,
-avy style: the first key narrows the labels to the rows it starts."
+avy style: the first key narrows the labels to the rows it starts.
+
+You stay in your window while the key is read, and the rest of the frame is
+dimmed (see `t3-shell-sidebar-jump-dim-others').  A hidden sidebar is shown
+for the read and goes again after it."
   (interactive "P")
-  (let* ((buffer (if (derived-mode-p 't3-shell-sidebar-mode) (current-buffer) (t3-shell-sidebar)))
-         (keys t3-shell-sidebar-jump-keys)
-         (n (length keys))
-         (keyed nil) (overlays nil))
-    (with-current-buffer buffer
-      (unwind-protect
-          (let* ((t3-shell-sidebar--held buffer)
-                 (starts (t3-shell-sidebar--row-starts))
-                 (two (> (length starts) n)))
-            (cl-loop for pos in starts for i from 0
-                     while (< i (if two (* n n) n))
-                     do (let* ((label (if two
-                                          (string (nth (/ i n) keys) (nth (% i n) keys))
-                                        (char-to-string (nth i keys))))
-                               (entry (get-text-property pos 't3-shell-sidebar-row))
-                               (indent (save-excursion (goto-char pos) (skip-chars-forward " ") (point)))
-                               (overlay (make-overlay indent (1+ indent))))
-                          (overlay-put overlay 't3-shell-sidebar-jump-key label)
-                          (overlay-put overlay 'display (propertize label 'face '(bold warning)))
-                          (push overlay overlays)
-                          (push (cons label entry) keyed)))
-            (unless keyed (user-error "No threads"))
-            (let* ((first (read-key "Jump to thread (key): "))
-                   (label (and (characterp first) (char-to-string first))))
-              (when (and two (characterp first)
-                         (seq-some (lambda (k) (eq (aref (car k) 0) first)) keyed))
-                (dolist (overlay overlays)
-                  (let ((key (overlay-get overlay 't3-shell-sidebar-jump-key)))
-                    (overlay-put overlay 'display
-                                 (and (eq (aref key 0) first)
-                                      (propertize (substring key 1) 'face '(bold warning))))))
-                (let ((second (read-key (concat "Jump to thread (key): " label))))
-                  (setq label (and (characterp second) (string first second)))))
-              (let ((entry (cdr (assoc label keyed))))
-                (unless entry (user-error "No thread on that key"))
-                (setq keyed entry))))
-        (mapc #'delete-overlay overlays)
-        (when t3-shell-sidebar--stale (t3-shell-sidebar-render))))
-    (t3-shell-sidebar--open-entry keyed (and other-window t))))
+  (let* ((here (and (derived-mode-p 't3-shell-sidebar-mode) (current-buffer)))
+         (open (get-buffer-window (or here t3-shell-sidebar--buffer-name)))
+         (window (if here open (or open (t3-shell-sidebar--show))))
+         (entry (unwind-protect
+                    (with-current-buffer (or here (window-buffer window))
+                      (when (and (not here) t3-shell-sidebar--stale) (t3-shell-sidebar-render))
+                      (t3-shell-sidebar--read-jump window))
+                  (unless (or open here) (when (window-live-p window) (delete-window window))))))
+    (t3-shell-sidebar--open-entry entry (and other-window t))))
 
 ;;;; Dispatch
 
