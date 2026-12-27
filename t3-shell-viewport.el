@@ -1522,7 +1522,11 @@ is; a send that is refused adds TEXT to the compose draft."
           (unless (and (eq shell (t3-shell-viewport--live-shell))
                        (equal target (t3-shell-viewport--follow-up-target shell)))
             (user-error "The follow-up action or destination changed while you were typing"))
-          (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue")))
+          ;; A refusal belongs here, even while the shell prompt is set aside.
+          (let ((t3-shell-compose-origin viewport))
+            (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue"))
+            (when (eq t3-shell-compose-origin 'refused)
+              (t3-shell-viewport--park-text text))))
       (quit (with-current-buffer viewport (t3-shell-viewport--park-text text))
             (signal (car err) (cdr err)))
       (error
