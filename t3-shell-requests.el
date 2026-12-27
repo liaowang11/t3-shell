@@ -191,8 +191,8 @@ This is for a request that offers both; else use
 
 (defun t3-shell-requests--change (session item)
   "The row of the change that approval ITEM of SESSION asks about, or nil.
-The provider names both by the same id.  ACP agents send the change first;
-T3 0.1.17 has none from Codex or Claude until the answer."
+The provider names both by the same id.  ACP agents send the change first,
+and so does Codex since T3 0.1.18; before, it came only after the answer."
   (when-let* ((id (t3-shell-get item 'nativeItemRef 'nativeId)))
     (seq-find (lambda (row)
                 (let ((other (alist-get 'item row)))
