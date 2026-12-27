@@ -402,12 +402,16 @@ project" for a scratch workspace.
 Until you send it, the draft can still change where it goes. `C-c C-x t`
 (`t3-shell-set-destination`), a click on the header's `To:` segment, or the
 entry in `C-c .` shows the same list. `C-c C-x b` (`t3-shell-set-checkout`)
-lists where it runs: the project checkout, a new worktree, which asks for its
-base, a new branch or an existing one. The typed prompt, its `@` mentions and
-staged attachments stay in place, and the models are reloaded for a new server or
-project: the chosen model is kept when the new project offers it, otherwise
-the project's default is used. A started thread, a side chat and a draft
-that is being sent cannot move.
+offers the project checkout, a new worktree or an existing branch. Choose
+**Project checkout** to stay in the project directory even when the default
+is a worktree. You can also create a branch unless T3 will name it for a
+new worktree. A new worktree uses the base you pick and the project's
+setting for starting from origin.
+
+The prompt, its `@` mentions and staged attachments stay in place. Moving
+to another project loads its checkout default and models. The draft keeps
+your model if the project offers it, otherwise it uses the project's default.
+A started thread, a side chat and a draft being sent cannot move.
 
 The shell and both viewport pages share one header line, fitted to the
 window. The status always shows. Short of room, these give way in turn: the

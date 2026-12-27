@@ -40,6 +40,7 @@
 (declare-function t3-shell--destination-place "t3-shell")
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
+(defvar t3-shell--launch-options)
 (defvar t3-shell-viewport--session)
 (defvar t3-shell-viewport--compose-snapshot)
 
@@ -557,16 +558,38 @@ project you are in, or in one you choose."
                 (list :workspace-strategy (t3-shell-lifecycle--read-worktree-strategy env project-id))
                 t))
 
+(defun t3-shell-lifecycle--worktree (base options)
+  "A new worktree from BASE with the project's launch OPTIONS."
+  `((type . "worktree") (baseRef . ,base)
+    (startFromOrigin . ,(or (t3-shell-get options 'defaults 'startFromOrigin) :false))))
+
+(defun t3-shell-lifecycle-draft-strategy (session &optional options)
+  "The checkout chosen for SESSION, or its default from launch OPTIONS.
+Use the same base as the helper's launch when the project prefers worktrees."
+  (let ((draft (t3-shell-session-draft session))
+        (shell (t3-shell-session-buffer session)))
+    (or (plist-get draft :workspace-strategy)
+        (when-let* (((not (or (t3-shell-session-thread-id session) (plist-get draft :side-parent))))
+                    (options (or options (and (buffer-live-p shell) (buffer-local-value 't3-shell--launch-options shell))))
+                    ((t3-shell-truthy (alist-get 'isRepo options)))
+                    ((equal "worktree" (t3-shell-get options 'defaults 'workspaceMode)))
+                    (refs (alist-get 'refs options))
+                    (base (or (seq-find (lambda (ref) (t3-shell-truthy (alist-get 'current ref))) refs)
+                              (seq-find (lambda (ref) (t3-shell-truthy (alist-get 'isDefault ref))) refs)))
+                    (name (alist-get 'name base)))
+          (t3-shell-lifecycle--worktree name options)))))
+
 (defun t3-shell-lifecycle--read-worktree-strategy (env project-id)
   "Read a base branch of PROJECT-ID on ENV; return a new-worktree strategy."
-  (let* ((refs (t3-shell-request-sync env "draft-list-refs" `((projectId . ,project-id))))
+  (let* ((options (t3-shell-request-sync env "launch-options" `((projectId . ,project-id)) 20))
+         (refs (alist-get 'refs options))
          (branches (seq-remove (lambda (ref) (t3-shell-truthy (alist-get 'isRemote ref))) (append refs nil)))
          (default (alist-get 'name (or (seq-find (lambda (r) (t3-shell-truthy (alist-get 'current r))) branches)
                                        (car branches))))
          (base (progn (unless branches (user-error "T3 lists no local branches for this project"))
                       (completing-read (format-prompt "Base branch" default)
                                        (mapcar (lambda (r) (alist-get 'name r)) branches) nil t nil nil default))))
-    `((type . "worktree") (baseRef . ,base) (startFromOrigin . :false))))
+    (t3-shell-lifecycle--worktree base options)))
 
 (defun t3-shell-new-scratch (env)
   "Open a new draft on ENV with no project; T3 gives it a scratch workspace."
@@ -806,10 +829,11 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
   (let* ((session (t3-shell-lifecycle--draft-session))
          (env (t3-shell-session-env session))
          (project (plist-get (t3-shell-session-draft session) :project-id))
-         (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
-         (type (alist-get 'type strategy))
          (before (t3-shell-lifecycle--draft-checkout session))
-         (refs (or (append (t3-shell-request-sync env "draft-list-refs" `((projectId . ,project)) 20) nil)
+         (options (t3-shell-request-sync env "launch-options" `((projectId . ,project)) 20))
+         (strategy (t3-shell-lifecycle-draft-strategy session options))
+         (type (alist-get 'type strategy))
+         (refs (or (append (alist-get 'refs options) nil)
                    (user-error "T3 lists no branches for this project")))
          (branches (mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) ref)) refs))
          (current (seq-find (lambda (ref) (t3-shell-truthy (alist-get 'current ref))) refs))
@@ -832,7 +856,7 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
                        (t (t3-shell-lifecycle--destination-message session before))))))
     (t3-shell-lifecycle--draft-session before)
     (pcase choice
-      ('root (t3-shell-retarget-draft session env project)
+      ('root (t3-shell-retarget-draft session env project '((type . "root")))
              (funcall done (alist-get 'name current) nil))
       ('worktree
        (let* ((default (funcall label-of (or (alist-get 'baseRef strategy) (alist-get 'name current))))
@@ -841,8 +865,7 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
                                 branches))))
          (t3-shell-lifecycle--draft-session before)
          (t3-shell-lifecycle--switch-ref
-          session base
-          `((type . "worktree") (baseRef . ,(alist-get 'baseRef strategy)) (startFromOrigin . :false)) done)))
+          session base (t3-shell-lifecycle--worktree (alist-get 'name base) options) done)))
       ('branch (t3-shell-create-branch (t3-shell-lifecycle--read-branch) callback))
       ;; A draft in a worktree of its own switches branches there; a planned one gives way.
       (ref (t3-shell-lifecycle--switch-ref session ref (unless (equal type "worktree") strategy) done)))))
@@ -852,7 +875,7 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
 (defun t3-shell-lifecycle--branchable-draft ()
   "The draft here that can get a new branch, or signal why not."
   (let ((session (t3-shell-lifecycle--draft-session)))
-    (when (equal (alist-get 'type (plist-get (t3-shell-session-draft session) :workspace-strategy)) "worktree")
+    (when (equal (alist-get 'type (t3-shell-lifecycle-draft-strategy session)) "worktree")
       (user-error "A new worktree gets its branch when it starts"))
     session))
 
@@ -887,7 +910,7 @@ CALLBACK, when given, receives (REF FAILURE)."
 A branch in the project root shows as its name, a branch in a linked
 worktree and a planned new worktree with the worktree glyph."
   (let* ((draft (t3-shell-session-draft session))
-         (strategy (plist-get draft :workspace-strategy))
+         (strategy (t3-shell-lifecycle-draft-strategy session))
          (branch (t3-shell-string (alist-get 'branch strategy))))
     (unless (or (t3-shell-session-thread-id session) (plist-get draft :side-parent))
       (pcase (alist-get 'type strategy)
@@ -951,7 +974,7 @@ They are in its shell, on its compose page or parked behind its view page."
   "Choose the project this unsent draft goes to, on any connected server.
 \"No project\" gives it a scratch workspace.  The typed prompt, its mentions
 and staged files stay, and models are reloaded for a new project.  In a new
-project the draft runs in the project checkout; \\[t3-shell-set-checkout]
+project the draft uses that project's default; \\[t3-shell-set-checkout]
 changes that.  Nothing is sent."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--movable-draft))

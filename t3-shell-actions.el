@@ -174,7 +174,7 @@ Commands at point are offered only in the shell, where point is on a row."
          '(("Copy this thread's link" t3-shell-links-copy-thread-link)))
       (when (and (not (plist-get draft :side-parent)) (plist-get draft :project-id))
         (append '(("Change this draft's checkout: branch or new worktree" t3-shell-set-checkout))
-                (unless (equal "worktree" (alist-get 'type (plist-get draft :workspace-strategy)))
+                (unless (equal "worktree" (alist-get 'type (t3-shell-lifecycle-draft-strategy s)))
                   '(("Create a branch for this draft" t3-shell-create-branch))))))))
 
 (defun t3-shell-actions--shell-only-choices (s)

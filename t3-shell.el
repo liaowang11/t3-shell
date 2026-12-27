@@ -1463,7 +1463,7 @@ At an empty prompt, take the suggested next prompt shown there."
                    ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
                    ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
                    ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
-                   ,@(when-let* ((w (plist-get draft :workspace-strategy))) `((workspaceStrategy . ,w)))
+                   ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
                    ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
     (setf (t3-shell-session-failure session) nil)
     (funcall
@@ -2703,7 +2703,7 @@ INTERACTIVE."
          (parent (plist-get draft :side-parent))
          (thread (or (t3-shell-session-thread session)
                      (and parent (t3-shell-row env parent))))
-         (strategy (and (not thread) (plist-get draft :workspace-strategy)))
+         (strategy (and (not thread) (t3-shell-lifecycle-draft-strategy session)))
          (project (or (alist-get 'projectId thread) (t3-shell-session-project-id session))))
     (cond ((t3-shell-string (alist-get 'worktreePath thread)))
           ((equal (alist-get 'type strategy) "existing_worktree")
