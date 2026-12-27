@@ -906,6 +906,37 @@ Return the id of the thread it opened."
         (kill-buffer file)
         (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
 
+(ert-deftest t3-shell-sidebar-jump-restores-another-side-window ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First"))
+    (let ((t3-shell-sidebar--buffer-name " *t3 sidebar jump*")
+          (t3-shell-sidebar-jump-keys '(?1 ?2))
+          (t3-shell-sidebar-side 'left)
+          (window-selection-change-functions nil) (window-buffer-change-functions nil)
+          (t3-shell-client-state-functions nil)
+          (file (generate-new-buffer "file")) (tree (generate-new-buffer "tree")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer file)
+            (with-current-buffer tree (insert "one\ntwo\n"))
+            (let* ((side (display-buffer-in-side-window tree '((side . left) (slot . 0) (window-width . 25))))
+                   (width (window-total-width side))
+                   (keep (window-parameter side 'no-delete-other-windows)))
+              (set-window-point side 5)
+              (dolist (key '(quit ?1))
+                (should (equal (if (eq key 'quit) 'quit "a")
+                               (t3-shell-sidebar-unit--with-jump-key
+                                (lambda () (should (get-buffer-window t3-shell-sidebar--buffer-name))) key)))
+                (should (eq file (current-buffer)))
+                (should (eq side (get-buffer-window tree)))
+                (should (= width (window-total-width side)))
+                (should (eq keep (window-parameter side 'no-delete-other-windows)))
+                (should (= 5 (window-point side)))
+                (should-not (get-buffer-window t3-shell-sidebar--buffer-name)))))
+        (kill-buffer tree)
+        (kill-buffer file)
+        (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
+
 ;; A key takes the status glyph's cell, which a marked row's star takes too.
 (ert-deftest t3-shell-sidebar-jump-keys-line-up-on-the-status-glyph ()
   (t3-shell-sidebar-unit--with-rows

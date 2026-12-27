@@ -1086,9 +1086,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   (add-hook 'window-buffer-change-functions #'t3-shell-sidebar--follow)
   (t3-shell-sidebar--schedule-wake))
 
-(defun t3-shell-sidebar--show ()
+(defun t3-shell-sidebar--show (&optional temporary)
   "Show the T3 sidebar in its side window and return that window, not selected.
-Point goes to the thread you are in, if the sidebar lists it."
+Point goes to the thread you are in, if the sidebar lists it.
+For a TEMPORARY jump, leave a reused window's size and deletion policy alone."
   (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
@@ -1096,8 +1097,9 @@ Point goes to the thread you are in, if the sidebar lists it."
     (t3-shell-sidebar--follow (selected-frame))
     (let ((window (or (display-buffer-in-side-window
                        buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
-                                (preserve-size . (t . nil))
-                                (window-parameters . ((no-delete-other-windows . t)))))
+                                ,@(unless temporary
+                                    '((preserve-size . (t . nil))
+                                      (window-parameters . ((no-delete-other-windows . t)))))))
                       (user-error "No room for the T3 sidebar"))))
       (with-selected-window window
         (t3-shell-sidebar-render)
@@ -2418,12 +2420,15 @@ for the read and goes again after it."
   (interactive "P")
   (let* ((here (and (derived-mode-p 't3-shell-sidebar-mode) (current-buffer)))
          (open (get-buffer-window (or here t3-shell-sidebar--buffer-name)))
-         (window (if here open (or open (t3-shell-sidebar--show))))
-         (entry (unwind-protect
-                    (with-current-buffer (or here (window-buffer window))
+         (entry (if (or here open)
+                    (with-current-buffer (or here (window-buffer open))
                       (when (and (not here) t3-shell-sidebar--stale) (t3-shell-sidebar-render))
-                      (t3-shell-sidebar--read-jump window))
-                  (unless (or open here) (when (window-live-p window) (delete-window window))))))
+                      (t3-shell-sidebar--read-jump open))
+                  ;; The side window may already belong to another buffer.
+                  (save-window-excursion
+                    (let ((window (t3-shell-sidebar--show t)))
+                      (with-current-buffer (window-buffer window)
+                        (t3-shell-sidebar--read-jump window)))))))
     (t3-shell-sidebar--open-entry entry (and other-window t))))
 
 ;;;; Dispatch
