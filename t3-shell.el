@@ -1267,6 +1267,8 @@ prompt, this saves the edit."
       (when (and (not builtin) bound now (not (equal bound now)))
         (user-error "This draft belongs to a different T3 environment than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
+    (when (and (not builtin) t3-shell-lifecycle--changing-ref)
+      (user-error "Still changing checkout; message not sent"))
     (when (and (not builtin) t3-shell--destination-loading (null (t3-shell-session-thread-id session)))
       (when (eq t3-shell--destination-loading 'failed)
         (setq t3-shell--destination-loading t)
