@@ -446,7 +446,8 @@ are unchanged. For explicit queuing regardless of the profile, use
 
 `C-c C-o` switches between a shell and its viewport. Each prompt starts a page.
 A thread has one draft: it moves, with its attachments, to the prompt or the
-compose page when you go there to write.
+compose page when you go there to write. The newest reading page shows the
+same provider notices, errors, usage limits and working time as the shell.
 A steer stays on the page of the turn it joined, and the page moves to it when
 you send one. On a view page:
 
@@ -474,7 +475,8 @@ draft is kept, and `M-n` past the newest prompt brings it back. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
 request on its page. `C-c ?` lists the keys. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
-feedback, or declines and sends a new message. A file is not a text answer or feedback.
+feedback, or declines and sends a new message. A file is not a text answer
+or feedback.
 
 The compose page draws your Markdown as you type it, quoted replies included:
 bold, italics, code, links, headings, lists and quotes look as they do in the

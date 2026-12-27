@@ -35,7 +35,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
 | Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. Installing a provider, and a sign-in that needs a terminal, stay in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
-| Usage limit | Limit ERT, `shell-limit` | A card shows the reset time and resumes or snoozes the thread. |
+| Usage limit | Limit and viewport parity ERT, `shell-limit` | The shell and latest reading page show the reset time and offer to resume or snooze the thread. |
 | Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
 | Launch defaults and project list | Destination ERT, `shell-server-config`, `shell-lifecycle-branches` | A draft follows T3's model, access, checkout and origin defaults. An explicit project checkout overrides a worktree default. A branch change finishes before the first send. |
 | Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |
@@ -100,7 +100,8 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 | Feature | Scenario / test | Shots | Status | Note |
 | --- | --- | --- | --- | --- |
-| View/compose pages, one per interaction | shell-viewport, ERT | 01–05 | done | Emacs-only surface (agent-shell viewport); not ported: minibuffer quick replies, traffic/log views |
+| View/compose pages, one per interaction | shell-viewport, shell-viewport-reading, ERT | 01–05 | done | `F` follows up from the minibuffer. The latest page shows thread notices and elapsed time. The composer names the action on a waiting request. |
+| Shared keys and Actions | Viewport parity, child attention, links and actions ERT | — | done-unpaired | Search and copy use the visible message or thread. `C-c C-c` on a permission uses the card's own choices and server. `C-c C-a` from compose keeps the draft. `C-c M-s` restores the thread's saved entry by default. |
 
 ## Switcher, links, Consult (M5)
 
@@ -145,9 +146,9 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 | Feature | Scenario / test | Shots | Status | Note |
 | --- | --- | --- | --- | --- |
-| Recall across servers, prompt recall, reader view | shell-recall, shell-recall-servers | shell-recall-servers 01, 02 | done | reader: whole server transcript, clean view, n/p N/P ] [, Markdown export on demand; stock steps between matches in a thread, T3 Shell lands on the first |
-| Queue picker | shell-recall, shell-queue-held | shell-queue-held 01, 02 | done | held queue, [Resume queue], [Remove all] on stock |
-| Queue reorder | — | — | out | stock's client never sends `queued-run.reorder` |
+| Recall across servers, prompt recall, reader view | shell-recall, shell-recall-servers | shell-recall-servers 01, 02 | done | reader: whole server transcript, clean view, n/p N/P ] [, Markdown export on demand; `C-c /` finds a message in a shell or view page, with next and previous match commands |
+| Queue picker | shell-recall, shell-queue-held, ERT | shell-queue-held 01, 02 | done | Start when idle, Steer during a turn. Removing one or all asks first. Resume queue starts a held queue in order. |
+| Queue reorder | — | — | gap | The 0.1.18 nightly web client offers moves in `QueuedRunsControl.tsx`. The helper has no reorder action. |
 | Program status (OSC 7501) | shell-recall, shell-recall-status | shell-recall-status 01, 02 | done | blocked (permission) and error on stock; question-blocked untested (fake provider); Rex terminal itself not run |
 | Resume annotations in the `t3-shell` picker | shell-switch-resume, ERT | shell-switch-resume 01 | done | Live/Resumable · provider · model · first message · age; archived threads inline |
 
