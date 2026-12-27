@@ -2057,8 +2057,8 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                (id (alist-get 'id item))
                (source (alist-get 'sourceItemId row))
                (run-id (alist-get 'runId item)))
-          ;; A steer starts a new viewport page. Never hide work behind a
-          ;; header on a different page.
+          ;; Work after a prompt, a steer included, never hides behind a
+          ;; header above it: that header may be on an earlier viewport page.
           (when (equal type "user_message") (clrhash parents))
           ;; The turn's time leads its work, as stock's fold row does.
           (when-let* (run-id
@@ -2167,7 +2167,9 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                                          `((sourceThreadId . ,(alist-get 'sourceThreadId row))
                                            (sourceItemId . ,(alist-get 'sourceItemId row))
                                            (item . ((id . ,id) (type . ,type) (status . ,(alist-get 'status item))
-                                                    (runId . ,(alist-get 'runId item)))))))
+                                                    (runId . ,(alist-get 'runId item))
+                                                    ,@(when-let* ((intent (alist-get 'inputIntent item)))
+                                                        `((inputIntent . ,intent))))))))
                     blocks))))))
       ;; The next turn's prompt clears `parents' before it flushes this group.
       (unless (plist-get context :final) (clrhash parents))

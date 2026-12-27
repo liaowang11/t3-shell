@@ -627,7 +627,7 @@
                                `(startedAt . ,(funcall time 200)) `(completedAt . ,(funcall time 202)))
                       (funcall row "a2" "assistant_message" '(text . "reply two") '(runId . "r2")
                                `(updatedAt . ,(funcall time 205)))
-                      (funcall row "u3" "user_message" '(text . "steer") '(runId . "r2") '(inputIntent . "steer"))
+                      (funcall row "u3" "user_message" '(text . "three") '(runId . "r2"))
                       c3))
          (runs (list `((id . "r1") (status . "completed") (startedAt . ,(funcall time 100))
                        (completedAt . ,(funcall time 110)))
@@ -653,7 +653,7 @@
           (announce)
           (with-current-buffer viewport (t3-shell-viewport-previous-page))
           (should (equal '(2 . 3) (with-current-buffer viewport (t3-shell-viewport-position))))
-          ;; The steer's page streams.
+          ;; The next page streams.
           (funcall set-field c3 'output "building")
           (announce)
           (funcall set-field c3 'status "completed")
@@ -675,7 +675,7 @@
           (should (t3-viewport-unit--shows viewport "Worked for 40s"))
           (setq items (append items (list (funcall row "u4" "user_message" '(text . "four") '(runId . "r3")))))
           (announce)
-          ;; Later work of r2 on the steer's page lengthens page 2's time.
+          ;; Later work of r2 on the next page lengthens page 2's time.
           (funcall set-field c3 'completedAt (funcall time 260))
           (announce)
           (should (t3-viewport-unit--shows viewport "Worked for 1m 0s"))
@@ -689,6 +689,68 @@
                               (last items)))
           (announce)
           (should-not (t3-viewport-unit--shows viewport "reply two")))))))
+
+(ert-deftest t3-shell-viewport-keeps-a-steer-on-its-turns-page ()
+  (let* ((row (lambda (id type run text &optional intent)
+                `((id . ,id) (type . ,type) (runId . ,run) (text . ,text) ,@(and intent `((inputIntent . ,intent))))))
+         (first (list (funcall row "u1" "user_message" "r1" "one") (funcall row "a1" "assistant_message" "r1" "reply one")
+                      (funcall row "u2" "user_message" "r2" "two") (funcall row "a2" "assistant_message" "r2" "reply two")))
+         (steers (list (funcall row "s1" "user_message" "r2" "steered" "steer")
+                       (funcall row "a3" "assistant_message" "r2" "reply three")
+                       (funcall row "s2" "user_message" "r2" "promoted" "promoted_queued_to_steer")
+                       (funcall row "a4" "assistant_message" "r2" "reply four")))
+         ;; A steer that came too late got a turn of its own, and so a page.
+         (late (list (funcall row "s3" "user_message" "r3" "late" "steer")
+                     (funcall row "a5" "assistant_message" "r3" "reply five")))
+         (ids (lambda (session) (mapcar #'car (t3-shell-viewport-pages session)))))
+    (t3-viewport-unit--with-shell (session shell (append first steers late))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (should (equal '("u1" "u2" "s3") (funcall ids session)))
+        (with-current-buffer viewport
+          (t3-shell-viewport-previous-page)
+          (dolist (text '("two" "reply two" "steered" "reply three" "promoted" "reply four"))
+            (should (t3-viewport-unit--shows viewport text)))
+          (should-not (t3-viewport-unit--shows viewport "late"))
+          (should (equal '(2 . 3) (t3-shell-viewport-position)))
+          ;; What an earlier page skips must not hide a change to the steer's part.
+          (should (t3-shell-viewport--page-inputs))
+          (should (equal "u2" t3-shell-viewport--page)))))
+    ;; Without its turn's prompt loaded, a steer leads; the page follows it once that is.
+    (t3-viewport-unit--with-shell (session shell (append steers late))
+      (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+        (with-current-buffer viewport
+          (should (equal '("s1" "s3") (funcall ids session)))
+          (t3-shell-viewport-first-page)
+          (should (equal '(1 . 2) (t3-shell-viewport-position)))
+          (setf (t3-shell-session-projection session)
+                `((thread . ((id . "t1") (title . "Viewport unit")))
+                  (visibleTurnItems . ,(cl-loop for item in (append first steers late) for n from 0
+                                                collect `((sourceItemId . ,(format "s%d" n)) (item . ,item))))))
+          (t3-shell-viewport-refresh)
+          (should (equal '(2 . 3) (t3-shell-viewport-position)))
+          (should (t3-viewport-unit--shows viewport "steered")))))))
+
+(ert-deftest t3-shell-viewport-moves-to-a-sent-steer ()
+  (let* ((row (lambda (id type text &optional intent)
+                `((id . ,id) (type . ,type) (runId . "r1") (text . ,text) ,@(and intent `((inputIntent . ,intent))))))
+         (items (list (funcall row "u1" "user_message" "one") (funcall row "a1" "assistant_message" "reply one")))
+         (steer (list (funcall row "s1" "user_message" "steered" "steer"))))
+    (t3-viewport-unit--with-shell (session shell items)
+                                  (setf (t3-shell-session-status session) 'working)
+                                  (with-current-buffer shell (t3-shell-viewport-compose))
+                                  (with-current-buffer (t3-shell-viewport-buffer shell t)
+                                    (insert "steered")
+                                    (t3-shell-viewport-compose-send)
+                                    (should (= (point) (point-min)))
+                                    (t3-viewport-unit--project session (append items steer))
+                                    (t3-shell-viewport-refresh)
+                                    (should (equal '(1 . 1) (t3-shell-viewport-position)))
+                                    (should (= (point) (t3-shell-viewport--block-start "s1")))
+                                    ;; Only once: what streams in later leaves point alone.
+                                    (goto-char (point-min))
+                                    (t3-viewport-unit--project session (append items steer (list (funcall row "a2" "assistant_message" "more"))))
+                                    (t3-shell-viewport-refresh)
+                                    (should (= (point) (point-min)))))))
 
 (ert-deftest t3-shell-viewport-coalesces-streamed-pages ()
   "The newest page gathers streamed updates into one redraw and ends on the last."

@@ -440,7 +440,9 @@ are unchanged. For explicit queuing regardless of the profile, use
 
 ### Viewport
 
-`C-c C-o` switches between a shell and its viewport. On a view page:
+`C-c C-o` switches between a shell and its viewport. Each prompt starts a page.
+A steer stays on the page of the turn it joined, and the page moves to it when
+you send one. On a view page:
 
 | Key | Action |
 | --- | --- |
