@@ -217,6 +217,58 @@ Collect (PROMPT DEFAULT . CANDIDATES) in ASKED, last first."
         (should (string-prefix-p "No project (scratch) · PN50" (cadr (car asked))))
         (should (equal "p1" (t3-shell-session-project-id session)))))))
 
+(ert-deftest t3-shell-destination-rechecks-the-chosen-server ()
+  (t3-destination-test--with-draft
+    (t3-shell--set-input "keep this here")
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _)
+                 ;; A reconnect can change the server at a URL during completion.
+                 (setf (t3-shell-env-id lab) "replacement")
+                 (seq-find (lambda (c) (string-prefix-p "Remote" c)) (all-completions "" table)))))
+      (should-error (t3-shell-set-destination) :type 'user-error))
+    (should (eq env (t3-shell-session-env session)))
+    (should (equal "keep this here" (t3-shell--input)))
+    (should-not calls)))
+
+(ert-deftest t3-shell-destination-rechecks-a-launch-during-the-picker ()
+  (t3-destination-test--with-draft
+    (t3-shell--set-input "start here")
+    (setq defer t)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _)
+                 (t3-shell-send-input)
+                 (seq-find (lambda (c) (string-prefix-p "Remote" c)) (all-completions "" table)))))
+      (should-error (t3-shell-set-destination) :type 'user-error))
+    (should (equal "launch" (cadar calls)))
+    (should (eq env (t3-shell-session-env session)))
+    (should (equal "p1" (t3-shell-session-project-id session)))))
+
+(ert-deftest t3-shell-destination-rechecks-the-worktree-host-after-the-base ()
+  (t3-destination-test--with-draft
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell-request-sync)
+                 (lambda (&rest _) '((refs . [((name . "main") (current . t))]))))
+                ((symbol-function 'completing-read)
+                 (lambda (&rest _) (setf (t3-shell-env-id env) "replacement") "main"))
+                ((symbol-function 't3-shell-new) (lambda (&rest args) (setq opened args))))
+        (should-error (call-interactively #'t3-shell-new-worktree) :type 'user-error))
+      (should (equal "replacement" (t3-shell-env-id env)))
+      (should-not opened))))
+
+(ert-deftest t3-shell-destination-rejects-an-implicit-project-on-a-replaced-host ()
+  (require 't3-shell-sidebar)
+  (t3-destination-test--with-draft
+    (setf (t3-shell-env-id env) "replacement")
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell-new) (lambda (&rest args) (setq opened args))))
+        (should-error (t3-shell-new-thread) :type 'user-error))
+      (should-not opened))
+    (should-error (t3-shell-sidebar-dispatch "do this") :type 'user-error)
+    (should-not calls)
+    ;; A deliberate choice of a different server still works.
+    (t3-destination-test--choosing '("Remote") (t3-shell-set-destination))
+    (should (eq lab (t3-shell-session-env session)))))
+
 (ert-deftest t3-shell-destination-lists-the-last-used-project-first ()
   (t3-destination-test--with-draft
     (let ((t3-shell--rows (make-hash-table :test #'equal)) (t3-shell--row-order (make-hash-table :test #'equal))

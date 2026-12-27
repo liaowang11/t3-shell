@@ -581,7 +581,8 @@ Use the same base as the helper's launch when the project prefers worktrees."
 
 (defun t3-shell-lifecycle--read-worktree-strategy (env project-id)
   "Read a base branch of PROJECT-ID on ENV; return a new-worktree strategy."
-  (let* ((options (t3-shell-request-sync env "launch-options" `((projectId . ,project-id)) 20))
+  (let* ((id (t3-shell-env-id env))
+         (options (t3-shell-request-sync env "launch-options" `((projectId . ,project-id)) 20))
          (refs (alist-get 'refs options))
          (branches (seq-remove (lambda (ref) (t3-shell-truthy (alist-get 'isRemote ref))) (append refs nil)))
          (default (alist-get 'name (or (seq-find (lambda (r) (t3-shell-truthy (alist-get 'current r))) branches)
@@ -589,6 +590,8 @@ Use the same base as the helper's launch when the project prefers worktrees."
          (base (progn (unless branches (user-error "T3 lists no local branches for this project"))
                       (completing-read (format-prompt "Base branch" default)
                                        (mapcar (lambda (r) (alist-get 'name r)) branches) nil t nil nil default))))
+    (unless (equal id (t3-shell-env-id env))
+      (user-error "The selected server changed. Choose the project again"))
     (t3-shell-lifecycle--worktree base options)))
 
 (defun t3-shell-new-scratch (env)
@@ -749,12 +752,10 @@ It runs in the thread's checkout or worktree."
 
 (defun t3-shell-lifecycle--draft-session (&optional before)
   "The draft whose checkout can change, still at BEFORE if given."
-  (let* ((session (t3-shell-lifecycle--movable-draft))
+  (let* ((session (t3-shell-lifecycle--movable-draft before))
          (env (t3-shell-session-env session)))
     (unless (and (t3-shell-env-ready-p env) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
       (user-error "Reconnect to the draft's original server first"))
-    (when (and before (not (equal before (t3-shell-lifecycle--draft-checkout session))))
-      (user-error "The draft's destination changed while choosing a checkout"))
     (unless (plist-get (t3-shell-session-draft session) :project-id) (user-error "This draft has no project"))
     session))
 
@@ -920,8 +921,8 @@ worktree and a planned new worktree with the worktree glyph."
 
 ;;;; A draft's destination
 
-(defun t3-shell-lifecycle--movable-draft ()
-  "The unsent draft here, in a shell or its viewport, or say why it cannot move."
+(defun t3-shell-lifecycle--movable-draft (&optional before)
+  "Return the unsent draft here, still at BEFORE if given, or say why not."
   (let* ((session (t3-shell-current-session))
          (shell (t3-shell-session-buffer session)))
     (when (t3-shell-session-thread-id session)
@@ -929,6 +930,8 @@ worktree and a planned new worktree with the worktree glyph."
     (when (plist-get (t3-shell-session-draft session) :side-parent)
       (user-error "A side chat runs in its parent's checkout"))
     (unless (buffer-live-p shell) (user-error "This draft's shell is closed"))
+    (when (and before (not (equal before (t3-shell-lifecycle--draft-checkout session))))
+      (user-error "The draft's destination changed while choosing a checkout"))
     (with-current-buffer shell
       (when t3-shell-lifecycle--changing-ref (user-error "Wait for the checkout to change"))
       (when t3-shell-compose--editing (user-error "Finish editing the queued prompt first"))
@@ -979,9 +982,10 @@ changes that.  Nothing is sent."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--movable-draft))
          (draft (t3-shell-session-draft session))
-         (here (t3-shell--session-checkout))
+         (here (t3-shell--session-checkout t))
          (before (t3-shell-lifecycle--draft-checkout session))
          (target (t3-shell-read-checkout "Send to: " (t3-shell-checkouts t) here)))
+    (t3-shell-lifecycle--movable-draft before)
     (with-current-buffer (t3-shell-session-buffer session)
       (t3-shell-retarget-draft session (car target) (cdr target)
                                (and (equal target here) (plist-get draft :workspace-strategy)))

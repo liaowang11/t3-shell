@@ -2433,12 +2433,12 @@ for the read and goes again after it."
 
 ;;;; Dispatch
 
-(defun t3-shell-sidebar--dispatch-here ()
-  "(ENV . PROJECT-ID) of the sidebar row at point or of this T3 shell, or nil."
+(defun t3-shell-sidebar--dispatch-here (&optional preset)
+  "Project of this row or shell, or nil.  PRESET allows a new choice."
   (if (derived-mode-p 't3-shell-sidebar-mode)
       (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
         (cons (car entry) (alist-get 'projectId (cdr entry))))
-    (when-let* ((session (ignore-errors (t3-shell-current-session)))
+    (when-let* ((session (t3-shell--project-session preset))
                 (project (t3-shell-session-project-id session)))
       (cons (t3-shell-session-env session) project))))
 
@@ -2446,30 +2446,33 @@ for the read and goes again after it."
   "(ENV . PROJECT-ID) for a dispatched prompt.
 That is the sidebar row's or the shell's, else one of the scope's checkouts,
 else one read.  With CHOOSE, read it, offering the row's or shell's first."
-  (let ((here (t3-shell-sidebar--dispatch-here)))
+  (let ((here (t3-shell-sidebar--dispatch-here choose)))
     (cond ((and here (not choose)) here)
           ((and (not choose) (derived-mode-p 't3-shell-sidebar-mode) t3-shell-sidebar--scope)
            (t3-shell-sidebar--read-checkout))
           (t (t3-shell-read-checkout "Dispatch to: " (t3-shell-checkouts) here)))))
 
 ;;;###autoload
-(defun t3-shell-sidebar-dispatch (prompt &optional choose target)
+(defun t3-shell-sidebar-dispatch (prompt &optional choose target server-id)
   "Start a new thread with PROMPT in the project of the row or shell here.
 No shell is opened for it. The thread runs hidden and shows up in the sidebar;
 RET there opens it.  Elsewhere, or with a prefix argument (CHOOSE), read the
 server and project; the row's or shell's are the defaults.
-TARGET is an (ENV . PROJECT-ID) already chosen."
+TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
   ;; The project is settled first: rows move while the prompt is typed.
-  (interactive (let ((target (t3-shell-sidebar--dispatch-project current-prefix-arg)))
+  (interactive (let* ((target (t3-shell-sidebar--dispatch-project current-prefix-arg))
+                      (id (t3-shell-env-id (car target))))
                  (list (read-string (format "Dispatch to %s: "
                                             (t3-shell-project-name (car target) (cdr target))))
-                       nil target)))
+                       nil target id)))
   (when (string-blank-p prompt) (user-error "Type a prompt first"))
   (pcase-let ((`(,env . ,project) (or target (t3-shell-sidebar--dispatch-project choose))))
-    (t3-shell-request env "launch" `((projectId . ,project) (text . ,(string-trim prompt)))
-                      (lambda (_result failure)
-                        (if failure (t3-shell-sidebar--not-sent failure prompt)
-                          (message "T3: dispatched to a new thread in %s" (t3-shell-project-name env project)))))))
+    (if (and server-id (or (not (t3-shell-env-ready-p env)) (not (equal server-id (t3-shell-env-id env)))))
+        (t3-shell-sidebar--not-sent "The selected server changed" prompt)
+      (t3-shell-request env "launch" `((projectId . ,project) (text . ,(string-trim prompt)))
+                        (lambda (_result failure)
+                          (if failure (t3-shell-sidebar--not-sent failure prompt)
+                            (message "T3: dispatched to a new thread in %s" (t3-shell-project-name env project))))))))
 
 ;;;; Mode-line count
 

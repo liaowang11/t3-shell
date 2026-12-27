@@ -2344,9 +2344,20 @@ and says when DRAFT's directory is in no project."
   "(ENV . PROJECT-ID), with nil for T3's scratch project."
   (cons env (unless (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project-id))) project-id)))
 
-(defun t3-shell--session-checkout ()
-  "(ENV . PROJECT-ID) of this shell or viewport, or nil elsewhere."
+(defun t3-shell--project-session (&optional preset)
+  "Return the session whose project can be reused here, or nil elsewhere.
+With PRESET, omit a stale default instead of refusing a new choice."
   (when-let* ((session (ignore-errors (t3-shell-current-session))))
+    (if (and (t3-shell-session-env-id session)
+             (not (equal (t3-shell-session-env-id session)
+                         (t3-shell-env-id (t3-shell-session-env session)))))
+        (unless preset (user-error "This thread's server changed. Choose a project again"))
+      session)))
+
+(defun t3-shell--session-checkout (&optional preset)
+  "(ENV . PROJECT-ID) of this shell or viewport, or nil elsewhere.
+PRESET is as in `t3-shell--project-session'."
+  (when-let* ((session (t3-shell--project-session preset)))
     (t3-shell--checkout (t3-shell-session-env session) (t3-shell-session-project-id session))))
 
 (defun t3-shell-checkouts (&optional scratch)
@@ -2370,7 +2381,9 @@ With SCRATCH, end with (ENV . nil), no project, for each server."
   "Read one of CHECKOUTS with PROMPT; a single one is returned directly.
 Each is (ENV . PROJECT-ID), where a nil PROJECT-ID means no project.
 DEFAULT is the one offered first.  Servers are named when there are several."
-  (let* ((several (cdr (seq-uniq (mapcar #'car checkouts) #'eq)))
+  (let* ((envs (seq-uniq (mapcar #'car checkouts) #'eq))
+         (ids (mapcar (lambda (env) (cons env (t3-shell-env-id env))) envs))
+         (several (cdr envs))
          (labels (mapcar (pcase-lambda (`(,env . ,id))
                            (concat (if id (t3-shell-project-name env id) "No project (scratch)")
                                    (and several (concat " · " (t3-shell-env-label env)))
@@ -2387,7 +2400,12 @@ DEFAULT is the one offered first.  Servers are named when there are several."
          (preset (car (rassoc default choices))))
     (cond ((null checkouts) (user-error "No project on a connected T3 server"))
           ((null (cdr checkouts)) (car checkouts))
-          (t (cdr (assoc (t3-shell-read-choice prompt (t3-shell-table-in-order choices) nil preset) choices))))))
+          (t (let* ((choice (t3-shell-read-choice prompt (t3-shell-table-in-order choices) nil preset))
+                    (target (cdr (assoc choice choices)))
+                    (env (car target)))
+               (unless (and (t3-shell-env-ready-p env) (equal (alist-get env ids) (t3-shell-env-id env)))
+                 (user-error "The selected server changed. Choose the project again"))
+               target)))))
 
 (defun t3-shell--new-chosen (&optional outside default unavailable)
   "Read a project of any connected server, or none, and open a new draft there.
@@ -2405,7 +2423,7 @@ project holds the directory OUTSIDE, and names the servers UNAVAILABLE."
 (defun t3-shell--new-here (&optional choose)
   "Open a draft in the project of this thread or directory.
 With CHOOSE, or without such a project, ask for one."
-  (let ((here (t3-shell--session-checkout)))
+  (let ((here (t3-shell--session-checkout choose)))
     (cond (choose (t3-shell 'choose t))
           (here (t3-shell-new (car here) (cdr here) nil t))
           (t (t3-shell '(4) t)))))
@@ -2536,7 +2554,7 @@ When no server is connected, offer the ways to reach one, but only when
 INTERACTIVE."
   (interactive "P\np")
   (let ((directory default-directory)
-        (here (t3-shell--session-checkout))
+        (here (t3-shell--session-checkout t))
         (candidates (seq-filter (lambda (env) (memq (t3-shell-env-state env) '(connected connecting)))
                                 (t3-shell-environments)))
         (strategy (pcase arg ('(4) 'new) ('(16) 'prompt) (_ t3-shell-session-strategy))))

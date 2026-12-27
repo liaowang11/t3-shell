@@ -1166,6 +1166,19 @@ Return the id of the thread it opened."
       ;; The prompt says where it will run.
       (should (string-search (t3-shell-project-name env project) prompt)))))
 
+(ert-deftest t3-shell-sidebar-dispatch-keeps-text-if-the-server-changes ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "Here"))
+    (setf (t3-shell-env-id env) "original")
+    (t3-shell-sidebar-render)
+    (t3-shell-sidebar-unit--first-row)
+    (let (kill-ring sent)
+      (cl-letf (((symbol-function 'read-string)
+                 (lambda (&rest _) (setf (t3-shell-env-id env) "replacement") "keep this"))
+                ((symbol-function 't3-shell-request) (lambda (&rest args) (push args sent))))
+        (call-interactively #'t3-shell-sidebar-dispatch))
+      (should-not sent)
+      (should (equal '("keep this") kill-ring)))))
+
 (ert-deftest t3-shell-sidebar-marks-survive-a-lost-connection ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
