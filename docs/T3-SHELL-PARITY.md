@@ -40,7 +40,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Launch defaults and project list | Destination ERT, `shell-server-config`, `shell-lifecycle-branches` | A draft follows T3's model, access, checkout and origin defaults. An explicit project checkout overrides a worktree default. A branch change finishes before the first send. |
 | Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |
 | Reading in the viewport | Viewport and kept-draft ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. Steers stay with their turn. Switching editors keeps the whole prompt, attachments and hidden draft. A refused follow-up leaves the shell draft intact. |
-| Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Emacs-only. Desktop notifications were not sent in a test. |
+| Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Staging editor context brings the whole draft to the shell. Diff comments join an open compose page. Desktop notifications were not sent in a test. |
 
 ## Shell buffer (M2)
 
@@ -55,7 +55,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Paged history, Earlier messages | shell-conversation | 03 | done | pair checked: same thread; the Emacs shot shows the paged-in head, the web shot the tail |
 | Live command output (`C-c C-u`, stock's item-inspector output panel) | shell-output | 01–02 | done-unpaired | a buffer follows the server stream while the command runs ("Command running" → "Command finished"); killing it unsubscribes; stock shows it inside the inspector pane |
 | Results of finished tools, loaded when opened; pictures in them | shell-output, shell-file-approval | output 03–06; file-approval 02 | done-unpaired | T3 streams tools without output or diff (`outputOmitted`); opening the row in the shell or the viewport asks for the item, as stock's inspector does |
-| Reviewing a change before and after it is made | shell-file-approval | 01–03 | done-unpaired | an ACP agent's diff in the request view, "no diff" for Codex, allow and decline; the turn's diff: `RET` to the local, mapped or T3-served file, `c` for a comment in the draft |
+| Reviewing a change before and after it is made | shell-file-approval | 01–03 | done-unpaired | approval shows an ACP agent's diff and, from T3 0.1.18, Codex's diff. Allow or decline. In the turn's diff, `RET` opens the local, mapped or T3-served file and `c` adds a comment to the draft. |
 | Copy code, Copy table (Markdown or CSV; `C-c M-c`) | shell-two-threads, ERT | — | done-unpaired | stock's buttons on code blocks and tables; the web shot shows the same blocks (03-markdown) |
 | Open a sent attachment | shell-compose | — | done-unpaired | RET or a click on the sent file opens T3's minted download link (served file checked); stock also previews inline |
 | Copy path on a thread row (sidebar `w`) | ERT | — | done-unpaired | worktree path, else the project root, as stock's thread menu |
@@ -66,7 +66,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Provider retries, compaction, an unanswered stop (Force stop), MCP sign-in, model changes, background work | shell-provider-errors, shell-mcp-sign-in, ERT, helper fixture | — | done-unpaired | the real `claude` with a scripted API retries, fails, compacts, freezes and signs in to an MCP server; Force stop was tried by hand with a frozen Codex; model changes and background work are rendered from the fields T3 sends |
 | Question rules: options only, optional, a minimum, a suggested answer, previews | ERT, helper fixture | — | done-unpaired | none of several is a choice of its own, so a stray RET does not send it |
 | Option pickers hide Ultrathink and the Plan agent (`C-c C-t`, `C-c C-s`) | ERT | — | done-unpaired | stock selectableProviderOptionChoices and withoutPlanAgentOption; Ultrathink is typed in the prompt |
-| A draft never launches on a replaced environment | ERT | — | done-unpaired | the draft records its environment id; a different server at the same URL is refused and the prompt kept |
+| A draft never launches on a replaced environment | ERT | — | done-unpaired | recheck the server after choosing a project or checkout and after typing a dispatch. Refuse a replacement at the same URL and keep the prompt. |
 | Elapsed-time line, model/mode display names | shell-conversation, shell-approvals, ERT | — | done | "Worked for" (tool turns only), "You stopped after", live "Working for Ns" also while blocked; `Opus 5.5 Medium`, Supervised/Auto-accept edits/Auto/Full access |
 
 ## Composition (M2)
