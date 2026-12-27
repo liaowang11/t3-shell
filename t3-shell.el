@@ -80,6 +80,7 @@
 (declare-function t3-shell-sidebar-jump-by-key "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-dispatch "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-new "t3-shell-sidebar")
+(declare-function t3-shell-projects-new-thread "t3-shell-projects")
 (declare-function t3-shell-sidebar-search "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-filter "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-undo "t3-shell-sidebar")
@@ -2409,17 +2410,14 @@ With CHOOSE, or without such a project, ask for one."
           (here (t3-shell-new (car here) (cdr here) nil t))
           (t (t3-shell '(4) t)))))
 
-(declare-function t3-shell-sidebar-new "t3-shell-sidebar")
-(declare-function t3-shell-projects-new-thread "t3-shell-projects")
-
 ;;;###autoload
 (defun t3-shell-new-thread (&optional choose)
   "Open a draft for a new thread in the project you are in.
 That is the project of this thread, of the sidebar or project row at point,
 or the one that holds the current directory.  Without any, or with a prefix
 argument (CHOOSE), pick one from every connected server's projects.  Until
-you send it, \[t3-shell-set-destination] moves the draft to another project
-and \[t3-shell-set-checkout] to another branch or a new worktree."
+you send it, \\[t3-shell-set-destination] moves the draft to another project
+and \\[t3-shell-set-checkout] to another branch or a new worktree."
   (interactive "P")
   (cond (choose (t3-shell--new-here t))
         ((derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-new))

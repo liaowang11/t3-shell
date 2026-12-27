@@ -384,7 +384,7 @@ the text under it.
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. An unsent prompt also goes to the stash when its shell or viewport is killed or Emacs exits; the thread says so when you open it again. |
 | `C-c C-e` | Load earlier history. |
 | `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item (prompt, start of a response, fold or expanded output, link, button, code block, figure, request); jump to a pending request. Above the prompt, `p`/`S-TAB` and `n`/`TAB` move too. |
-| `v` on a permission | Read the whole request, with the diff if the agent sent one (ACP agents do; Codex and Claude send it after your answer). `y`, `!` and `n` answer it there. |
+| `v` on a permission | Read the whole request, including the diff if the agent sent one. ACP agents can send it with the request, as can Codex since T3 0.1.18. `y`, `!` and `n` answer it there. |
 | `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |

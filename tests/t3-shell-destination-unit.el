@@ -429,6 +429,13 @@ Collect (PROMPT DEFAULT . CANDIDATES) in ASKED, last first."
     (should-not (seq-find (lambda (call) (equal "draft-switch-ref" (cadr call))) calls))
     (should (equal "q1" (t3-shell-session-project-id session)))))
 
+(ert-deftest t3-shell-new-thread-help-shows-the-draft-keys ()
+  (with-temp-buffer
+    (t3-shell-mode)
+    (let ((help (documentation 't3-shell-new-thread)))
+      (should (string-search "C-c C-x t" help))
+      (should (string-search "C-c C-x b" help)))))
+
 (ert-deftest t3-shell-new-thread-opens-a-draft-where-you-are ()
   (t3-destination-test--with-draft
     (let ((t3-shell--projects-loaded (make-hash-table :test #'equal))
