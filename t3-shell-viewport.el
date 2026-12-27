@@ -1016,10 +1016,13 @@ With mouse EVENT, run the button at the click."
         (t (user-error "Nothing to act on here"))))
 
 (defun t3-shell-viewport-interrupt ()
-  "Stop the running turn of this viewport's shell."
+  "Reject the permission at point, or stop this thread's running turn."
   (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (save-excursion (goto-char (point-max)) (call-interactively #'t3-shell-interrupt))))
+  (let ((shell (t3-shell-viewport--live-shell)))
+    ;; The permission's actions know the owner; the shell's point does not.
+    (if (t3-shell--permission-at-point-p) (t3-shell-request-decline)
+      (with-current-buffer shell
+        (save-excursion (goto-char (point-max)) (call-interactively #'t3-shell-interrupt))))))
 
 (defconst t3-shell-viewport--help-commands
   '((view
@@ -1037,7 +1040,7 @@ With mouse EVENT, run the button at the click."
      (t3-shell-figures-toggle . "Toggle the image or diagram at point")
      (t3-shell-request-accept . "Accept the request at point")
      (t3-shell-request-decline . "Decline the request at point")
-     (t3-shell-viewport-interrupt . "Stop the running turn")
+     (t3-shell-viewport-interrupt . "Reject the permission at point or stop the turn")
      (t3-shell-viewport-refresh . "Redraw the page")
      (t3-shell-set-model . "Model")
      (t3-shell-set-effort . "Reasoning effort")

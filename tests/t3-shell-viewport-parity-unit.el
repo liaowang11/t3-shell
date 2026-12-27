@@ -214,5 +214,51 @@
         (should (equal "Your answer is needed: C-c C-a" (substring-no-properties (or said ""))))
         (should (= (point) (point-min)))))))
 
+(ert-deftest t3-shell-viewport-interrupt-declines-the-visible-permission ()
+  (t3-parity-unit--with
+    (let ((t3-shell-confirm-interrupt nil))
+      (setf (t3-shell-session-status session) 'blocked
+            (alist-get 'runtimeRequests (t3-shell-session-projection session))
+            '(((id . "a") (status . "pending")) ((id . "b") (status . "pending")))
+            (alist-get 'visibleTurnItems (t3-shell-session-projection session))
+            (append (alist-get 'visibleTurnItems (t3-shell-session-projection session))
+                    (mapcar (lambda (id)
+                              `((sourceItemId . ,id) (item . ((id . ,id) (type . "approval_request")
+                                                              (requestId . ,id) (requestKind . "command") (prompt . ,id)))))
+                            '("a" "b"))))
+      (t3-shell--emit "projection" session)
+      (with-current-buffer shell (t3-shell-jump-to-request))
+      (goto-char (text-property-any (point-min) (point-max) 't3-shell-request-kind 'permission))
+      ;; Evil's shield hides the card map.  The mode binding must still act here.
+      (overlay-put (make-overlay (point-min) (point-max)) 'keymap (t3-shell-ui--evil-shield-map 'normal))
+      (call-interactively (key-binding (kbd "C-c C-c")))
+      (should (equal '(("respond" (requestId . "a") (decision . "decline"))) t3-parity-unit--calls))
+      (goto-char (point-min))
+      (call-interactively (key-binding (kbd "C-c C-c")))
+      (should (equal '("stop") (car t3-parity-unit--calls))))))
+
+(ert-deftest t3-shell-interrupt-respects-the-permission-options ()
+  (t3-parity-unit--with
+    (let ((t3-shell-confirm-interrupt nil))
+      (setf (t3-shell-session-status session) 'blocked)
+      (dolist (options '((((decision . "cancel") (label . "Cancel"))) []))
+        (setf (t3-shell-session-projection session)
+              `((thread . ((id . "t1")))
+                (runtimeRequests . (((id . "r") (status . "pending"))))
+                (visibleTurnItems . (((sourceItemId . "s")
+                                      (item . ((id . "i") (type . "approval_request") (requestId . "r")
+                                               (requestKind . "command") (prompt . "run") (options . ,options))))))))
+        (t3-shell--emit "projection" session)
+        (dolist (buffer (list shell viewport))
+          (with-current-buffer buffer
+            (setq t3-parity-unit--calls nil)
+            (t3-shell-jump-to-request)
+            (if (length> options 0)
+                (progn
+                  (call-interactively (key-binding (kbd "C-c C-c")))
+                  (should (equal '(("respond" (requestId . "r") (decision . "cancel"))) t3-parity-unit--calls)))
+              (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'user-error)
+              (should-not t3-parity-unit--calls))))))))
+
 (provide 't3-shell-viewport-parity-unit)
 ;;; t3-shell-viewport-parity-unit.el ends here

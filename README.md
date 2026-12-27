@@ -376,7 +376,7 @@ the text under it.
 | --- | --- |
 | `RET` | Send the prompt. While a run is busy, steer it. On a fold, approval or button, act on it. |
 | `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue (steer, edit, start, remove). |
-| `C-c C-c` | Stop the run. |
+| `C-c C-c` | Reject the permission at point. Elsewhere, stop the run. |
 | `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, runtime mode (access), interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
 | `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c C-x V` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
@@ -457,7 +457,7 @@ you send one. On a view page:
 | `RET` | Act on the button, fold or link at point. |
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
 | `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or pending request changes while you type, your text joins the draft for review. |
-| `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page, or stop the running turn. |
+| `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page. `C-c C-c` rejects the permission at point or, elsewhere, stops the running turn. |
 | `C-c .` | Actions, including finding a message in the thread (the match's page is shown), review work and queued prompts, which run against the viewport's shell. |
 | `?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
 | `g`, `q` | Redraw the page; quit the window. |

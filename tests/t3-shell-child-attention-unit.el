@@ -191,5 +191,17 @@
       (should-not (with-current-buffer view (string-search "Approval needed from" (buffer-string))))
       (should-not calls))))
 
+(ert-deftest t3-shell-child-attention-interrupt-declines-in-the-worker-not-the-parent ()
+  (t3-attn--with-hosts
+    (let ((t3-shell-confirm-interrupt nil))
+      (setf (t3-shell-session-status p) 'working)
+      (dolist (buffer (list shell (t3-shell-viewport-view)))
+        (with-current-buffer buffer
+          (setq calls nil)
+          (goto-char (text-property-any (point-min) (point-max) 't3-shell-request-kind 'child-permission))
+          (call-interactively (lookup-key (current-local-map) (kbd "C-c C-c")))
+          (should (equal (list (list a "respond" '((threadId . "child") (requestId . "req") (decision . "decline"))))
+                         calls)))))))
+
 (provide 't3-shell-child-attention-unit)
 ;;; t3-shell-child-attention-unit.el ends here

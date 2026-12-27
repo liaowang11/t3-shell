@@ -1767,13 +1767,17 @@ in a sandbox)."
 
 ;;;; Interrupt, history, queue
 
+(defun t3-shell--permission-at-point-p ()
+  "Non-nil on a permission card, never in editable prompt text."
+  (and (not (and t3-shell--input-start (t3-shell--in-input-p)))
+       (memq (get-text-property (point) 't3-shell-request-kind) '(permission child-permission))))
+
 (defun t3-shell-interrupt ()
   "Stop the running turn, or reject the permission at point."
   (interactive nil t3-shell-mode)
   (let ((session (t3-shell--require-shell)))
     (cond
-     ((and (not (t3-shell--in-input-p)) (eq (get-text-property (point) 't3-shell-request-kind) 'permission))
-      (t3-shell-respond (get-text-property (point) 't3-shell-request) "decline"))
+     ((t3-shell--permission-at-point-p) (t3-shell-request-decline))
      ((not (memq (t3-shell-session-status session) '(working blocked background)))
       (user-error "Nothing is running"))
      ((or (not t3-shell-confirm-interrupt) (y-or-n-p "Stop the running turn? "))
