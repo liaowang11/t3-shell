@@ -3,15 +3,16 @@
 ;; T3 Shell. Only `completing-read', `read-string' and `yes-or-no-p' answers are stubbed.
 (eval-and-compile (load (expand-file-name "shell-lifecycle-lib" (file-name-directory (macroexp-file-name))) nil t))
 
-(defun t3-lc-pick-branch (buffer prefix)
-  "Run C-c C-x b in draft BUFFER choosing the entry starting with PREFIX.
-Return (REF FAILURE LABELS)."
+(defun t3-lc-pick-branch (buffer prefix &optional worktree)
+  "Run C-c C-x b in draft BUFFER choosing the branch starting with PREFIX.
+With WORKTREE, choose a new worktree from it.  Return (REF FAILURE LABELS)."
   (let (labels done ref failure)
     (cl-letf (((symbol-function 'completing-read)
                (lambda (_prompt choices &rest _)
-                 (setq labels (mapcar #'car choices))
-                 (or (seq-find (lambda (l) (string-prefix-p prefix l)) labels) (error "No branch %s in %S" prefix labels)))))
-      (with-current-buffer buffer (t3-shell-choose-branch (lambda (r f) (setq done t ref r failure f)))))
+                 (setq labels (all-completions "" choices))
+                 (if worktree (prog1 "New worktree…" (setq worktree nil))
+                   (or (seq-find (lambda (l) (string-prefix-p prefix l)) labels) (error "No branch %s in %S" prefix labels))))))
+      (with-current-buffer buffer (t3-shell-set-checkout (lambda (r f) (setq done t ref r failure f)))))
     (t3-shell-test-wait "the branch choice" (lambda () done) 60)
     (list ref failure labels)))
 
@@ -157,7 +158,7 @@ Return (REF FAILURE LABELS)."
             (base (t3-lc-git root "rev-parse" "origin/base-src"))
             (shell (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "main")))
                      (t3-shell-new-worktree env project))))
-       (pcase-let ((`(,ref ,failure ,_) (t3-lc-pick-branch shell "origin/base-src")))
+       (pcase-let ((`(,ref ,failure ,_) (t3-lc-pick-branch shell "origin/base-src" t)))
          (unless (and (equal "origin/base-src" ref) (null failure)) (error "Base: %S %S" ref failure)))
        (let ((strategy (t3-lc-strategy shell)))
          (unless (and (equal "worktree" (alist-get 'type strategy)) (equal "origin/base-src" (alist-get 'baseRef strategy)))

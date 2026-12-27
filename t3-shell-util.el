@@ -137,6 +137,15 @@ HISTORY are as in `completing-read'."
   (let ((choice (completing-read prompt collection predicate t nil history default)))
     (if (member choice '(nil "")) (user-error "Nothing chosen") choice)))
 
+(defun t3-shell-table-in-order (collection &optional category)
+  "A completion table of COLLECTION that keeps its order.
+CATEGORY, a symbol, names the kind of its candidates."
+  (lambda (string predicate action)
+    (if (eq action 'metadata)
+        `(metadata ,@(and category `((category . ,category)))
+                   (display-sort-function . identity) (cycle-sort-function . identity))
+      (complete-with-action action collection string predicate))))
+
 ;;;; Evil
 
 (defun t3-shell-refresh-key ()

@@ -107,7 +107,7 @@
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
     t3-shell-summarize-to-parent t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive
-    t3-shell-delete t3-shell-move-thread t3-shell-links-copy-thread-link t3-shell-new-on-branch t3-shell-choose-branch t3-shell-create-branch)
+    t3-shell-delete t3-shell-move-thread t3-shell-links-copy-thread-link t3-shell-new-on-branch t3-shell-set-checkout t3-shell-create-branch)
   "Thread commands that read the shell's session; a viewport runs them there.")
 
 (defun t3-shell-actions--settings-choices (s)
@@ -174,7 +174,7 @@ Commands at point are offered only in the shell, where point is on a row."
            '(("New draft on this thread's branch" t3-shell-new-on-branch)))
          '(("Copy this thread's link" t3-shell-links-copy-thread-link)))
       (when (and (not (plist-get draft :side-parent)) (plist-get draft :project-id))
-        (append '(("Choose this draft's branch" t3-shell-choose-branch))
+        (append '(("Change this draft's checkout: branch or new worktree" t3-shell-set-checkout))
                 (unless (equal "worktree" (alist-get 'type (plist-get draft :workspace-strategy)))
                   '(("Create a branch for this draft" t3-shell-create-branch))))))))
 
@@ -196,10 +196,10 @@ Commands at point are offered only in the shell, where point is on a row."
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
-    ("Destination and model" t3-shell-set-destination t3-shell-choose-branch t3-shell-create-branch t3-shell-set-model
+    ("Destination and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-create-branch t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
-     t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-new-in-project
+     t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read
@@ -339,7 +339,7 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
                `((,(if (plist-get limit :snoozed) "Wake this thread" "Snooze until the usage limit resets")
                   t3-shell-limit-snooze)))))
    (when (and s (t3-shell--movable-draft-p s))
-     '(("Change this draft's destination: server, project, checkout" t3-shell-set-destination)))
+     '(("Change this draft's project" t3-shell-set-destination)))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
@@ -386,7 +386,7 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
    (unless s '(("Choose a project thread or start a new draft" t3-shell-choose-project)))
    (when (and s (t3-shell-session-project-id s)
               (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))
-     '(("New draft in this project (root checkout)" t3-shell-new-in-project)))
+     '(("New thread in this project" t3-shell-new-thread)))
    '(("Switch or resume by thread title" t3-shell-switch)
      ("Search messages and open a live thread" t3-shell-recall)
      ("Search messages and read a transcript" t3-shell-recall-read)

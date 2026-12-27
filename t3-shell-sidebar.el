@@ -1350,37 +1350,26 @@ the shell itself sends a visit only for unseen output."
 (defun t3-shell-sidebar--read-checkout ()
   "One of the scope's checkouts as (ENV . PROJECT-ID).
 Ask when there are several."
-  (let* ((checkouts (delq nil (mapcar (lambda (key) (when-let* ((env (t3-shell-env-by-url (car key)))) (cons env (cdr key))))
-                                      t3-shell-sidebar--scope)))
-         (labels (mapcar (lambda (c)
-                           (format "%s — %s @ %s" (t3-shell-project-name (car c) (cdr c))
-                                   (or (alist-get 'workspaceRoot (t3-shell-project (car c) (cdr c))) "")
-                                   (t3-shell-env-label (car c))))
-                         checkouts))
-         ;; Nicknames need not be unique either.  Bind the choice to its actual
-         ;; environment and project, never look them back up by display name.
-         (choices (cl-mapcar
-                   (lambda (label c)
-                     (cons (if (> (cl-count label labels :test #'equal) 1)
-                               (format "%s [%s, %s]" label (t3-shell-env-url (car c)) (cdr c))
-                             label)
-                           c))
-                   labels checkouts)))
-    (cond ((null checkouts) (user-error "None of these checkouts is connected"))
-          ((null (cdr checkouts)) (car checkouts))
-          (t (cdr (assoc (t3-shell-read-choice "Checkout: " choices) choices))))))
+  (t3-shell-read-checkout
+   "Checkout: "
+   (or (delq nil (mapcar (lambda (key) (when-let* ((env (t3-shell-env-by-url (car key)))) (cons env (cdr key))))
+                         t3-shell-sidebar--scope))
+       (user-error "None of these checkouts is connected"))))
 
-(defun t3-shell-sidebar-new ()
-  "Start a new thread shell.
-In a scoped buffer, use one of its checkouts; else `t3-shell'."
-  (interactive nil t3-shell-sidebar-mode)
+(defun t3-shell-sidebar-new (&optional choose)
+  "Open a draft for a new thread in the project of the row at point.
+Off a row, use one of a scoped buffer's checkouts, else do as
+`t3-shell-new-thread' does in the main window.  With a prefix argument
+\(CHOOSE), pick from every connected server's projects."
+  (interactive "P" t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (if t3-shell-sidebar--scope
-      (let ((checkout (t3-shell-sidebar--read-checkout)))
-        (select-window (t3-shell-sidebar--main-window))
-        (t3-shell-new (car checkout) (cdr checkout) nil t))
+  (let ((target (unless choose
+                  (if-let* ((entry (t3-shell-sidebar--entry-at-point)))
+                      (t3-shell--checkout (car entry) (alist-get 'projectId (cdr entry)))
+                    (and t3-shell-sidebar--scope (t3-shell-sidebar--read-checkout))))))
     (select-window (t3-shell-sidebar--main-window))
-    (call-interactively #'t3-shell)))
+    (if target (t3-shell-new (car target) (cdr target) nil t)
+      (with-current-buffer (window-buffer) (t3-shell--new-here choose)))))
 
 (defun t3-shell-sidebar-search (query)
   "Search thread titles and messages for QUERY and open a match.
@@ -2419,13 +2408,12 @@ for the read and goes again after it."
 (defun t3-shell-sidebar--dispatch-project (&optional choose)
   "(ENV . PROJECT-ID) for a dispatched prompt.
 That is the sidebar row's or the shell's, else one of the scope's checkouts,
-else one read.  With CHOOSE, read them, offering those as the defaults."
+else one read.  With CHOOSE, read it, offering the row's or shell's first."
   (let ((here (t3-shell-sidebar--dispatch-here)))
     (cond ((and here (not choose)) here)
           ((and (not choose) (derived-mode-p 't3-shell-sidebar-mode) t3-shell-sidebar--scope)
            (t3-shell-sidebar--read-checkout))
-          (t (let ((env (t3-shell-read-environment "T3 server: " t nil (car here))))
-               (cons env (alist-get 'id (t3-shell-read-project env (and (eq env (car here)) (cdr here))))))))))
+          (t (t3-shell-read-checkout "Dispatch to: " (t3-shell-checkouts) here)))))
 
 ;;;###autoload
 (defun t3-shell-sidebar-dispatch (prompt &optional choose target)

@@ -34,8 +34,9 @@
 (declare-function t3-shell--rename "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell-retarget-draft "t3-shell")
-(declare-function t3-shell-read-project "t3-shell")
-(declare-function t3-shell-project-for-directory "t3-shell")
+(declare-function t3-shell-read-checkout "t3-shell")
+(declare-function t3-shell-checkouts "t3-shell")
+(declare-function t3-shell--session-checkout "t3-shell")
 (declare-function t3-shell--destination-place "t3-shell")
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
@@ -546,7 +547,11 @@ restore the recorded checkpoint."
 
 (defun t3-shell-new-worktree (env project-id)
   "Open a new draft on ENV in PROJECT-ID that will run in a new worktree.
-The worktree branches off a chosen branch."
+The worktree branches off a chosen branch.  Interactively, it is in the
+project you are in, or in one you choose."
+  (interactive (let ((target (or (when-let* ((here (t3-shell--session-checkout)) ((cdr here))) here)
+                                 (t3-shell-read-checkout "New worktree in: " (t3-shell-checkouts)))))
+                 (list (car target) (cdr target))))
   (t3-shell-new env project-id
                 (list :workspace-strategy (t3-shell-lifecycle--read-worktree-strategy env project-id))
                 t))
@@ -564,6 +569,7 @@ The worktree branches off a chosen branch."
 
 (defun t3-shell-new-scratch (env)
   "Open a new draft on ENV with no project; T3 gives it a scratch workspace."
+  (interactive (list (t3-shell-read-context-environment "Scratch thread on: " current-prefix-arg t)))
   (t3-shell-new env nil nil t))
 
 ;;;; Checkpoint patch
@@ -714,8 +720,8 @@ It runs in the thread's checkout or worktree."
     (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
                   (list :workspace-strategy strategy) t)))
 
-(defun t3-shell-lifecycle--draft-session ()
-  (let ((session (t3-shell-lifecycle--session)))
+(defun t3-shell-lifecycle--draft-session (&optional session)
+  (let ((session (or session (t3-shell-lifecycle--session))))
     (when (t3-shell-session-thread-id session) (user-error "Branches are chosen before the first message"))
     (when (plist-get (t3-shell-session-draft session) :side-parent) (user-error "A side chat runs in its parent's checkout"))
     (unless (plist-get (t3-shell-session-draft session) :project-id) (user-error "This draft has no project"))
@@ -743,43 +749,74 @@ takes REF as its base."
   (when-let* ((buffer (t3-shell-session-buffer session)))
     (when (buffer-live-p buffer) (with-current-buffer buffer (force-mode-line-update)))))
 
-(defun t3-shell-choose-branch (&optional callback)
-  "Choose the draft's branch: check it out, use the worktree it is checked out in,
-or, for a new worktree, use it as the base.  Nothing is sent.  CALLBACK, when
-given, receives (REF FAILURE); interactively a failure is shown."
+(defun t3-shell-lifecycle--switch-ref (session ref strategy done)
+  "Have T3 put draft SESSION on REF, an entry of draft-list-refs.
+STRATEGY is where it runs: REF is checked out there, or used from the
+worktree that has it, or becomes the base of a planned new worktree.
+DONE receives (NAME FAILURE)."
+  (t3-shell-request
+   (t3-shell-session-env session) "draft-switch-ref"
+   `((projectId . ,(plist-get (t3-shell-session-draft session) :project-id)) (refName . ,(alist-get 'name ref))
+     ,@(and (t3-shell-truthy (alist-get 'isRemote ref)) '((remote . t)))
+     ,@(and (equal (alist-get 'type strategy) "worktree") '((base . t)))
+     ,@(when-let* ((path (alist-get 'worktreePath strategy))) `((worktreePath . ,path)))
+     ;; Mentions were searched in the current checkout; T3 refuses to move them elsewhere.
+     ,@(and (> (t3-shell-lifecycle--mention-count session) 0) '((keepCheckout . t))))
+   (lambda (result failure)
+     (if failure (funcall done nil failure)
+       (let ((name (alist-get 'refName result)))
+         (t3-shell-lifecycle--set-strategy
+          session (t3-shell-lifecycle-strategy-after strategy name (alist-get 'worktreePath result)))
+         (funcall done name nil))))))
+
+(defun t3-shell-set-checkout (&optional callback)
+  "Choose where this unsent draft runs, from one list; nothing is sent.
+The list holds the project checkout on its current branch, a new worktree,
+which asks for its base branch, and every branch: that one is checked out,
+or used from the worktree that has it.  CALLBACK, when given, receives
+\(BRANCH FAILURE)."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (let* ((session (t3-shell-lifecycle--draft-session))
+  (let* ((session (t3-shell-lifecycle--movable-draft))
+         (session (t3-shell-lifecycle--draft-session session))
          (env (t3-shell-session-env session))
          (project (plist-get (t3-shell-session-draft session) :project-id))
          (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
-         (base (equal (alist-get 'type strategy) "worktree"))
-         (refs (append (t3-shell-request-sync env "draft-list-refs" `((projectId . ,project)) 20) nil))
-         (choices (mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) ref)) refs))
-         (done (lambda (ref failure)
-                 (cond (callback (funcall callback ref failure))
-                       (failure (message "T3: %s" failure))))))
-    (unless refs (user-error "T3 lists no branches for this project"))
-    (let* ((chosen (or (alist-get 'baseRef strategy) (alist-get 'branch strategy)))
-           (default (car (or (seq-find (lambda (c) (equal chosen (alist-get 'name (cdr c)))) choices)
-                             (seq-find (lambda (c) (t3-shell-truthy (alist-get 'current (cdr c)))) choices))))
-           (ref (cdr (assoc (t3-shell-read-choice (format-prompt (if base "New worktree from" "Branch") default)
-                                                  choices nil default)
-                            choices))))
-      (t3-shell-request
-       env "draft-switch-ref"
-       `((projectId . ,project) (refName . ,(alist-get 'name ref))
-         ,@(and (t3-shell-truthy (alist-get 'isRemote ref)) '((remote . t)))
-         ,@(and base '((base . t)))
-         ,@(when-let* ((path (alist-get 'worktreePath strategy))) `((worktreePath . ,path)))
-         ;; Mentions were searched in the current checkout; T3 refuses to move them elsewhere.
-         ,@(and (> (t3-shell-lifecycle--mention-count session) 0) '((keepCheckout . t))))
-       (lambda (result failure)
-         (if failure (funcall done nil failure)
-           (let ((name (alist-get 'refName result)))
-             (t3-shell-lifecycle--set-strategy
-              session (t3-shell-lifecycle-strategy-after strategy name (alist-get 'worktreePath result)))
-             (unless callback (message "Draft on %s" name))
-             (funcall done name nil))))))))
+         (type (alist-get 'type strategy))
+         (refs (or (append (t3-shell-request-sync env "draft-list-refs" `((projectId . ,project)) 20) nil)
+                   (user-error "T3 lists no branches for this project")))
+         (before (t3-shell-lifecycle--draft-checkout session))
+         (branches (mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) ref)) refs))
+         (current (seq-find (lambda (ref) (t3-shell-truthy (alist-get 'current ref))) refs))
+         (label-of (lambda (name) (car (seq-find (lambda (c) (equal name (alist-get 'name (cdr c)))) branches))))
+         (choices `((,(format "Project checkout%s" (if current (format ", on %s" (alist-get 'name current)) "")) . root)
+                    ("New worktree…" . worktree)
+                    ,@branches))
+         (default (car (or (pcase type
+                             ("worktree" (nth 1 choices))
+                             ((guard (alist-get 'branch strategy)) (assoc (funcall label-of (alist-get 'branch strategy)) choices)))
+                           (car choices))))
+         (choice (cdr (assoc (t3-shell-read-choice (format-prompt "Run in" default)
+                                                   (t3-shell-table-in-order choices) nil default)
+                             choices)))
+         (done (lambda (name failure)
+                 (cond (callback (funcall callback name failure))
+                       (failure (message "T3: %s" failure))
+                       (t (t3-shell-lifecycle--destination-message session before))))))
+    (pcase choice
+      ('root (t3-shell-retarget-draft session env project)
+             (funcall done (alist-get 'name current) nil))
+      ('worktree
+       (let* ((default (funcall label-of (or (alist-get 'baseRef strategy) (alist-get 'name current))))
+              (base (cdr (assoc (t3-shell-read-choice (format-prompt "New worktree from" default)
+                                                      (t3-shell-table-in-order branches) nil default)
+                                branches))))
+         (t3-shell-lifecycle--switch-ref
+          session base
+          `((type . "worktree") (baseRef . ,(alist-get 'baseRef strategy)) (startFromOrigin . :false)) done)))
+      ;; A draft in a worktree of its own switches branches there; a planned one gives way.
+      (ref (t3-shell-lifecycle--switch-ref session ref (unless (equal type "worktree") strategy) done)))))
+
+(define-obsolete-function-alias 't3-shell-choose-branch #'t3-shell-set-checkout "0.4.0")
 
 (defun t3-shell-lifecycle--branchable-draft ()
   "The draft here that can get a new branch, or signal why not."
@@ -838,22 +875,6 @@ worktree and a planned new worktree with the worktree glyph."
         (user-error "This draft is being sent; its destination can no longer change")))
     session))
 
-(defun t3-shell-lifecycle--read-checkout (session env project-id kept)
-  "Read where a draft of PROJECT-ID on ENV runs; return (STRATEGY . CHOOSE-BRANCH).
-KEPT is SESSION's current strategy when it still applies; it is offered first.
-CHOOSE-BRANCH means a branch is chosen next, as `t3-shell-choose-branch' does."
-  (let* ((choices `(,@(and kept `((,(format "Keep %s" (t3-shell-lifecycle-draft-workspace-label session)) . keep)))
-                    ("Project checkout, on its current branch" . root)
-                    ("Choose a branch: check it out, or use its worktree…" . branch)
-                    ("New worktree from a base branch…" . worktree)))
-         (choice (cdr (assoc (completing-read "Checkout: " choices nil t nil nil (caar choices)) choices))))
-    (pcase choice
-      ('keep (list kept))
-      ;; A branch is chosen in the draft's own worktree; a planned worktree has none yet.
-      ('branch (cons (and (not (equal (alist-get 'type kept) "worktree")) kept) t))
-      ('worktree (list (t3-shell-lifecycle--read-worktree-strategy env project-id)))
-      (_ (list nil)))))
-
 (defun t3-shell-lifecycle--draft-checkout (session)
   "What identifies the checkout SESSION's draft runs in."
   (list (t3-shell-session-env session) (plist-get (t3-shell-session-draft session) :project-id)
@@ -887,54 +908,22 @@ They are in its shell, on its compose page or parked behind its view page."
                          mentions (if (= mentions 1) "" "s") (if (= mentions 1) "s" ""))
                ""))))
 
-(defun t3-shell-lifecycle--restore-draft (session env draft)
-  "Put draft SESSION back on ENV with its DRAFT settings.
-A move that was given up half way calls this."
-  (t3-shell-retarget-draft session env (plist-get draft :project-id) (plist-get draft :workspace-strategy))
-  ;; What a move drops (a pull request link, a group) comes back with it.
-  (let ((now (copy-sequence (t3-shell-session-draft session))))
-    (dolist (key '(:pull-request-url :group))
-      (setq now (plist-put now key (plist-get draft key))))
-    (setf (t3-shell-session-draft session) now)))
-
 (defun t3-shell-set-destination ()
-  "Choose where this unsent draft goes: server, project, then checkout.
-The typed prompt, its mentions and staged files stay.  The draft's own
-values are the defaults; on another server the project defaults to the one
-holding the directory the draft was opened from.  Models are reloaded for
-a new server or project.  Nothing is sent."
+  "Choose the project this unsent draft goes to, on any connected server.
+\"No project\" gives it a scratch workspace.  The typed prompt, its mentions
+and staged files stay, and models are reloaded for a new project.  In a new
+project the draft runs in the project checkout; \\[t3-shell-set-checkout]
+changes that.  Nothing is sent."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--movable-draft))
-         (shell (t3-shell-session-buffer session))
          (draft (t3-shell-session-draft session))
-         (here (t3-shell-session-env session))
-         (current (plist-get draft :project-id))
+         (here (t3-shell--session-checkout))
          (before (t3-shell-lifecycle--draft-checkout session))
-         (env (t3-shell-read-environment
-               "Send to T3 server: " t
-               (or (seq-filter #'t3-shell-env-ready-p (t3-shell-connected-environments))
-                   (user-error "No connected T3 server"))
-               here))
-         (directory (or (plist-get draft :origin-directory) (buffer-local-value 'default-directory shell)))
-         (project-id (alist-get 'id (t3-shell-read-project
-                                     env (or (and (eq env here) current)
-                                             (alist-get 'id (cdr (t3-shell-project-for-directory directory env)))))))
-         (kept (and (eq env here) (equal project-id current) (plist-get draft :workspace-strategy)))
-         (checkout (t3-shell-lifecycle--read-checkout session env project-id kept)))
-    (with-current-buffer shell
-      (t3-shell-retarget-draft session env project-id (car checkout))
-      (if (not (cdr checkout))
-          (t3-shell-lifecycle--destination-message session before)
-        ;; The branch list belongs to the new project, so the draft moves first;
-        ;; giving the list up moves it back.
-        (condition-case err
-            (t3-shell-choose-branch
-             (lambda (_ref failure)
-               (if failure (message "T3: %s" failure)
-                 (t3-shell-lifecycle--destination-message session before))))
-          ((quit error)
-           (t3-shell-lifecycle--restore-draft session here draft)
-           (signal (car err) (cdr err))))))))
+         (target (t3-shell-read-checkout "Send to: " (t3-shell-checkouts t) here)))
+    (with-current-buffer (t3-shell-session-buffer session)
+      (t3-shell-retarget-draft session (car target) (cdr target)
+                               (and (equal target here) (plist-get draft :workspace-strategy)))
+      (t3-shell-lifecycle--destination-message session before))))
 
 ;;;; Archived threads
 
@@ -982,7 +971,7 @@ current buffer's server when it has one; with a prefix argument, choose it."
   "e" #'t3-shell-export-plan
   "o" #'t3-shell-open-row-thread
   "t" #'t3-shell-set-destination
-  "b" #'t3-shell-choose-branch
+  "b" #'t3-shell-set-checkout
   "B" #'t3-shell-create-branch
   "n" #'t3-shell-new-on-branch)
 
