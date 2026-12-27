@@ -61,7 +61,7 @@
                                                               (t3-shell-row-list env))))
                              90)
          (setq child (alist-get 'id child))
-         (t3-shell-test-wait "Parent labelled Input" (lambda () (string-match-p "Parent +Input\n.*Side chat needs input" (or (funcall line "Parent") ""))) 30)
+         (t3-shell-test-wait "Parent labelled Input" (lambda () (string-match-p "Parent ▸ +Input\n.*Side chat needs input" (or (funcall line "Parent") ""))) 30)
          (when (string-match-p "Input" (funcall line "Unrelated")) (error "Unrelated shows the side chat's question"))
          (unless (eq 'attention (t3-sidebar-test-section sidebar "Parent")) (error "Parent is not under Needs input"))
          (princ "The side chat's question put Parent under Needs input, labelled Input, detail \"Side chat needs input\"; Unrelated was untouched.\n")

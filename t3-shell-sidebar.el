@@ -30,6 +30,12 @@
   "Initial sidebar layout.  Use V to switch without changing this setting."
   :type '(choice (const inbox) (const sections)))
 
+(defcustom t3-shell-sidebar-folded-sections '(snoozed settled)
+  "Sections that are folded when a sidebar opens.  TAB on the heading unfolds one.
+The pinned threads and the Inbox have no heading, so they never fold."
+  :type '(set (const :tag "Needs input" attention) (const :tag "Completed" idle)
+              (const working) (const snoozed) (const settled)))
+
 (defcustom t3-shell-sidebar-width 42
   "Width of the sidebar window."
   :type 'integer)
@@ -53,9 +59,10 @@
   '((pinned . "Pinned") (attention . "Needs input") (idle . "Completed")
     (inbox . "Inbox") (working . "Working") (snoozed . "Snoozed") (settled . "Settled"))
   "Sections in display order.
-agent-shell-vertico's names; stock's order, where the Working shelf sits below
-the active threads (here Needs input and Completed) and above Snoozed and
-Settled.")
+As in stock, the pinned threads and the Inbox have no heading
+\(`t3-shell-sidebar--headless-p').  The names are agent-shell-vertico's;
+the order is stock's, where the Working shelf sits below the active
+threads (here Needs input and Completed) and above Snoozed and Settled.")
 
 (defconst t3-shell-sidebar--buffer-name "*T3 Sidebar*")
 
@@ -66,6 +73,16 @@ Settled.")
 (defun t3-shell-sidebar--inbox-p ()
   (eq (or t3-shell-sidebar--layout t3-shell-sidebar-layout) 'inbox))
 (defvar-local t3-shell-sidebar--folded nil "Folded section symbols or project keys.")
+
+(defun t3-shell-sidebar--headless-p (key)
+  "Whether section KEY is drawn without a heading, and so never folds."
+  (memq key '(pinned inbox)))
+
+(defun t3-shell-sidebar--folded-p (key)
+  "Whether section or project KEY hides its threads; a filter shows all it matches."
+  (and (not t3-shell-sidebar--filter) (not (t3-shell-sidebar--headless-p key))
+       (member key t3-shell-sidebar--folded)))
+
 (defvar-local t3-shell-sidebar--page-generation 0 "Latest older-page request in this buffer.")
 (defvar-local t3-shell-sidebar--marks nil "Marked rows as (URL . THREAD-ID).")
 (defvar-local t3-shell-sidebar--filter nil "The filter string rows must match (`t3-shell-sidebar-filter-parse'), or nil.")
@@ -398,27 +415,35 @@ instance; `:project' is in the project group's or the checkout's name; each
   (let* ((key (t3-shell-sidebar--key env row))
          (indent (make-string (* 2 depth) ?\s))
          (marked (member key t3-shell-sidebar--marks))
-         (prefix (concat indent (cond (marked (propertize "*" 'face 't3-shell-sidebar-marked))
-                                      (children (if (t3-shell-sidebar--expanded-p key) "▾" "▸"))
-                                      (t " "))
-                         (propertize (t3-shell-sidebar--glyph row) 't3-shell-sidebar-glyph t) " "))
+         ;; A mark takes the glyph's place, so every row starts in the same column.
+         (prefix (concat indent
+                         (propertize (if marked (propertize "*" 'face 't3-shell-sidebar-marked)
+                                       (t3-shell-sidebar--glyph row))
+                                     't3-shell-sidebar-glyph t)
+                         " "))
+         (fold (cond ((not children) "") ((t3-shell-sidebar--expanded-p key) " ▾") (t " ▸")))
          (quiet (t3-shell-sidebar--quiet-p row))
          (label (and (not quiet) (t3-shell-sidebar-status-label row)))
          (age (cond (label (propertize label 'face (t3-shell-sidebar--label-face label)))
                     ((equal (alist-get 'shelf row) "snoozed")
                      (propertize (or (t3-shell-sidebar--until row) "") 'face 't3-shell-dim))
                     (t (propertize (or (t3-shell-sidebar--age row) "") 'face 't3-shell-dim))))
-         (room (max 4 (- width (string-width prefix) (string-width age) 1)))
+         (age (if (equal (alist-get 'shelf row) "pinned")
+                  (concat (propertize "⚲" 'face 't3-shell-dim 'help-echo "Pinned") (if (string-empty-p age) "" " ") age)
+                age))
+         (room (max 4 (- width (string-width prefix) (string-width fold) (string-width age) 1)))
          (title (t3-shell-sidebar--fit (t3-shell-sidebar--title row) room))
          (shelf (alist-get 'shelf row))
          (face (cond (marked 't3-shell-sidebar-marked)
                      (quiet 't3-shell-sidebar-quiet)
                      ((t3-shell-truthy (alist-get 'unread row)) 't3-shell-sidebar-unread))))
     (when face (setq title (propertize title 'face face)))
-    (let* ((head (concat prefix title
-                         (make-string (max 1 (- width (string-width prefix) (string-width title) (string-width age))) ?\s)
+    (let* ((head (concat prefix title fold
+                         (make-string (max 1 (- width (string-width prefix) (string-width title)
+                                                (string-width fold) (string-width age)))
+                                      ?\s)
                          age))
-           (pad (concat indent "    "))
+           (pad (concat indent "  "))
            (detail (and (or (not quiet) (equal shelf "snoozed")) (t3-shell-sidebar-detail row env)))
            (lines (list head)))
       (when (and detail (not (string-empty-p detail)))
@@ -602,7 +627,7 @@ sets it off, and a folded header ends in \" ⋯\"."
   (let* ((unread (seq-count (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
                                              (t3-shell-truthy (alist-get 'unread (cdr e)))))
                             entries))
-         (folded (member key t3-shell-sidebar--folded))
+         (folded (t3-shell-sidebar--folded-p key))
          (count-face 't3-shell-sidebar-header-count)
          (text (concat (propertize label 'face (t3-shell-sidebar--section-face key))
                        (propertize (format " · %d" count) 'face count-face)
@@ -729,7 +754,7 @@ The Actions hint shows only when there is room for it."
              (partial (and (eq key 'settled)
                            (> (seq-count (lambda (e) (equal id (t3-shell-get (cdr e) 'group 'id))) members) count)))
              (waiting (seq-some (lambda (item) (t3-shell-sidebar-needs-you-p (cdar item))) items)))
-        (insert (propertize (format " %s %s · %d%s%s\n" (if closed "▸" "▾") (alist-get 'name group)
+        (insert (propertize (format "%s %s · %d%s%s\n" (if closed "▸" "▾") (alist-get 'name group)
                                     count (if partial "+" "") (if waiting " · Needs input" ""))
                             'face (if waiting 't3-shell-sidebar-section-attention 'bold)
                             't3-shell-sidebar-thread-group token 't3-shell-sidebar-members (mapcar #'car items)
@@ -741,8 +766,9 @@ The Actions hint shows only when there is room for it."
                                                    (eq t3-shell-sidebar--view 'sections) children))
             (insert line)))))))
 
-(defun t3-shell-sidebar--insert-group (group width)
-  "Insert GROUP at WIDTH and return whether another Settled page is needed."
+(defun t3-shell-sidebar--insert-group (group width &optional joined)
+  "Insert GROUP at WIDTH and return whether another Settled page is needed.
+JOINED means the next group follows without a blank line."
   (pcase-let* ((`(,key ,label ,members) group)
                (settled (eq key 'settled))
                (nested (t3-shell-sidebar--nest members))
@@ -752,8 +778,9 @@ The Actions hint shows only when there is room for it."
                (listed (if frontier (t3-shell-sidebar--listed-count nested frontier) roots))
                (limit (and settled (min listed t3-shell-sidebar--settled-limit)))
                (hidden (- total (or limit roots)))
-               (open (not (member key t3-shell-sidebar--folded))))
-    (insert (t3-shell-sidebar--header key label members total))
+               (open (not (t3-shell-sidebar--folded-p key))))
+    (unless (t3-shell-sidebar--headless-p key)
+      (insert (t3-shell-sidebar--header key label members total)))
     (when settled (setq t3-shell-sidebar--more (> hidden 0)))
     (when open
       (dolist (block (t3-shell-sidebar--blocks (t3-shell-sidebar--visible-items nested limit) key))
@@ -764,7 +791,7 @@ The Actions hint shows only when there is room for it."
                                   (t (format "  Show %d more\n" (min 25 hidden))))
                             't3-shell-sidebar-more t 'face 'link 'mouse-face 'highlight
                             'help-echo (or t3-shell-sidebar--page-error "Load older settled threads")))))
-    (insert "\n")
+    (unless joined (insert "\n"))
     (and open frontier (< listed t3-shell-sidebar--settled-limit) (> hidden 0))))
 
 (defun t3-shell-sidebar--line-key ()
@@ -914,8 +941,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
         (insert (propertize (if t3-shell-sidebar--filter "  No thread matches the filter.\n" "  No threads yet.\n")
                             'face 't3-shell-dim)))
       (setq t3-shell-sidebar--more (> (t3-shell-sidebar--unloaded) 0))
-      (dolist (group (t3-shell-sidebar--groups entries))
-        (when (t3-shell-sidebar--insert-group group width) (setq fetch t))))
+      (cl-loop for (group next) on (t3-shell-sidebar--groups entries)
+               ;; The pinned threads head the Inbox.
+               when (t3-shell-sidebar--insert-group group width (eq 'inbox (car next)))
+               do (setq fetch t)))
     (setq header-line-format (t3-shell-mode-line-escape (t3-shell-sidebar--header-line entries offline)))
     (and fetch (not t3-shell-sidebar--loading) (not t3-shell-sidebar--page-error))))
 
@@ -1016,7 +1045,8 @@ Other buffers, such as a file or the sidebar itself, change nothing."
 \\{t3-shell-sidebar-mode-map}"
   (setq truncate-lines t
         buffer-read-only t
-        cursor-type 'bar)
+        cursor-type 'bar
+        t3-shell-sidebar--folded (copy-sequence t3-shell-sidebar-folded-sections))
   (t3-shell-sidebar--track #'t3-shell-sidebar-render)
   (setq-local t3-shell-context-environment-function #'t3-shell-sidebar--context-environment)
   (setq-local revert-buffer-function (lambda (&rest _) (t3-shell-sidebar-refresh))))
@@ -1195,29 +1225,29 @@ Unfold the section and named group it is in."
                 ((> hidden 0) (message "No thread here needs you; %d %s hidden" hidden (if (= hidden 1) "is" "are")))
                 (t (message "No thread needs you"))))
       (pcase-let ((`(,entry . ,(and token `(,section . ,_))) place))
-        (when (or (member section t3-shell-sidebar--folded) (t3-shell-sidebar--group-closed-p token))
+        (when (or (t3-shell-sidebar--folded-p section) (t3-shell-sidebar--group-closed-p token))
           (setq t3-shell-sidebar--folded (remove section t3-shell-sidebar--folded))
           (when (t3-shell-sidebar--group-closed-p token) (t3-shell-sidebar--toggle-token token))
           (t3-shell-sidebar-render))
         (t3-shell-sidebar--goto-key (funcall key entry))))))
 
 (defun t3-shell-sidebar--goto-header ()
-  "Move to the current group's header and return its key."
-  (beginning-of-line)
-  (while (and (not (bobp)) (not (get-text-property (point) 't3-shell-sidebar-group)))
-    (forward-line -1))
-  (or (get-text-property (point) 't3-shell-sidebar-group)
-      (user-error "No section here")))
+  "Move to the current group's header and return its key.
+Return nil, without moving, for a thread listed under no header."
+  (when-let* ((pos (save-excursion
+                     (beginning-of-line)
+                     (while (and (not (bobp)) (not (get-text-property (point) 't3-shell-sidebar-group)))
+                       (forward-line -1))
+                     (and (get-text-property (point) 't3-shell-sidebar-group) (point)))))
+    (goto-char pos)
+    (get-text-property pos 't3-shell-sidebar-group)))
 
 (defun t3-shell-sidebar-toggle-group ()
   "Toggle the children of a parent, or the section or project at point."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (cond
-   ((and t3-shell-sidebar--filter
-         (or (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
-             (get-text-property (line-beginning-position) 't3-shell-sidebar-children)))
-    (user-error "The filter shows every match; clear it to fold"))
+   (t3-shell-sidebar--filter (user-error "The filter shows every match; clear it to fold"))
    ((get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)
     (t3-shell-sidebar--toggle-token (get-text-property (line-beginning-position) 't3-shell-sidebar-thread-group)))
    ((get-text-property (line-beginning-position) 't3-shell-sidebar-children)
@@ -1227,7 +1257,7 @@ Unfold the section and named group it is in."
             (if (member key t3-shell-sidebar--expanded) (delete key t3-shell-sidebar--expanded)
               (cons key t3-shell-sidebar--expanded)))))
    (t
-    (let ((key (t3-shell-sidebar--goto-header)))
+    (let ((key (or (t3-shell-sidebar--goto-header) (user-error "Nothing to fold here"))))
       (setq t3-shell-sidebar--folded
             (if (member key t3-shell-sidebar--folded) (delete key t3-shell-sidebar--folded)
               (cons key t3-shell-sidebar--folded))))))
@@ -1237,12 +1267,14 @@ Unfold the section and named group it is in."
   "Fold all visible groups, or expand them if all are folded."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
+  (when t3-shell-sidebar--filter (user-error "The filter shows every match; clear it to fold"))
   (t3-shell-sidebar--goto-header)
   (let (keys match)
     (save-excursion
       (goto-char (point-min))
       (while (setq match (text-property-search-forward 't3-shell-sidebar-group))
         (push (prop-match-value match) keys)))
+    (unless keys (user-error "Nothing to fold here"))
     (setq t3-shell-sidebar--folded
           (if (seq-every-p (lambda (key) (member key t3-shell-sidebar--folded)) keys)
               (seq-difference t3-shell-sidebar--folded keys)
@@ -2311,10 +2343,10 @@ those get none."
 
 (defun t3-shell-sidebar--draw-jump-label (label)
   "Draw LABEL, a (KEYS . START), and return its overlay.
-Two keys also take the cell before the glyph, so the title does not move."
+Two keys move the rest of the line one cell to the right."
   (pcase-let* ((`(,keys . ,start) label)
                (glyph (text-property-any start (point-max) 't3-shell-sidebar-glyph t))
-               (overlay (make-overlay (- glyph (1- (length keys))) (1+ glyph))))
+               (overlay (make-overlay glyph (1+ glyph))))
     (overlay-put overlay 't3-shell-sidebar-jump-key keys)
     (overlay-put overlay 'display keys)
     (overlay-put overlay 'face 't3-shell-sidebar-jump-key)

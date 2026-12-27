@@ -227,7 +227,7 @@ Optional integrations (opt-in):
 | --- | --- |
 | `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread and asks for the project when none holds the directory; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. The picker's prompt names the server and project. When no project holds the directory, the prompt and the new draft say so; `C-c C-x t` changes the destination. |
 | `M-x t3-shell-toggle` | Hide the shell on this frame, or show this project's most recent one. |
-| `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
+| `M-x t3-shell-sidebar` | Your threads in T3's order: pinned (`⚲`), active, Working, Snoozed and Settled. `V` splits the active threads into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
 | `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]` or `RET` on the last line. Open details with `RET` and the web page with `b`. In details, `c` writes a comment in a buffer (`C-c C-c` posts after a confirmation, `C-c C-k` cancels) that stays until the server accepts it, and `s` changes the state after a confirmation. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |
 | `M-x t3-shell-scheduled-tasks` | List tasks, with times in the server’s time zone. `c` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r`, delete with `D` or open the task’s thread with `o`. |
@@ -478,7 +478,7 @@ With Evil, a card's letters stay Evil's in normal state: `g y`, `g !`, `g n` and
 
 ### Sidebar
 
-The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
+The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. Pinned threads come first and show `⚲`; they and the active threads have no heading. Snoozed and Settled start folded (`t3-shell-sidebar-folded-sections`), and a filter shows its matches in them too. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
 
 **Settled** combines all connected servers, most recently settled first. The displayed age measures time since the last user message or thread update. Both Settled and the project index include older threads outside the loaded page and count each family once. Settled starts with ten parents. Press `]` or `RET` on **Show 25 more** to see the next page. Expanding children keeps every parent on the page.
 
@@ -486,7 +486,7 @@ Press `G` on a thread to group it or the marked threads. On a named group headin
 
 | Sidebar key | Action |
 | --- | --- |
-| `V` | Switch between Inbox and separate Needs input and Completed sections. Set `t3-shell-sidebar-layout` to `sections` to start split. |
+| `V` | Switch between one list of active threads and separate Needs input and Completed sections. Set `t3-shell-sidebar-layout` to `sections` to start split. |
 | `W` | Toggle Working for this session. Grouped threads stay with their group. |
 | `C-c C-r`, `C-c C-e`, `C-c C-u` | Open pull requests, issues or usage. |
 | `/` or `f` | Filter loaded rows by plain words. `status:`, `name:`, `project:`, `agent:` and `output:` limit a word to one field. The project index takes the same words. Empty the prompt to clear the filter. |
