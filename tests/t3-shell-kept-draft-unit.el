@@ -108,6 +108,21 @@
     (should (member "typed later" (t3-shell-kept-draft-test--texts)))
     (should (= 3 (length (t3-shell-kept-draft-test--texts))))))
 
+(ert-deftest t3-shell-kept-draft-parked-behind-history-keeps-its-image ()
+  (t3-shell-kept-draft-test--with-shell
+    (ring-insert t3-shell--input-ring "already sent")
+    (with-current-buffer (save-window-excursion (t3-shell-viewport-compose))
+      (insert "describe the picture")
+      (t3-shell-compose--yank-image 'image/png "pixels")
+      (t3-shell-viewport-compose-previous-input 1)
+      (should (equal "already sent" (buffer-string)))
+      (t3-shell-viewport-previous-page)
+      (kill-buffer))
+    (should (equal '("describe the picture") (t3-shell-kept-draft-test--texts)))
+    (let* ((entry (car (t3-shell-stash-entries)))
+           (file (plist-get (car (plist-get entry :files)) :file)))
+      (should (equal "pixels" (with-temp-buffer (insert-file-contents file) (buffer-string)))))))
+
 (ert-deftest t3-shell-kept-draft-that-cannot-be-stashed-waits-for-a-retry ()
   (t3-shell-kept-draft-test--with-shell
     (let ((t3-shell-compose--unsaved nil))

@@ -876,20 +876,23 @@ After a write error, the recovery entries live in this Emacs session."
 
 ;;;; Drafts whose composer dies
 
-(defun t3-shell-compose--drafts ()
+(defun t3-shell-compose--drafts (&optional parked)
   "The unsent drafts this composer holds, as compositions (:string :files).
-A recalled or queued prompt left as it was is not a draft; the one that a
-recalled prompt hides is."
+Include the PARKED composition, if any.  An unchanged recalled prompt
+gives way to the draft it hides, keeping its attachments."
   (let* ((text (if t3-shell--input-start (t3-shell-prompt-text) ""))
          (history t3-shell-compose--history)
          (hidden (plist-get history :draft))
          (editing t3-shell-compose--editing))
-    (cond ((and history (equal text (plist-get history :shown)))
+    (cond ((and history parked (equal (plist-get parked :string) (plist-get history :shown)))
+           (setq parked (list :string (or hidden "") :files (plist-get parked :files)) hidden nil))
+          ((and history (equal text (plist-get history :shown)))
            (setq text (or hidden "") hidden nil))
           ((and editing (null t3-shell-compose--files) (equal text (plist-get editing :text)))
            (setq text "")))
     (seq-filter (lambda (draft) (or (plist-get draft :files) (not (string-blank-p (or (plist-get draft :string) "")))))
-                (list (list :string text :files t3-shell-compose--files)
+                (list parked
+                      (list :string text :files t3-shell-compose--files)
                       (list :string hidden)
                       (list :string (plist-get editing :stash) :files (plist-get editing :stash-files))))))
 
@@ -897,11 +900,7 @@ recalled prompt hides is."
   "Save to the stash the unsent drafts this composer of SESSION still holds.
 PARKED is one more, a composition or nil.  Its buffer is about to die."
   (when t3-shell-compose-keep-drafts
-    ;; A recalled prompt, left as it was, is no draft on a parked page either.
-    (when (and parked t3-shell-compose--history
-               (equal (plist-get parked :string) (plist-get t3-shell-compose--history :shown)))
-      (setq parked (and (plist-get parked :files) (list :string "" :files (plist-get parked :files)))))
-    (dolist (draft (append (and parked (list parked)) (t3-shell-compose--drafts)))
+    (dolist (draft (t3-shell-compose--drafts parked))
       (t3-shell-compose--stash-or-retain
        (current-buffer)
        (append draft (list :thread (and session (t3-shell-session-thread-id session))
