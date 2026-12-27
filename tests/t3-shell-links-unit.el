@@ -366,6 +366,40 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (should (eq env2 (t3-shell-session-env (t3-shell-buffer-session result))))
       (should (equal "t2" (t3-shell-session-thread-id (t3-shell-buffer-session result)))))))
 
+(ert-deftest t3-shell-links-viewport-menu-resolves-an-unscoped-link-on-its-own-server ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers
+            `(("resolve-thread-link" . ,(lambda (e _params)
+                                          (list `((environmentId . ,(t3-shell-env-id e)) (threadId . "other")))))))
+           (shell (t3-shell-links-unit--shell
+                   env2 "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (text . "See [related](t3-thread://v1/other)")))))
+           (view (with-current-buffer shell (t3-shell-viewport-view))))
+      (t3-shell-links-unit--goto view "related")
+      (with-current-buffer view
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Open link or reference at point")))
+          (call-interactively (key-binding (kbd "C-c C-w")))))
+      (let ((opened (t3-shell-links-unit--spin (lambda () (or (t3-shell-find-session env "other")
+                                                             (t3-shell-find-session env2 "other"))))))
+        (should opened)
+        (should (eq env2 (t3-shell-session-env opened)))))))
+
+(ert-deftest t3-shell-links-viewport-menu-opens-the-prompts-sent-reference ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((shell (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("u1" "user_message" (text . "See [Source](t3-context://v1/thread/c1)")
+                               (context (records ((kind . "thread") (contextId . "c1") (label . "Source")
+                                                  (environmentId . "e2") (threadId . "t2"))))))))
+           (view (with-current-buffer shell (t3-shell-viewport-view))))
+      (t3-shell-links-unit--goto view "See")
+      (with-current-buffer view
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Open link or reference at point")))
+          (call-interactively (key-binding (kbd "C-c C-w")))))
+      (should (t3-shell-find-session env2 "t2")))))
+
 (ert-deftest t3-shell-links-open-at-point-reads-a-written-link ()
   (with-temp-buffer
     (insert "quote: [Assistant quote](t3-citation://v1/abc) and https://example.com")

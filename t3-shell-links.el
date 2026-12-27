@@ -78,8 +78,8 @@ WITH-COMPOSE also accepts a viewport's compose page.  Return nil."
 
 (defun t3-shell-links--home-env ()
   "The environment to ask first.
-That is this shell's when connected, else the first connected one."
-  (let ((session (t3-shell-buffer-session (current-buffer))))
+That is the shell or viewport's server if connected, else the first one."
+  (let ((session (t3-shell-links--buffer-session)))
     (or (and session (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
              (t3-shell-session-env session))
         (car (t3-shell-connected-environments))
@@ -87,9 +87,9 @@ That is this shell's when connected, else the first connected one."
 
 (defun t3-shell-links--prompt-env ()
   "The server to open a prompt link on.
-That is this shell's when connected, else the current buffer's server, else
-one read from the connected servers."
-  (let ((session (t3-shell-buffer-session (current-buffer))))
+Use the shell or viewport's server if connected, else the current buffer's
+server or one read from the connected servers."
+  (let ((session (t3-shell-links--buffer-session)))
     (or (and session (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
              (t3-shell-session-env session))
         (t3-shell-read-context-environment "Open the prompt link on: " nil t))))
@@ -767,7 +767,7 @@ That is a Markdown link's destination, or one written out on this line."
 
 (defun t3-shell-links--references-at-point ()
   "Thread and response records of the prompt at point."
-  (when-let* ((session (t3-shell-buffer-session (current-buffer)))
+  (when-let* ((session (t3-shell-links--buffer-session))
               (row (t3-shell-row-at-point))
               ((equal "user_message" (alist-get 'type (alist-get 'item row))))
               (projected (t3-shell-links--projected session (alist-get 'id (alist-get 'item row)))))
