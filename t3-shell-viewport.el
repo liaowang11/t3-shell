@@ -795,6 +795,7 @@ context when `t3-shell-viewport-key-hints' is set."
            (sep (propertize " ➤ " 'face 't3-shell-dim))
            (context (and t3-shell-viewport-key-hints (t3-shell-viewport--hint-context)))
            (pos t3-shell-viewport--position)
+           (request (and compose (t3-shell-viewport--request-label session)))
            (base (t3-shell--header-parts session))
            (parts
             (append
@@ -807,7 +808,7 @@ context when `t3-shell-viewport-key-hints' is set."
                                              ('provider t)
                                              ('interaction (not (plist-get base :plan)))))
                                          (plist-get base :settings))
-                   :hints (append (and compose (t3-shell-viewport--submit-hints))
+                   :hints (append (and compose (t3-shell-viewport--submit-hints request))
                                   (and context
                                        (mapcar #'t3-shell-viewport--hint-string
                                                (t3-shell-viewport--resolve-hints
@@ -826,7 +827,12 @@ context when `t3-shell-viewport-key-hints' is set."
            (inputs (list width compose parts)))
       (if (equal inputs (car t3-shell-viewport--header-cache))
           (cdr t3-shell-viewport--header-cache)
-        (let ((header (t3-shell--header-layout width parts (and (not compose) t3-shell-viewport--view-steps))))
+        (let* ((steps (cond ((not compose) t3-shell-viewport--view-steps)
+                            ;; A submission that answers or declines is not an ordinary send.
+                            ;; Give up the other hints first and the primary action last.
+                            (request (append (make-list (max 0 (1- (length (plist-get parts :hints)))) 'hint)
+                                             (remq 'hints t3-shell--header-steps) '(hint)))))
+               (header (t3-shell--header-layout width parts steps)))
           (setq t3-shell-viewport--header-cache (cons inputs header))
           header)))))
 
@@ -1120,10 +1126,28 @@ See `t3-shell-markdown-preview-mode'."
   (and (buffer-live-p t3-shell-viewport--shell)
        (buffer-local-value 't3-shell-compose--fresh t3-shell-viewport--shell)))
 
-(defun t3-shell-viewport--submit-hints ()
-  "Hints for this compose page's submit and cancel keys, as shown.
+(defun t3-shell-viewport--request-label (session)
+  "What submitting the compose draft will do to SESSION's pending requests."
+  (when (and (t3-shell-session-thread-id session)
+             (seq-some (lambda (r) (equal (alist-get 'status r) "pending"))
+                       (alist-get 'runtimeRequests (t3-shell-session-projection session)))
+             (not (and (t3-shell--slash-input-p)
+                       (let ((text (t3-shell--input)))
+                         (or (t3-shell-compose-builtin-at-submit text session) (t3-shell-compose-side-question text))))))
+    ;; Match `t3-shell-send-input': files cannot be a text answer or feedback.
+    (if-let* (((not t3-shell-compose--files)) (item (t3-shell--pending-question session)))
+        (if (t3-shell-ui-question-closed-p (car (alist-get 'questions item))) "options only" "answer")
+      (when-let* ((approvals (t3-shell--pending-approvals session)))
+        (cond ((and (not t3-shell-compose--files)
+                    (t3-shell-truthy (t3-shell-get (car approvals) 'responseCapability 'supportsFeedback)))
+               "decline with feedback")
+              ((cdr approvals) "decline all and send")
+              (t "decline and send"))))))
+
+(defun t3-shell-viewport--submit-hints (request)
+  "Name the submit and cancel keys, including the action on a pending REQUEST.
 While the agent works, name what each submit key does: steer or queue."
-  (let* ((actions (and (buffer-live-p t3-shell-viewport--shell)
+  (let* ((actions (and (not request) (buffer-live-p t3-shell-viewport--shell)
                        (not (t3-shell--slash-input-p))
                        (with-current-buffer t3-shell-viewport--shell
                          (and (= t3-shell--input-start (point-max)) (not t3-shell-compose--files)
@@ -1132,7 +1156,7 @@ While the agent works, name what each submit key does: steer or queue."
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
                   `((t3-shell-viewport-compose-submit
-                     . ,(if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit"))))))
+                     . ,(or request (if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit")))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
                                               (append specs '((t3-shell-viewport-compose-cancel . "cancel")))))))

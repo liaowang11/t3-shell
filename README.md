@@ -469,7 +469,9 @@ On the compose page, `C-c C-c` and `M-RET` submit, `C-c C-q` queues, `C-c C-k`
 discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 `M-n` cycle this thread's earlier prompts and `M-r` searches them; the unsent
 draft is kept, and `M-n` past the newest prompt brings it back. `C-c ?` lists
-the keys.
+the keys. When a request is waiting, the header says whether `C-c C-c`
+answers a question, declines a permission with feedback, or declines and sends
+a new message. A file is not a text answer or feedback.
 
 The compose page draws your Markdown as you type it, quoted replies included:
 bold, italics, code, links, headings, lists and quotes look as they do in the
