@@ -320,7 +320,7 @@
         (should (eq two (t3-shell-read-context-environment "Usage on: ")))
         (should-not asked)
         (should (eq two (t3-shell-read-context-environment "Usage on: " t)))
-        (should (equal '("Usage on (default Two (connected)): " . "Two (connected)") asked))
+        (should (equal '("Usage on (default Two): " . "Two") asked))
         ;; A context server outside the candidates is not used.
         (setq asked nil)
         (should (eq one (t3-shell-read-context-environment "Usage on: " nil nil (list one))))
@@ -353,7 +353,7 @@
                    (setq offered (mapcar #'car choices))
                    (car (last offered)))))
         (call-interactively #'t3-shell-disconnect)
-        (should (equal '("One (connected)" "Two (disconnected)" "All servers (2)") offered))
+        (should (equal '("One" "Two (disconnected)" "All servers (2)") offered))
         (should (seq-set-equal-p (list one two) stopped))
         ;; From a buffer about a server: that server, no prompt; C-u chooses.
         (setf (t3-shell-env-wanted one) t (t3-shell-env-wanted two) t)

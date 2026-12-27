@@ -403,8 +403,8 @@ Until you send it, the draft can still change where it goes. `C-c C-x t`
 (`t3-shell-set-destination`), a click on the header's `To:` segment, or the
 entry in `C-c .` shows the same list. `C-c C-x b` (`t3-shell-set-checkout`)
 lists where it runs: the project checkout, a new worktree, which asks for its
-base, or a branch. The typed prompt, its `@` mentions and staged
-attachments stay in place, and the models are reloaded for a new server or
+base, a new branch or an existing one. The typed prompt, its `@` mentions and
+staged attachments stay in place, and the models are reloaded for a new server or
 project: the chosen model is kept when the new project offers it, otherwise
 the project's default is used. A started thread, a side chat and a draft
 that is being sent cannot move.
@@ -441,6 +441,8 @@ are unchanged. For explicit queuing regardless of the profile, use
 ### Viewport
 
 `C-c C-o` switches between a shell and its viewport. Each prompt starts a page.
+A thread has one draft: it moves, with its attachments, to the prompt or the
+compose page when you go there to write.
 A steer stays on the page of the turn it joined, and the page moves to it when
 you send one. On a view page:
 
@@ -450,14 +452,14 @@ you send one. On a view page:
 | `f`, `b`, `<`, `>` | Next, previous, first and newest page. |
 | `RET` | Act on the button, fold or link at point. |
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
-| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). It refuses while a compose or shell draft exists. If the action or pending request changes while you type, it keeps your text as a compose draft for review. |
+| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or pending request changes while you type, your text joins the draft for review. |
 | `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page, or stop the running turn. |
 | `C-c .` | Actions, including finding a message in the thread (the match's page is shown), review work and queued prompts, which run against the viewport's shell. |
 | `?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
 | `g`, `q` | Redraw the page; quit the window. |
 
 Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
-`-yank` put their text in the compose draft, after any parked draft.
+`-yank` put their text on the compose page, after the draft.
 
 On the compose page, `C-c C-c` and `M-RET` submit, `C-c C-q` queues, `C-c C-k`
 discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and

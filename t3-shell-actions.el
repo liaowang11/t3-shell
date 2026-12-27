@@ -408,13 +408,11 @@ A prefix argument is passed on to the chosen command; for example,
   (interactive)
   (let* ((buffer (current-buffer)) (target (t3-shell-actions--target))
          (choices (t3-shell-actions--choices))
-         (session (t3-shell-actions--session))
          ;; Do not send a different draft that arrived during completion.
          ;; Check only the composer, not streamed changes to the transcript.
          (draft (when (seq-some #'caddr choices)
                   (cons (t3-shell-prompt-text)
                         (copy-tree t3-shell-compose--files))))
-         (prompt (if session (format "T3 Actions (%s): " (t3-shell--destination-label session)) "T3 Actions: "))
          (table (t3-shell-actions--table
                  choices
                  (lambda (item)
@@ -422,7 +420,7 @@ A prefix argument is passed on to the chosen command; for example,
                           (key (and action (buffer-live-p buffer) (with-current-buffer buffer
                                              (t3-shell-actions--key (or (nth 2 action) (cadr action)))))))
                      (if key (concat "  " (key-description key)) "")))))
-         (selected (assoc (completing-read prompt table nil t) choices)))
+         (selected (assoc (completing-read "T3 Actions: " table nil t) choices)))
     (when selected
       (unless (and (eq (current-buffer) buffer) (equal target (t3-shell-actions--target))
                    (member selected (t3-shell-actions--choices))

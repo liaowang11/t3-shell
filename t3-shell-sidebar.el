@@ -1826,7 +1826,7 @@ five seconds."
          (current (if (t3-shell-string (alist-get 'autoSettleDisabledAt row)) "Never" "Follow settings")))
     (unless (t3-shell-truthy (alist-get 'canSetAutoSettle row))
       (user-error "This T3 server cannot change one thread's auto-settle behavior"))
-    (let ((choice (completing-read (format "Auto-settle behavior (now %s): " current)
+    (let ((choice (completing-read (format-prompt "Auto-settle" current)
                                    '("Follow settings" "Never") nil t nil nil current)))
       (t3-shell-sidebar--apply (if (equal choice "Never") "Never auto-settles" "Auto-settle follows settings for")
                                "auto-settle" (list entry)
@@ -1869,7 +1869,7 @@ Open the thread at the first match. History pages in as needed (stock's Find in
 thread)."
   (interactive (progn (t3-shell-sidebar--check)
                       (let ((entry (t3-shell-sidebar--entry)))
-                        (list (read-string (format "Find in %s: " (t3-shell-sidebar--title (cdr entry)))) entry)))
+                        (list (read-string "Find in thread: ") entry)))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
@@ -2251,7 +2251,7 @@ While it works or waits, the prompt steers it."
   (interactive nil t3-shell-sidebar-peek-mode)
   (t3-shell-sidebar--check-peek)
   (let* ((session (t3-shell-sidebar--peek-session))
-         (text (string-trim (read-string (format "Reply to %s: " (t3-shell-session-title session))))))
+         (text (string-trim (read-string "Reply: "))))
     (when (string-empty-p text) (user-error "Nothing to send"))
     (t3-shell-sidebar--peek-call "send" `((text . ,text)
                                           ,@(and (memq (car (t3-shell-row-status (t3-shell-session-row session)))
@@ -2456,7 +2456,7 @@ server and project; the row's or shell's are the defaults.
 TARGET is an (ENV . PROJECT-ID) already chosen."
   ;; The project is settled first: rows move while the prompt is typed.
   (interactive (let ((target (t3-shell-sidebar--dispatch-project current-prefix-arg)))
-                 (list (read-string (format "Dispatch to a new thread in %s: "
+                 (list (read-string (format "Dispatch to %s: "
                                             (t3-shell-project-name (car target) (cdr target))))
                        nil target)))
   (when (string-blank-p prompt) (user-error "Type a prompt first"))

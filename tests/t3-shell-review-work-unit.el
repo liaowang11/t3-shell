@@ -20,14 +20,14 @@
     (should (eq command 't3-shell-review-work))
     (call-interactively command)))
 
-(ert-deftest t3-shell-review-work-default-shows-target-and-does-nothing ()
+(ert-deftest t3-shell-review-work-default-does-nothing ()
   (t3-shell-review-test--shell
     (let (opened)
       (cl-letf (((symbol-function 'completing-read)
                  (lambda (prompt options &rest args)
                    (setq opened t)
-                   (dolist (s (list "Shared host label" "Review me" "/host-only/checkout" "feature/review"))
-                     (should (string-search s prompt)))
+                   ;; The header above names the server, thread and branch.
+                   (should (equal "Review work: " prompt))
                    (should (assoc "Settle thread (mark done)" options))
                    (should (assoc "Archive thread (hide from active list)" options))
                    (should-not (rassq 'checkpoint options))
@@ -131,7 +131,7 @@
                 ((symbol-function 'run-at-time) (lambda (_time _repeat f &rest args) (apply f args)))
                 ((symbol-function 'completing-read)
                  (lambda (prompt _options &rest args)
-                   (should (string-search "Review me" prompt))
+                   (should-not (string-search "Review me" prompt))
                    (should (string-search "/host-only/checkout" prompt))
                    (should (equal "Cancel" (nth 4 args)))
                    (nth 4 args)))

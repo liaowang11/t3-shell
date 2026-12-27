@@ -466,8 +466,7 @@ restore the recorded checkpoint."
                                                                         (or (t3-shell-get row 'item 'text) "")))
                                  64 nil nil "…"))
                        (choice (completing-read
-                                (format "Rewind %s on %s to before %s? This prompt and later turns leave this conversation. The prompt returns unsent.%s\nAction: "
-                                        (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
+                                (format "Rewind to before %s? This prompt and later turns leave this conversation. The prompt returns unsent.%s\nAction: "
                                         (if (string-empty-p excerpt) "this prompt" (format "“%s”" excerpt))
                                         (if worktree (format " Restoring %s also discards edits there." worktree)
                                           " Files stay as they are."))
@@ -774,9 +773,9 @@ DONE receives (NAME FAILURE)."
 (defun t3-shell-set-checkout (&optional callback)
   "Choose where this unsent draft runs, from one list; nothing is sent.
 The list holds the project checkout on its current branch, a new worktree,
-which asks for its base branch, and every branch: that one is checked out,
-or used from the worktree that has it.  CALLBACK, when given, receives
-\(BRANCH FAILURE)."
+which asks for its base branch, a new branch, which asks for its name, and
+every branch: that one is checked out, or used from the worktree that has
+it.  CALLBACK, when given, receives (BRANCH FAILURE)."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--movable-draft))
          (session (t3-shell-lifecycle--draft-session session))
@@ -792,6 +791,8 @@ or used from the worktree that has it.  CALLBACK, when given, receives
          (label-of (lambda (name) (car (seq-find (lambda (c) (equal name (alist-get 'name (cdr c)))) branches))))
          (choices `((,(format "Project checkout%s" (if current (format ", on %s" (alist-get 'name current)) "")) . root)
                     ("New worktree…" . worktree)
+                    ;; T3 names the branch of a planned worktree.
+                    ,@(unless (equal type "worktree") '(("New branch…" . branch)))
                     ,@branches))
          (default (car (or (pcase type
                              ("worktree" (nth 1 choices))
@@ -815,6 +816,7 @@ or used from the worktree that has it.  CALLBACK, when given, receives
          (t3-shell-lifecycle--switch-ref
           session base
           `((type . "worktree") (baseRef . ,(alist-get 'baseRef strategy)) (startFromOrigin . :false)) done)))
+      ('branch (t3-shell-create-branch (read-string "New branch: ") callback))
       ;; A draft in a worktree of its own switches branches there; a planned one gives way.
       (ref (t3-shell-lifecycle--switch-ref session ref (unless (equal type "worktree") strategy) done)))))
 

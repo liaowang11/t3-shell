@@ -2130,7 +2130,7 @@ Return the id of the thread it opened."
       (let (acted)
         (cl-letf (((symbol-function 'read-string)
                    (lambda (prompt &rest _)
-                     (should (string-match-p "Title\\|First" prompt))
+                     (should (string-match-p "Title\\|Find in thread" prompt))
                      (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "b" "Second")))
                      (t3-shell-sidebar-render)
                      "words"))

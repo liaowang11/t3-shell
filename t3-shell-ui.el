@@ -1670,7 +1670,7 @@ When an MCP server needs a sign-in, offer it."
 
 (defun t3-shell-ui--remove-queued (run-id text)
   "Remove queued RUN-ID, whose prompt is TEXT, after confirmation."
-  (when (y-or-n-p (format "Remove the queued prompt “%s”? " (t3-shell-ui--first-line text 60)))
+  (when (y-or-n-p (format "Remove “%s”? " (t3-shell-ui--first-line text 40)))
     (t3-shell-queue-action "cancel" run-id)))
 
 (defun t3-shell-ui--queue-block (projection)

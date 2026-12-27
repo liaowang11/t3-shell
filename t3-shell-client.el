@@ -2071,10 +2071,14 @@ that are neither connected nor connecting."
 (defun t3-shell-read-environment (prompt &optional connected-only environments default all)
   "Read an environment with PROMPT; return it.
 A single candidate is returned directly.  Use ENVIRONMENTS if supplied.
+A label names the state of a server that is not connected.
 DEFAULT is the environment offered first.  With ALL, a label such as
 \"All servers\", several candidates also offer that label, which returns `all'."
   (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
-         (labels (mapcar (lambda (env) (format "%s (%s)" (t3-shell-env-label env) (t3-shell-env-state env)))
+         (labels (mapcar (lambda (env)
+                           (concat (t3-shell-env-label env)
+                                   (unless (eq 'connected (t3-shell-env-state env))
+                                     (format " (%s)" (t3-shell-env-state env)))))
                          envs))
          (choices (cl-mapcar (lambda (env label)
                                ;; Nicknames need not be unique across machines.

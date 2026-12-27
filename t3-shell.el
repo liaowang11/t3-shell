@@ -803,11 +803,6 @@ are substituted when the tooltip shows."
                   (or (t3-shell--workspace-label session) (t3-shell--context-workspace session)
                       "checkout unknown")))))
 
-(defun t3-shell--destination-label (session)
-  "Describe SESSION's destination without consulting the editor directory."
-  (string-join (append (t3-shell--destination-place session) (list (t3-shell--one-line (t3-shell-session-title session))))
-               " · "))
-
 (defun t3-shell--movable-draft-p (session)
   "Non-nil when SESSION is an unsent draft whose destination may still change."
   (and (null (t3-shell-session-thread-id session))
@@ -2717,19 +2712,27 @@ INTERACTIVE."
                (not (member (alist-get 'type strategy) '(nil "root")))) nil)
           (project (t3-shell-string (alist-get 'workspaceRoot (t3-shell-project env project)))))))
 
-(defun t3-shell--context-choice (buffer)
-  "Return a host, project, checkout and thread completion entry for BUFFER."
-  (let* ((session (t3-shell-buffer-session buffer))
-         (env (t3-shell-session-env session))
-         (workspace (t3-shell--context-workspace session))
-         (branch (or (t3-shell-string (alist-get 'branch (t3-shell-session-thread session)))
-                     (t3-shell-lifecycle-draft-workspace-label session))))
-    (cons (format "%s · %s · %s%s · %s  [%s]"
-                  (t3-shell-env-label env)
-                  (t3-shell-project-name env (t3-shell-session-project-id session))
-                  (or workspace "unknown checkout") (if branch (concat " (" branch ")") "")
-                  (t3-shell-session-title session) (buffer-name buffer))
-          buffer)))
+(defun t3-shell--context-choices (buffers)
+  "Completion entries (LABEL . BUFFER) for the shells BUFFERS.
+A label names the thread, its project and its branch, the server when there
+are several, and the buffer when nothing else tells two apart."
+  (let* ((sessions (mapcar #'t3-shell-buffer-session buffers))
+         (several (cdr (seq-uniq (mapcar (lambda (session) (t3-shell-env-url (t3-shell-session-env session))) sessions))))
+         (labels (mapcar (lambda (session)
+                           (let ((env (t3-shell-session-env session)))
+                             (string-join
+                              (delq nil (list (t3-shell--one-line (t3-shell-session-title session))
+                                              (t3-shell-project-name env (t3-shell-session-project-id session))
+                                              (t3-shell--workspace-label session)
+                                              (and several (t3-shell-env-label env))))
+                              " · ")))
+                         sessions)))
+    (cl-mapcar (lambda (label buffer)
+                 (cons (if (> (cl-count label labels :test #'equal) 1)
+                           (format "%s  [%s]" label (buffer-name buffer))
+                         label)
+                       buffer))
+               labels buffers)))
 
 (defun t3-shell--target-shell (&optional target create)
   "Use TARGET, this shell, or the only exact local editor checkout match.
@@ -2765,7 +2768,7 @@ holds this directory is a choice too, and the one used when no shell is open."
             ((and (= (length matches) 1)
                   (t3-shell-env-local-p (t3-shell-session-env (t3-shell-buffer-session (car matches)))))
              (car matches))
-            (t (let* ((choices (append (mapcar #'t3-shell--context-choice (append matches (seq-difference shells matches)))
+            (t (let* ((choices (append (t3-shell--context-choices (append matches (seq-difference shells matches)))
                                        (and home
                                             (list (cons (format "New thread · %s · %s" (t3-shell-env-label (car home))
                                                                 (alist-get 'title (cdr home)))

@@ -127,8 +127,8 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
       ('remove-all
        (let* ((session (t3-shell-buffer-session buffer))
               (entries (t3-shell-queue--runs session)))
-         (when (y-or-n-p (format "Remove all %d queued prompt%s of %s? " (length entries)
-                                 (if (cdr entries) "s" "") (t3-shell-session-title session)))
+         (when (y-or-n-p (format "Remove all %d queued prompt%s? " (length entries)
+                                 (if (cdr entries) "s" "")))
            (dolist (entry entries)
              (t3-shell-queue-action "cancel" (alist-get 'id (car entry)))))))
       (_

@@ -52,7 +52,7 @@
               (cl-letf (((symbol-function 'completing-read)
                          (lambda (_prompt choices &rest _)
                            (setq picked (car (rassq other choices)))
-                           (should (string-match-p "pn50 · demo · .* · remote-review" picked))
+                           (should (equal "remote-review · demo · pn50" picked))
                            (should (rassq local choices))
                            picked)))
                 (call-interactively #'t3-shell-stage-region)))
@@ -144,6 +144,17 @@
               (should (equal editing t3-shell-compose--editing))
               (should (equal opening t3-shell-compose--opening-edit))))))
       (with-current-buffer b (setq t3-shell-compose--opening-edit nil)))))
+
+(ert-deftest t3-shell-context-choices-name-only-what-differs ()
+  "The host shows when there are several, the buffer only between equal threads."
+  (t3-shell-context-test--with-buffers
+    (let* ((root temporary-file-directory)
+           (one (t3-shell-context-test--buffer "pn50" "review" root))
+           (tree (t3-shell-context-test--buffer "pn50" "fix" root "/trees/fix")))
+      (should (equal (list (cons "review · demo" one) (cons "fix · demo · ⑂ feature" tree))
+                     (t3-shell--context-choices (list one tree))))
+      (let ((labels (mapcar #'car (t3-shell--context-choices (list one one)))))
+        (should (equal (format "review · demo  [%s]" (buffer-name one)) (car labels)))))))
 
 (ert-deftest t3-shell-context-explicit-send-preserves-active-and-parked-viewport ()
   (t3-shell-context-test--with-buffers

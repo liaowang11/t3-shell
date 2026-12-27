@@ -119,8 +119,7 @@
          (agent (nth 2 (get-text-property (point) 't3-shell-agent))))
     (unless (and (alist-get 'runId agent) (member (alist-get 'status agent) '("running" "waiting" "pending")))
       (user-error "Move to a running subagent"))
-    (when (y-or-n-p (format "Stop %s in %s? " (or (alist-get 'title agent) (alist-get 'id agent))
-                               (t3-shell-session-title session)))
+    (when (y-or-n-p (format "Stop %s? " (or (alist-get 'title agent) (alist-get 'id agent))))
       (t3-shell-session-call session "stop-subagent"
                              `((subagentId . ,(alist-get 'id agent)) (runId . ,(alist-get 'runId agent)))))))
 
