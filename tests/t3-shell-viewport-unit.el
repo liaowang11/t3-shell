@@ -807,6 +807,20 @@
           (should (equal '(2 . 3) (t3-shell-viewport-position)))
           (should (t3-viewport-unit--shows viewport "steered")))))))
 
+(ert-deftest t3-shell-viewport-an-unassigned-steer-keeps-the-pages-run ()
+  (t3-viewport-unit--with-shell
+      (session shell '(((id . "u") (type . "user_message") (runId . "r1") (text . "start"))
+                       ((id . "s1") (type . "user_message") (runId) (inputIntent . "steer") (text . "pending"))
+                       ((id . "s2") (type . "user_message") (runId . "r1")
+                        (inputIntent . "promoted_queued_to_steer") (text . "joined"))
+                       ((id . "s3") (type . "user_message") (runId . "r2") (inputIntent . "steer") (text . "late"))))
+    (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
+      (should (equal '("u" "s3") (mapcar #'car (t3-shell-viewport-pages session))))
+      (t3-shell-viewport-first-page)
+      (should (t3-viewport-unit--shows (current-buffer) "joined"))
+      (should-not (t3-viewport-unit--shows (current-buffer) "late"))
+      (should (equal 2 (nth 2 (t3-shell-viewport--page-inputs)))))))
+
 (ert-deftest t3-shell-viewport-moves-to-a-sent-steer ()
   (let* ((row (lambda (id type text &optional intent)
                 `((id . ,id) (type . ,type) (runId . "r1") (text . ,text) ,@(and intent `((inputIntent . ,intent))))))

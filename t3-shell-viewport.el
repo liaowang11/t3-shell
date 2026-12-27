@@ -193,12 +193,12 @@ Both are set per shell buffer; its viewport pages follow them."
               (buffer-local-value 't3-shell-ui-revealed-message shell))
       (cons t3-shell-ui-tool-visibility t3-shell-ui-revealed-message))))
 
-(defun t3-shell-viewport--page-start-p (item before)
-  "Whether user message ITEM starts a page; BEFORE is the one before it, or nil.
+(defun t3-shell-viewport--page-start-p (item prompt)
+  "Whether ITEM starts a page.  PROMPT began the current page, if any.
 A steer stays on the page of the turn it joined."
-  (not (and before
+  (not (and prompt
             (member (alist-get 'inputIntent item) '("steer" "promoted_queued_to_steer"))
-            (member (alist-get 'runId item) (list nil (alist-get 'runId before))))))
+            (member (alist-get 'runId item) (list nil (alist-get 'runId prompt))))))
 
 (defun t3-shell-viewport--page-style ()
   "Widths and label functions used by cached page blocks."
@@ -228,7 +228,8 @@ when following the newest page, or when the shown page cannot be found."
           (when (and zen (not (alist-get 'runId item)) (equal (alist-get 'type item) "assistant_message"))
             (setq last-unassigned (alist-get 'id item)))
           (when (and (equal (alist-get 'type item) "user_message")
-                     (prog1 (t3-shell-viewport--page-start-p item prompt) (setq prompt item)))
+                     (t3-shell-viewport--page-start-p item prompt))
+            (setq prompt item)
             (when ids
               (cond ((equal (car ids) id) (setq page current found t))
                     ((not found) (setq before current)))
@@ -279,8 +280,9 @@ when following the newest page, or when the shown page cannot be found."
       (cond
        ((equal (car block) "history"))
        ((when-let* ((item (t3-shell-viewport--block-item (cdr block)))
-                    ((equal (alist-get 'type item) "user_message")))
-          (prog1 (t3-shell-viewport--page-start-p item prompt) (setq prompt item)))
+                    ((equal (alist-get 'type item) "user_message"))
+                    ((t3-shell-viewport--page-start-p item prompt)))
+          (setq prompt item))
         (when id (push (cons id (nreverse current)) pages))
         ;; `current' is built newest first; rows before the first prompt lead its page.
         (setq id (car block) current (cons block leading) leading nil))
