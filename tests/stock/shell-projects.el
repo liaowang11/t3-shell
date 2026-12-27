@@ -160,7 +160,12 @@
                              30)
          (when (t3-projects-test-listed scoped unrelated-thread)
            (error "The group listed an unrelated thread"))
-         ;; The first ten Settled parents load automatically, including the older member.
+         ;; Settled starts folded; once open, its first ten parents load, including the older member.
+         (when (t3-projects-test-listed scoped old) (error "Settled is not folded in a project's list"))
+         (with-current-buffer scoped
+           (goto-char (point-min))
+           (search-forward "Settled · ")
+           (t3-shell-sidebar-toggle-group))
          (t3-shell-test-wait "the older member" (lambda () (t3-projects-test-listed scoped old)) 30)
          (when (t3-projects-test-listed scoped foreign-old) (error "Paging the group listed an unrelated settled thread"))
          (t3-stock-snap "02-group-threads" :path "/")
