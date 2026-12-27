@@ -95,14 +95,6 @@
         (list (list (if (t3-shell-session-thread-id session) "Send prompt" "Send first prompt and start thread")
                     send primary))))))
 
-(defun t3-shell-actions--viewport-shell-choices (session)
-  "Shell commands a viewport of SESSION runs in its shell."
-  (when (t3-shell-session-thread-id session)
-    (append (when (fboundp 't3-shell-review-work)
-              '(("Review work in this thread" t3-shell-review-work)))
-            (when (t3-shell--queued-entries (t3-shell-session-projection session))
-              '(("Inspect queued prompts" t3-shell-queue))))))
-
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
     t3-shell-summarize-to-parent t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive
@@ -177,21 +169,26 @@ Commands at point are offered only in the shell, where point is on a row."
                 (unless (equal "worktree" (alist-get 'type (t3-shell-lifecycle-draft-strategy s)))
                   '(("Create a branch for this draft" t3-shell-create-branch))))))))
 
-(defun t3-shell-actions--shell-only-choices (s)
-  "Shell commands for S that act on the shell's own text or view."
-  (append '(("Copy, quote or open a link at point" t3-shell-links-menu))
-          (when (or t3-shell-compose--files (not (string-blank-p (t3-shell--input)))
-                    (progn (require 't3-shell-stash) (t3-shell-stash-entries)))
-            '(("Stash the prompt or restore a stashed one" t3-shell-stash)))
-          (when s '(("Show or hide tool calls" t3-shell-set-tool-visibility)))))
+(defun t3-shell-actions--reading-choices (session)
+  "Actions on the transcript of SESSION's shell or view page."
+  (let ((item (alist-get 'item (get-text-property (point) 't3-shell-row))))
+    (append '(("Copy, quote or open a link at point" t3-shell-links-menu))
+            (when (or (get-text-property (point) 't3-shell-code) (get-text-property (point) 't3-shell-table))
+              '(("Copy the code block or table at point" t3-shell-copy-block)))
+            (when (t3-shell-session-thread-id session)
+              (append '(("Find a message in this thread" t3-shell-find))
+                      (when (or (equal (alist-get 'type item) "user_message")
+                                (and (equal (alist-get 'type item) "assistant_message")
+                                     (equal (alist-get 'status item) "completed")))
+                        '(("Copy the message at point" t3-shell-links-copy-message))))))))
 
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
-     t3-shell-jump-to-request t3-shell-inspect-request-in-shell t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
+     t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
      t3-shell-limit-resume t3-shell-limit-snooze
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
-    ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
-     t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
+    ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
+     t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
@@ -200,7 +197,8 @@ Commands at point are offered only in the shell, where point is on a row."
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
-    ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-export-plan)
+    ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-links-copy-message t3-shell-copy-block
+     t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
      t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect
@@ -342,33 +340,21 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
-   (when (and s (t3-shell-actions--waiting-p s)
-              (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
-     '(("Inspect pending request in owning shell" t3-shell-inspect-request-in-shell)))
+   (when (and s (t3-shell-actions--waiting-p s))
+     '(("Inspect pending request in this thread" t3-shell-jump-to-request)))
+   (when (and s (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode))
+     (t3-shell-actions--reading-choices s))
    (cond
     ((and s (derived-mode-p 't3-shell-mode))
-     (append
-      (when (t3-shell-actions--waiting-p s) '(("Inspect pending request in this thread" t3-shell-jump-to-request)))
-      '(("Go to this thread's prompt" t3-shell-goto-prompt))
-      (t3-shell-actions--submission s)
-      (t3-shell-actions--shell-only-choices s)
-      (when (t3-shell-session-thread-id s)
-        (append '(("Read this transcript without editing" t3-shell-recall-reader)
-                  ("Find a message in this thread" t3-shell-find))
-                (when (fboundp 't3-shell-review-work) '(("Review work in this thread" t3-shell-review-work)))
-                (when (t3-shell--queued-entries (t3-shell-session-projection s))
-                  '(("Inspect queued prompts" t3-shell-queue)))))))
-    ((and s (derived-mode-p 't3-shell-viewport-view-mode))
-     (append '(("Compose a reply to this thread" t3-shell-viewport-reply)
-               ("Follow up from the minibuffer" t3-shell-viewport-follow-up)
-               ("Return to this thread's shell" t3-shell-viewport-toggle))
-             (when (t3-shell-session-thread-id s)
-               '(("Find a message in this thread" t3-shell-find)))
-             (t3-shell-actions--viewport-shell-choices s)))
-    ((and s (derived-mode-p 't3-shell-viewport-compose-mode))
-     (append '(("Return to this thread's shell" t3-shell-viewport-toggle))
-             (t3-shell-actions--submission s)
-             (t3-shell-actions--viewport-shell-choices s)))
+     '(("Go to this thread's prompt" t3-shell-goto-prompt)
+       ("Show or hide tool calls" t3-shell-set-tool-visibility)
+       ("Show available keys" t3-shell-help)))
+    ((and s (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
+     (append (when (derived-mode-p 't3-shell-viewport-view-mode)
+               '(("Compose a reply to this thread" t3-shell-viewport-reply)
+                 ("Follow up from the minibuffer" t3-shell-viewport-follow-up)))
+             '(("Return to this thread's shell" t3-shell-viewport-toggle)
+               ("Show available keys" t3-shell-viewport-help))))
     ((t3-shell-actions--project-row-p)
      '(("Browse threads in this project" t3-shell-projects-open)
        ("New draft in this project" t3-shell-projects-new-thread)
@@ -380,8 +366,17 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
              (when t3-shell-sidebar--scope
                '(("New draft in this sidebar's project scope" t3-shell-sidebar-new)
                  ("Search messages and titles in this sidebar" t3-shell-sidebar-search))))))
-   (when (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
-     '(("Dictate into draft" t3-shell-dictate)))
+   (when (and s (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode))
+     (append (t3-shell-actions--submission s)
+             (when (or t3-shell-compose--files (not (string-blank-p (t3-shell--input)))
+                       (progn (require 't3-shell-stash) (t3-shell-stash-entries)))
+               '(("Stash the prompt or restore a stashed one" t3-shell-stash)))
+             '(("Dictate into draft" t3-shell-dictate))))
+   (when (and s (t3-shell-session-thread-id s))
+     (append '(("Read this transcript without editing" t3-shell-recall-reader))
+             (when (fboundp 't3-shell-review-work) '(("Review work in this thread" t3-shell-review-work)))
+             (when (t3-shell--queued-entries (t3-shell-session-projection s))
+               '(("Inspect queued prompts" t3-shell-queue)))))
    (unless s '(("Choose a project thread or start a new draft" t3-shell-choose-project)))
    (when (and s (t3-shell-session-project-id s)
               (equal (t3-shell-session-env-id s) (t3-shell-env-id (t3-shell-session-env s))))

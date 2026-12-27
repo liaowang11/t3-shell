@@ -50,6 +50,7 @@
                  (lambda (prompt table &rest _)
                    (setq read-prompt prompt)
                    (should (member "Send prompt" (all-completions "" table)))
+                   (should (equal "Go to this thread's prompt" (car (all-completions "" table))))
                    (signal 'quit nil))))
         (should (eq 'quit (condition-case nil (t3-shell-actions) (quit 'quit)))))
       ;; The header above already names the server, project, branch and thread.
@@ -422,9 +423,10 @@
       (let ((labels (t3-actions-test--labels)))
         (dolist (label (append t3-actions-test--thread-labels t3-actions-test--model-labels))
           (should (member label labels)))
-        ;; Point-based and shell-only commands stay in the shell.
+        (should (member "Copy, quote or open a link at point" labels))
+        ;; The view page is not a prompt or a tool visibility picker.
         (dolist (label '("Fork from the response at point" "Rewind to before the prompt at point"
-                         "Copy, quote or open a link at point" "Show or hide tool calls"
+                         "Show or hide tool calls"
                          "Stash the prompt or restore a stashed one"))
           (should-not (member label labels))))
       (should-not calls)

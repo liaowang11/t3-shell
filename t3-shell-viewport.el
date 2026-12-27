@@ -389,7 +389,7 @@ The command runs in the thread's shell, as \\`C-c C-x' does there."
   (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   ;; Hand a prefix argument on to the command, as a prefix keymap does.
   (setq prefix-arg current-prefix-arg)
-  (set-transient-map (t3-shell-viewport--thread-map)))
+  (set-transient-map (t3-shell-viewport--thread-map) nil nil (t3-shell-thread-commands-message)))
 
 (defun t3-shell-viewport--shell-map (map shell)
   "A copy of MAP whose commands run in SHELL.
@@ -629,6 +629,11 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "q" #'quit-window
   "C-c C-c" #'t3-shell-viewport-interrupt
   "C-c C-a" #'t3-shell-jump-to-request
+  "C-c /" #'t3-shell-find
+  "C-c C-w" #'t3-shell-links-menu
+  "C-c M-w" #'t3-shell-links-copy-message
+  "C-c M-c" #'t3-shell-copy-block
+  "C-c ?" #'t3-shell-viewport-help
   "C-c M-f" #'t3-shell-figures-toggle
   "C-c C-o" #'t3-shell-viewport-toggle
   "C-c C-v" #'t3-shell-set-model
@@ -946,7 +951,12 @@ history when it has one."
     (when index
       ;; A history reply should not take us away from the request.
       (setq t3-shell-viewport--pending-earlier nil)
-      (unless (= index (t3-shell-viewport--index pages))
+      (when (or (derived-mode-p 't3-shell-viewport-compose-mode)
+                (/= index (t3-shell-viewport--index pages)))
+        ;; Do not leave the composer unless there really is a card to visit.
+        (when (derived-mode-p 't3-shell-viewport-compose-mode)
+          (t3-shell-viewport--park-draft)
+          (t3-shell-viewport-view-mode))
         (t3-shell-viewport--go index pages)))))
 
 (defun t3-shell-viewport--item-boundary (direction)
@@ -1043,6 +1053,10 @@ With mouse EVENT, run the button at the click."
      (t3-shell-viewport-quote-reply . "Compose a reply quoting the region or response")
      (t3-shell-viewport-follow-up . "Follow up from the minibuffer")
      (t3-shell-jump-to-request . "Go to the pending request")
+     (t3-shell-find . "Find a message in this thread")
+     (t3-shell-links-menu . "Copy, quote or open a link at point")
+     (t3-shell-links-copy-message . "Copy the message at point")
+     (t3-shell-copy-block . "Copy the code block or table at point")
      (t3-shell-figures-toggle . "Toggle the image or diagram at point")
      (t3-shell-request-accept . "Accept the request at point")
      (t3-shell-request-decline . "Decline the request at point")
@@ -1062,6 +1076,8 @@ With mouse EVENT, run the button at the click."
      (t3-shell-viewport-compose-alternate-submit . "Submit with the alternate action")
      (t3-shell-viewport-compose-queue . "Queue behind the running turn")
      (t3-shell-viewport-compose-cancel . "Discard the draft")
+     (t3-shell-jump-to-request . "Go to the pending request; the draft is kept")
+     (t3-shell-stash . "Stash the draft or restore a stashed one")
      (t3-shell-viewport-compose-previous-input . "Previous prompt; the draft is kept")
      (t3-shell-viewport-compose-next-input . "Next prompt, back to the draft")
      (t3-shell-viewport-compose-recall . "Search earlier prompts")
@@ -1167,6 +1183,8 @@ While the agent works, name what each submit key does: steer or queue."
     (define-key map (kbd "M-RET") #'t3-shell-viewport-compose-alternate-submit)
     (define-key map (kbd "M-<return>") #'t3-shell-viewport-compose-alternate-submit)
     (define-key map (kbd "C-c C-q") #'t3-shell-viewport-compose-queue)
+    (define-key map (kbd "C-c C-a") #'t3-shell-jump-to-request)
+    (define-key map (kbd "C-c M-s") #'t3-shell-stash)
     (define-key map (kbd "C-c C-k") #'t3-shell-viewport-compose-cancel)
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
     (define-key map (kbd "M-p") #'t3-shell-viewport-compose-previous-input)

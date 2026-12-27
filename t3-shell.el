@@ -1540,15 +1540,16 @@ Otherwise leave point alone and name the key that goes there."
 
 (defun t3-shell-jump-to-request (&optional quiet)
   "Move point to the latest pending permission or question.
+From a compose page, keep the draft and show the request's page.
 QUIET skips the message."
-  (interactive nil t3-shell-mode t3-shell-viewport-view-mode)
-  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
     (user-error "Open a T3 shell or viewport page first"))
-  (when (derived-mode-p 't3-shell-viewport-view-mode)
+  (when (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
     (t3-shell-viewport--show-request-page))
   (let ((pos nil) (p (point-min)))
     ;; Visit the start of every run of the property; keep the last pending one.
-    (while (< p t3-shell-ui--end)
+    (while (and t3-shell-ui--end (< p t3-shell-ui--end))
       (when (get-text-property p 't3-shell-request) (setq pos p))
       (setq p (next-single-property-change p 't3-shell-request nil t3-shell-ui--end)))
     (cond

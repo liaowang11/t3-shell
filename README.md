@@ -458,8 +458,10 @@ you send one. On a view page:
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
 | `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or pending request changes while you type, your text joins the draft for review. |
 | `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page. `C-c C-c` rejects the permission at point or, elsewhere, stops the running turn. |
-| `C-c .` | Actions, including finding a message in the thread (the match's page is shown), review work and queued prompts, which run against the viewport's shell. |
-| `?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
+| `C-c /` | Find a message in this thread and show its page. |
+| `C-c C-w`, `C-c M-w`, `C-c M-c` | Link actions, copy the message, or copy the code block or table at point. |
+| `C-c .`, `C-c C-x` | Actions, including review work and queued prompts, or thread commands with their keys. |
+| `?`, `C-c ?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
 | `g`, `q` | Redraw the page; quit the window. |
 
 Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
@@ -468,10 +470,11 @@ Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
 On the compose page, `C-c C-c` and `M-RET` submit, `C-c C-q` queues, `C-c C-k`
 discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 `M-n` cycle this thread's earlier prompts and `M-r` searches them; the unsent
-draft is kept, and `M-n` past the newest prompt brings it back. `C-c ?` lists
-the keys. When a request is waiting, the header says whether `C-c C-c`
-answers a question, declines a permission with feedback, or declines and sends
-a new message. A file is not a text answer or feedback.
+draft is kept, and `M-n` past the newest prompt brings it back. `C-c M-s`
+stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
+request on its page. `C-c ?` lists the keys. When a request is waiting, the
+header says whether `C-c C-c` answers a question, declines a permission with
+feedback, or declines and sends a new message. A file is not a text answer or feedback.
 
 The compose page draws your Markdown as you type it, quoted replies included:
 bold, italics, code, links, headings, lists and quotes look as they do in the

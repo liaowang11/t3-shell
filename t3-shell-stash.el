@@ -22,6 +22,7 @@
 (declare-function t3-shell--input "t3-shell")
 (declare-function t3-shell--set-input "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
+(declare-function t3-shell-viewport--live-shell "t3-shell-viewport")
 (declare-function t3-shell-links--input-chips "t3-shell-links")
 (declare-function t3-shell-links-records "t3-shell-links")
 
@@ -140,7 +141,7 @@ makes room.  Returns the entries count."
 (defun t3-shell-stash-prompt ()
   "Set the prompt, its mentions, references and attachments aside.
 This is stock's composer stash."
-  (interactive nil t3-shell-mode)
+  (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
   (t3-shell-stash--require-prompt)
   (let* ((string (t3-shell-prompt-text))
          (files t3-shell-compose--files)
@@ -159,6 +160,10 @@ This is stock's composer stash."
             (truncate-string-to-width (car (split-string (if (string-empty-p text) "(no text)" text) "\n")) 60 nil nil "…")
             (if files (format "  [%s]" (mapconcat (lambda (f) (plist-get f :name)) files ", ")) ""))))
 
+(defun t3-shell-stash--shell ()
+  "Shell holding the saved-draft notice for this composer."
+  (if (derived-mode-p 't3-shell-viewport-compose-mode) (t3-shell-viewport--live-shell) (current-buffer)))
+
 (defun t3-shell-stash--read (prompt)
   "Read a stash entry with PROMPT; this thread's unsent prompt is the default."
   (let* ((entries (or (t3-shell-stash-entries) (user-error "Nothing stashed yet")))
@@ -172,9 +177,8 @@ This is stock's composer stash."
                   (if (eq action 'metadata)
                       '(metadata (display-sort-function . identity) (cycle-sort-function . identity))
                     (complete-with-action action choices string pred))))
-         (default (car (seq-find (lambda (choice) (and t3-shell-compose--stashed
-                                                       (equal t3-shell-compose--stashed (plist-get (cdr choice) :id))))
-                                 choices))))
+         (saved (buffer-local-value 't3-shell-compose--stashed (t3-shell-stash--shell)))
+         (default (and saved (car (seq-find (lambda (choice) (equal saved (plist-get (cdr choice) :id))) choices)))))
     (cdr (assoc (t3-shell-read-choice (concat prompt (if default " (default this thread's): " ": ")) table nil default)
                 choices))))
 
@@ -199,7 +203,7 @@ This is stock's composer stash."
   "Restore stashed ENTRY into the prompt and take it out of the stash."
   (interactive (progn (t3-shell-stash--require-empty-prompt)
                       (list (t3-shell-stash--read "Restore stashed prompt")))
-               t3-shell-mode)
+               t3-shell-mode t3-shell-viewport-compose-mode)
   (t3-shell-stash--require-empty-prompt)
   (let ((missing (seq-remove (lambda (f) (file-readable-p (plist-get f :file))) (plist-get entry :files))))
     (when missing (user-error "Stashed files are gone: %s" (mapconcat (lambda (f) (plist-get f :name)) missing ", "))))
@@ -220,8 +224,9 @@ This is stock's composer stash."
   (t3-shell-stash--save (seq-remove (lambda (e) (equal (plist-get e :id) (plist-get entry :id))) (t3-shell-stash-entries)))
   (unless (plist-get entry :files)
     (t3-shell-stash--drop entry))
-  (when (equal t3-shell-compose--stashed (plist-get entry :id)) (setq t3-shell-compose--stashed nil))
-  (t3-shell-rerender)
+  (with-current-buffer (t3-shell-stash--shell)
+    (when (equal t3-shell-compose--stashed (plist-get entry :id)) (setq t3-shell-compose--stashed nil))
+    (t3-shell-rerender))
   (goto-char (point-max))
   (message "Restored the stashed prompt"))
 
@@ -241,7 +246,7 @@ This is stock's composer stash."
 (defun t3-shell-stash (&optional restore)
   "Stash the prompt, or restore a stashed one when the prompt is empty.
 With a prefix argument, restore even while files are attached."
-  (interactive "P" t3-shell-mode)
+  (interactive "P" t3-shell-mode t3-shell-viewport-compose-mode)
   (t3-shell-stash--require-prompt)
   (if (or restore (and (string-blank-p (t3-shell--input)) (null t3-shell-compose--files)))
       (call-interactively #'t3-shell-stash-restore)
