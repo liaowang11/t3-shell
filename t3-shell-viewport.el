@@ -1181,10 +1181,11 @@ While the agent works, name what each submit key does: steer or queue."
 (defun t3-shell-viewport--park-draft ()
   "Keep the compose page's draft for later."
   (when (derived-mode-p 't3-shell-viewport-compose-mode)
-    (setq t3-shell-viewport--compose-snapshot
-          (and (or (not (string-blank-p (buffer-string))) t3-shell-compose--files)
-               (list :string (buffer-string) :files t3-shell-compose--files :point (point))))
-    (setq t3-shell-compose--files nil)))
+    (let ((text (t3-shell-prompt-text)))
+      (setq t3-shell-viewport--compose-snapshot
+            (and (or (not (string-blank-p text)) t3-shell-compose--files)
+                 (list :string text :files t3-shell-compose--files :point (point)))
+            t3-shell-compose--files nil))))
 
 (defun t3-shell-viewport-park-files ()
   "Put the files staged in this view page with the parked draft."

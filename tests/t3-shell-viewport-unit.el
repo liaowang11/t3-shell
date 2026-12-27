@@ -393,6 +393,20 @@
       (should (looking-at-p "a thought"))
       (setq t3-shell-compose--files nil))))
 
+(ert-deftest t3-shell-viewport-toggle-keeps-the-whole-narrowed-draft ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "prompt" "reply")))
+    (save-window-excursion
+      (switch-to-buffer (with-current-buffer shell (t3-shell-viewport-compose)))
+      (insert "before\ninside\nafter")
+      (narrow-to-region 8 14)
+      (goto-char 10)
+      (t3-shell-viewport-toggle)
+      (should (eq shell (current-buffer)))
+      (should (equal "before\ninside\nafter" (t3-shell--input)))
+      (should (looking-at-p "side"))
+      (t3-shell-viewport-toggle)
+      (should (equal "before\ninside\nafter" (buffer-string))))))
+
 (ert-deftest t3-shell-viewport-draft-stays-out-of-a-queued-edit ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "first reply")))
     (save-window-excursion
