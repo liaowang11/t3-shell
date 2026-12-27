@@ -545,11 +545,13 @@ restore the recorded checkpoint."
 
 ;;;; New drafts: worktree and scratch
 
+;;;###autoload
 (defun t3-shell-new-worktree (env project-id)
   "Open a new draft on ENV in PROJECT-ID that will run in a new worktree.
 The worktree branches off a chosen branch.  Interactively, it is in the
 project you are in, or in one you choose."
-  (interactive (let ((target (or (when-let* ((here (t3-shell--session-checkout)) ((cdr here))) here)
+  (interactive (let ((target (or (when-let* (((require 't3-shell))
+                                             (here (t3-shell--session-checkout)) ((cdr here))) here)
                                  (t3-shell-read-checkout "New worktree in: " (t3-shell-checkouts)))))
                  (list (car target) (cdr target))))
   (t3-shell-new env project-id
