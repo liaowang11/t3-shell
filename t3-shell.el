@@ -1515,11 +1515,15 @@ At an empty prompt, take the suggested next prompt shown there."
   "How long Emacs must have been idle before a new request moves point.
 A key typed for the prompt must never answer a request.")
 
+(defun t3-shell--selected-viewport ()
+  "This shell's viewport when it is selected, or nil."
+  (let ((shown (window-buffer (selected-window))))
+    (and (not (eq shown (current-buffer))) (eq (t3-shell--shell-read) (current-buffer)) shown)))
+
 (defun t3-shell--offer-request ()
   "Move point to a new request when the user is idle at an empty prompt.
 Otherwise leave point alone and name the key that goes there."
-  (if (and (eq (current-buffer) (window-buffer (selected-window)))
-           (t3-shell--in-input-p)
+  (if (and (not (t3-shell--selected-viewport)) (t3-shell--in-input-p)
            (= t3-shell--input-start (point-max))
            (not (use-region-p)) (zerop (minibuffer-depth))
            (not t3-shell-compose--files) (not t3-shell-compose--fresh)
@@ -1533,8 +1537,7 @@ Otherwise leave point alone and name the key that goes there."
 (defun t3-shell--hint-request (text)
   "Say TEXT and the active request key in the shell or its viewport."
   (when (zerop (minibuffer-depth))
-    (when-let* ((shown (or (and (eq (current-buffer) (t3-shell--shell-read)) (window-buffer (selected-window)))
-                           (and (get-buffer-window nil t) (current-buffer)))))
+    (when-let* ((shown (or (t3-shell--selected-viewport) (and (get-buffer-window nil t) (current-buffer)))))
       (with-current-buffer shown
         (message "%s: %s" text (substitute-command-keys "\\[t3-shell-jump-to-request]"))))))
 
