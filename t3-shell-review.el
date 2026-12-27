@@ -57,7 +57,9 @@ Start at the changes of PATH, if given."
 (defun t3-shell-review-work ()
   "Review a thread's changes and choose one separate finishing action.
 Nothing is changed when the menu opens. Return on the default closes it."
-  (interactive nil t3-shell-mode)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  ;; What it opens reads the shell's session.
+  (set-buffer (t3-shell--in-session-shell (current-buffer)))
   (let* ((session (t3-shell-lifecycle--live-session))
          (thread (t3-shell-session-thread session))
          (env (t3-shell-session-env session))

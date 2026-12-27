@@ -34,6 +34,9 @@
 (declare-function t3-shell--in-input-p "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
 (declare-function t3-shell--require-shell "t3-shell")
+(declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell--shell-read "t3-shell")
+(declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
@@ -387,8 +390,10 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
   "Run built-in slash command NAME (model or clear)."
   (pcase name
     ("model" (call-interactively #'t3-shell-set-model))
-    ("clear" (setq t3-shell-compose--fresh t)
-     (t3-shell-rerender))))
+    ;; A compose page completes these too; the session is the shell's.
+    ("clear" (with-current-buffer (t3-shell-session-buffer (t3-shell-current-session))
+               (setq t3-shell-compose--fresh t)
+               (t3-shell-rerender)))))
 
 (defun t3-shell-compose-side-question (text)
   "The question in TEXT when it is `/side QUESTION' or `/btw QUESTION', else nil."
@@ -931,6 +936,15 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
 
 ;;;; Editing a queued prompt
 
+(defun t3-shell-compose--show-prompt ()
+  "Show this shell where its viewport is selected, and take the draft from it."
+  (let ((shell (current-buffer))
+        (shown (window-buffer (selected-window))))
+    (when (and (not (eq shell shown)) (eq shell (t3-shell--shell-read)))
+      (with-current-buffer shown (t3-shell-viewport--give-draft shell))
+      (switch-to-buffer shell)
+      (set-buffer shell))))
+
 (defun t3-shell-queue-edit (run-id)
   "Edit queued prompt RUN-ID in the prompt; RET saves it, \\[t3-shell-cancel-edit] cancels."
   (let ((session t3-shell--session) (buffer (current-buffer)))
@@ -948,6 +962,7 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
                    (setq t3-shell-compose--opening-edit nil)
                    (cond (failure (message "T3: %s" failure))
                          ((eq session t3-shell--session)
+                          (t3-shell-compose--show-prompt)
                           (setq t3-shell-compose--editing
                                 (list :run-id run-id :saving nil :updated-at (alist-get 'updatedAt result)
                                       :text (or (alist-get 'text result) "")

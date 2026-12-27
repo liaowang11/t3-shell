@@ -100,9 +100,9 @@
   (t3-shell--completion-table candidates 't3-shell-queued-prompt #'t3-shell-queue--annotate))
 
 (defun t3-shell-queue--shell ()
-  "The shell to act on: the current one, or one with a queue picked by the user."
-  (if (t3-shell-buffer-session (current-buffer))
-      (current-buffer)
+  "The shell to act on: this buffer's, or one with a queue picked by the user."
+  (if (ignore-errors (t3-shell-current-session))
+      (t3-shell--in-session-shell (current-buffer))
     (let ((queued (seq-filter (lambda (b) (t3-shell-queue--runs (t3-shell-buffer-session b))) (t3-shell-buffers))))
       (pcase (length queued)
         (0 (user-error "No T3 Shell has queued prompts"))

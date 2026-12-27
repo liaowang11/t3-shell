@@ -1625,7 +1625,7 @@
                          t3-shell-viewport-compose-next-input t3-shell-viewport-compose-recall
                          t3-shell-viewport-follow-up t3-shell-viewport-interrupt t3-shell-viewport-thread-commands
                          t3-shell-viewport-toggle-fold t3-shell-viewport-press t3-shell-viewport-return
-                         t3-shell-viewport-help t3-shell-viewport-queue t3-shell-viewport-review-work
+                         t3-shell-viewport-help
                          t3-shell-viewport-view t3-shell-viewport-compose t3-shell-viewport-toggle))
         (should (command-modes command))
         (should-error (call-interactively command) :type 'user-error)))

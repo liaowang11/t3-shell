@@ -665,6 +665,8 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   (setq-local t3-shell-context-environment-function #'t3-shell-viewport--context-env)
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (setq-local t3-shell-ui-item-boundary-function #'t3-shell-viewport--item-boundary)
+  (add-hook 'window-selection-change-functions #'t3-shell--visit-shown nil t)
+  (add-hook 'window-buffer-change-functions #'t3-shell--visit-shown nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 ;;;; Header
@@ -1112,6 +1114,11 @@ See `t3-shell-markdown-preview-mode'."
   :type 'boolean
   :group 't3-shell)
 
+(defun t3-shell-viewport--fresh-p ()
+  "Non-nil when /clear made this thread's next message start a fresh session."
+  (and (buffer-live-p t3-shell-viewport--shell)
+       (buffer-local-value 't3-shell-compose--fresh t3-shell-viewport--shell)))
+
 (defun t3-shell-viewport--submit-hints ()
   "Hints for this compose page's submit and cancel keys, as shown.
 While the agent works, name what each submit key does: steer or queue."
@@ -1123,7 +1130,8 @@ While the agent works, name what each submit key does: steer or queue."
          (specs (if actions
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
-                  '((t3-shell-viewport-compose-submit . "submit")))))
+                  `((t3-shell-viewport-compose-submit
+                     . ,(if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit"))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
                                               (append specs '((t3-shell-viewport-compose-cancel . "cancel")))))))
@@ -1172,6 +1180,8 @@ While the agent works, name what each submit key does: steer or queue."
   (when t3-shell-viewport-markdown-preview (t3-shell-markdown-preview-mode 1))
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
+  (add-hook 'window-selection-change-functions #'t3-shell--visit-shown nil t)
+  (add-hook 'window-buffer-change-functions #'t3-shell--visit-shown nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 (defun t3-shell-viewport--completion-at-point ()
@@ -1380,9 +1390,16 @@ MODE `queue' queues it behind the running turn."
   (t3-shell-viewport-compose-send "queue"))
 
 (defun t3-shell-viewport-compose-cancel ()
-  "Discard the compose page's draft and return to reading."
+  "Discard the compose page's draft and return to reading.
+After /clear, first keep the current session and the draft."
   (interactive nil t3-shell-viewport-compose-mode)
   (t3-shell-viewport--ensure-compose)
+  (if (t3-shell-viewport--fresh-p)
+      (with-current-buffer t3-shell-viewport--shell (t3-shell-cancel-edit))
+    (t3-shell-viewport--discard-draft)))
+
+(defun t3-shell-viewport--discard-draft ()
+  "Ask, then drop the compose page's draft and return to reading."
   (when (and (or t3-shell-compose--files (not (string-blank-p (buffer-string)))
                  (not (string-blank-p (or (plist-get t3-shell-compose--history :draft) ""))))
              (not (y-or-n-p "Discard this draft? ")))
@@ -1540,18 +1557,8 @@ is; a send that is refused adds TEXT to the compose draft."
 
 ;;;; Shell commands, run from the viewport
 
-(defun t3-shell-viewport-queue ()
-  "Pick one of this viewport's shell's queued prompts and act on it.
-Editing one opens it in the shell's prompt, as the queue's Edit button does."
-  (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (call-interactively #'t3-shell-queue)))
-
-(defun t3-shell-viewport-review-work ()
-  "Review the work of this viewport's thread; see `t3-shell-review-work'."
-  (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (call-interactively #'t3-shell-review-work)))
+(define-obsolete-function-alias 't3-shell-viewport-queue #'t3-shell-queue "0.4.0")
+(define-obsolete-function-alias 't3-shell-viewport-review-work #'t3-shell-review-work "0.4.0")
 
 ;;;; Entry points and the shell <-> viewport toggle
 

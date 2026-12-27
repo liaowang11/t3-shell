@@ -99,9 +99,9 @@
   "Shell commands a viewport of SESSION runs in its shell."
   (when (t3-shell-session-thread-id session)
     (append (when (fboundp 't3-shell-review-work)
-              '(("Review work in this thread" t3-shell-viewport-review-work)))
+              '(("Review work in this thread" t3-shell-review-work)))
             (when (t3-shell--queued-entries (t3-shell-session-projection session))
-              '(("Inspect queued prompts" t3-shell-viewport-queue))))))
+              '(("Inspect queued prompts" t3-shell-queue))))))
 
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
@@ -189,9 +189,9 @@ Commands at point are offered only in the shell, where point is on a row."
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
      t3-shell-jump-to-request t3-shell-inspect-request-in-shell t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
      t3-shell-limit-resume t3-shell-limit-snooze
-     t3-shell-queue t3-shell-viewport-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
+     t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader t3-shell-find t3-shell-review-work
-     t3-shell-viewport-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
+     t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)

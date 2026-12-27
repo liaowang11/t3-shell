@@ -1148,13 +1148,21 @@ A launched thread that never ran shows its shelf, as stock does."
 
 ;;;; Visiting (marks a thread read only when its buffer is really shown)
 
+(defun t3-shell--shell-read ()
+  "The live shell the selected window shows, itself or as its viewport."
+  (with-current-buffer (window-buffer (selected-window))
+    (let ((shell (if (derived-mode-p 't3-shell-mode) (current-buffer)
+                   (bound-and-true-p t3-shell-viewport--shell))))
+      (and (buffer-live-p shell) shell))))
+
 (defun t3-shell--maybe-visit (&rest _)
+  "Mark this shell's thread read when the selected window shows it."
   (when-let* ((session t3-shell--session)
               (row (t3-shell-session-row session)))
     (when (and (or (t3-shell-truthy (alist-get 'unread row))
                    ;; A woken thread is visited when shown, as stock clears Woke.
                    (and (fboundp 't3-shell-sidebar-woke-p) (t3-shell-sidebar-woke-p row)))
-               (eq (window-buffer (selected-window)) (current-buffer))
+               (eq (t3-shell--shell-read) (current-buffer))
                (not (minibufferp (window-buffer (selected-window))))
                ;; Nobody reads a thread that finishes while Emacs is in the background.
                (frame-focus-state)
@@ -1162,12 +1170,12 @@ A launched thread that never ran shows its shelf, as stock does."
       (setf (alist-get 'unread row) :false)
       (t3-shell-session-call session "thread-organize" '((action . "visit")) #'ignore))))
 
-(defun t3-shell--visit-on-focus ()
-  "Mark the selected window's thread read when its frame gets the focus."
-  (with-current-buffer (window-buffer (selected-window))
-    (when (derived-mode-p 't3-shell-mode) (t3-shell--maybe-visit))))
+(defun t3-shell--visit-shown (&rest _)
+  "Mark the thread the selected window shows read, on any of its pages."
+  (when-let* ((shell (t3-shell--shell-read)))
+    (with-current-buffer shell (t3-shell--maybe-visit))))
 
-(add-function :after after-focus-change-function #'t3-shell--visit-on-focus)
+(add-function :after after-focus-change-function #'t3-shell--visit-shown)
 
 ;;;; Input
 
