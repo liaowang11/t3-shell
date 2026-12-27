@@ -317,13 +317,11 @@ A draft that cannot take it now leaves the summary where it was written."
                                             (t3-shell-lifecycle--summary-heading
                                              (t3-shell-truthy (t3-shell-get (t3-shell-session-thread session) 'lineage 'sideChat))
                                              (t3-shell-session-title session))
-                                            (string-trim text)))
+                                            (string-trim text))
+                              nil nil here)
       (user-error (user-error "The summary stays in \"%s\": %s"
                               (t3-shell-session-title session) (error-message-string err))))
     (if (not here) (message "The summary is in the draft of %s" (buffer-name shell))
-      (t3-shell--display-buffer shell)
-      (dolist (window (get-buffer-window-list shell nil t))
-        (set-window-point window (with-current-buffer shell (point-max))))
       (message "The summary is in this draft; nothing was sent"))))
 
 ;;;; Title, archive, delete

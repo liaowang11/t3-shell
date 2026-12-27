@@ -156,6 +156,31 @@
       (let ((labels (mapcar #'car (t3-shell--context-choices (list one one)))))
         (should (equal (format "review · demo  [%s]" (buffer-name one)) (car labels)))))))
 
+(ert-deftest t3-shell-context-stage-appends-to-active-and-parked-draft ()
+  "The shell shown after staging has the entire draft, ready to send."
+  (t3-shell-context-test--with-buffers
+    (let* ((shell (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory))
+           (view (t3-shell-viewport-buffer shell))
+           (files '((:path "image.png"))))
+      (unwind-protect
+          (dolist (park '(nil t))
+            (with-current-buffer view
+              (t3-shell-viewport--enter-compose)
+              (insert "Explain")
+              (setq t3-shell-compose--files files)
+              (when park (t3-shell-viewport-previous-page)))
+            (with-temp-buffer
+              (insert "selection")
+              (should (eq shell (t3-shell-stage-region (point-min) (point-max) shell))))
+            (with-current-buffer shell
+              (should (string-prefix-p "Explain\n" (t3-shell--input)))
+              (should (string-suffix-p "\nselection\n```\n" (t3-shell--input)))
+              (should (equal files t3-shell-compose--files))
+              (setq t3-shell-compose--files nil)
+              (t3-shell--set-input ""))
+            (should-not (t3-shell--context-viewport-draft-p shell)))
+        (kill-buffer view)))))
+
 (ert-deftest t3-shell-context-explicit-send-preserves-active-and-parked-viewport ()
   (t3-shell-context-test--with-buffers
     (let* ((b (t3-shell-context-test--buffer "127.0.0.1" "review" temporary-file-directory))

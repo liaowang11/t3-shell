@@ -2796,6 +2796,7 @@ holds this directory is a choice too, and the one used when no shell is open."
                  (if (functionp picked) (funcall picked) picked))))))))
 
 (declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
+(declare-function t3-shell-viewport--give-draft "t3-shell-viewport" (shell))
 
 (defun t3-shell--context-viewport-draft-p (shell)
   "Whether SHELL's existing viewport has an active or parked draft."
@@ -2821,15 +2822,23 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
          (text (or (let ((t3-shell-context-mapped-root (t3-shell--mapped-root (t3-shell-buffer-session shell))))
                      (funcall context (t3-shell--context-workspace (t3-shell-buffer-session shell))))
                    (user-error "Nothing here to put in a prompt"))))
-    (t3-shell--stage-text shell text send prompt)
-    (t3-shell--display-buffer shell)
-    ;; The window has its own point: go on typing after the context.
-    (dolist (window (get-buffer-window-list shell nil t))
-      (set-window-point window (with-current-buffer shell (point-max))))
+    (t3-shell--stage-text shell text send prompt t)
     shell))
 
-(defun t3-shell--stage-text (shell text &optional send prompt)
-  "Append TEXT to SHELL's draft without showing it, or SEND it after PROMPT."
+(defun t3-shell--stage-composer (shell show)
+  "Return the composer for SHELL's draft, moving it to SHELL for SHOW.
+Leave an open compose page in place for background additions."
+  (if-let* (((featurep 't3-shell-viewport)) (view (t3-shell-viewport-buffer shell t)))
+      (with-current-buffer view
+        (if (and (not show) (derived-mode-p 't3-shell-viewport-compose-mode))
+            view
+          (t3-shell-viewport--give-draft shell)
+          shell))
+    shell))
+
+(defun t3-shell--stage-text (shell text &optional send prompt show)
+  "Append TEXT to SHELL's draft, or SEND it after PROMPT.
+With SHOW, display SHELL at the end of the prompt afterwards."
   (when (and send (not (t3-shell-env-ready-p (t3-shell-session-env (t3-shell-buffer-session shell)))))
     (user-error "This server is not connected; nothing sent"))
   (with-current-buffer shell
@@ -2844,7 +2853,8 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
       (user-error "Target already has a draft; use t3-shell-stage-region to append without sending"))
     (when (and send (or (t3-shell--pending-question t3-shell--session)
                         (t3-shell--pending-approvals t3-shell--session)))
-      (user-error "Resolve the pending request first; nothing sent"))
+      (user-error "Resolve the pending request first; nothing sent")))
+  (with-current-buffer (if send shell (t3-shell--stage-composer shell show))
     (save-restriction
       (widen)
       (goto-char (point-max))
@@ -2854,7 +2864,12 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
       ;; The next words must not end up on a closing fence.
       (unless (or send (string-suffix-p "\n" text))
         (insert (if (string-search "\n" text) "\n" " "))))
-    (when send (t3-shell-send-input))))
+    (when send (t3-shell-send-input)))
+  (when show
+    (t3-shell--display-buffer shell)
+    ;; The window has its own point: go on typing after the context.
+    (dolist (window (get-buffer-window-list shell nil t))
+      (set-window-point window (with-current-buffer shell (point-max))))))
 
 ;;;###autoload
 (defun t3-shell-insert-context (&optional target)

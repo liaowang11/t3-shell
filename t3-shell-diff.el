@@ -17,7 +17,7 @@
 (require 't3-shell-session)
 
 (declare-function t3-shell--follow-source-link "t3-shell" (dest env owner-id source &optional own-session))
-(declare-function t3-shell--stage-text "t3-shell" (shell text))
+(declare-function t3-shell--stage-text "t3-shell" (shell text &optional send prompt show))
 (declare-function evil-define-key* "ext:evil-core" (state keymap key def &rest bindings))
 
 (define-obsolete-variable-alias 't3-shell-checkpoint-files 't3-shell-diff-files "0.4.0")

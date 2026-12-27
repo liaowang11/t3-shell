@@ -113,6 +113,29 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
           (call-interactively #'t3-shell-diff-goto-source)
           (should (equal (list (cdr case) "h" "th" session) (car opened))))))))
 
+(ert-deftest t3-shell-diff-comment-joins-the-draft-being-composed ()
+  "Returning from the diff to compose and sending includes the comment."
+  (require 't3-shell-viewport)
+  (t3-shell-diff-unit--with-diff
+    (t3-shell-diff-unit--reply requests)
+    (let ((view (t3-shell-viewport-buffer shell)) sent)
+      (unwind-protect
+          (progn
+            (with-current-buffer view
+              (t3-shell-viewport--enter-compose)
+              (insert "Please fix this"))
+            (goto-char (point-min)) (search-forward "+new eleven")
+            (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Use a constant")))
+              (call-interactively #'t3-shell-diff-comment))
+            (should (eq diff (current-buffer)))
+            (with-current-buffer view
+              (cl-letf (((symbol-function 't3-shell-send-input)
+                         (lambda (&rest _) (setq sent (t3-shell--input)) (t3-shell--set-input ""))))
+                (t3-shell-viewport-compose-submit)))
+            (should (equal "Please fix this\n@src/one file.el:L11\n```diff\n+new eleven\n```\nUse a constant\n" sent))
+            (should (string-empty-p (with-current-buffer shell (t3-shell--input)))))
+        (kill-buffer view)))))
+
 (ert-deftest t3-shell-diff-comments-gather-in-the-threads-draft ()
   "Comments name the file and lines, quote the diff, and send nothing."
   (t3-shell-diff-unit--with-diff
