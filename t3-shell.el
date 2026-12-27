@@ -549,7 +549,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
   "Provider instance id of SESSION's active model selection, or nil."
   (t3-shell-string (alist-get 'instanceId (car (t3-shell--settings session)))))
 
-(defun t3-shell--status-blocks (session)
+(defun t3-shell--status-blocks (session &optional viewport)
+  "Notices for SESSION.  Its VIEWPORT shares the shell's timer, not its prompt."
   (let ((env (t3-shell-session-env session)) (blocks '()))
     (let ((idx 0)
           (active-instance (t3-shell--provider-instance-id session)))
@@ -584,20 +585,20 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
                                          (substitute-command-keys "  (\\[t3-shell-reconnect-now] retries now)"))))
                               'face 't3-shell-failed))
             blocks))
-    (when (and (t3-shell-session-projection session) (t3-shell-session-failure session))
+    (when (and (or viewport (t3-shell-session-projection session)) (t3-shell-session-failure session))
       (push (cons "failure" (propertize (format "  ✗ %s\n\n" (t3-shell-session-failure session)) 'face 't3-shell-failed)) blocks))
     (when-let* ((move (t3-shell-requests-move-block session)))
       (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
-    (when-let* ((compose (t3-shell-compose-block)))
+    (when-let* ((compose (and (not viewport) (t3-shell-compose-block))))
       (push (cons "compose" compose) blocks))
     ;; Stock keeps counting while the run waits on a request.
     (let ((counting (or (eq (t3-shell-session-status session) 'working)
                         (and (eq (t3-shell-session-status session) 'blocked) (t3-shell--active-run-start session)))))
       (when-let* ((work (t3-shell--background-lines session))) (push (cons "background" work) blocks))
       (when counting (push (cons "working" (t3-shell--working-line session)) blocks))
-      (t3-shell--working-timer counting))
+      (unless viewport (t3-shell--working-timer counting)))
     (nreverse blocks)))
 
 (defun t3-shell--background-lines (session)
@@ -647,16 +648,23 @@ It counts from the active run's start."
     (cancel-timer t3-shell--tick-timer)
     (setq t3-shell--tick-timer nil))))
 
+(defun t3-shell--update-working-line (line)
+  "Rewrite just the working LINE if this buffer is showing it."
+  (when-let* ((entry (seq-find (lambda (block) (equal (car block) "working")) t3-shell-ui--blocks)))
+    (unless (equal-including-properties (cadr entry) line)
+      (t3-shell-ui-update (mapcar (lambda (block) (cons (car block) (if (eq block entry) line (cadr block))))
+                                  t3-shell-ui--blocks)))))
+
 (defun t3-shell--tick ()
-  "Rewrite only the working line, reusing the other rendered blocks."
+  "Update the elapsed time in the shell and its reading page."
   (if (not (and t3-shell--session (memq (t3-shell-session-status t3-shell--session) '(working blocked))))
       (t3-shell--working-timer nil)
-    (let ((line (t3-shell--working-line t3-shell--session))
-          (blocks (mapcar (lambda (entry) (cons (nth 0 entry) (nth 1 entry))) t3-shell-ui--blocks)))
-      (when-let* ((cell (assoc "working" blocks)))
-        (unless (equal-including-properties (cdr cell) line)
-          (setcdr cell line)
-          (t3-shell-ui-update blocks))))))
+    (let ((line (t3-shell--working-line t3-shell--session)))
+      (t3-shell--update-working-line line)
+      (when-let* (((featurep 't3-shell-viewport)) (view (t3-shell-viewport-buffer (current-buffer) t)))
+        (with-current-buffer view
+          (when (derived-mode-p 't3-shell-viewport-view-mode)
+            (t3-shell--update-working-line line)))))))
 
 ;;;; Header and mode line
 
@@ -1510,7 +1518,8 @@ A key typed for the prompt must never answer a request.")
 (defun t3-shell--offer-request ()
   "Move point to a new request when the user is idle at an empty prompt.
 Otherwise leave point alone and name the key that goes there."
-  (if (and (t3-shell--in-input-p)
+  (if (and (eq (current-buffer) (window-buffer (selected-window)))
+           (t3-shell--in-input-p)
            (= t3-shell--input-start (point-max))
            (not (use-region-p)) (zerop (minibuffer-depth))
            (not t3-shell-compose--files) (not t3-shell-compose--fresh)
@@ -1522,9 +1531,12 @@ Otherwise leave point alone and name the key that goes there."
     (t3-shell--hint-request "Your answer is needed")))
 
 (defun t3-shell--hint-request (text)
-  "Say TEXT and the key that goes to the request, when this shell is shown."
-  (when (and (get-buffer-window nil t) (zerop (minibuffer-depth)))
-    (message "%s: %s" text (substitute-command-keys "\\[t3-shell-jump-to-request]"))))
+  "Say TEXT and the active request key in the shell or its viewport."
+  (when (zerop (minibuffer-depth))
+    (when-let* ((shown (or (and (eq (current-buffer) (t3-shell--shell-read)) (window-buffer (selected-window)))
+                           (and (get-buffer-window nil t) (current-buffer)))))
+      (with-current-buffer shown
+        (message "%s: %s" text (substitute-command-keys "\\[t3-shell-jump-to-request]"))))))
 
 (defun t3-shell-jump-to-request (&optional quiet)
   "Move point to the latest pending permission or question.

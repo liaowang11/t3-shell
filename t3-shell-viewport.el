@@ -157,7 +157,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
     ("projection"
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
     ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked"
-         "item-detail")
+         "item-detail" "provider-banners" "notices-changed")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
      (force-mode-line-update))))
@@ -290,18 +290,14 @@ when following the newest page, or when the shown page cannot be found."
        (t (push block leading))))
     (cond (id (push (cons id (nreverse current)) pages))
           (leading (push (cons "" (nreverse leading)) pages)))
-    (setq pages (nreverse pages))
-    (when (and pages working)
-      (let ((last (car (last pages))))
-        (setcdr last (append (cdr last) (list (cons "working" (propertize "  ◔ Working…\n" 'face 't3-shell-running)))))))
-    pages))
+    (nreverse pages)))
 
 (defun t3-shell-viewport-pages (session)
   "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
 ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt, its
 response and any steers that joined its turn, rendered with the current buffer's
 folds.  Rows before the first loaded prompt join the first page.  The newest
-page also carries the prompt queue and, while the agent works, a working line."
+page carries the queue.  Live notices are added at draw time, not cached."
   (if (and (derived-mode-p 't3-shell-viewport-view-mode)
            (eq session t3-shell-viewport--session)
            (not t3-shell-ui-all-open))
@@ -562,16 +558,18 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
               ((not (equal newest t3-shell-viewport--steered))
                (setq t3-shell-viewport--steered nil goto (cons newest 0))))))
     (let* ((index (t3-shell-viewport--index pages))
-           (page (nth index pages)))
+           (page (nth index pages))
+           (newest (= index (max 0 (1- (length pages))))))
       (setq t3-shell-viewport--position (and pages (cons (1+ index) (length pages))))
-      (when (= index (max 0 (1- (length pages))))
-        (setq t3-shell-viewport--tail-id (car page)))
+      (when newest (setq t3-shell-viewport--tail-id (car page)))
       (t3-shell-ui-update
-       (if page
-           (mapcar (lambda (block)
-                     (cons (car block) (t3-shell-viewport--inset (t3-shell-viewport--adapt (cdr block) shell))))
-                   (cdr page))
-         (list (cons "empty" (propertize "  No interactions yet.  Press r to write a prompt.\n" 'face 't3-shell-dim)))))
+       (append
+        (cond (page (mapcar (lambda (block)
+                              (cons (car block) (t3-shell-viewport--inset (t3-shell-viewport--adapt (cdr block) shell))))
+                            (cdr page)))
+              ((not (t3-shell-session-failure session))
+               (list (cons "empty" (propertize "  No interactions yet.  Press r to write a prompt.\n" 'face 't3-shell-dim)))))
+        (when newest (t3-shell--status-blocks session t))))
       (pcase goto
         ('top (goto-char (point-min)))
         ('remembered
