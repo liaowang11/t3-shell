@@ -1250,11 +1250,11 @@ the start of STRING, and only matters when this composer was empty."
           (unless (string-empty-p held) (insert "\n\n"))
           (insert string)))
       (setq t3-shell-compose--files (append t3-shell-compose--files (plist-get draft :files)))
-      ;; The draft that a recalled prompt hides moves along, or goes to the kill ring.
+      ;; Editing a recalled prompt still leaves a draft behind it. Only a
+      ;; second history cycle in the receiving buffer needs to give way.
       (when history
         (t3-shell-compose--history-end)
-        (setq t3-shell-compose--history history)
-        (unless (equal (t3-shell--input) (plist-get history :shown)) (t3-shell-compose--history-end)))
+        (setq t3-shell-compose--history history))
       (when-let* (((string-empty-p held)) (point (plist-get draft :point)))
         (goto-char (min (+ t3-shell--input-start point -1) (point-max)))))))
 
