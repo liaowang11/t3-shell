@@ -3389,8 +3389,8 @@ async function switchThreadBranch(session: ConnectedSession, threadId: ThreadId,
     }
     if (!moves) {
       still();
-      await updateThread(session, threadId, { branch, expectedBranch: thread.branch });
-    } else if (branch !== planned) await updateThread(session, threadId, { branch, expectedBranch: planned, expectedWorktreePath: next });
+      await recordBranch(session, threadId, branch, thread.branch);
+    } else if (branch !== planned) await recordBranch(session, threadId, branch, planned, { expectedWorktreePath: next });
     return { refName: branch, worktreePath: next };
   });
 }
@@ -3407,7 +3407,7 @@ async function createThreadBranch(session: ConnectedSession, threadId: ThreadId,
   return await gitWrite(session, cwd, async () => {
     const { refName } = await createBranch(session, cwd, stringParam(params, "refName"));
     still();
-    await updateThread(session, threadId, { branch: refName, expectedBranch: branch });
+    await recordBranch(session, threadId, refName, branch);
     return { refName, worktreePath };
   });
 }
@@ -3463,7 +3463,7 @@ async function restoreBranch(session: ConnectedSession, threadId: ThreadId, cwd:
   }
   const branch = await switchBranch(session, cwd, thread.branch);
   still();
-  if (branch !== thread.branch) await updateThread(session, threadId, { branch, expectedBranch: thread.branch });
+  if (branch !== thread.branch) await recordBranch(session, threadId, branch, thread.branch);
   return { refName: branch };
 }
 
@@ -3471,12 +3471,19 @@ const updateThread = (session: ConnectedSession, threadId: ThreadId,
   fields: Partial<Extract<OrchestrationV2Command, { type: "thread.metadata.update" }>>) =>
   dispatch(session, { type: "thread.metadata.update", commandId: CommandId.make(randomUUID()), threadId, ...fields });
 
+/** Record BRANCH, which is checked out now, as the thread's in place of WAS.  T3 does so for a worktree by itself and may be first. */
+const recordBranch = (session: ConnectedSession, threadId: ThreadId, branch: string, was: string | null, more: { expectedWorktreePath?: string | null } = {}) =>
+  updateThread(session, threadId, { branch, expectedBranch: was, ...more }).catch((error) => {
+    if (!message(error, "").startsWith("T3 rejected")) throw error;
+    return updateThread(session, threadId, { branch, expectedBranch: branch, ...more });
+  });
+
 /** Stock: a prompt sent after the checkout changed branch makes that branch the thread's, unless that changed since START. */
 async function adoptBranch(session: ConnectedSession, threadId: ThreadId, params: Params, start: ReturnType<typeof stayPut>) {
   start.sameBranch(params.branch ?? undefined);
   // An earlier prompt, or another client, may have recorded it.
   if (params.branch == null || knownThread(session, threadId)?.branch === params.branch) return;
-  await updateThread(session, threadId, { branch: stringParam(params, "branch"), expectedBranch: start.branch });
+  await recordBranch(session, threadId, stringParam(params, "branch"), start.branch);
 }
 
 async function scheduledTasks(session: ConnectedSession) {
