@@ -192,6 +192,15 @@
     ;; Just after a stop the row still says that it works.
     (setf (t3-shell-session-status session) 'working)
     (should (t3-shell-agent-empty-prompt-resumes-p session))
+    (goto-char (point-max))
+    (t3-shell--update-busy-hint)
+    (should (string-search "RET: resume the stopped turn" (t3-agent-test--hint)))
+    (with-current-buffer (t3-agent-test--viewport shell)
+      (t3-shell-viewport-reply)
+      (let ((hints (substring-no-properties (string-join (t3-shell-viewport--submit-hints nil) " "))))
+        (should (string-search "resume the stopped turn" hints))
+        (should-not (string-search "steer" hints)))
+      (t3-shell-viewport--enter-view 'top))
     (push '(runs ((id . "r2") (status . "running"))) (t3-shell-session-projection session))
     (should-not (t3-shell-agent-empty-prompt-resumes-p session))
     (pop (t3-shell-session-projection session))
@@ -200,18 +209,17 @@
         (t3-shell-viewport-reply)
         (insert "my draft")
         (narrow-to-region 1 1)
-        (ignore-errors (t3-agent-test--key "C-c C-c"))
-        (should-not (assoc "resume-turn" calls))
-        (setq calls nil)
-        (when (derived-mode-p 't3-shell-viewport-compose-mode)
-          (widen)
-          (should (equal "my draft" (buffer-string)))))
+        ;; What narrowing hides is sent all the same, once.
+        (t3-agent-test--key "C-c C-c")
+        (should (equal '("send") (mapcar #'car calls)))
+        (should (equal "my draft" (alist-get 'text (cdar calls)))))
+      (mapc #'t3-shell-sending--forget t3-shell-sending--prompts)
+      (setq calls nil)
+      (should (t3-shell-agent-empty-prompt-resumes-p session))
       ;; Nor from the shell while the viewport has a draft, shown or put aside.
-      (with-current-buffer viewport
-        (unless (derived-mode-p 't3-shell-viewport-compose-mode) (t3-shell-viewport-reply))
-        (erase-buffer) (insert "my draft"))
+      (with-current-buffer viewport (t3-shell-viewport-reply) (insert "my draft"))
       (should-not (t3-shell-agent-empty-prompt-resumes-p session))
-      (with-current-buffer viewport (t3-shell-viewport--enter-view 'top))
+      (with-current-buffer viewport (t3-shell-viewport--park-draft) (t3-shell-viewport--enter-view 'top))
       (should-not (t3-shell-agent-empty-prompt-resumes-p session)))
     (should-not calls)))
 
@@ -227,6 +235,13 @@
                  (setf (alist-get 'resumableRunId (t3-shell-session-projection session)) "r2")
                  "Resume the stopped turn")))
       (should-error (t3-shell-actions) :type 'user-error))
+    (should-not calls)))
+
+(ert-deftest t3-shell-agent-resume-waits-for-a-rewind-from-the-viewport-too ()
+  (t3-agent-test--with '((resumableRunId . "r1"))
+    (setq t3-shell-lifecycle--rewind-pending t)
+    (with-current-buffer (t3-agent-test--viewport shell)
+      (should-error (t3-shell-resume-turn) :type 'user-error))
     (should-not calls)))
 
 ;;;; Restarting the agent
@@ -257,7 +272,8 @@
         (should asked)
         (setq answer t reply '(((refreshed . :false)) nil))
         (t3-shell-restart-agent)
-        (should (equal '("restart-agent" (threadId . "t1") (busy . t)) (car calls)))
+        ;; The answer was about this turn, not one that starts meanwhile.
+        (should (equal '("restart-agent" (threadId . "t1") (runs . ["r1"])) (car calls)))
         (should (string-search "could not read its skills" said)))
       (should (member "Restart the agent session" (t3-agent-test--labels))))))
 
