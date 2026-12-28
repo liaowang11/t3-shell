@@ -98,7 +98,7 @@ import {
   type ScheduledTask,
   PullRequestListInput,
   PullRequestRef,
-  PullRequestActionInput,
+ 
   PullRequestCommentInput,
   IssueListInput,
   IssueRef,
@@ -3412,8 +3412,7 @@ async function handle(method: unknown, params: Params) {
     }
     case "pr-list":
     case "pr-detail":
-    case "pr-comment":
-    case "pr-action": {
+    case "pr-comment": {
       const session = attached();
       if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
       if (method === "pr-list") {
@@ -3426,19 +3425,9 @@ async function handle(method: unknown, params: Params) {
         const activity = await runRpc(session, session.client[WS_METHODS.pullRequestsActivity](ref)).catch(() => null);
         return pullRequestPage(detail, activity);
       }
-      if (method === "pr-comment") {
-        const input = Schema.decodeUnknownSync(PullRequestCommentInput)({ ...ref, body: stringParam(params, "body") });
-        await runRpc(session, session.client[WS_METHODS.pullRequestsComment](input),
-          "Comment not acknowledged. Refresh before trying again.");
-      } else {
-        const action = stringParam(params, "action");
-        if (!["merge", "ready", "draft", "close", "reopen"].includes(action)) throw new HelperError("Unknown pull request action.");
-        if (action === "merge" && !params.expectedHeadSha) throw new HelperError("Refresh to review the current head before merging.");
-        const input = Schema.decodeUnknownSync(PullRequestActionInput)({ ...ref, action,
-          ...(action === "merge" ? { mergeMethod: stringParam(params, "mergeMethod"), expectedHeadSha: params.expectedHeadSha } : {}) });
-        await runRpc(session, session.client[WS_METHODS.pullRequestsRunAction](input),
-          "Pull request change not acknowledged. Refresh to check permissions, state and head.");
-      }
+      const input = Schema.decodeUnknownSync(PullRequestCommentInput)({ ...ref, body: stringParam(params, "body") });
+      await runRpc(session, session.client[WS_METHODS.pullRequestsComment](input),
+        "Comment not acknowledged. Refresh before trying again.");
       return null;
     }
     case "usage": {

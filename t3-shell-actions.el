@@ -245,7 +245,9 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-sidebar-group-menu)
     ("Marked threads")
     ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-forge-reply t3-shell-forge-resolve
-     t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout)
+     t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
+     t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
+     t3-shell-pull-request-set-labels)
     ("Project and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts

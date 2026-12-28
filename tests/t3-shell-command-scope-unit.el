@@ -24,6 +24,7 @@
     t3-shell-forge-reply t3-shell-forge-resolve t3-shell-forge-visit
     t3-shell-pull-request-files t3-shell-pull-request-review
     t3-shell-pull-request-ask t3-shell-pull-request-checkout t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts
+    t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers t3-shell-pull-request-set-labels
     t3-shell-pull-diff-comment t3-shell-pull-diff-remove-comment t3-shell-pull-diff-goto-source t3-shell-pull-diff-browse)
   "Commands that only work in particular buffers.")
 

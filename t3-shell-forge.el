@@ -6,6 +6,7 @@
 
 (autoload 't3-shell-pull-request-files "t3-shell-pull-request" nil t)
 (autoload 't3-shell-pull-request-review "t3-shell-pull-request" nil t)
+(autoload 't3-shell-pull-request-edit "t3-shell-pull-request" nil t)
 (autoload 't3-shell-pull-request-insert-pending "t3-shell-pull-request")
 
 (defvar-local t3-shell-forge--kind 'pr)
@@ -257,14 +258,22 @@ problems of every page: T3 reports each only with the page it met it on."
                                (when (eq t3-shell-forge--kind 'pr)
                                  (concat "\\[t3-shell-pull-request-files] files changed   "
                                          "\\[t3-shell-pull-request-review] submit review   "
-                                         "\\[t3-shell-forge-reply] reply   \\[t3-shell-forge-resolve] resolve   "))
+                                         "\\[t3-shell-forge-reply] reply   \\[t3-shell-forge-resolve] resolve   "
+                                         "\\[t3-shell-pull-request-edit] edit   "))
                                "\\[t3-shell-forge-comment] comment   "
                                "\\[t3-shell-forge-change-state] change state   \\[t3-shell-forge-browse] browser   "
+                               (if (eq t3-shell-forge--kind 'pr) "\\[t3-shell-actions] more   " "")
                                "\\[quit-window] back\n"))
                       'face 'shadow))
   (if (eq t3-shell-forge--kind 'pr)
-      (insert (format "%s → %s   +%d −%d   %s\n" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
-                      (alist-get 'additions detail) (alist-get 'deletions detail) (alist-get 'mergeability detail)))
+      (insert (format "%s → %s   +%d −%d   %s" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
+                      (alist-get 'additions detail) (alist-get 'deletions detail) (alist-get 'mergeability detail))
+              (if-let* ((behind (alist-get 'behindBy detail)) ((> behind 0))) (format " · %d behind" behind) "")
+              (if (t3-shell-truthy (alist-get 'autoMergeEnabled detail)) " · auto-merge on" "")
+              "\n"
+              (if-let* ((people (alist-get 'reviewers detail)))
+                  (concat "Reviewers  " (mapconcat (lambda (a) (alist-get 'login a)) people ", ") "\n")
+                ""))
     (when-let* ((people (alist-get 'assignees detail)))
       (insert "Assignees  " (mapconcat (lambda (a) (alist-get 'login a)) people ", ") "\n")))
   (when-let* ((labels (alist-get 'labels detail)))
@@ -440,25 +449,44 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
         (unless (eq detail t3-shell-forge--detail) (user-error "Review the updated issue first"))
         (t3-shell-forge--write "issue-state" `((state . ,name)) (concat "Move to " name))))))
 
+(defconst t3-shell-forge--pr-actions
+  '(("merge" . "Merge") ("enable-auto-merge" . "Merge when its checks and reviews allow it")
+    ("disable-auto-merge" . "Turn auto-merge off") ("update-branch" . "Update the branch with its base")
+    ("ready" . "Mark ready for review") ("draft" . "Convert to draft") ("approve-workflows" . "Approve its workflows to run")
+    ("close" . "Close") ("reopen" . "Reopen") ("revert" . "Open a pull request that reverts it") ("delete-branch" . "Delete its branch"))
+  "T3's actions on a pull request with their names here, in menu order.")
+
+(defun t3-shell-forge-pr-actions (detail)
+  "Those of `t3-shell-forge--pr-actions' the pull request DETAIL allows now."
+  (seq-filter (lambda (action)
+                (and (member (car action) (t3-shell-get detail 'can 'actions))
+                     ;; A merge is pinned to the commit that was read.
+                     (or (alist-get 'headSha detail) (not (member (car action) '("merge" "enable-auto-merge"))))))
+              t3-shell-forge--pr-actions))
+
 (defun t3-shell-forge--pr-state ()
-  (let* ((detail t3-shell-forge--detail)
-         (allowed (seq-intersection (t3-shell-get detail 'capabilities 'actions)
-                                    (t3-shell-get detail 'viewerPermissions 'actions)))
-         (open (equal "open" (alist-get 'state detail)))
-         (head (alist-get 'headSha detail))
-         (draft (t3-shell-truthy (alist-get 'isDraft detail)))
-         (methods (seq-filter (lambda (name) (t3-shell-truthy (t3-shell-get detail 'mergeCapabilities (intern name))))
-                              (t3-shell-get detail 'capabilities 'mergeMethods)))
-         (choices (seq-intersection allowed
-                                    (cond (open (delq nil (list "close" (if draft "ready" "draft")
-                                                               (and head methods (not draft) "merge"))))
-                                          ((equal "closed" (alist-get 'state detail)) '("reopen"))))))
+  "Choose one of the actions this pull request allows."
+  (let* ((detail t3-shell-forge--detail) (choices (t3-shell-forge-pr-actions detail)))
     (unless choices (user-error "No permitted state changes"))
-    (let* ((action (t3-shell-read-choice "Action: " choices))
-           (merge (and (equal action "merge") (t3-shell-read-choice "Merge method: " methods))))
+    (let* ((label (t3-shell-read-choice "Action: " (mapcar #'cdr choices))) (action (car (rassoc label choices)))
+           (method (lambda (prompt key)
+                     (let ((methods (t3-shell-get detail 'can key)))
+                       (if (cdr methods) (t3-shell-read-choice prompt methods) (car methods)))))
+           (merge (and (member action '("merge" "enable-auto-merge")) (funcall method "Merge method: " 'mergeMethods)))
+           (update (and (equal action "update-branch") (funcall method "Update method: " 'updateMethods)))
+           (branch (alist-get 'headBranch detail)))
       (unless (eq detail t3-shell-forge--detail) (user-error "Review the updated pull request first"))
-      (t3-shell-forge--write "pr-action" `((action . ,action) ,@(and merge `((mergeMethod . ,merge) (expectedHeadSha . ,head))))
-                             (if merge (format "Merge %s using %s" head merge) (capitalize action))))))
+      (t3-shell-forge--write
+       "pr-action" `((action . ,action)
+                     ,@(and merge `((mergeMethod . ,merge) (expectedHeadSha . ,(alist-get 'headSha detail))))
+                     ,@(and update `((updateMethod . ,update))))
+       (pcase action
+         ("merge" (format "Merge %s using %s" (alist-get 'headSha detail) merge))
+         ("enable-auto-merge" (format "%s, using %s" label merge))
+         ("update-branch" (format "Update %s with %s by %s" branch (alist-get 'baseBranch detail) update))
+         ("approve-workflows" "Let the workflows run the code of this pull request")
+         ("delete-branch" (format "Delete the branch %s on the host.  Local branches and worktrees stay" branch))
+         (_ label))))))
 
 (defvar-keymap t3-shell-forge-mode-map
   :parent special-mode-map
@@ -480,6 +508,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
   "RET" #'t3-shell-forge-visit "d" #'t3-shell-pull-request-files "C-c C-c" #'t3-shell-pull-request-review
   "r" #'t3-shell-forge-reply "x" #'t3-shell-forge-resolve
   "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
+  "e" #'t3-shell-pull-request-edit
   "b" #'t3-shell-forge-browse "C-c ." #'t3-shell-actions)
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
   "Review an item, post comments and change its state with confirmation.

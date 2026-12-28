@@ -4,9 +4,9 @@ import { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPer
 import { canEditPullRequestChangeRequest, canEditPullRequestComment, canResolvePullRequestThread } from "@t3tools/client-runtime/pull-request-editing";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
-  PullRequestAction, PullRequestOperationError, type PullRequestActivity, type PullRequestConversationThread, type PullRequestDetail,
+  PullRequestAction, PullRequestActionInput, PullRequestCommentUpdateInput, PULL_REQUEST_CHANGE_BATCH_LIMIT, PullRequestOperationError, type PullRequestActivity, type PullRequestConversationThread, type PullRequestDetail,
   pullRequestConversationThreads, PullRequestDiffResult, PullRequestRef, PullRequestSubmitReviewInput, PullRequestThreadCommentsInput, PullRequestThreadReplyInput,
-  PullRequestThreadResolutionInput, WS_METHODS,
+  PullRequestThreadResolutionInput, PullRequestUpdateInput, WS_METHODS,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -181,8 +181,15 @@ function workPrompt({ task, checkout }: typeof Work.Type, detail: PullRequestDet
   ].join("\n");
 }
 
+const Names = Schema.Array(Schema.String);
+const Change = Schema.Struct({ ...PullRequestRef.fields, add: Names, remove: Names });
+/** VALUES in parts no larger than one request of T3 takes. */
+const batches = <T>(values: readonly T[]) => Array.from({ length: Math.ceil(values.length / PULL_REQUEST_CHANGE_BATCH_LIMIT) },
+  (_, i) => values.slice(i * PULL_REQUEST_CHANGE_BATCH_LIMIT, (i + 1) * PULL_REQUEST_CHANGE_BATCH_LIMIT));
+
 const PREPARE_TIMEOUT_MS = 110_000;
-const METHODS = ["pr-diff", "pr-review", "pr-reply", "pr-resolve", "pr-thread-comments", "pr-work"] as const;
+const METHODS = ["pr-diff", "pr-review", "pr-reply", "pr-resolve", "pr-thread-comments", "pr-work", "pr-action", "pr-update", "pr-update-comment",
+  "pr-reviewers", "pr-set-reviewers", "pr-labels", "pr-set-labels"] as const;
 export type PullRequestMethod = typeof METHODS[number];
 export const isPullRequestMethod = (method: unknown): method is PullRequestMethod => METHODS.some((name) => name === method);
 
@@ -226,6 +233,56 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       return null;
     case "pr-thread-comments":
       return run(client[WS_METHODS.pullRequestsThreadComments](read(PullRequestThreadCommentsInput)), "Could not load more of this thread.");
+    case "pr-action": {
+      const input = read(PullRequestActionInput);
+      if ((input.action === "merge" || input.action === "enable-auto-merge") && !input.expectedHeadSha) {
+        throw access.error("Refresh to review the current head before merging.");
+      }
+      await run(client[WS_METHODS.pullRequestsRunAction](input), "Pull request change not acknowledged. Refresh to check permissions, state and head.");
+      if (input.action === "update-branch") {
+        // The host moves the branch after it answers; without this T3 would show what it read before.
+        await access.run(client[WS_METHODS.pullRequestsInvalidate]({ reference: read(PullRequestRef) })).catch(() => null);
+      }
+      return null;
+    }
+    case "pr-update":
+      await run(client[WS_METHODS.pullRequestsUpdate](read(PullRequestUpdateInput)), unsure("Change"));
+      return null;
+    case "pr-update-comment":
+      await run(client[WS_METHODS.pullRequestsUpdateComment](read(PullRequestCommentUpdateInput)), unsure("Change"));
+      return null;
+    case "pr-reviewers": {
+      const { candidates } = await run(client[WS_METHODS.pullRequestsReviewerCandidates](read(PullRequestRef)), "Could not list who can review.");
+      return { names: candidates.map(({ login }) => login), current: candidates.filter(({ isRequested }) => isRequested).map(({ login }) => login) };
+    }
+    case "pr-set-reviewers": {
+      const { add, remove, ...ref } = read(Change);
+      const hint = "Could not list who can review.";
+      const { candidates } = await run(client[WS_METHODS.pullRequestsReviewerCandidates](ref), hint);
+      const find = async (login: string) => {
+        const known = (list: typeof candidates) => list.find((candidate) => candidate.login === login);
+        // The first list may be cut short; the host then finds the name itself.
+        const found = known(candidates) ?? known((await run(client[WS_METHODS.pullRequestsReviewerCandidates]({ ...ref, query: login }), hint)).candidates);
+        if (!found) throw access.error(`${login} cannot review this pull request.`);
+        return { id: found.id, kind: found.kind };
+      };
+      const changes = [[await Promise.all(add.map(find)), true], [await Promise.all(remove.map(find)), false]] as const;
+      for (const [all, requested] of changes) {
+        for (const reviewers of batches(all)) await run(client[WS_METHODS.pullRequestsRequestReviewers]({ ...ref, reviewers, requested }), unsure("Change"));
+      }
+      return null;
+    }
+    case "pr-labels": {
+      const { candidates } = await run(client[WS_METHODS.pullRequestsLabelCandidates](read(PullRequestRef)), "Could not list the labels.");
+      return { names: candidates.map(({ name }) => name), current: candidates.filter(({ isApplied }) => isApplied).map(({ name }) => name) };
+    }
+    case "pr-set-labels": {
+      const { add, remove, ...ref } = read(Change);
+      for (const [all, applied] of [[add, true], [remove, false]] as const) {
+        for (const labels of batches(all)) await run(client[WS_METHODS.pullRequestsSetLabels]({ ...ref, labels, applied }), unsure("Change"));
+      }
+      return null;
+    }
     case "pr-work": {
       const { task, checkout, ...ref } = read(Work);
       const detail = await run(client[WS_METHODS.pullRequestsDetail](ref), "Could not read this pull request.");

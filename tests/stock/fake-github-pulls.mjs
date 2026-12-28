@@ -72,12 +72,6 @@ const MUTATIONS = {
     find((pr) => pr.threads?.find((t) => t.id === threadId))[1].isResolved = false;
     return { unresolveReviewThread: { thread: { isResolved: false } } };
   },
-  UpdatePullRequest: (find, { pullRequestId, title, body }) => {
-    const [pr] = find((candidate) => `PR_${candidate.number}` === pullRequestId);
-    if (title != null) pr.title = title;
-    if (body != null) pr.body = body;
-    return { updatePullRequest: { pullRequest: { id: pullRequestId } } };
-  },
   UpdateIssueComment: (find, { commentId, body }) => {
     find((pr) => pr.comments?.find((c) => c.id === commentId))[1].body = body;
     return { updateIssueComment: { issueComment: { id: commentId } } };
@@ -162,6 +156,11 @@ export function answerPullRest({ method, path, accept, body }, config, save) {
       diffSide: value.side, comments: [{ id: `RC_${id}_${i}`, author: config.login, body: value.body }] }));
     changed();
     return [200, { id, state: "COMMENTED", html_url: `${pr.url}#review` }];
+  }
+  if (kind === "pulls" && method === "PATCH" && rest === "") {
+    Object.assign(pr, body);
+    changed();
+    return [200, { number: pr.number }];
   }
   if (kind === "pulls" && rest === "/requested_reviewers") {
     const names = body.reviewers ?? [];

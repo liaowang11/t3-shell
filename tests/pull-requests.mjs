@@ -218,3 +218,47 @@ async ({ ok, refused, calls }) => {
     assert.ok(!calls.some(([name]) => name.startsWith("git.")), "nothing is checked out for a task that cannot be written");
   });
 }
+
+{
+  const candidate = (login, more = {}) => ({ ...person(login), id: `id-${login}`, kind: "user", isRequested: false, ...more });
+  const label = (name, isApplied) => ({ name, color: null, description: null, isApplied });
+  await scenario("Actions, texts, reviewers and labels go out as the page offered them.", { ...reading,
+    "pullRequests.runAction": ({ action }) => action === "close" ? operationFailed("You are not allowed to close this.") : null,
+    "pullRequests.invalidate": () => null, "pullRequests.update": () => null, "pullRequests.updateComment": () => null,
+    "pullRequests.reviewerCandidates": ({ query }) => query === "far" ? { candidates: [candidate("far"), candidate("farther")], truncated: false }
+      : query ? { candidates: [], truncated: false } : { candidates: [candidate("ann"), candidate("cy", { isRequested: true })], truncated: true },
+    "pullRequests.requestReviewers": () => null,
+    "pullRequests.labelCandidates": () => ({ candidates: [label("bug", true), label("docs", false)], truncated: false }),
+    "pullRequests.setLabels": () => null },
+  async ({ ok, refused, calls }) => {
+    const last = () => calls.at(-1);
+    await ok("pr-action", { ...ref, action: "enable-auto-merge", mergeMethod: "squash", expectedHeadSha: "abc123" });
+    assert.deepEqual(last(), ["pullRequests.runAction", { ...ref, action: "enable-auto-merge", mergeMethod: "squash", expectedHeadSha: "abc123" }]);
+    for (const action of ["merge", "enable-auto-merge"]) assert.match(await refused("pr-action", { ...ref, action, mergeMethod: "squash" }), /head/i);
+    assert.equal(await refused("pr-action", { ...ref, action: "close" }), "You are not allowed to close this.");
+    calls.length = 0;
+    // The host moves the branch after it answers, so T3 must read it again.
+    await ok("pr-action", { ...ref, action: "update-branch", updateMethod: "rebase" });
+    assert.deepEqual(calls, [["pullRequests.runAction", { ...ref, action: "update-branch", updateMethod: "rebase" }], ["pullRequests.invalidate", { reference: ref }]]);
+    await ok("pr-update", { ...ref, title: "New" });
+    assert.deepEqual(last(), ["pullRequests.update", { ...ref, title: "New" }]);
+    await ok("pr-update", { ...ref, body: "" });
+    assert.deepEqual(last(), ["pullRequests.update", { ...ref, body: "" }]);
+    await ok("pr-update-comment", { ...ref, commentId: "c1", kind: "issue-comment", body: "Better" });
+    assert.deepEqual(last(), ["pullRequests.updateComment", { ...ref, commentId: "c1", kind: "issue-comment", body: "Better" }]);
+
+    assert.deepEqual(await ok("pr-reviewers", ref), { names: ["ann", "cy"], current: ["cy"] });
+    calls.length = 0;
+    // "far" was not among the first candidates; the host is asked for that name.
+    await ok("pr-set-reviewers", { ...ref, add: ["ann", "far"], remove: ["cy"] });
+    assert.deepEqual(calls.filter(([name]) => name === "pullRequests.requestReviewers").map(([, { reviewers, requested }]) => [reviewers, requested]),
+      [[[{ id: "id-ann", kind: "user" }, { id: "id-far", kind: "user" }], true], [[{ id: "id-cy", kind: "user" }], false]]);
+    calls.length = 0;
+    assert.equal(await refused("pr-set-reviewers", { ...ref, add: ["ann", "nobody"], remove: [] }), "nobody cannot review this pull request.");
+    assert.ok(!calls.some(([name]) => name === "pullRequests.requestReviewers"), "all or nothing");
+    assert.deepEqual(await ok("pr-labels", ref), { names: ["bug", "docs"], current: ["bug"] });
+    calls.length = 0;
+    await ok("pr-set-labels", { ...ref, add: ["docs"], remove: ["bug"] });
+    assert.deepEqual(calls.map(([, { labels, applied }]) => [labels, applied]), [[["docs"], true], [["bug"], false]]);
+  });
+}

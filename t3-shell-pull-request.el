@@ -356,6 +356,72 @@ It must be in a checkout on this machine or one that
   (interactive nil t3-shell-pull-diff-mode)
   (browse-url (or (t3-shell-string (alist-get 'url (nth 2 (t3-shell-pull-request--here)))) (user-error "No web URL"))))
 
+;;;; Its texts, people and labels
+
+(defun t3-shell-pull-request--edit (title key text method extra)
+  "Edit TEXT, titled TITLE, in a buffer and send it as KEY by METHOD with EXTRA."
+  (let ((ref t3-shell-forge--ref) (env (t3-shell-dashboard-host)) (page (current-buffer)) (source t3-shell-forge--source))
+    (t3-shell-dashboard-compose
+     env (format "%s · %s · %s" title (alist-get 'host ref) (t3-shell-forge--label ref)) "save"
+     (lambda (new done)
+       (when (eq key 'title) (setq new (string-join (split-string new) " ")))
+       (when (and (string-blank-p new) (not (eq key 'body))) (user-error "Write a title first"))
+       (t3-shell-forge--request env method `(,@ref ,@extra (,key . ,new)) page source done))
+     text (null extra))))
+
+(defun t3-shell-pull-request-edit ()
+  "Edit your comment at point, or this pull request's title or description.
+The buffer keeps the text until the server accepts it."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-pull-request--here)
+  (let* ((detail t3-shell-forge--detail) (id (get-text-property (point) 't3-shell-forge-comment))
+         (comment (seq-find (lambda (comment) (equal id (alist-get 'id comment)))
+                            (append (alist-get 'comments detail)
+                                    (seq-mapcat (lambda (thread) (alist-get 'comments thread)) (alist-get 'reviewThreads detail))))))
+    (cond ((and comment (t3-shell-truthy (alist-get 'canEdit comment)))
+           (t3-shell-pull-request--edit (format "Edit comment %s" id) 'body (alist-get 'body comment) "pr-update-comment"
+                                        `((commentId . ,id) (kind . ,(alist-get 'kind comment)))))
+          ((not (t3-shell-truthy (t3-shell-get detail 'can 'edit))) (user-error "This account cannot edit this pull request"))
+          ((equal "Title" (t3-shell-read-choice "Edit: " '("Title" "Description")))
+           (t3-shell-pull-request--edit "Edit title" 'title (alist-get 'title detail) "pr-update" nil))
+          (t (t3-shell-pull-request--edit "Edit description" 'body (or (alist-get 'body detail) "") "pr-update" nil)))))
+
+(defun t3-shell-pull-request--change-names (what read write)
+  "Edit the list of WHAT of this pull request, read by READ and changed by WRITE."
+  (t3-shell-pull-request--here)
+  (let ((page (current-buffer)) (ref t3-shell-forge--ref))
+    (t3-shell-request
+     (t3-shell-dashboard-host) read ref
+     (lambda (result failure)
+       (if failure (message "T3: %s" failure)
+         (t3-shell--continue-later
+          (lambda ()
+            (when (and (buffer-live-p page) (eq page (window-buffer)))
+              (with-current-buffer page
+                (when (equal ref t3-shell-forge--ref)
+                  (t3-shell-pull-request--read-names what write result)))))))))))
+
+(defun t3-shell-pull-request--read-names (what write result)
+  "Ask which of RESULT's names are the WHAT to be, and send the change by WRITE."
+  (let* ((plain (lambda (names) (seq-remove (lambda (name) (string-search "," name)) names)))
+         ;; A name with a comma cannot be given here, so it is neither added nor removed.
+         (current (funcall plain (alist-get 'current result)))
+         (chosen (delete "" (completing-read-multiple (format "%s (comma separated): " what) (funcall plain (alist-get 'names result))
+                                                      nil nil (mapconcat (lambda (name) (concat name ",")) current))))
+         (add (seq-difference chosen current)) (remove (seq-difference current chosen)))
+    (if (not (or add remove)) (message "Nothing changed")
+      (t3-shell-forge--write write `((add . ,(vconcat add)) (remove . ,(vconcat remove))) nil))))
+
+(defun t3-shell-pull-request-set-reviewers ()
+  "Edit who is asked to review this pull request."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-pull-request--change-names "Reviewers" "pr-reviewers" "pr-set-reviewers"))
+
+(defun t3-shell-pull-request-set-labels ()
+  "Edit the labels of this pull request."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-pull-request--change-names "Labels" "pr-labels" "pr-set-labels"))
+
 ;;;; Working on it
 
 (defun t3-shell-pull-request--target ()
@@ -460,7 +526,14 @@ It quotes them; read it before you send it."
             '(("Fix failing checks and review comments" t3-shell-pull-request-fix)))
         ,@(when (equal "conflicting" (alist-get 'mergeability detail))
             '(("Resolve conflicts with the base branch" t3-shell-pull-request-resolve-conflicts)))
-        ("Check out this pull request" t3-shell-pull-request-checkout)))))
+        ("Check out this pull request" t3-shell-pull-request-checkout)
+        ,@(when page
+            (append (when-let* ((actions (t3-shell-forge-pr-actions detail)))
+                      `((,(concat "Change state: " (downcase (string-join (mapcar #'cdr actions) ", "))) t3-shell-forge-change-state)))
+                    '(("Comment on this pull request" t3-shell-forge-comment))
+                    '(("Edit the title, description or your comment at point" t3-shell-pull-request-edit))
+                    (when (t3-shell-truthy (t3-shell-get detail 'can 'reviewers)) '(("Edit the reviewers" t3-shell-pull-request-set-reviewers)))
+                    (when (t3-shell-truthy (t3-shell-get detail 'can 'labels)) '(("Edit the labels" t3-shell-pull-request-set-labels)))))))))
 
 ;;;; Mode
 
