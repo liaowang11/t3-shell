@@ -3,6 +3,7 @@ import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
+import { workingIn } from "./thread-workspace.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
@@ -3072,6 +3073,61 @@ async function runGitAction(session: ConnectedSession, threadId: ThreadId, cwd: 
   return { branch, commit: committed, push, pr };
 }
 
+/** Run RUN while no other Git action of this client works in CWD. */
+async function gitWrite<T>(session: Session, cwd: string, run: () => Promise<T>): Promise<T> {
+  const writes = session.gitWrites ??= new Set();
+  const key = normalizeProjectPathForComparison(cwd);
+  if (writes.has(key)) throw new HelperError("A Git action is already in progress in this checkout.");
+  writes.add(key);
+  try { return await run(); }
+  finally { writes.delete(key); }
+}
+
+async function requireBranchPermission(session: ConnectedSession) {
+  const auth = await readAuthSession(session);
+  if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope) || !sessionGrantsScope(auth, AuthOrchestrationOperateScope)) {
+    throw new HelperError("The T3 session does not have permission to change branches.");
+  }
+}
+
+async function localCheckout(session: ConnectedSession, cwd: string) {
+  const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }));
+  return "isRepo" in status && status.isRepo ? { refName: status.refName, dirty: status.hasWorkingTreeChanges }
+    : { refName: null, dirty: false };
+}
+
+async function switchBranch(session: ConnectedSession, cwd: string, refName: string) {
+  const result = await runRpc(session, session.client[WS_METHODS.vcsSwitchRef]({ cwd, refName })).catch((error) => {
+    throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "Switching branches requires source-control:write."
+      : "T3 could not switch to that branch. Check the checkout for changes or another worktree using the branch.");
+  });
+  if (result.refName === null) throw new HelperError("T3 did not report a branch after switching refs.");
+  return result.refName;
+}
+
+/** Put a project checkout back on its thread's branch. */
+async function restoreBranch(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
+  const { thread } = selectedThread(session, threadId).projection;
+  if (!thread.branch || thread.worktreePath !== null) throw new HelperError("This thread's branch did not change.");
+  await requireBranchPermission(session);
+  const { refName, dirty } = await localCheckout(session, cwd);
+  // The question the user answered was about this branch and these changes.
+  if (refName !== params.current) throw new HelperError(`This checkout is now on ${refName ?? "no branch"}. Check it, then try again.`);
+  if (dirty && params.dirty !== true) throw new HelperError("This checkout now has uncommitted changes. Try again to confirm.");
+  const worker = workingIn(Array.from(session.rows.values(), ({ row }) => row), cwd, (row) => threadWorkspace(session, row.id));
+  if (worker) {
+    throw new HelperError(worker.id === threadId ? "Wait for this thread's turn to end, or stop it, before restoring its branch."
+      : `"${worker.title}" is working in this checkout. Wait for its turn to end, or stop it, before restoring the branch.`);
+  }
+  const branch = await switchBranch(session, cwd, thread.branch);
+  if (branch !== thread.branch) await updateThread(session, threadId, { branch, worktreePath: null });
+  return { refName: branch };
+}
+
+const updateThread = (session: ConnectedSession, threadId: ThreadId,
+  fields: Partial<Extract<OrchestrationV2Command, { type: "thread.metadata.update" }>>) =>
+  dispatch(session, { type: "thread.metadata.update", commandId: CommandId.make(randomUUID()), threadId, ...fields });
+
 async function scheduledTasks(session: ConnectedSession) {
   const snapshot = await runRpc(session, session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.runHead),
     "T3 could not list scheduled tasks. Check the server and session permissions.");
@@ -3879,12 +3935,7 @@ async function handle(method: unknown, params: Params) {
         throw new HelperError("Remove workspace file mentions before changing checkouts.");
       }
       if (reused) return { refName: ref.name, worktreePath: next };
-      const result = await runRpc(session, session.client[WS_METHODS.vcsSwitchRef]({ cwd: next ?? cwd, refName })).catch((error) => {
-          throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "Switching branches requires source-control:write."
-            : "T3 could not switch to that branch. Check the checkout for changes or another worktree using the branch.");
-        });
-      if (result.refName === null) throw new HelperError("T3 did not report a branch after switching refs.");
-      return { refName: result.refName, worktreePath: next };
+      return { refName: await switchBranch(session, next ?? cwd, refName), worktreePath: next };
     }
     case "draft-create-ref": {
       const session = attached();
@@ -4476,6 +4527,7 @@ async function handle(method: unknown, params: Params) {
     case "git-action":
     case "review-checkout-diff":
     case "checkout-branch":
+    case "restore-branch":
     case "review-worktree-cleanup": {
       // Resolve this on the owning server. The path from the review menu is an
       // assertion against a stale selection, never the cwd of an arbitrary query.
@@ -4483,25 +4535,16 @@ async function handle(method: unknown, params: Params) {
       const threadId = ThreadId.make(stringParam(params, "threadId"));
       // The shell can already display its cached row while the full thread opens.
       // Only read-only views may wait for that subscription to synchronize.
-      if (method !== "git-action") {
+      if (method !== "git-action" && method !== "restore-branch") {
         const opening = session.openings.get(threadId);
         if (opening) await opening.initial.promise;
       }
       const cwd = selectedThreadWorkspace(session, threadId);
       if (cwd !== params.checkout) throw new HelperError("The checkout changed. Reopen Review work.");
       if (method === "git-status") return checkoutStatus(session, threadId, cwd);
-      if (method === "git-action") {
-        const writes = session.gitWrites ??= new Set();
-        const key = normalizeProjectPathForComparison(cwd);
-        if (writes.has(key)) throw new HelperError("A Git action is already in progress in this checkout.");
-        writes.add(key);
-        try { return await runGitAction(session, threadId, cwd, params); }
-        finally { writes.delete(key); }
-      }
-      if (method === "checkout-branch") {
-        const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }));
-        return { refName: "isRepo" in status && status.isRepo ? status.refName : null };
-      }
+      if (method === "git-action") return gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      if (method === "restore-branch") return gitWrite(session, cwd, () => restoreBranch(session, threadId, cwd, params));
+      if (method === "checkout-branch") return localCheckout(session, cwd);
       if (method === "review-checkout-diff") {
         // The server picks the base, as for stock's branch changes.
         const sourceKind = params.base === true ? "branch-range" : "working-tree";
@@ -5092,6 +5135,8 @@ async function handle(method: unknown, params: Params) {
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
       if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      // Stock: a prompt sent after the checkout changed branch makes that branch the thread's.
+      if (params.branch != null) await updateThread(session, id, { branch: stringParam(params, "branch") });
       return dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),

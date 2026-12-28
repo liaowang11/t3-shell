@@ -199,7 +199,9 @@ export function threadProjection(id, count, size = 60) {
 // HISTORY is the older-history page; READ-THREAD, when given, returns the body of a whole-thread read;
 // SETTINGS add to the server settings.  PREVIEW takes the upgrade requests of the browser stream, and
 // TICKET (PATH) the requests for a ticket other than the RPC one; it returns a body, or nothing for a 404.
-export async function startServer({ rpc, history, readThread, preview, ticket, settings = {}, descriptor = environment, port = 0 } = {}) {
+// PERMISSIONS are what the session may do, when the helper asks; THREADS and PROJECTS replace the listed ones.
+export async function startServer({ rpc, history, readThread, preview, ticket, permissions, threads = [thread], projects = [project],
+  settings = {}, descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
   const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
@@ -207,6 +209,7 @@ export async function startServer({ rpc, history, readThread, preview, ticket, s
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
       : req.url.startsWith("/api/auth/websocket-ticket") ? ticket?.(req.url)
+      : req.url === "/api/auth/session" && permissions ? { authenticated: true, auth: serverConfig.auth, permissions }
       : req.url.includes("/history") ? history
       : /^\/api\/orchestration\/threads\/[^/]+$/.test(req.url) ? await readThread?.() : undefined;
     if (body === undefined) return res.writeHead(404).end();
@@ -231,7 +234,7 @@ export async function startServer({ rpc, history, readThread, preview, ticket, s
         case "orchestration.subscribeShell":
           state.shell = send;
           return send({ kind: "snapshot",
-            snapshot: { schemaVersion: 1, snapshotSequence: 1, threads: [thread], archivedThreads: [], projects: [project] } });
+            snapshot: { schemaVersion: 1, snapshotSequence: 1, threads, archivedThreads: [], projects } });
         case "subscribeServerConfig":
           state.config = send;
           return send({ version: 1, type: "snapshot", config });

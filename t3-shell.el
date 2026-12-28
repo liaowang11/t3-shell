@@ -36,6 +36,7 @@
 (require 't3-shell-lifecycle)
 (require 't3-shell-requests)
 (require 't3-shell-limit)
+(require 't3-shell-workspace)
 (require 't3-shell-suggest)
 (require 't3-shell-context)
 
@@ -487,7 +488,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
            ;; And with them the default of a draft whose model nobody chose.
            (when (and (null (t3-shell-session-thread-id session)) (plist-get (t3-shell-session-draft session) :suggested-model))
              (t3-shell--load-draft-defaults session)))
-          ((or "answers-picked" "item-detail" "notices-changed" "shelf-changed") (t3-shell-rerender))
+          ((or "answers-picked" "item-detail" "notices-changed" "shelf-changed" "branch-changed") (t3-shell-rerender))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
            (t3-shell-rerender)
@@ -598,6 +599,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
+    (when-let* ((branch (t3-shell-workspace-branch-block session)))
+      (push (cons "branch" branch) blocks))
     (when-let* ((shelf (t3-shell--shelf-block session)))
       (push (cons "shelf" shelf) blocks))
     (when-let* ((compose (and (not viewport) (t3-shell-compose-block))))
@@ -1564,6 +1567,9 @@ MODE is nil, \"steer\" or \"queue\"."
                            (t3-shell-session-call
                             session "send" `((text . ,text) ,@(and delivery `((mode . ,delivery)))
                                              ,@(and fresh '((freshContext . t)))
+                                             ;; It runs on the branch that is checked out now.
+                                             ,@(when-let* ((change (t3-shell-workspace-branch-change session)))
+                                                 `((branch . ,(cdr change))))
                                              ,@(t3-shell-compose-params composition))
                             (lambda (_result failure)
                               (when failure (message "T3: %s" failure))

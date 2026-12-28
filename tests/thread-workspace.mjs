@@ -1,0 +1,120 @@
+// Where a started thread runs: its branch, its checkout, its project and its folder, through the
+// built helper against an in-process stand-in for T3 (no T3 daemon).
+import assert from "node:assert/strict";
+import { environment, project, startHelper, startServer, thread, threadProjection, TOKEN } from "./fixture-server.mjs";
+
+const ROOT = project.workspaceRoot;
+const TREE = "/tmp/t3-trees/topic";
+const PERMISSIONS = ["orchestration:read", "orchestration:operate", "source-control:write"];
+const refused = (code, message) => ({ _tag: code, message });
+
+/** Start a server whose thread "a" has FIELDS and whose checkouts GIT describes; connect, open "a" and call RUN. */
+async function scenario(name, { fields = {}, git = {}, permissions = PERMISSIONS, rows = [], rpc, server: more = {} }, run) {
+  const world = {
+    // Folder -> what is checked out there.
+    heads: { [ROOT]: "main" }, dirty: false, refs: [], switchTo: (cwd, refName) => { world.heads[cwd] = refName; return { refName }; },
+    commands: [], ...git,
+  };
+  const server = await startServer({
+    permissions,
+    threads: [{ ...thread, id: "a", ...fields }, ...rows],
+    ...more,
+    rpc(frame, send, reply, fail) {
+      const { tag, payload } = frame;
+      if (rpc?.(frame, send, reply, fail, world)) return true;
+      if (tag === "orchestration.subscribeThread") {
+        const whole = threadProjection(payload.threadId, 2);
+        world.thread = send;
+        send({ kind: "snapshot", snapshotSequence: 1, projection: { ...whole, thread: { ...whole.thread, ...fields } } }, { kind: "synchronized" });
+        return true;
+      }
+      if (tag === "orchestration.dispatchCommand") { world.commands.push(payload); reply({ sequence: 9 }); return true; }
+      if (tag === "vcs.refreshStatus") {
+        reply({ isRepo: true, hasPrimaryRemote: false, isDefaultRef: false, refName: world.heads[payload.cwd],
+          hasWorkingTreeChanges: world.dirty, workingTree: { rootPath: payload.cwd, files: [], insertions: 0, deletions: 0 },
+          hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null });
+        return true;
+      }
+      if (tag === "vcs.listRefs") {
+        const refs = world.refs.map((ref) => ({ isDefault: false, worktreePath: null, ...ref, current: world.heads[payload.cwd] === ref.name }));
+        reply({ refs: payload.query ? refs.filter((ref) => ref.name.includes(payload.query)) : refs, isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: refs.length });
+        return true;
+      }
+      if (tag === "vcs.switchRef" || tag === "vcs.createRef") {
+        const result = world.switchTo(payload.cwd, payload.refName);
+        if (result._tag) fail(result); else reply(result);
+        return true;
+      }
+      return false;
+    },
+  });
+  const helper = startHelper();
+  try {
+    const connected = await helper.request("connect", { url: server.origin, token: TOKEN });
+    assert.equal(connected.error, undefined, `${name}: ${connected.error}`);
+    const opened = await helper.request("open", { threadId: "a", keep: true });
+    assert.equal(opened.error, undefined, `${name}: ${opened.error}`);
+    const sent = (tag) => server.calls.filter((call) => call.tag === tag).map((call) => call.payload);
+    await run({ server, helper, world, sent, updates: () => world.commands.map(({ commandId, ...command }) => command) });
+    console.log(name);
+  } finally {
+    helper.stop();
+    await server.stop();
+  }
+}
+
+const update = (fields) => ({ type: "thread.metadata.update", threadId: "a", ...fields });
+
+const running = (id, fields = {}) => ({ ...thread, id, title: `Thread ${id}`, status: "running", latestRunId: `${id}-run`, activeRunId: `${id}-run`, ...fields });
+const restore = (helper, more = {}) => helper.request("restore-branch", { threadId: "a", checkout: ROOT, current: "main", ...more });
+
+await scenario("Restoring a branch checks it out in the project folder.", { fields: { branch: "topic" } }, async ({ helper, sent, updates }) => {
+  assert.deepEqual((await helper.request("checkout-branch", { threadId: "a", checkout: ROOT })).result, { refName: "main", dirty: false });
+  assert.deepEqual((await restore(helper)).result, { refName: "topic" });
+  assert.deepEqual(sent("vcs.switchRef"), [{ cwd: ROOT, refName: "topic" }]);
+  // The thread is on its own branch again: nothing to record.
+  assert.deepEqual(updates(), []);
+});
+
+await scenario("Uncommitted changes must be confirmed before a restore.", { fields: { branch: "topic" }, git: { dirty: true } }, async ({ helper, sent }) => {
+  assert.equal((await helper.request("checkout-branch", { threadId: "a", checkout: ROOT })).result.dirty, true);
+  assert.match((await restore(helper)).error, /uncommitted changes/);
+  assert.deepEqual(sent("vcs.switchRef"), []);
+  assert.deepEqual((await restore(helper, { dirty: true })).result, { refName: "topic" });
+});
+
+await scenario("A restore refuses when the branch moved again.", { fields: { branch: "topic" }, git: { heads: { [ROOT]: "other" } } }, async ({ helper, sent }) => {
+  assert.match((await restore(helper)).error, /now on other/);
+  assert.deepEqual(sent("vcs.switchRef"), []);
+});
+
+await scenario("A restore refuses while another thread works in the same folder.", { fields: { branch: "topic" },
+  rows: [running("elsewhere", { worktreePath: TREE }), running("b")] }, async ({ helper, sent }) => {
+  assert.match((await restore(helper)).error, /"Thread b" is working in this checkout/);
+  assert.deepEqual(sent("vcs.switchRef"), []);
+});
+
+await scenario("A run in another folder does not stop a restore.", { fields: { branch: "topic" },
+  rows: [running("elsewhere", { worktreePath: TREE })] }, async ({ helper }) => {
+  assert.deepEqual((await restore(helper)).result, { refName: "topic" });
+});
+
+await scenario("The branch T3 really checked out is recorded.", { fields: { branch: "origin/topic" },
+  git: { switchTo: () => ({ refName: "topic" }) } }, async ({ helper, updates }) => {
+  assert.deepEqual((await restore(helper)).result, { refName: "topic" });
+  assert.deepEqual(updates(), [update({ branch: "topic", worktreePath: null })]);
+});
+
+await scenario("A restore needs permission to change branches.", { fields: { branch: "topic" }, permissions: ["orchestration:read", "orchestration:operate"] },
+  async ({ helper, sent }) => {
+    assert.match((await restore(helper)).error, /permission/);
+    assert.deepEqual(sent("vcs.switchRef"), []);
+  });
+
+await scenario("A prompt sent on another branch records that branch first.", { fields: { branch: "topic" } }, async ({ helper, updates }) => {
+  assert.equal((await helper.request("send", { threadId: "a", text: "go on", branch: "main" })).error, undefined);
+  assert.deepEqual(updates()[0], update({ branch: "main" }));
+  assert.equal(updates()[1].type, "message.dispatch");
+  await helper.request("send", { threadId: "a", text: "and on" });
+  assert.equal(updates().length, 3);
+});

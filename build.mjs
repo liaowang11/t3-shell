@@ -22,6 +22,7 @@ export const HELPER_SOURCE_FILES = [
   't3code.lock.json',
   'terminal-attach.ts',
   'thread-history.ts',
+  'thread-workspace.ts',
 ];
 
 export function computeHelperSourceHash(here = import.meta.dirname) {

@@ -87,7 +87,8 @@ manually."
     "source-aliases.mjs"
     "t3code.lock.json"
     "terminal-attach.ts"
-    "thread-history.ts")
+    "thread-history.ts"
+    "thread-workspace.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
 
 (defvar t3-shell--install-require-compatible nil

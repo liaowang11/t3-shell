@@ -432,6 +432,8 @@ very long project name or waiting-child notice is cut to make room for them.
 If the project checkout changes branch, the header shows the change, for
 example `main (was topic)`. That warning takes priority over the settings
 and pull request, but not over a pending permission decision.
+A notice above the prompt offers to restore the thread's branch; the next
+prompt otherwise runs on the new one.
 `t3-shell-header-segments` lists the optional parts (`provider`, `model`,
 `interaction`, `access`, `progress`) and their order. A draft waits for the
 new project's models before sending. If loading fails, the next send asks

@@ -1,0 +1,141 @@
+;;; t3-shell-workspace-unit.el --- Where a started thread runs -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'cl-lib)
+(require 't3-shell)
+(require 't3-shell-actions)
+
+(defmacro t3-workspace-test--with (thread &rest body)
+  "Run BODY in the shell of thread t1 with the fields THREAD, on a fake server.
+`sent' collects (METHOD . PARAMS), newest first.  `replies' maps a method to its
+\(RESULT FAILURE).  A command that goes on later goes on at once."
+  (declare (indent 1))
+  `(let* ((t3-shell--sessions nil)
+          (t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (t3-shell-workspace--dismissed nil)
+          (env (t3-shell-env--make :url "https://a.invalid" :id "env1" :state 'connected))
+          (thread (append ,thread '((id . "t1") (projectId . "p1") (title . "T") (lineage))))
+          (row (append '((status . "completed")) thread))
+          (session (t3-shell-make-session env "t1"))
+          (shell (generate-new-buffer " *t3-workspace*"))
+          sent replies messages)
+     (ignore row)
+     (puthash (t3-shell-env-url env) env t3-shell--environments)
+     (puthash (t3-shell-env-url env) '(((id . "p1") (title . "alpha") (workspaceRoot . "/srv/alpha"))) t3-shell--projects)
+     (setf (t3-shell-session-projection session) `((thread . ,thread))
+           (t3-shell-session-opened session) t
+           (t3-shell-session-env-id session) "env1"
+           (t3-shell-session-buffer session) shell)
+     (unwind-protect
+         (cl-letf (((symbol-function 't3-shell-session-row) (lambda (_) row))
+                   ((symbol-function 't3-shell-env-ready-p) #'always)
+                   ((symbol-function 't3-shell-env-has-p) #'always)
+                   ((symbol-function 't3-shell--continue-later) (lambda (f &rest args) (apply f args)))
+                   ((symbol-function 'message)
+                    (lambda (format &rest args) (when format (push (apply #'format-message format args) messages))))
+                   ((symbol-function 't3-shell-request)
+                    (lambda (_e method params &optional callback _t)
+                      (push (cons method params) sent)
+                      (when-let* ((callback) (reply (assoc method replies))) (apply callback (cdr reply))))))
+           (with-current-buffer shell
+             (t3-shell-mode)
+             (setq t3-shell--session session)
+             ,@body))
+       (kill-buffer shell))))
+
+(defun t3-workspace-test--notices (session)
+  (substring-no-properties (mapconcat #'cdr (t3-shell--status-blocks session t) "")))
+
+(defun t3-workspace-test--labels (session command)
+  (cl-loop for (label c) in (t3-shell-actions--raw-choices session) when (eq c command) collect label))
+
+;;;; A changed branch
+
+(ert-deftest t3-shell-workspace-notice-names-both-branches ()
+  (t3-workspace-test--with '((branch . "topic"))
+    ;; Unknown, then the same: nothing to say.
+    (should-not (string-search "Branch changed" (t3-workspace-test--notices session)))
+    (setq t3-shell--branch "topic")
+    (should-not (string-search "Branch changed" (t3-workspace-test--notices session)))
+    (should-not (t3-workspace-test--labels session 't3-shell-restore-branch))
+    (setq t3-shell--branch "main")
+    (let ((text (t3-workspace-test--notices session)))
+      (should (string-search "Branch changed from topic to main" text))
+      (should (string-search "[ Restore branch ]" text)))
+    (should (equal '("Restore this thread's branch: topic") (t3-workspace-test--labels session 't3-shell-restore-branch)))
+    ;; A thread in its own worktree has no such notice.
+    (push '(worktreePath . "/trees/x") (alist-get 'thread (t3-shell-session-projection session)))
+    (should-not (string-search "Branch changed" (t3-workspace-test--notices session)))))
+
+(ert-deftest t3-shell-workspace-dismissed-notice-returns-for-another-branch ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (setq t3-shell--branch "main")
+    (t3-shell-workspace--dismiss-branch session)
+    (should-not (string-search "Branch changed" (t3-workspace-test--notices session)))
+    ;; The command stays: only the notice is put away.
+    (should (t3-workspace-test--labels session 't3-shell-restore-branch))
+    (setq t3-shell--branch "other")
+    (should (string-search "to other" (t3-workspace-test--notices session)))))
+
+(ert-deftest t3-shell-workspace-restores-the-branch ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (setq t3-shell--branch "main"
+          replies '(("checkout-branch" ((refName . "main") (dirty . :false)) nil)
+                    ("restore-branch" ((refName . "topic")) nil)))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) (ert-fail "Asked about a clean checkout"))))
+      (t3-shell-restore-branch))
+    (should (equal '("restore-branch" (threadId . "t1") (checkout . "/srv/alpha") (current . "main")) (car sent)))
+    (should (equal "topic" t3-shell--branch))
+    (should-not (string-search "Branch changed" (t3-workspace-test--notices session)))))
+
+(ert-deftest t3-shell-workspace-restore-asks-about-uncommitted-changes ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (setq t3-shell--branch "main"
+          replies '(("checkout-branch" ((refName . "main") (dirty . t)) nil)
+                    ("restore-branch" nil "T3 could not switch")))
+    (let (asked answer)
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (q) (push q asked) answer)))
+        (t3-shell-restore-branch)
+        (should (string-search "uncommitted changes" (car asked)))
+        (should (equal '("checkout-branch") (mapcar #'car sent)))
+        (setq answer t)
+        (t3-shell-restore-branch)
+        (should (equal '(dirty . t) (car (last (car sent)))))
+        ;; It failed: the notice stays, with the reason in the echo area.
+        (should (equal "T3: T3 could not switch" (car messages)))
+        (should (string-search "Branch changed" (t3-workspace-test--notices session)))))))
+
+(ert-deftest t3-shell-workspace-restore-sees-a-branch-already-back ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (setq t3-shell--branch "main" replies '(("checkout-branch" ((refName . "topic") (dirty . t)) nil)))
+    (t3-shell-restore-branch)
+    (should (equal '("checkout-branch") (mapcar #'car sent)))
+    (should (equal "topic" t3-shell--branch))
+    (should-error (t3-shell-restore-branch) :type 'user-error)))
+
+(ert-deftest t3-shell-workspace-both-views-redraw-when-the-branch-changes ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (let ((drawn 0))
+      (cl-letf (((symbol-function 't3-shell-rerender) (lambda (&rest _) (cl-incf drawn))))
+        (t3-shell--on-session-event (list :event "branch-changed" :session session)))
+      (should (= 1 drawn))
+      (require 't3-shell-viewport)
+      (cl-letf (((symbol-function 'derived-mode-p) #'always)
+                ((symbol-function 't3-shell-viewport--render) (lambda (&rest _) (cl-incf drawn))))
+        (t3-shell-viewport--on-event (list :event "branch-changed" :session session)))
+      (should (= 2 drawn)))))
+
+(ert-deftest t3-shell-workspace-a-prompt-records-the-branch-it-runs-on ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (setq t3-shell--branch "main")
+    (t3-shell--dispatch-input session shell '(:text "go" :string "go") nil)
+    (should (equal "send" (caar sent)))
+    (should (equal "main" (alist-get 'branch (cdar sent))))
+    (setq t3-shell--branch "topic")
+    (t3-shell--dispatch-input session shell '(:text "go" :string "go") nil)
+    (should-not (assq 'branch (cdar sent)))))
+
+(provide 't3-shell-workspace-unit)
+;;; t3-shell-workspace-unit.el ends here
