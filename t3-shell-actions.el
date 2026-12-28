@@ -255,7 +255,7 @@ Commands at point are offered in the shell and on a view page."
 
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
-     t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-add-secret t3-shell-stash
+     t3-shell-send-to-models t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-add-secret t3-shell-stash
      t3-shell-limit-resume t3-shell-limit-snooze t3-shell-resume-turn t3-shell-goal-resume t3-shell-goal-clear
      t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
@@ -485,6 +485,8 @@ identifies the targets.
              (when (or t3-shell-compose--files (not (string-blank-p (t3-shell--input)))
                        (progn (require 't3-shell-stash) (t3-shell-stash-entries)))
                '(("Stash the prompt or restore a stashed one" t3-shell-stash)))
+             (unless (or (t3-shell-session-thread-id s) (plist-get (t3-shell-session-draft s) :side-parent))
+               '(("Send this prompt to several models" t3-shell-send-to-models)))
              (when (t3-shell-env-has-p (t3-shell-session-env s) "secrets.storePasted")
                '(("Add a secret without showing it to the chat" t3-shell-add-secret)))
              '(("Dictate into draft" t3-shell-dictate))))

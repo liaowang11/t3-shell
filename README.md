@@ -422,6 +422,11 @@ new worktree. A new worktree uses the base you pick and the project's
 setting for starting from origin. While T3 prepares it, a notice shows the
 step and the setup script's last lines, with a button to cancel.
 
+To compare models, write the prompt in a draft and choose **Send this prompt
+to several models** in `C-c .` (`t3-shell-send-to-models`). Each model starts
+its own thread in a new worktree, and the draft stays open. If a thread does
+not start, a message names its model and the prompt comes back.
+
 `C-c C-x b` also works in a started thread. It lists the branches of the
 thread's checkout and a new branch. A branch that a worktree already holds
 takes the thread there; the thread changes worktrees only between turns.

@@ -63,6 +63,9 @@
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
 (autoload 't3-shell-links-adopt-yank "t3-shell-links")
 (autoload 't3-shell-links--references-params "t3-shell-links")
+(autoload 't3-shell-send-to-models "t3-shell-models" nil t)
+(autoload 't3-shell-models-launch "t3-shell-models")
+(defvar t3-shell-models-chosen)
 (autoload 't3-shell-links-quote "t3-shell-links" nil t)
 (autoload 't3-shell-links-reply "t3-shell-links" nil t)
 (autoload 't3-shell-links-bookmark-jump "t3-shell-links")
@@ -1618,7 +1621,8 @@ MODE is nil, \"steer\" or \"queue\"."
               (if (and stored (not (equal stored shown)))
                   (t3-shell--confirm-send-model session buffer composition stored send)
                 (funcall send)))
-          (t3-shell--launch session composition))))
+          (if (bound-and-true-p t3-shell-models-chosen) (t3-shell-models-launch session composition)
+            (t3-shell--launch session composition)))))
 
 (defun t3-shell-queue-input ()
   "Queue the input to run after the current turn."
@@ -1643,20 +1647,25 @@ At an empty prompt, take the suggested next prompt shown there."
 
 ;;;; Launching a draft
 
+(defun t3-shell--launch-params (session composition)
+  "Helper params that start SESSION's draft with COMPOSITION as first prompt."
+  (let ((draft (t3-shell-session-draft session)))
+    `((text . ,(plist-get composition :text))
+      ,@(t3-shell-compose-params composition)
+      ,@(when-let* ((p (plist-get draft :project-id))) `((projectId . ,p)))
+      ,@(when-let* ((m (plist-get draft :model-selection))) `((modelSelection . ,(t3-shell--json-selection m))))
+      ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
+      ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
+      ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
+      ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
+      ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
+
 (defun t3-shell--launch (session composition)
   "Create SESSION's thread from its draft with COMPOSITION as the first prompt."
   (let* ((env (t3-shell-session-env session))
          (buffer (t3-shell-session-buffer session))
          (draft (t3-shell-session-draft session))
-         (params `((text . ,(plist-get composition :text))
-                   ,@(t3-shell-compose-params composition)
-                   ,@(when-let* ((p (plist-get draft :project-id))) `((projectId . ,p)))
-                   ,@(when-let* ((m (plist-get draft :model-selection))) `((modelSelection . ,(t3-shell--json-selection m))))
-                   ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
-                   ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
-                   ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
-                   ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
-                   ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
+         (params (t3-shell--launch-params session composition)))
     (setf (t3-shell-session-failure session) nil)
     (funcall
      (if (plist-get draft :side-parent)
