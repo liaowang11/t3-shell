@@ -195,7 +195,7 @@
       (when (and t3-shell-details--session
                  (or (null event) (eq t3-shell-details--session (plist-get event :session))))
         (if (equal (plist-get event :event) "clean-up") (kill-buffer buffer)
-          (when (or (null event) (member (plist-get event :event) '("projection" "connection" "state-changed")))
+          (when (or (null event) (member (plist-get event :event) '("projection" "connection" "state-changed" "branch-changed")))
             (t3-shell-details--render)))))))
 
 (defun t3-shell-details--follow (frame)
@@ -212,7 +212,8 @@
 (defun t3-shell-details--cleanup ()
   (t3-shell-unsubscribe t3-shell-details--subscription)
   (remove-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)
-  (remove-hook 'window-selection-change-functions #'t3-shell-details--follow))
+  (remove-hook 'window-selection-change-functions #'t3-shell-details--follow)
+  (remove-hook 'window-buffer-change-functions #'t3-shell-details--follow))
 
 (defun t3-shell-details--revert (&rest _)
   "Redraw this panel from scratch, for `revert-buffer'."
@@ -237,7 +238,8 @@
   (setq t3-shell-details--subscription (t3-shell-subscribe-to :on-event #'t3-shell-details--update))
   (add-hook 'kill-buffer-hook #'t3-shell-details--cleanup nil t)
   (add-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)
-  (add-hook 'window-selection-change-functions #'t3-shell-details--follow))
+  (add-hook 'window-selection-change-functions #'t3-shell-details--follow)
+  (add-hook 'window-buffer-change-functions #'t3-shell-details--follow))
 ;; After the mode: `g' comes from `special-mode-map', the parent keymap.
 (t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "q" "TAB" "<tab>" "<backtab>")
 

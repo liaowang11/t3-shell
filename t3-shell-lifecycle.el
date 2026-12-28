@@ -70,6 +70,7 @@
 (defun t3-shell-lifecycle--live-session ()
   (let ((session (t3-shell-lifecycle--session)))
     (t3-shell--require-thread-id session)
+    (t3-shell-session-check-owner session)
     session))
 
 (defvar t3-shell-row-override nil
@@ -194,7 +195,7 @@ toast does; nothing is sent and the prompt stays."
                                                                (alist-get 'threadId row)))
                                            rows))
                           (id (cdr (assoc (t3-shell-read-choice "Side chat: " choices) choices))))
-                     (t3-shell-open-thread (t3-shell-session-env session) id t))))))))))
+                     (t3-shell-open-thread (t3-shell-session-check-server session) id t))))))))))
 
 (defun t3-shell-parent ()
   "Open the thread this side chat, subagent or fork came from.
@@ -744,9 +745,13 @@ shown.  Start at PATH's changes, if given."
   "Copy, download or save the proposed plan at point as Markdown, by ACTION.
 ACTION is one of `t3-shell-plan-actions'.  CALLBACK, when given, receives
 \(RESULT FAILURE): the text, the local file or the saved workspace path."
-  (interactive (progn (t3-shell-lifecycle--live-session)
-                      (t3-shell-lifecycle--plan-row)
-                      (list (t3-shell-read-choice "Plan: " t3-shell-plan-actions)))
+  (interactive (let* ((session (t3-shell-lifecycle--live-session))
+                      (row (t3-shell-lifecycle--plan-row))
+                      (action (t3-shell-read-choice "Plan: " t3-shell-plan-actions)))
+                 (unless (and (eq session (t3-shell-lifecycle--live-session))
+                              (equal row (t3-shell-lifecycle--plan-row)))
+                   (user-error "The plan changed.  Choose again"))
+                 (list action))
                t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
          (row (t3-shell-lifecycle--plan-row))
@@ -1116,12 +1121,16 @@ Shell rows leave the archive out, so this reads it from T3."
 \\[t3-shell-unarchive] in its shell unarchives it.  Interactively, ENV is the
 current buffer's server when it has one; with a prefix argument, choose it."
   (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t) nil))
-  (let* ((rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
+  (let* ((server (t3-shell-env-id env))
+         (rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
          (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)
                                                       (propertize (alist-get 'id row) 'face 't3-shell-dim))
                                               (alist-get 'id row)))
-                          rows)))
-    (t3-shell-open-thread env (cdr (assoc (t3-shell-read-choice "Archived thread: " choices) choices)) t)))
+                          rows))
+         (id (cdr (assoc (t3-shell-read-choice "Archived thread: " choices) choices))))
+    (unless (and (t3-shell-env-ready-p env) (equal server (t3-shell-env-id env)))
+      (user-error "The server changed.  Choose the archived thread again"))
+    (t3-shell-open-thread env id t)))
 
 ;;;; Keys
 

@@ -11,6 +11,7 @@
 (defvar t3-organize-unit--calls nil "Thread actions of a test: (ID . PARAMS), newest first.")
 (defvar t3-organize-unit--said nil "Messages of a test, newest first.")
 (defvar t3-organize-unit--failure nil "What the server answers instead of success.")
+(defvar t3-organize-unit--answers nil "With (t), keep the callbacks here instead of answering.")
 (defvar t3-organize-unit--undone nil "What undoing answers; nil for nothing to undo.")
 (defvar t3-organize-unit--before nil "Function called just before the server answers.")
 
@@ -42,7 +43,6 @@
      (cl-letf (((symbol-function 't3-shell-open-session)
                 (lambda (session &rest _) (t3-organize-unit--project session)))
                ((symbol-function 't3-shell--load-draft-defaults) #'ignore)
-               ((symbol-function 't3-shell-env-ready-p) (lambda (_) t))
                ((symbol-function 't3-shell-request)
                 (lambda (_env method params &optional callback &rest _)
                   (pcase method
@@ -50,7 +50,8 @@
                      (when t3-organize-unit--before (funcall t3-organize-unit--before))
                      (push (cons (alist-get 'threadId params) (assq-delete-all 'threadId (copy-alist params)))
                            t3-organize-unit--calls)
-                     (funcall callback nil t3-organize-unit--failure))
+                     (if t3-organize-unit--answers (push callback (cdr t3-organize-unit--answers))
+                       (funcall callback nil t3-organize-unit--failure)))
                     ("thread-undo" (push '(undo) t3-organize-unit--calls)
                      (funcall callback t3-organize-unit--undone (unless t3-organize-unit--undone "Nothing to undo."))))))
                ((symbol-function 'message)
@@ -404,6 +405,32 @@
       (t3-shell-undo)
       (should (equal (cadr case) (car t3-organize-unit--said))))))
 
+(ert-deftest t3-shell-organize-undo-keeps-the-thread-not-just-the-label ()
+  (t3-organize-unit--with (list (t3-organize-unit--row "a" 'title "Same") (t3-organize-unit--row "b" 'title "Same")
+                                (t3-organize-unit--row "c"))
+    (switch-to-buffer (t3-shell-open-thread env "c"))
+    (set-buffer (window-buffer))
+    (t3-shell-organize-thread env "a" #'t3-shell-sidebar-settle)
+    ;; While Actions is open A times out; another settle with the same title finishes.
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt table &rest _)
+                 (should (member "Undo settling “Same”" (all-completions "" table)))
+                 (setf (caar t3-shell-sidebar--undos) (- (float-time) 6))
+                 (t3-shell-organize-thread env "b" #'t3-shell-sidebar-settle)
+                 "Undo settling “Same”")))
+      (should-error (t3-shell-actions) :type 'user-error))
+    (should (equal '(("a" . "settle") ("b" . "settle")) (t3-organize-unit--actions)))
+    (t3-shell-undo-last)
+    (should (equal '(undo) (car t3-organize-unit--calls)))))
+
+(ert-deftest t3-shell-organize-undo-names-what-is-left-of-a-slow-batch ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b" "c")
+    (let ((before 0))
+      (setq t3-organize-unit--before
+            (lambda () (when (= (cl-incf before) 2) (setf (caar t3-shell-sidebar--undos) (- (float-time) 6)))))
+      (with-current-buffer (t3-organize-unit--sidebar "a" "b") (t3-shell-sidebar-settle))
+      (should (equal "Settled 2 threads · C-c C-x u undoes settling “B”" (car t3-organize-unit--said))))))
+
 (ert-deftest t3-shell-organize-undo-ends-with-the-connection ()
   "T3 forgets what it could undo when it reconnects."
   (dolist (change (list (lambda (env) (cl-incf (t3-shell-env-connect-generation env)))
@@ -415,6 +442,46 @@
       (should-not (seq-find (lambda (label) (string-prefix-p "Undo" label)) (mapcar #'car (t3-shell-actions--undo-choices))))
       (should-error (t3-shell-undo) :type 'user-error)
       (should-not (member '(undo) t3-organize-unit--calls)))))
+
+(ert-deftest t3-shell-organize-undo-never-falls-back-to-an-older-action ()
+  "The notice named the latest action, so its key must not undo the one before."
+  (dolist (loss (list (lambda (peer) (setf (t3-shell-env-state peer) 'offline))
+                      (lambda (peer) (setf (t3-shell-env-handshake-in-flight peer) t))
+                      (lambda (peer) (cl-incf (t3-shell-env-connect-generation peer)))))
+    (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+      (let ((peer (t3-shell-env--make :url "peer" :name "peer" :id "p" :state 'connected)))
+        (puthash "peer" peer t3-shell--environments)
+        (t3-shell--apply-rows peer (t3-organize-unit--rows "z"))
+        (t3-shell-organize-thread env "b" #'t3-shell-sidebar-archive)
+        (t3-shell-organize-thread peer "z" #'t3-shell-sidebar-settle)
+        (should (string-search "undoes" (car t3-organize-unit--said)))
+        (funcall loss peer)
+        (should-not (t3-shell-actions--undo-choices))
+        (dotimes (_ 2)
+          (should (string-match-p "\\`Cannot undo settling “Z”: peer "
+                                  (cadr (should-error (t3-shell-undo) :type 'user-error)))))
+        (should-not (member '(undo) t3-organize-unit--calls))))))
+
+(ert-deftest t3-shell-organize-goes-on-past-a-server-that-is-connecting ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (let ((peer (t3-shell-env--make :url "peer" :name "peer" :id "p" :state 'connected)))
+      (puthash "peer" peer t3-shell--environments)
+      (t3-shell--apply-rows peer (t3-organize-unit--rows "z"))
+      (setq t3-organize-unit--before (lambda () (setf (t3-shell-env-handshake-in-flight peer) t)))
+      (cl-letf (((symbol-function 't3-shell-sidebar--display-order)
+                 (lambda (&rest _) (list (cons env (t3-shell-row env "a")) (cons peer (t3-shell-row peer "z"))
+                                         (cons env (t3-shell-row env "b"))))))
+        (t3-shell-settle))
+      (should (equal "b" (t3-organize-unit--shown)))
+      (should (string-prefix-p "Settled “A”" (car t3-organize-unit--said))))))
+
+(ert-deftest t3-shell-organize-reports-even-when-it-cannot-go-on ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (cl-letf (((symbol-function 't3-shell-sidebar--show-in) (lambda (&rest _) (error "No window"))))
+      (t3-shell-settle)
+      (should (equal '("Settled “A” · C-c C-x u undoes" "T3: No window") (seq-take t3-organize-unit--said 2)))
+      (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) t))) (t3-shell-delete))
+      (should-not (buffer-live-p shell)))))
 
 (ert-deftest t3-shell-organize-undo-in-actions-means-what-it-says ()
   "In an archived thread the key unarchives it; the choice undoes the last action."
@@ -535,6 +602,19 @@
         (should-not callbacks)
         (should (equal "new" (t3-shell--checkout-branch t3-shell--session)))))))
 
+(ert-deftest t3-shell-organize-details-follow-a-new-thread-in-the-same-window ()
+  (require 't3-shell-details)
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (let ((main (selected-window)))
+      (t3-shell-details)
+      (t3-shell-settle)
+      (should (eq main (selected-window)))
+      (should (equal "b" (t3-organize-unit--shown)))
+      ;; The buffer changed, not the selected window.  Run its frame hooks.
+      (dolist (fn (default-value 'window-buffer-change-functions)) (funcall fn (selected-frame)))
+      (with-current-buffer "*T3 Details*"
+        (should (equal "b" (t3-shell-session-thread-id t3-shell-details--session)))))))
+
 (ert-deftest t3-shell-organize-every-view-says-the-checkout-changed-branch ()
   (t3-organize-unit--with (t3-organize-unit--rows "a")
     (setf (alist-get 'branch (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "topic")
@@ -556,6 +636,40 @@
     (should (string-search "main (was topic)" (funcall line t 40)))
     (should-not (string-search "Full access" (funcall line t 40)))
     (should-not (string-search "main (was" (funcall line nil 40)))))
+
+(ert-deftest t3-shell-organize-branch-warning-outlasts-a-pull-request-and-long-project ()
+  (let ((parts '(:head " Compose ➤ " :to "To: " :place ("server" "project" "main (was topic)") :moved t
+                 :title "Title" :status "  ✓ ready" :pr "#24 · Open" :settings ((model . "The model") (access . "Full access")))))
+    (dolist (steps (list t3-shell--header-steps t3-shell-viewport--view-steps))
+      (dolist (width '(40 50 60 65 70 80))
+        (let ((header (t3-shell--header-layout width parts steps)))
+          (should (<= (string-width header) width))
+          (should (string-search "main (was topic)" header))
+          (should (string-search "✓ ready" header)))))
+    ;; A permission decision still matters more than either label.
+    (dolist (width '(50 72))
+      (let ((header (t3-shell--header-layout width (append '(:hints ("C-c C-c: decline and send")) parts)
+                                             (append (remq 'hints t3-shell--header-steps) '(hint)))))
+        (should (<= (string-width header) width))
+        (when (= width 72) (should (string-search "main (was topic)" header)))
+        (should (string-search "decline and send" header))))))
+
+(ert-deftest t3-shell-organize-an-open-details-panel-follows-a-branch-reply ()
+  (require 't3-shell-details)
+  (t3-organize-unit--with (t3-organize-unit--rows "a")
+    (setf (alist-get 'branch (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "topic")
+    (puthash "main" '(((id . "p1") (title . "alpha") (workspaceRoot . "/srv/alpha"))) t3-shell--projects)
+    (t3-shell-details)
+    (let (reply)
+      (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) t))
+                ((symbol-function 't3-shell-request)
+                 (lambda (_env method _params callback &rest _)
+                   (when (equal method "checkout-branch") (setq reply callback)))))
+        (t3-shell--visit-shown)
+        (funcall reply '((refName . "main")) nil)
+        (should (string-search "main (was topic)" (t3-shell--header-line)))
+        (with-current-buffer "*T3 Details*"
+          (should (string-search "main (was topic)" (buffer-string))))))))
 
 (ert-deftest t3-shell-organize-typing-asks-for-the-branch ()
   "A checkout can change branch while its thread stays shown and quiet."
@@ -609,6 +723,19 @@
       (t3-shell-mark-unread)
       (should-not t3-shell--kept-unread)
       (should (equal '(("a" . "unread") ("a" . "unread")) (t3-organize-unit--actions))))))
+
+(ert-deftest t3-shell-organize-an-old-refusal-leaves-a-new-unread-mark ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (let ((t3-organize-unit--answers (list t)))
+      (t3-shell-mark-unread)
+      (switch-to-buffer (get-buffer-create "*elsewhere*"))
+      (run-hook-with-args 'window-buffer-change-functions (selected-frame))
+      (switch-to-buffer shell)
+      (t3-shell-mark-unread)
+      (pcase-let ((`(,_ ,second ,first) t3-organize-unit--answers))
+        (funcall second nil nil)
+        (funcall first nil "no")
+        (should t3-shell--kept-unread)))))
 
 ;;;; Notices and menus
 
@@ -669,6 +796,22 @@
           (t3-shell-sidebar-copy))
         (should (equal (cdr case) (current-kill 0)))))))
 
+(ert-deftest t3-shell-organize-sidebar-copies-the-branch-that-the-shell-shows ()
+  (t3-organize-unit--with (list (t3-organize-unit--row "a" 'branch "topic"))
+    (setf (alist-get 'branch (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "topic")
+    (setq t3-shell--branch "main")
+    (let ((kill-ring nil) (interprogram-cut-function nil) change)
+      (with-current-buffer (t3-organize-unit--sidebar)
+        (t3-organize-unit--goto "a")
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (&rest _) (when change (with-current-buffer shell (setq t3-shell--branch "new"))) "Branch")))
+          (t3-shell-sidebar-copy)
+          (should (equal '("main") kill-ring))
+          (setq change t)
+          (should-error (t3-shell-sidebar-copy) :type 'user-error)
+          (should (equal '("main") kill-ring)))))
+    (should-not t3-organize-unit--calls)))
+
 (ert-deftest t3-shell-organize-actions-offer-the-plan-on-a-page ()
   (t3-organize-unit--with (t3-organize-unit--rows "a")
     (with-current-buffer (t3-shell-viewport-view)
@@ -676,6 +819,24 @@
       (with-silent-modifications
         (put-text-property (point-min) (point-max) 't3-shell-row '((item . ((id . "i1") (type . "proposed_plan"))))))
       (should (member "Copy, download or save the plan at point" (t3-organize-unit--labels))))))
+
+(ert-deftest t3-shell-organize-actions-check-the-visible-plan-again ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a")
+    (with-current-buffer (t3-shell-viewport-view)
+      (cl-flet ((show (id)
+                  (with-silent-modifications
+                    (put-text-property (point-min) (point-max) 't3-shell-row
+                                       `((sourceThreadId . "a") (item (id . ,id) (type . "proposed_plan")))))))
+        (show "one")
+        (let (exported)
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (_prompt table &rest _)
+                       (let ((label "Copy, download or save the plan at point"))
+                         (should (member label (all-completions "" table)))
+                         (show "two") label)))
+                    ((symbol-function 't3-shell-export-plan) (lambda () (interactive) (setq exported t))))
+            (should-error (t3-shell-actions) :type 'user-error)
+            (should-not exported)))))))
 
 (ert-deftest t3-shell-organize-released-command-names-still-work ()
   (dolist (command '(t3-shell-new-in-project t3-shell-inspect-request-in-shell))

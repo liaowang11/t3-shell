@@ -153,7 +153,11 @@ Effort and options are checked only against launch options already cached."
        t3-shell-undo-last
        ;; In an archived thread that key unarchives it instead.
        ,(cond ((derived-mode-p 't3-shell-sidebar-mode) 't3-shell-sidebar-undo)
-              ((not (t3-shell-lifecycle-archived-p (t3-shell-actions--session))) 't3-shell-undo))))))
+              ((not (t3-shell-lifecycle-archived-p (t3-shell-actions--session))) 't3-shell-undo))
+       ;; A later run can have the same label.  Recheck the actual targets.
+       ,(mapcar (pcase-lambda (`(,env . ,row))
+                  (list (t3-shell-env-url env) (t3-shell-env-id env) (t3-shell-env-connect-generation env) (alist-get 'id row)))
+                (cdr run))))))
 
 (defun t3-shell-actions--thread-choices (s)
   "Thread commands of `t3-shell-thread-map' whose own guards S passes here.
@@ -192,8 +196,6 @@ Commands at point are offered only in the shell, where point is on a row."
            '(("Rewind to before the prompt at point" t3-shell-rewind-at-point)))
          (when (t3-shell-string (alist-get 'runId item))
            '(("Show recorded changes for the run at point" t3-shell-checkpoint-patch)))
-         (when (equal "proposed_plan" (alist-get 'type item))
-           '(("Copy, download or save the plan at point" t3-shell-export-plan)))
          (when-let* ((id (alist-get 'id item))
                      (full (alist-get 'item (seq-find (lambda (r) (equal id (alist-get 'id (alist-get 'item r)))) rows)))
                      ((member (alist-get 'type full) '("fork" "thread_created")))
@@ -207,10 +209,13 @@ Commands at point are offered only in the shell, where point is on a row."
 
 (defun t3-shell-actions--reading-choices (session)
   "Actions on the transcript of SESSION's shell or view page."
-  (let ((item (alist-get 'item (get-text-property (point) 't3-shell-row))))
+  (let* ((row (get-text-property (point) 't3-shell-row))
+         (item (alist-get 'item row))
+         (plan (if (derived-mode-p 't3-shell-mode) (t3-shell-row-at-point) row)))
     (append '(("Copy, quote or open a link at point" t3-shell-links-menu))
-            (when (and (equal "proposed_plan" (alist-get 'type item)) (not (derived-mode-p 't3-shell-mode)))
-              '(("Copy, download or save the plan at point" t3-shell-export-plan)))
+            (when (and (t3-shell-session-thread-id session) (equal "proposed_plan" (t3-shell-get plan 'item 'type)))
+              `(("Copy, download or save the plan at point" t3-shell-export-plan nil
+                 (,(alist-get 'sourceThreadId plan) ,(t3-shell-get plan 'item 'id)))))
             (when (or (get-text-property (point) 't3-shell-code) (get-text-property (point) 't3-shell-table))
               '(("Copy the code block or table at point" t3-shell-copy-block)))
             (when (t3-shell-session-thread-id session)
@@ -342,8 +347,9 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
 (defun t3-shell-actions--choices ()
   "The (LABEL COMMAND [SHORTCUT-COMMAND ABOUT]) choices here, in menu order.
 In the sidebar ABOUT is `row' for the thread at point and `marked' for the
-marked ones, whose commands are the same.  `t3-shell-actions--groups' has the
-headings."
+marked ones, whose commands are the same.  For Undo and plan export it
+identifies the targets.
+`t3-shell-actions--groups' has the headings."
   ;; `sort' is stable: each group keeps its entries' order, safe navigation first.
   (sort (copy-sequence (t3-shell-actions--raw-choices (t3-shell-actions--session)))
         (lambda (a b) (< (t3-shell-actions--group-index a) (t3-shell-actions--group-index b)))))

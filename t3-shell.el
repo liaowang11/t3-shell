@@ -872,6 +872,7 @@ A thread in its own worktree does not share it.  At most every ten seconds."
              (when (and (eq session t3-shell--session) (= asked t3-shell--branch-checked)
                         (equal cwd (t3-shell--context-workspace session)) (not (equal branch t3-shell--branch)))
                (setq t3-shell--branch branch)
+               (t3-shell--emit "branch-changed" session (list :branch branch))
                (force-mode-line-update t)))))))))
 
 (defun t3-shell--check-branch-shown ()
@@ -1032,12 +1033,13 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                 (lambda (drop title place attention)
                   (let* ((where (and (not (memq 'no-place drop))
                                      (funcall cut
-                                              (concat (plist-get parts :to)
-                                                      (string-join
-                                                       (append (list server project)
-                                                               (unless (memq 'no-checkout drop)
-                                                                 (list (funcall cut checkout (and (memq 'checkout drop) 16)))))
-                                                       " · "))
+                                              (if (and place (plist-get parts :moved)) checkout
+                                                (concat (plist-get parts :to)
+                                                        (string-join
+                                                         (append (list server project)
+                                                                 (unless (memq 'no-checkout drop)
+                                                                   (list (funcall cut checkout (and (memq 'checkout drop) 16)))))
+                                                         " · ")))
                                               place)))
                          (where (and where (not (string-empty-p where))
                                      (propertize (if (plist-get parts :movable)
@@ -1088,7 +1090,9 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                          (attention (and (memq 'short-attention drop) 40))
                          (place (cond ((memq 'attention drop) 8)
                                       ((memq 'place drop)
-                                       (max 8 (funcall room (funcall build drop title 0 attention))))
+                                       ;; Even a branch warning must not hide a permission decision.
+                                       (let ((space (funcall room (funcall build drop title 0 attention))))
+                                         (if (and (plist-get parts :moved) (< space 8)) 0 (max 8 space))))
                                       ((memq 'short-place drop) 28)))
                          (attention (if (memq 'attention drop)
                                         (max 0 (funcall room (funcall build drop title place 0)))
@@ -1096,9 +1100,10 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                     (funcall build drop title place attention))))
                (steps (or steps t3-shell--header-steps))
                (steps (if (plist-get parts :moved)
-                          (let ((late '(checkout no-checkout pr no-place short-place)))
-                            (append (seq-remove (lambda (step) (memq step late)) steps)
-                                    (seq-filter (lambda (step) (memq step late)) steps)))
+                          ;; Keep the warning instead of cutting the branch off
+                          ;; the end.  A reader normally drops the whole place.
+                          (let ((keep (seq-remove (lambda (step) (memq step '(checkout no-checkout no-place short-place))) steps)))
+                            (if (memq 'place keep) keep (append (remq 'attention keep) '(place attention))))
                         steps))
                (steps (mapcan (lambda (step) (if (eq step 'hints) (make-list (length hints) 'hint) (list step)))
                               (copy-sequence steps)))
@@ -1248,27 +1253,27 @@ A launched thread that never ran shows its shelf, as stock does."
       (and (buffer-live-p shell) shell))))
 
 (defvar t3-shell--kept-unread nil
-  "The shell of the shown thread you marked unread, until you leave it.")
+  "The shown thread you marked unread, until you leave it: a list of its shell.
+Each mark has a list of its own.")
 
 (defun t3-shell-keep-unread (env thread-id)
   "Leave THREAD-ID of ENV, being marked unread, unread while you still look at it.
-Return its shell if it was not kept so already, for `t3-shell-release-unread'."
+Return what `t3-shell-release-unread' takes if T3 refuses this mark."
   (when-let* ((shell (t3-shell--shell-read))
               (session (t3-shell-buffer-session shell))
-              ((and (eq env (t3-shell-session-env session)) (equal thread-id (t3-shell-session-thread-id session))))
-              ((not (eq shell t3-shell--kept-unread))))
+              ((and (eq env (t3-shell-session-env session)) (equal thread-id (t3-shell-session-thread-id session)))))
     (add-hook 'window-selection-change-functions #'t3-shell--leave-unread)
     (add-hook 'window-buffer-change-functions #'t3-shell--leave-unread)
-    (setq t3-shell--kept-unread shell)))
+    (setq t3-shell--kept-unread (list shell))))
 
-(defun t3-shell-release-unread (shell)
-  "Stop keeping SHELL's thread unread, since T3 did not mark it."
-  (when (and shell (eq shell t3-shell--kept-unread)) (setq t3-shell--kept-unread nil)))
+(defun t3-shell-release-unread (kept)
+  "Undo the `t3-shell-keep-unread' that returned KEPT, but not a later one."
+  (when (eq kept t3-shell--kept-unread) (setq t3-shell--kept-unread nil)))
 
 (defun t3-shell--leave-unread (&rest _)
   "Forget the thread kept unread once the selected window shows something else."
   (unless (or (minibufferp (window-buffer (selected-window)))
-              (and (buffer-live-p t3-shell--kept-unread) (eq (t3-shell--shell-read) t3-shell--kept-unread)))
+              (and t3-shell--kept-unread (eq (t3-shell--shell-read) (car t3-shell--kept-unread))))
     (setq t3-shell--kept-unread nil)
     (remove-hook 'window-selection-change-functions #'t3-shell--leave-unread)
     (remove-hook 'window-buffer-change-functions #'t3-shell--leave-unread)))
@@ -1282,7 +1287,7 @@ Return its shell if it was not kept so already, for `t3-shell-release-unread'."
                    ;; A woken thread is visited when shown, as stock clears Woke.
                    (and (fboundp 't3-shell-sidebar-woke-p) (t3-shell-sidebar-woke-p row)))
                (eq (t3-shell--shell-read) (current-buffer))
-               (not (eq t3-shell--kept-unread (current-buffer)))
+               (not (eq (car t3-shell--kept-unread) (current-buffer)))
                (not (minibufferp (window-buffer (selected-window))))
                ;; Nobody reads a thread that finishes while Emacs is in the background.
                (frame-focus-state)
@@ -2349,6 +2354,7 @@ open.  Returns the buffer."
   (t3-shell--check-opening-host env)
   (let* ((session (or (t3-shell-find-session env thread-id)
                       (t3-shell-make-session env thread-id)))
+         (_ (t3-shell-session-check-owner session))
          (buffer (t3-shell--session-buffer session))
          (opened (t3-shell-session-opened session)))
     (unless (or opened (and (t3-shell-session-opening session) (not then)))

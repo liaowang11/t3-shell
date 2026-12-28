@@ -141,6 +141,7 @@ Thread and connection:
   \"session-restored\"     the thread is open, also after a reconnect
   \"title-changed\"        :title
   \"shelf-changed\"        :shelf
+  \"branch-changed\"       :branch in the project checkout
   \"notices-changed\"      the thread moves, or its background work changed
   \"thread-deleted\"       :message
   \"clean-up\"             the session is closed
@@ -856,14 +857,18 @@ a message."
   (t3-shell-request env method `((threadId . ,thread-id) ,@params)
                     (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
 
-(defun t3-shell-session-check-server (session)
-  "Return SESSION's server; signal a `user-error' unless it can take a command."
+(defun t3-shell-session-check-owner (session)
+  "Return SESSION's server unless a different one took over its address."
   (let ((env (t3-shell-session-env session)))
-    (unless (t3-shell-env-ready-p env)
-      (t3-shell-not-connected env))
     (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
                (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
       (user-error "A different T3 server now answers at %s.  Connect to this thread's own server" (t3-shell-env-url env)))
+    env))
+
+(defun t3-shell-session-check-server (session)
+  "Return SESSION's server; signal a `user-error' unless it can take a command."
+  (let ((env (t3-shell-session-check-owner session)))
+    (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
     env))
 
 (defun t3-shell-session-call (session method &optional params callback)

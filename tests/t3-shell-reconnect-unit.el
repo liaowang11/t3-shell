@@ -438,6 +438,20 @@
           (should-error (t3-shell-session-call session "send" '((text . "hi"))) :type 'user-error))
       (let ((kill-buffer-query-functions nil)) (kill-buffer buffer)))))
 
+(ert-deftest t3-shell-reconnect-opening-a-reused-id-cannot-rebind-a-live-shell ()
+  (let* ((t3-shell--sessions nil)
+         (buffer (t3-shell-reconnect-unit--shell 'connected))
+         (session (t3-shell-buffer-session buffer)) (env (t3-shell-session-env session)) calls)
+    (unwind-protect
+        (t3-shell-reconnect-unit--recording calls
+          (setf (t3-shell-env-id env) "replacement")
+          (t3-shell--on-state env)
+          (should-not (t3-shell-session-opened session))
+          (should-error (t3-shell-open-thread env "t1") :type 'user-error)
+          (should-not (assoc "open" calls))
+          (should (equal "e1" (t3-shell-session-env-id session))))
+      (kill-buffer buffer))))
+
 (ert-deftest t3-shell-reconnect-stops-retrying-on-auth-failure ()
   (let ((t3-shell-client-state-functions nil)
         (t3-shell--tokens (make-hash-table :test #'equal))

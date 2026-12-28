@@ -139,8 +139,8 @@ shells are live; this caps it for a reader who keeps more than that."
 (defconst t3-shell-switch--title-max-width 50
   "Widest a title is drawn as a candidate, in columns.")
 
-(defvar t3-shell-switch--indices (make-hash-table :test #'equal) "Target -> number.")
-(defvar t3-shell-switch--index-targets (make-hash-table :test #'eql) "Number -> target.")
+(defvar t3-shell-switch--indices (make-hash-table :test #'equal) "Draft or (SERVER-ID . TARGET) -> number.")
+(defvar t3-shell-switch--index-targets (make-hash-table :test #'eql) "Number -> draft or (SERVER-ID . TARGET).")
 (defvar t3-shell-switch--counter 0)
 
 (defun t3-shell-switch--key (index)
@@ -175,11 +175,17 @@ shells are live; this caps it for a reader who keeps more than that."
 (defun t3-shell-switch--candidate (target)
   "The completion candidate for TARGET: its title and its invisible key.
 A long title is only drawn cut, so its last words can still be matched."
-  (let* ((index (or (gethash target t3-shell-switch--indices)
+  (let* ((info (t3-shell-switch--info target))
+         (session (plist-get info :session))
+         (env (plist-get info :env))
+         ;; A completion can outlive its connection, including in Embark.
+         (owner (or (and session (t3-shell-session-env-id session)) (and env (t3-shell-env-id env))))
+         (key (if (bufferp target) target (cons owner target)))
+         (index (or (gethash key t3-shell-switch--indices)
                     (let ((new (cl-incf t3-shell-switch--counter)))
-                      (puthash new target t3-shell-switch--index-targets)
-                      (puthash target new t3-shell-switch--indices))))
-         (text (string-trim (replace-regexp-in-string "[[:space:]\n]+" " " (t3-shell-switch--title (t3-shell-switch--info target))))))
+                      (puthash new key t3-shell-switch--index-targets)
+                      (puthash key new t3-shell-switch--indices))))
+         (text (string-trim (replace-regexp-in-string "[[:space:]\n]+" " " (t3-shell-switch--title info)))))
     (concat (if (<= (string-width text) t3-shell-switch--title-max-width) text
               (let ((shown (truncate-string-to-width text (1- t3-shell-switch--title-max-width))))
                 (propertize (concat shown (propertize (substring text (length shown)) 'display "…"))
@@ -189,8 +195,13 @@ A long title is only drawn cut, so its last words can still be matched."
 (defun t3-shell-switch--candidate-target (candidate)
   "The target CANDIDATE names, or nil."
   (when-let* (((stringp candidate))
-              (index (t3-shell-switch--index candidate)))
-    (gethash index t3-shell-switch--index-targets)))
+              (index (t3-shell-switch--index candidate))
+              (key (gethash index t3-shell-switch--index-targets)))
+    (if (bufferp key) key
+      (when-let* (((consp (cdr key)))
+                  (env (t3-shell-env-by-url (cadr key)))
+                  ((equal (car key) (t3-shell-env-id env))))
+        (cdr key)))))
 
 ;;;; Candidate set
 
@@ -395,8 +406,9 @@ Returns the chosen candidate string."
 (defun t3-shell-switch--resolve (candidate)
   "The target CANDIDATE names; signal a `user-error' when it names none."
   (or (t3-shell-switch--candidate-target candidate)
-      (if (equal candidate "") (user-error "Nothing chosen") ; RET on an empty prompt
-        (user-error "No T3 thread named %s" candidate))))
+      (cond ((equal candidate "") (user-error "Nothing chosen"))
+            ((and (stringp candidate) (t3-shell-switch--index candidate)) (user-error "The thread or server changed.  Choose again"))
+            (t (user-error "No T3 thread named %s" candidate)))))
 
 (defun t3-shell-switch--open (target)
   "The shell buffer for TARGET, opening the thread when no buffer shows it."
