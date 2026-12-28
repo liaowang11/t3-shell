@@ -72,7 +72,7 @@ Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
           t3-shell-forge--problems (list (assq 'errors result) (assq 'truncated result))
           t3-shell-forge--scopes (or (alist-get 'scopes result) t3-shell-forge--scopes)
           t3-shell-forge--rows (sort (hash-table-values known)
-                                     :key (lambda (row) (list (t3-shell-forge--time row) (t3-shell-forge--label row)))
+                                     :key (lambda (row) (list (float-time (or (t3-shell-time (t3-shell-forge--time row)) 0)) (t3-shell-forge--label row)))
                                      :reverse t :in-place t))
     (t3-shell-dashboard-redraw 't3-shell-forge-row #'t3-shell-forge--reference
                                (lambda () (t3-shell-forge--insert-list result)))))

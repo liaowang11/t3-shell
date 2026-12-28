@@ -480,12 +480,11 @@ The buffer keeps the text until the server accepts it."
   (let* ((ref t3-shell-forge--ref) (plain (lambda (names) (seq-remove (lambda (name) (string-search "," name)) names)))
          ;; A name with a comma cannot be given here, so it is neither added nor removed.
          (current (funcall plain (alist-get 'current result)))
+         ;; Logins differ by more than case: "ann" for "Ann" changes nobody.
+         (test (if (equal what "Labels") #'equal #'string-equal-ignore-case))
          (chosen (delete "" (completing-read-multiple (format "%s (comma separated): " what) (funcall plain (alist-get 'names result))
                                                       nil nil (mapconcat (lambda (name) (concat name ",")) current))))
-         (add (seq-difference chosen current)) (remove (seq-difference current chosen))
-         ;; Logins differ by more than case: "ann" for "Ann" changes nobody.
-         (same (unless (equal what "Labels") (seq-intersection add remove #'string-equal-ignore-case))))
-    (setq add (seq-difference add same #'string-equal-ignore-case) remove (seq-difference remove same #'string-equal-ignore-case))
+         (add (seq-uniq (seq-difference chosen current test) test)) (remove (seq-difference current chosen test)))
     (unless (equal ref t3-shell-forge--ref) (user-error "This page shows something else now. Choose again"))
     (if (not (or add remove)) (message "Nothing changed")
       (t3-shell-forge--write write `((add . ,(vconcat add)) (remove . ,(vconcat remove))) nil))))
