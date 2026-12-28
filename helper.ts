@@ -1,6 +1,7 @@
-import { buildTerminalAttachInput } from "@t3-shell/terminal-attach";
+import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
-import { inboxOrder } from "@t3-shell/inbox-order";
+import { inboxOrder } from "./inbox-order.ts";
+import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
@@ -147,7 +148,7 @@ import { foldSearchQuery, PALETTE_THREAD_LIMIT, rankMessageMatches, rankSearchIt
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
 import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
-import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3-shell/provider-skills";
+import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
 import { configuredSecretSources, secretRequestLink, secretRequestReference } from "@t3tools/client-runtime/secret-request";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { presentThreadShell, type PendingSubagentRequest } from "@t3tools/client-runtime/state/models";
@@ -161,7 +162,7 @@ import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 import { decodeComposerContextClipboardHtml, encodeComposerContextClipboardHtml, encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLegacy";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT, collectComposerContextReferences, formatComposerContextReference, isAttachmentOnlyBootstrapPrompt, replaceComposerContextReferences, sanitizeComposerContextLabel, threadContextRecord, threadLinkContextReferences, toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
-import { parseNewThreadLink, parsePromptLinkRepository, promptLinkPullRequestUrl, pullRequestRepository, repositoryPath } from "@t3-shell/prompt-links";
+import { parseNewThreadLink, parsePromptLinkRepository, promptLinkPullRequestUrl, pullRequestRepository, repositoryPath } from "./prompt-links.ts";
 import { buildNewThreadLink, parseThreadLinkPrompt, promptLinkAppPath, PROMPT_LINK_MAX_PROMPT_LENGTH } from "@t3tools/shared/promptLinks";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -425,6 +426,7 @@ interface Session {
   readonly auth: SessionAuth;
   readonly lifetime: AbortController;
   readonly shellReady: PromiseWithResolvers<void>;
+  serverVersion?: string;
   environmentId?: EnvironmentId;
   threadStop?: boolean;
   projectOrganization?: boolean;
@@ -520,6 +522,12 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
     default:
       return new HelperError(fallback);
   }
+}
+
+// What the connect reply says of the server: Emacs offers only what it has.
+function serverSupport(session: Session) {
+  return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
+    capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -799,6 +807,7 @@ async function prepareSocket(session: Session): Promise<string> {
     throw new HelperError("The T3 environment at this origin has changed. Re-pair with M-x t3-shell-pair.", "env_mismatch");
   }
   session.environmentId = descriptor.environmentId;
+  session.serverVersion = descriptor.serverVersion;
   session.threadStop = descriptor.capabilities.threadStop === true;
   session.projectOrganization = descriptor.capabilities.projectOrganization === true;
   session.freshContext = descriptor.capabilities.freshContext === true;
@@ -988,7 +997,8 @@ function runSocket(session: Session, url: string) {
     )));
     const context = yield* Layer.build(protocol);
     const client = yield* makeClient.pipe(Effect.provide(context));
-    session.client = client;
+    session.client = guardClient(client, missingMethods(session.serverVersion ?? ""),
+      (name) => new HelperError(missingMessage(name, session.serverVersion ?? ""), "unsupported"));
     let banners: ReadonlyArray<NonNullable<ReturnType<typeof providerBanner>>> = [];
     yield* client[WS_METHODS.subscribeServerConfig]({ workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true }).pipe(
       Stream.runForEach((event) => Effect.sync(() => {
@@ -1404,9 +1414,9 @@ async function connect(origin: string, auth: SessionAuth) {
     if (detail !== undefined) {
       await publishDetail(session, detail);
       if (active !== session) throw new HelperError("The connection attempt was cancelled.");
-      return { environmentId, sync: detail.sync, peerPairingAddress, capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups }, ...helperMeta() };
+      return { environmentId, sync: detail.sync, peerPairingAddress, ...serverSupport(session), ...helperMeta() };
     }
-    return { environmentId, peerPairingAddress, capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups }, ...helperMeta() };
+    return { environmentId, peerPairingAddress, ...serverSupport(session), ...helperMeta() };
   } catch (error) {
     const reason = message(error, "Could not synchronize with T3.");
     const code = errorCode(error);
@@ -1475,6 +1485,9 @@ async function dispatch(session: ConnectedSession, command: OrchestrationV2Comma
   for (const id of targets) {
     const lease = id && session.details.get(id)?.rewind;
     if (lease && !lease.allows(command.type, rewindOwner)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+  }
+  if (missingMethods(session.serverVersion ?? "").has(`command:${command.type}`)) {
+    throw new HelperError(missingMessage(`command:${command.type}`, session.serverVersion ?? ""), "unsupported");
   }
   const ambiguous = "No acknowledgement from T3. Check the thread before trying again; the command may have committed.";
   try {

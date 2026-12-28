@@ -5,7 +5,6 @@ import { rewindFixture } from "./rewind-protocol-fixture.mjs";
 const rewind = rewindFixture();
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import http from "node:http";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -82,7 +81,7 @@ const environment = {
   environmentId: ENVIRONMENT_ID,
   label: "Role Fixture",
   platform: { os: "darwin", arch: "arm64" },
-  serverVersion: "0.1.14",
+  serverVersion: "0.1.18",
   orchestrationProtocolVersion: 2,
   capabilities: { repositoryIdentity: false, shellOlderSettled: true, threadGroups: true, pullRequests: true, issues: true },
 };
@@ -630,9 +629,7 @@ try {
   assert.doesNotMatch(JSON.stringify(prefs.result), /private\/provider|SENSITIVE|projectSettingsOverrides/);
   const instance = prefs.result.providers.find(p => p.instanceId === "antigravity");
   assert.equal(instance.auth, "authenticated");
-  // The contracts of T3 v0.1.14 and older do not have them.
-  const { tag } = JSON.parse(readFileSync(new URL("../t3code.lock.json", import.meta.url), "utf8"));
-  if (!["v0.1.11", "v0.1.14"].includes(tag)) assert.deepEqual(instance.mcpFailures, [
+  assert.deepEqual(instance.mcpFailures, [
     { name: "wiki", projectId: null, signIn: { threadId: "th", providerThreadId: "pt" } }, { name: "tracker", projectId: PROJECT_ID }]);
   assert.ok(instance.models.some(m => m.model === "gemini-4-carbon"));
   const workspace = prefs.result.settings.find(s => s.key === "defaultThreadEnvMode");

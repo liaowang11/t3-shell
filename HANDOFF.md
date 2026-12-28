@@ -32,6 +32,10 @@ Keep T3 authoritative for identity, permissions, Git, provider execution, projec
 2. [docs/T3-SHELL-STATUS.md](docs/T3-SHELL-STATUS.md) has no open items left besides T3 Connect; agents' unverified notes are in `docs/reports/`.
 3. After any code change, run `tests/stock/run-all.sh` on the final HEAD and update the ledger.
 
+## Moving to a new T3 Code release
+
+Change `t3code.lock.json`, then run `node scripts/new-server-methods.mjs OLD NEW` on the checkouts of each two releases that follow each other and add what it prints to [server-methods.ts](server-methods.ts). The helper refuses those methods on an older server, and Emacs asks `t3-shell-env-has-p` before it offers an action that needs one.
+
 ## Verification setup
 
 Follow [README.md](README.md): build `dist/helper.mjs` with `npm run build -- /path/to/t3code` (pinned upstream), run `scripts/check-elisp`, then `T3_BIN=/path/to/t3 tests/stock/run.sh NAME PORT` or `tests/stock/run-all.sh`. Each scenario creates its own Git fixture, a stock server with its own base directory, a loopback port, and a scoped token file; the fixture is deleted on success and kept on failure. `tests/stock/shell-lib.el` is the shared harness. Unit tests are `tests/t3-shell-*unit.el`. Run Emacs checks in `emacs -Q --batch`; never use a developer's live Emacs or everyday T3 server. Do not rebuild `dist` while a stock run uses it.

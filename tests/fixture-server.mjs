@@ -77,7 +77,7 @@ export const environment = {
   environmentId: ENVIRONMENT_ID,
   label: "Copy Fixture",
   platform: { os: "darwin", arch: "arm64" },
-  serverVersion: "0.1.17",
+  serverVersion: "0.1.18",
   orchestrationProtocolVersion: 2,
   capabilities: { repositoryIdentity: false },
 };

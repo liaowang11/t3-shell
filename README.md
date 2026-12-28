@@ -18,7 +18,7 @@
 <p align="center">
   <img alt="Emacs 30.1+" src="https://img.shields.io/badge/Emacs-30.1%2B-7F5AB6?logo=gnuemacs&logoColor=white">
   <img alt="Node 24.10+" src="https://img.shields.io/badge/Node-24.10%2B-339933?logo=nodedotjs&logoColor=white">
-  <img alt="T3 Code source pin v0.1.17" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.17-111111">
+  <img alt="T3 Code source pin v0.1.18" src="https://img.shields.io/badge/T3%20Code%20source%20pin-v0.1.18-111111">
   <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
 </p>
 
@@ -53,7 +53,7 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 ## Status
 
-This checkout builds against **T3 Code v0.1.17** (`7d83e0c`), as recorded in [`t3code.lock.json`](t3code.lock.json). CI also checks v0.1.11 and v0.1.14 sources with synthetic peers. The [parity ledger](docs/T3-SHELL-PARITY.md) distinguishes stock-server scenarios from unit tests and lists the desktop features that use Emacs equivalents. Older screenshots show the split sidebar layout.
+This checkout builds against **T3 Code v0.1.18** (`54edf6a`), as recorded in [`t3code.lock.json`](t3code.lock.json). It works with servers from v0.1.11 on; an action that needs a newer server says which version. A daily job also builds the helper against the newest stable release and nightly. The [parity ledger](docs/T3-SHELL-PARITY.md) distinguishes stock-server scenarios from unit tests and lists the desktop features that use Emacs equivalents. Older screenshots show the split sidebar layout.
 
 Use the helper from the same checkout as the Emacs package. Available operations depend on server capabilities, account permissions and tracker access. T3 Connect relay discovery remains unsupported.
 
@@ -168,7 +168,7 @@ Or build `dist/helper.mjs` directly against any checked-out upstream directory:
 
 ```sh
 cd /path/to/t3-shell
-git clone --depth 1 --branch v0.1.17 https://github.com/pingdotgg/t3code.git /path/to/t3code
+git clone --depth 1 --branch v0.1.18 https://github.com/pingdotgg/t3code.git /path/to/t3code
 scripts/install-t3-runtime /path/to/t3code
 npm ci
 npm run typecheck -- /path/to/t3code
@@ -190,7 +190,7 @@ The build refuses any other T3 Code revision (pass `--allow-mismatch` only in a 
 If you already have a running T3 server, use that environment rather than starting another one. To start a fresh local server against the current source pin, with a provider already signed in on that machine:
 
 ```sh
-npx --yes t3@0.1.17 --no-browser --host 127.0.0.1 --port 3773 \
+npx --yes t3@0.1.18 --no-browser --host 127.0.0.1 --port 3773 \
   --auto-bootstrap-project-from-cwd /path/to/project
 ```
 
@@ -200,7 +200,7 @@ Or for bearer auth, issue a short-lived client token in another terminal on the 
 
 ```sh
 (umask 077 && mkdir -p ~/.config/t3 &&
- npx --yes t3@0.1.17 auth session issue --scope orchestration:read \
+ npx --yes t3@0.1.18 auth session issue --scope orchestration:read \
    --scope orchestration:operate --ttl 1h --token-only > ~/.config/t3/local.token)
 ```
 
@@ -534,9 +534,8 @@ The shipped helper uses the upstream checkout pinned in `t3code.lock.json`. The 
 
 | CI target | What it checks |
 |---|---|
-| Emacs 30.1 | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
-| Node 24 + pinned v0.1.17 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
-| Node 24 + v0.1.11 (`59651c1`) and v0.1.14 (`c0eed73`) sources | The same checks against each candidate in its own isolated job. This does not change the release pin. |
+| Emacs 30.1 and 31.1 on Linux, 30.1 on macOS | Byte-compilation with warnings as errors, autoloads, ERT, and a non-UTC time-parsing regression. |
+| Node 24 + pinned v0.1.18 source | Typecheck, bundle, helper build metadata, protocol unit tests, and loopback configuration and DPoP fixtures. |
 
 After building `dist/helper.mjs` as above, run the helper checks with:
 
