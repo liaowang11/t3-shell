@@ -60,6 +60,8 @@
 
 (declare-function t3-shell-links-copy-thread-link "t3-shell-links")
 (declare-function t3-shell-links--input-chips "t3-shell-links")
+(declare-function t3-shell-viewport-buffer "t3-shell-viewport")
+(declare-function t3-shell-viewport--enter-compose "t3-shell-viewport")
 (defun t3-shell-lifecycle--session ()
   "This shell's or viewport's session; signal a `user-error' elsewhere."
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
@@ -540,12 +542,15 @@ and response chips retain the original references for permission checks on send.
 
 (defun t3-shell-rewind-at-point ()
   "Rewind the thread to before the prompt at point.
-Put that prompt back in the input. Asks whether to keep the workspace files or
-restore the recorded checkpoint."
+Put that prompt back in the input, which for a viewport is its compose page.
+Asks whether to keep the workspace files or restore the recorded checkpoint."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
-         ;; The prompt returns to the shell's input, even from a viewport.
+         ;; The prompt returns to the shell's input first, even from a viewport.
          (buffer (t3-shell-session-buffer session))
+         (viewport (cond ((derived-mode-p 't3-shell-viewport-view-mode) (current-buffer))
+                         ;; Its keys run this in the shell, with the page's row.
+                         (t3-shell-row-override (t3-shell-viewport-buffer buffer t))))
          (row (t3-shell-row-at-point))
          (params `((sourceItemId . ,(alist-get 'sourceItemId row)))))
     (unless (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session))
@@ -573,9 +578,12 @@ restore the recorded checkpoint."
                                           " Files stay as they are."))
                                 (if worktree (list "Cancel" keep restore) (list "Cancel" keep)) nil t nil nil "Cancel")))
                   (when (member choice (list keep restore))
-                    (t3-shell-lifecycle--rewind session params plan (equal choice restore)))))))))))))
+                    (t3-shell-lifecycle--rewind session params plan (equal choice restore) viewport))))))))))))
 
-(defun t3-shell-lifecycle--rewind (session params plan restore)
+(defun t3-shell-lifecycle--rewind (session params plan restore &optional viewport)
+  "Rewind SESSION to before the prompt of PARAMS and PLAN, and recover that prompt.
+RESTORE also restores its files.  VIEWPORT, when it still shows the transcript
+at the end, then shows the prompt on its compose page."
   (let* ((buffer (t3-shell-session-buffer session))
          (directory (t3-shell-compose--temp-dir-for "rewind-")))
     (t3-shell-lifecycle-check-rewind)
@@ -621,7 +629,13 @@ restore the recorded checkpoint."
                      (let* ((t3-shell-request-timeout (max 165 t3-shell-request-timeout))
                             (done (lambda (result error)
                                     (when (buffer-live-p buffer)
-                                      (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil)))
+                                      (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil))
+                                      (when (buffer-live-p viewport)
+                                        (with-current-buffer viewport
+                                          (when (derived-mode-p 't3-shell-viewport-view-mode)
+                                            (t3-shell-viewport--enter-compose)
+                                            (dolist (window (get-buffer-window-list nil nil t))
+                                              (set-window-point window (point)))))))
                                     (if error
                                         (message "T3: %s. Prompt recovered. Inspect the thread before retrying." (string-remove-suffix "." error))
                                       (message "%s"

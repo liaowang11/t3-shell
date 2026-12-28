@@ -340,6 +340,35 @@
       (t3-shell-viewport-thread-commands)
       (should (equal '(4) prefix-arg)))))
 
+;; A prompt rewound from a viewport is where a prompt is written there: the compose page.
+(ert-deftest t3-shell-ergonomics-rewind-from-a-viewport-ends-on-the-compose-page ()
+  (pcase-dolist (`(,failure ,keys) '((nil nil) ("No acknowledgement" nil) (nil t)))
+    (t3-ergo-test--with-shell
+      (let ((viewport (t3-shell-viewport-buffer shell)) said)
+        (save-window-excursion
+          (switch-to-buffer shell)
+          (t3-shell-viewport-view)
+          (let ((t3-shell-row-override '((sourceThreadId . "t1") (sourceItemId . "s1")
+                                         (item . ((type . "user_message") (text . "hi"))))))
+            (cl-letf (((symbol-function 't3-shell-compose--temp-dir-for) (lambda (&rest _) "/fixture"))
+                      ((symbol-function 'run-at-time) (lambda (_t _r f &rest args) (apply f args)))
+                      ((symbol-function 'completing-read) (lambda (&rest _) "Rewind and keep files"))
+                      ((symbol-function 'message) (lambda (format &rest args) (setq said (and format (apply #'format format args)))))
+                      ((symbol-function 't3-shell-session-call)
+                       (lambda (_s method _p cb)
+                         (pcase method
+                           ("rewind-plan" (funcall cb '((ok . t)) nil))
+                           ("rewind-prepare" (funcall cb '((nonce . "once") (text . "hi again")) nil))
+                           ("rewind-commit" (funcall cb (unless failure '((confirmed . t))) failure))))))
+              ;; By name, and as `C-c C-x w' runs it.
+              (funcall (if keys (lookup-key (t3-shell-viewport--thread-map) "w") #'t3-shell-rewind-at-point))))
+          (should (eq viewport (window-buffer)))
+          (with-current-buffer viewport
+            (should (derived-mode-p 't3-shell-viewport-compose-mode))
+            (should (equal "hi again" (buffer-string))))
+          (should (string-empty-p (with-current-buffer shell (t3-shell--input))))
+          (should (string-search (if failure "Prompt recovered" "Rewound") said)))))))
+
 ;; Rewinding from a viewport stages the prompt in the thread's shell.
 (ert-deftest t3-shell-ergonomics-rewind-from-a-viewport-runs-in-the-shell ()
   (let* ((env (t3-shell-env--make :url "unit" :state 'connected))
