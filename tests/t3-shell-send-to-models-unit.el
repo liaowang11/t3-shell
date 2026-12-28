@@ -81,6 +81,17 @@ CALLS collects the launch params and MESSAGES what was said."
     (should (equal "GPT" (cadr offered)))
     (should (equal "" (t3-shell--input)))))
 
+(ert-deftest t3-shell-send-to-models-never-offers-the-one-that-started-again ()
+  "Not even when T3 no longer lists the one that failed."
+  (t3-shell-models-test--with (if refused '("Opus" "GPT") '("Opus")) '("gpt")
+    (t3-shell--set-input "Compare the parsers")
+    (t3-shell-send-to-models)
+    (setq t3-shell--launch-options (copy-tree t3-shell--launch-options))
+    (cl-callf2 seq-remove (lambda (model) (equal "gpt" (alist-get 'model model))) (alist-get 'models t3-shell--launch-options))
+    (setq refused nil)
+    (t3-shell-send-to-models)
+    (should (equal "" (or (cadr offered) "")))))
+
 (ert-deftest t3-shell-send-to-models-refuses-where-it-cannot-work ()
   (t3-shell-models-test--with '("Opus") nil
     (should-error (t3-shell-send-to-models) :type 'user-error)

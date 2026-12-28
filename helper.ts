@@ -6239,21 +6239,21 @@ async function handle(method: unknown, params: Params) {
       const requestId = RuntimeRequestId.make(stringParam(params, "requestId"));
       const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
       const answering = session.answering ??= new Set();
-      if (answering.has(requestId)) throw new HelperError("Your answer to this question is still on its way to T3.");
+      if (answering.has(requestId)) throw new HelperError("Your last choice for this question is still on its way to T3.");
+      // Its files can take a while: a later choice must not overtake it.
+      answering.add(requestId);
+      using _answering = { [Symbol.dispose]() { answering.delete(requestId); } };
       if (method === "dismiss-question") {
         if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type !== "message") {
           throw new HelperError("This T3 question cannot be dismissed. Answer it or stop the turn if it is still live.");
         }
-        return dispatch(session, { type: "thread.user-input.dismiss", commandId: CommandId.make(randomUUID()), threadId: id, requestId });
+        return await dispatch(session, { type: "thread.user-input.dismiss", commandId: CommandId.make(randomUUID()), threadId: id, requestId });
       }
       if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type === "not_resumable") {
         throw new HelperError("This T3 question is no longer answerable.");
       }
       const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
       if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
-      // Its files can take a while: a later answer must not overtake it.
-      answering.add(requestId);
-      using _answering = { [Symbol.dispose]() { answering.delete(requestId); } };
       // The turn that asked has ended: this answer starts another.
       using start = request.responseCapability.type === "message" ? startTurn(session, id) : undefined;
       const answers = new Map<string, string | string[]>();
