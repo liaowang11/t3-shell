@@ -67,6 +67,7 @@
 (defvar t3-shell-dashboard--env)
 (defvar t3-shell-dashboard--id)
 (defvar t3-shell-dashboard-row-property)
+(defvar t3-shell-forge--ref)
 (defvar t3-shell-browser-watch--state)
 (declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
@@ -114,7 +115,10 @@ Its shell must be open: that is where the thread's commands run."
          ((bound-and-true-p t3-shell-terminal--state)
           (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
-          (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))
+          (pcase-let ((`(,env . ,ref) (if (derived-mode-p 't3-shell-pull-diff-mode) (plist-get t3-shell-diff--context :pull)
+                                        (cons t3-shell-dashboard--env t3-shell-forge--ref))))
+            (append (list (t3-shell-env-url env) (t3-shell-env-id env) ref)
+                    (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))))
          ((derived-mode-p 't3-shell-workflows-mode 't3-shell-workflow-run-mode)
           (let ((row (t3-shell-workflows--row)))
             (list (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id t3-shell-workflows--run-id

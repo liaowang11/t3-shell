@@ -308,6 +308,10 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
         (reply text '("a.test.ts"))
         (should (equal '("a.ts" "a.test.ts" "b.ts") (files)))
         (should-not (string-search "hidden" header-line-format))
+        ;; It is the only one, so there is nothing to hide.
+        (should-not (string-search "tests" header-line-format))
+        (should-not (assoc "Hide test files" (t3-shell-diff-choices)))
+        (should-error (t3-shell-diff-toggle-tests) :type 'user-error)
         (t3-shell-review--checkout-diff session "Host" "/srv/checkout")
         (reply text '("a.test.ts"))
         (call-interactively (key-binding "t"))

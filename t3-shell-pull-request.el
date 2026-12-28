@@ -148,7 +148,7 @@ On a review thread, or at mouse EVENT on one, go to its line."
                 (substitute-command-keys
                  (concat "   \\<t3-shell-pull-diff-mode-map>\\[t3-shell-pull-diff-comment] comment  "
                          "\\[t3-shell-pull-request-review] submit review  \\[t3-shell-pull-diff-goto-source] source  "
-                         (if (plist-get t3-shell-diff--context :tests) "\\[t3-shell-diff-toggle-tests] tests  " "")
+                         (if (t3-shell-diff--tests) "\\[t3-shell-diff-toggle-tests] tests  " "")
                          (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")))))
   (t3-shell-pull-diff--show-comments))
 
@@ -182,7 +182,10 @@ Those whose lines are no longer in this diff come before all of it."
             (overlay-put overlay 't3-shell-pull-comment t)
             (overlay-put overlay 't3-shell-comment comment)
             (overlay-put overlay 'after-string (concat "\n" (funcall text "Not submitted" comment))))
-        (push (concat (funcall text (concat "Not submitted; its line is no longer here: " (t3-shell-pull-request--comment-place comment))
+        (push (concat (funcall text (concat (if (and (t3-shell-diff--tests-hidden-p) (member (plist-get comment :path) (t3-shell-diff--tests)))
+                                                "Not submitted; its file is hidden here: "
+                                              "Not submitted; its line is no longer here: ")
+                                            (t3-shell-pull-request--comment-place comment))
                                comment)
                       "\n")
               lost)))
@@ -433,7 +436,8 @@ It must be in a checkout on this machine or one that
             (when (and failure (equal "text_changed" (t3-shell-env-last-error-code env)))
               ;; The user is told; sent again, it replaces the other text.
               (when (buffer-live-p editor) (with-current-buffer editor (setq t3-shell-dashboard--original nil)))
-              (when (buffer-live-p page) (with-current-buffer page (t3-shell-dashboard-refresh))))
+              (when (and (buffer-live-p page) (t3-shell-env-ready-p env))
+                (with-current-buffer page (ignore-error user-error (t3-shell-dashboard-refresh)))))
             (funcall done failure)))))
      text (null extra))))
 
@@ -467,6 +471,7 @@ The buffer keeps the text until the server accepts it."
           (lambda ()
             (when (and (buffer-live-p page) (eq page (window-buffer)))
               (with-current-buffer page
+                (t3-shell-dashboard-host)
                 (when (equal ref t3-shell-forge--ref)
                   (t3-shell-pull-request--read-names what write result)))))))))))
 
@@ -477,7 +482,10 @@ The buffer keeps the text until the server accepts it."
          (current (funcall plain (alist-get 'current result)))
          (chosen (delete "" (completing-read-multiple (format "%s (comma separated): " what) (funcall plain (alist-get 'names result))
                                                       nil nil (mapconcat (lambda (name) (concat name ",")) current))))
-         (add (seq-difference chosen current)) (remove (seq-difference current chosen)))
+         (add (seq-difference chosen current)) (remove (seq-difference current chosen))
+         ;; Logins differ by more than case: "ann" for "Ann" changes nobody.
+         (same (unless (equal what "Labels") (seq-intersection add remove #'string-equal-ignore-case))))
+    (setq add (seq-difference add same #'string-equal-ignore-case) remove (seq-difference remove same #'string-equal-ignore-case))
     (unless (equal ref t3-shell-forge--ref) (user-error "This page shows something else now. Choose again"))
     (if (not (or add remove)) (message "Nothing changed")
       (t3-shell-forge--write write `((add . ,(vconcat add)) (remove . ,(vconcat remove))) nil))))

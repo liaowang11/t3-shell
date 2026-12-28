@@ -15,7 +15,7 @@
 (defun t3-shell-issue--button (label action)
   "Insert LABEL on its own line, running ACTION."
   (insert "  ")
-  (insert-text-button (t3-shell--one-line label) 'follow-link t 'action (lambda (_) (funcall action)))
+  (insert-text-button (t3-shell--one-line label) 'follow-link t 'action (lambda (_) (t3-shell-dashboard-host) (funcall action)))
   (insert "\n"))
 
 (defun t3-shell-issue-insert-links (env issue)
@@ -129,7 +129,7 @@ A new thread is linked to the issue once you send its prompt."
         (let ((reference (string-trim (read-string "Link the issue (URL or number): "))))
           (when (string-empty-p reference) (user-error "No issue given"))
           (t3-shell-pull-request--change-link session "thread-issue-link" `((reference . ,reference)) "Issue linked"))
-      (let ((actions `(("Read it here" . ,(lambda () (t3-shell-forge-open-issue env issue)))
+      (let ((actions `(("Read it here" . ,(lambda () (t3-shell-session-check-server session) (t3-shell-forge-open-issue env issue)))
                        ("Open it in the browser" . ,(lambda () (browse-url (alist-get 'url issue))))
                        ("Unlink it from this thread"
                         . ,(lambda () (t3-shell-pull-request--change-link session "thread-issue-unlink" (t3-shell-issue--key issue) "Issue unlinked"))))))

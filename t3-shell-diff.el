@@ -259,6 +259,10 @@ so several comments can go to the agent as one message."
   (setf (plist-get t3-shell-diff--context :ignore-whitespace) nil)
   (t3-shell-diff--read))
 
+(defun t3-shell-diff--tests ()
+  "The test files of this diff that can be hidden: not the file it was asked for."
+  (remove (plist-get t3-shell-diff--context :path) (plist-get t3-shell-diff--context :tests)))
+
 (defun t3-shell-diff--tests-hidden-p ()
   "Non-nil when test files are taken out of this very diff."
   (> (or (plist-get t3-shell-diff--context :tests-hidden) 0) 0))
@@ -267,7 +271,7 @@ so several comments can go to the agent as one message."
   "Hide test files, mocks and fixtures in diffs, or show them again."
   (interactive nil t3-shell-diff-mode)
   (unless (derived-mode-p 't3-shell-diff-mode) (user-error "Not in a T3 diff"))
-  (unless (plist-get t3-shell-diff--context :tests) (user-error "This diff has no test files"))
+  (unless (t3-shell-diff--tests) (user-error "This diff has no test files to hide"))
   (setq t3-shell-diff-hide-tests (not (t3-shell-diff--tests-hidden-p)))
   (t3-shell-diff--show (plist-get t3-shell-diff--context :text) (plist-get t3-shell-diff--context :header)))
 
@@ -279,7 +283,7 @@ so several comments can go to the agent as one message."
 (defun t3-shell-diff--drop-tests ()
   "Take the test files out of this buffer if they are hidden; return how many.
 The file that was asked for stays."
-  (let ((tests (and t3-shell-diff-hide-tests (remove (plist-get t3-shell-diff--context :path) (plist-get t3-shell-diff--context :tests))))
+  (let ((tests (and t3-shell-diff-hide-tests (t3-shell-diff--tests)))
         (count 0) (end (point-max)))
     (when tests
       (dolist (file (reverse (t3-shell-diff-index)))
@@ -301,7 +305,7 @@ The file that was asked for stays."
   `(,@(when (plist-get t3-shell-diff--context :base) '(("Choose the base branch" t3-shell-diff-set-base)))
     ,@(when (plist-get t3-shell-diff--context :whitespace)
         `((,(if (plist-get t3-shell-diff--context :whitespace-hidden) "Show whitespace changes" "Hide whitespace changes") t3-shell-diff-toggle-whitespace)))
-    ,@(when (plist-get t3-shell-diff--context :tests)
+    ,@(when (t3-shell-diff--tests)
         `((,(if (t3-shell-diff--tests-hidden-p) "Show test files" "Hide test files") t3-shell-diff-toggle-tests)))))
 
 ;;;; Mode
@@ -425,7 +429,7 @@ MORE is added to `t3-shell-diff--context'."
                    "\\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] comment  \\[t3-shell-diff-goto-source] source  \
 \\[t3-shell-diff-goto-file] file  ")
                   (mapconcat (pcase-lambda (`(,key ,command ,label))
-                               (if (plist-get t3-shell-diff--context key)
+                               (if (if (eq key :tests) (t3-shell-diff--tests) (plist-get t3-shell-diff--context key))
                                    (substitute-command-keys (format "\\<t3-shell-diff-mode-map>\\[%s] %s  " command label)) ""))
                              '((:base t3-shell-diff-set-base "base") (:whitespace t3-shell-diff-toggle-whitespace "whitespace")
                                (:tests t3-shell-diff-toggle-tests "tests")))

@@ -275,7 +275,8 @@ With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
         (let ((inhibit-read-only t)) (erase-buffer))
         (set-buffer-modified-p nil))
       (t3-shell-dashboard--editor env title submit)
-      (when (and text (or (= (buffer-size) 0) (not (buffer-modified-p))))
+      ;; Text that was edited stays, also when nothing is left of it.
+      (when (and text (not t3-shell-dashboard--saving) (not (buffer-modified-p)))
         (erase-buffer)
         (insert text)
         (setq t3-shell-dashboard--original text)
