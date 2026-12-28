@@ -6,6 +6,7 @@ export function reviewCheckoutFixture(template) {
   const threadId = "review-worktree", checkout = "/remote/worktrees/feature";
   const projection = { ...template, thread: { ...template.thread, id: threadId, worktreePath: checkout } };
   let state, reads;
+  const branchReads = [];
   const writes = [];
   const file = { path: "a, b.txt", insertions: 3, deletions: 1 };
   const git = { isRepo: true, isDefaultRef: false, hasPrimaryRemote: true, refName: "feature",
@@ -61,7 +62,19 @@ export function reviewCheckoutFixture(template) {
             hasWorkingTreeChanges: state === "dirty", workingTree: { rootPath: state === "unknown" ? "/wrong/root" : state === "trailing" ? `${checkout}/` : state === "nested" ? "/remote/" : checkout,
               insertions: 0, deletions: 0, files: [] }, hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null });
           break;
+        case "review.getBranchCommits":
+          branchReads.push(frame.payload);
+          reply({ commits: [{ sha: "abc1234def", subject: "Fix it", committedAt: "2026-12-07T00:00:00.000Z" }], truncated: false });
+          break;
         case "review.getDiffPreview":
+          if (state === "chosen") {
+            const { commitSha, baseRef } = frame.payload, kind = commitSha ? "commit" : frame.payload.sourceKind;
+            branchReads.push(frame.payload);
+            const patch = ["src/a.ts", "tests/b.test.ts"].map((f) => `diff --git a/${f} b/${f}\n--- a/${f}\n+++ b/${f}\n@@ -1 +1 @@\n-1\n+2\n`).join("");
+            reply({ cwd: checkout, generatedAt: "2026-12-08T00:00:00.000Z", sources: [{ id: "x", title: "X", kind, baseRef: baseRef ?? "origin/main",
+              headRef: "feature", diff: patch, diffHash: "test", truncated: false, ...(commitSha ? { commitSubject: "Fix it" } : {}) }] });
+            break;
+          }
           if (frame.payload.sourceKind === "branch-range") {
             assert.deepEqual(frame.payload, { cwd: checkout, sourceKind: "branch-range" });
             reply({ cwd: checkout, generatedAt: "2026-12-08T00:00:00.000Z", sources: [{ id: "range", title: "Branch",
@@ -95,6 +108,25 @@ export function reviewCheckoutFixture(template) {
         assert.equal(diff.result.base, undefined);
         const range = await request("review-checkout-diff", { threadId, checkout, base: true });
         assert.deepEqual(range.result, { diff: "since main", partial: false, base: "origin/main" }, range.error);
+        state = "chosen";
+        const read = async (params) => {
+          const { result, error } = await request("review-checkout-diff", { threadId, checkout, ...params });
+          assert.equal(error, undefined, error);
+          return [branchReads.at(-1), result];
+        };
+        let [asked, shown] = await read({ base: true, baseRef: "dev", ignoreWhitespace: true });
+        assert.deepEqual(asked, { cwd: checkout, sourceKind: "branch-range", baseRef: "dev", ignoreWhitespace: true });
+        assert.equal(shown.base, "dev");
+        assert.deepEqual(shown.tests, ["tests/b.test.ts"]);
+        [asked] = await read({ ignoreWhitespace: true });
+        assert.deepEqual(asked, { cwd: checkout, sourceKind: "working-tree", ignoreWhitespace: true });
+        [asked, shown] = await read({ commit: "abc1234def" });
+        assert.deepEqual(asked, { cwd: checkout, commitSha: "abc1234def" });
+        assert.equal(shown.commit, "Fix it");
+        const listed = await request("review-commits", { threadId, checkout, baseRef: "dev" });
+        assert.deepEqual(branchReads.at(-1), { cwd: checkout, baseRef: "dev" });
+        assert.equal(listed.result?.commits[0].subject, "Fix it", listed.error);
+        assert.match((await request("review-commits", { threadId, checkout: "/elsewhere" })).error, /checkout changed/i);
         state = "nested";
         const nested = await call("review-checkout-diff");
         assert.equal(nested.result?.folder, "worktrees/feature", "the diff's paths start at the repository's root");

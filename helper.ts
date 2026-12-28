@@ -1,5 +1,6 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
+import { withTestFiles } from "./diff-files.ts";
 import { isIssueMethod, type IssueAccess, issueLink, issuePage, issueRequest, resolveIssueReference } from "./issues.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
@@ -4785,6 +4786,7 @@ async function handle(method: unknown, params: Params) {
     case "git-status":
     case "git-action":
     case "review-checkout-diff":
+    case "review-commits":
     case "checkout-branch":
     case "restore-branch":
     case "thread-list-refs":
@@ -4798,7 +4800,7 @@ async function handle(method: unknown, params: Params) {
       const threadId = ThreadId.make(stringParam(params, "threadId"));
       // The shell can already display its cached row while the full thread opens.
       // Only read-only views may wait for that subscription to synchronize.
-      if (method === "git-status" || method === "review-checkout-diff" || method === "checkout-branch" ||
+      if (method === "git-status" || method === "review-checkout-diff" || method === "review-commits" || method === "checkout-branch" ||
           method === "review-worktree-cleanup" || method === "thread-list-refs") {
         const opening = session.openings.get(threadId);
         if (opening) await opening.initial.promise;
@@ -4819,11 +4821,18 @@ async function handle(method: unknown, params: Params) {
         if (selectedThread(session, threadId).projection.thread.archivedAt !== null) throw new HelperError("Unarchive this thread before changing its branch.");
         return (method === "thread-switch-ref" ? switchThreadBranch : createThreadBranch)(session, threadId, cwd, params);
       }
+      // Without a base the server picks it, as for stock's branch changes.
+      const baseRef = typeof params.baseRef === "string" ? { baseRef: params.baseRef } : {};
+      if (method === "review-commits") {
+        return runRpc(session, session.client[WS_METHODS.reviewGetBranchCommits]({ cwd, ...baseRef }), "Could not list the commits of this branch.");
+      }
       if (method === "review-checkout-diff") {
-        // The server picks the base, as for stock's branch changes.
-        const sourceKind = params.base === true ? "branch-range" : "working-tree";
+        const commitSha = typeof params.commit === "string" ? params.commit : undefined;
+        const sourceKind = commitSha ? "commit" : params.base === true ? "branch-range" : "working-tree";
         const [preview, folder] = await Promise.all([
-          runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
+          runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd,
+            ...(sourceKind === "commit" ? { commitSha } : { sourceKind, ...baseRef }),
+            ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}) }),
             "Could not read the current checkout diff on this server."),
           folderInRepository(session, cwd),
         ]);
@@ -4832,10 +4841,11 @@ async function handle(method: unknown, params: Params) {
         // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
         const limit = 512 * 1024;
         const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
-        return { diff: source.diff.slice(0, end), folder,
+        const diff = source.diff.slice(0, end);
+        return { diff, folder, ...withTestFiles(diff),
           partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
             (!source.diff && !!source.files?.length) || source.diff.length > limit,
-          ...(params.base === true ? { base: source.baseRef } : {}) };
+          ...(commitSha ? { commit: source.commitSubject } : params.base === true ? { base: source.baseRef } : {}) };
       }
       // Assessment only. This thread remains open, so unlike cascade deletion even
       // its own side chats count as other users. Unknown is never reported as clean.
@@ -4875,7 +4885,7 @@ async function handle(method: unknown, params: Params) {
         }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); }),
         cwd === undefined ? undefined : folderInRepository(session, cwd),
       ]);
-      return { ...diff, folder };
+      return { ...diff, folder, ...withTestFiles(diff.diff) };
     }
     case "refresh-provider-status": {
       const session = attached();

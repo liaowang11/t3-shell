@@ -161,6 +161,18 @@ const filePatch = (name) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ 
     : { patch: filePatch("one"), truncated: false, nextCursor: "p2" }]) });
 }
 
+{
+  const patch = [
+    `diff --git "a/tests/\\346\\226\\260 a.md" "b/tests/\\346\\226\\260 a.md"\n--- "a/tests/\\346\\226\\260 a.md"\n+++ "b/tests/\\346\\226\\260 a.md"\n@@ -1 +1 @@\n-1\n+2\n`,
+    "diff --git a/src/plain.ts b/src/plain.ts\n--- a/src/plain.ts\n+++ b/src/plain.ts\n@@ -1 +1 @@\n-1\n+++ b/tests/not-a-header.test.ts\n",
+    "diff --git a/old.ts b/src/new.test.ts\nsimilarity index 100%\nrename from old.ts\nrename to src/new.test.ts\n",
+    "diff --git a/src/gone.test.ts b/src/gone.test.ts\ndeleted file mode 100644\n--- a/src/gone.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-1\n",
+    "diff --git a/tests/fixtures/x.png b/tests/fixtures/x.png\nBinary files a/tests/fixtures/x.png and b/tests/fixtures/x.png differ\n"].join("");
+  await scenario("A diff names its test files, however Git writes them.", reading, async ({ ok }) => {
+    assert.deepEqual((await ok("pr-diff", ref)).tests, ["tests/新 a.md", "src/new.test.ts", "src/gone.test.ts", "tests/fixtures/x.png"]);
+  }, { http: diffRoute([], () => [200, { patch, truncated: false, nextCursor: null }]) });
+}
+
 await scenario("A diff T3 cannot read says why.", reading, async ({ refused }) => {
   assert.equal(await refused("pr-diff", ref), "This diff is too large for GitHub.");
 }, { http: diffRoute([], () => [503, { _tag: "PullRequestOperationError", operation: "diff", detail: "This diff is too large for GitHub." }]) });

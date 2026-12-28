@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { withTestFiles } from "./diff-files.ts";
 import type { Client } from "./helper.ts";
 
 export interface PullRequestAccess {
@@ -222,7 +223,8 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       const detail = await run(client[WS_METHODS.pullRequestsDetail](ref), "Could not read this pull request.");
       if (!detail.capabilities.diff) throw access.error("This host does not give T3 the changes of a pull request.");
       const { review } = detail.capabilities;
-      return { ...await readDiff(access, ref), headSha: detail.headSha, title: detail.title, url: detail.url, viewer: detail.viewer,
+      const changes = await readDiff(access, ref);
+      return { ...changes, ...withTestFiles(changes.patch), headSha: detail.headSha, title: detail.title, url: detail.url, viewer: detail.viewer,
         workspaceRoot: detail.workspaceRoot,
         can: { verdicts: verdicts(detail), comment: review.inlineComment, range: review.rangeComment === true } };
     }
