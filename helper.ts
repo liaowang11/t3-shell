@@ -2885,7 +2885,6 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
         if (ref.kind === "image" || ref.kind === "file") return ""; // restored as staged attachments
         throw new HelperError("This prompt contains context T3 Shell cannot restore.");
       }).trim();
-    const draft = { text, files, records, mentionWorkspace };
     // Events that leave the target alone, such as our own read marker after a turn, do not count as a change.
     const assertCurrent = async () => {
       if (session.details.get(detail.id) !== detail ||
@@ -2923,15 +2922,9 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
       }
       throw new HelperError("T3 accepted the rewind but completion was not confirmed. Inspect the thread and files; do not repeat the rewind without checking.");
     };
-    if (method === "rewind-prepare") {
-      const nonce = randomUUID();
-      if (!lease.prepare(owner, nonce, commit)) throw new HelperError("The selected T3 thread is no longer available.");
-      return { ...draft, nonce };
-    }
-    // Backward-compatible wire method used by older Elisp, never by the new UI.
-    if (mentions.length) throw new HelperError("Update T3 Shell before rewinding a prompt with file mentions. Nothing was rewound.");
-    await commit(owner);
-    return draft;
+    const nonce = randomUUID();
+    if (!lease.prepare(owner, nonce, commit)) throw new HelperError("The selected T3 thread is no longer available.");
+    return { text, files, records, mentionWorkspace, nonce };
   } finally {
     lease.finish(owner);
   }
@@ -5048,7 +5041,6 @@ async function handle(method: unknown, params: Params) {
     case "rewind-prepare":
     case "rewind-cancel":
     case "rewind-commit":
-    case "rewind-prompt":
       return rewindPrompt(attached(), params, method);
     case "open": {
       const session = attached();

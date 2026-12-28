@@ -28,7 +28,7 @@ import { sameTopCursor } from "./protocol-state.ts";
  * merged into a newer projection.
  */
 
-const DEFAULT_TIMEOUT_MS = 6_000;
+const TIMEOUT_MS = 6_000;
 const WORK_HISTORY_CHANGED_MESSAGE = "Work history changed. Retry loading it.";
 const HISTORY_DID_NOT_ADVANCE_MESSAGE = "History did not advance.";
 const WORK_HISTORY_DID_NOT_ADVANCE_MESSAGE = "Work history did not advance.";
@@ -61,30 +61,26 @@ export type HistoryPageResult =
 
 export interface LoadHistoryPageInput {
   readonly origin: string;
-  readonly token?: string | undefined;
-  readonly fetchAuthenticated?:
-    | ((
-        url: URL,
-        init: {
-          readonly method: "GET";
-          readonly headers: Record<string, string>;
-          readonly signal: AbortSignal;
-        },
-      ) => Promise<Response>)
-    | undefined;
+  readonly fetchAuthenticated: (
+    url: URL,
+    init: {
+      readonly method: "GET";
+      readonly headers: Record<string, string>;
+      readonly signal: AbortSignal;
+    },
+  ) => Promise<Response>;
   readonly threadId: string;
   /** Opaque server cursor; never parsed or rewritten. */
   readonly cursor: string;
   readonly throughEntryId?: string | undefined;
   readonly view?: HistoryView | undefined;
   readonly signal?: AbortSignal | undefined;
-  readonly timeoutMs?: number | undefined;
 }
 
 class HistoryHttpError extends Error {}
 class HistoryMissingError extends Error {}
 
-/** The bearer token may only travel to the exact bare origin the helper connected to. */
+/** The session's credentials may only travel to the exact bare origin the helper connected to. */
 function parseOrigin(origin: string): URL {
   let url: URL;
   try {
@@ -165,9 +161,6 @@ async function fetchHistoryJson(
   params: URLSearchParams,
 ): Promise<unknown> {
   rethrowIfAborted(input.signal);
-  if (input.fetchAuthenticated === undefined && (input.token === undefined || input.token.trim() === "")) {
-    throw new TypeError("The T3 session token is empty.");
-  }
   const base = parseOrigin(input.origin);
   const url = new URL(
     `/api/orchestration/threads/${encodeURIComponent(input.threadId)}/history`,
@@ -179,31 +172,20 @@ async function fetchHistoryJson(
   for (const [key, value] of params) url.searchParams.set(key, value);
 
   const timeout = new AbortController();
-  const timer = setTimeout(() => timeout.abort(), input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timer = setTimeout(() => timeout.abort(), TIMEOUT_MS);
   const signal =
     input.signal === undefined ? timeout.signal : AbortSignal.any([input.signal, timeout.signal]);
   try {
     let response: Response;
     try {
-      response = input.fetchAuthenticated
-        ? await input.fetchAuthenticated(url, {
-            method: "GET",
-            headers: {
-              [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-              Accept: "application/json",
-            },
-            signal,
-          })
-        : await fetch(url, {
-            method: "GET",
-            headers: {
-              Authorization: `Bearer ${input.token!}`,
-              [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
-              Accept: "application/json",
-            },
-            redirect: "error",
-            signal,
-          });
+      response = await input.fetchAuthenticated(url, {
+        method: "GET",
+        headers: {
+          [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+          Accept: "application/json",
+        },
+        signal,
+      });
     } catch (error) {
       rethrowIfAborted(input.signal);
       if (timeout.signal.aborted) throw new HistoryHttpError(HISTORY_TIMEOUT_MESSAGE);
