@@ -1669,14 +1669,17 @@ With DRAFT, that is the viewport's compose page."
       (switch-to-buffer buffer)
       (when viewport (if draft (t3-shell-viewport-compose) (t3-shell-viewport-view))))))
 
-(defun t3-shell-sidebar--show-neighbour (session backward)
-  "Show the open thread after SESSION's in the selected window.
-With BACKWARD, the one before it.  The order is the sidebar's, and wraps."
-  (let* ((id (t3-shell-session-thread-id session))
+(defun t3-shell-sidebar--show-neighbour (backward)
+  "Show the open thread after the one in this window, or with BACKWARD before it.
+The order is the sidebar's, and wraps.  From the sidebar, move the window
+beside it.  A window that shows no thread goes to the first one, or the last."
+  (let* ((window (if (window-parameter nil 'window-side) (t3-shell-sidebar--main-window) (selected-window)))
+         (session (with-current-buffer (window-buffer window) (ignore-errors (t3-shell-lifecycle--session))))
+         (id (and session (t3-shell-session-thread-id session)))
          (around (t3-shell-sidebar--around (and id (cons (t3-shell-session-env session) `((id . ,id))))))
          (next (or (seq-find #'t3-shell-sidebar--open-p (if backward (reverse around) around))
                    (user-error "No other open thread"))))
-    (t3-shell-sidebar--show-in (selected-window) (t3-shell-open-thread (car next) (alist-get 'id (cdr next))))))
+    (t3-shell-sidebar--show-in window (t3-shell-open-thread (car next) (alist-get 'id (cdr next))))))
 
 (defun t3-shell-sidebar--go-forward (plan done)
   "Follow PLAN of `t3-shell-sidebar--forward-plan' now that DONE are put away.

@@ -262,8 +262,9 @@
     commands))
 
 (ert-deftest t3-shell-lifecycle-thread-commands-refuse-other-buffers-before-asking ()
-  ;; Undo is about what you just did, in whatever buffer that left you.
-  (let ((commands (remq 't3-shell-undo (t3-lifecycle-unit--own-thread-commands))))
+  ;; Undo is about what you just did, in whatever buffer that left you; next and previous go to a thread.
+  (let ((commands (seq-difference (t3-lifecycle-unit--own-thread-commands)
+                                  '(t3-shell-undo t3-shell-next-thread t3-shell-previous-thread))))
     (should (memq 't3-shell-create-branch commands))
     (dolist (command commands)
       (dolist (mode '(t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))

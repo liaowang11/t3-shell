@@ -382,18 +382,20 @@ The sidebar and the shell ask with the same words."
     (t3-shell-session-check-server session)
     (t3-shell-organize-thread (t3-shell-session-env session) (t3-shell-session-thread-id session) command)))
 
+;;;###autoload
 (defun t3-shell-next-thread ()
   "Show the next open thread in the sidebar's order, in this window.
 Settled and snoozed threads are left out.  After the last one comes the first."
-  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (interactive)
   (require 't3-shell-sidebar)
-  (t3-shell-sidebar--show-neighbour (t3-shell-lifecycle--session) nil))
+  (t3-shell-sidebar--show-neighbour nil))
 
+;;;###autoload
 (defun t3-shell-previous-thread ()
   "Show the open thread before this one, as `t3-shell-next-thread' does."
-  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (interactive)
   (require 't3-shell-sidebar)
-  (t3-shell-sidebar--show-neighbour (t3-shell-lifecycle--session) t))
+  (t3-shell-sidebar--show-neighbour t))
 
 (defun t3-shell-settle ()
   "Settle this thread and show the next one, or un-settle it when it is settled."

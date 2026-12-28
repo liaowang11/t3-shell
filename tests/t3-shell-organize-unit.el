@@ -308,6 +308,23 @@
     (setf (alist-get 'archivedAt (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "2026-12-01T00:00:00Z")
     (should (string-search "u unarchive," (t3-shell-thread-commands-message)))))
 
+;;;; Moving from outside a thread
+
+(ert-deftest t3-shell-organize-next-works-from-anywhere ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    ;; From the sidebar: on from the thread beside it, in that window.
+    (let ((sidebar (get-buffer-create t3-shell-sidebar--buffer-name)) (main (selected-window)))
+      (with-current-buffer sidebar (t3-shell-sidebar-mode) (t3-shell-sidebar-render))
+      (select-window (display-buffer-in-side-window sidebar '((side . left))))
+      (t3-organize-unit--command #'t3-shell-next-thread)
+      (should (eq sidebar (window-buffer)))
+      (should (equal "b" (with-selected-window main (t3-organize-unit--shown))))
+      (delete-window))
+    ;; From any other buffer: the first.
+    (switch-to-buffer (get-buffer-create "*elsewhere*"))
+    (t3-organize-unit--command #'t3-shell-next-thread)
+    (should (equal "a" (t3-organize-unit--shown)))))
+
 ;;;; The checkout's branch
 
 (ert-deftest t3-shell-organize-header-says-the-checkout-changed-branch ()
