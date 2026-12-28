@@ -80,6 +80,17 @@
     (setf (alist-get 'runId (alist-get 'limitRecovery row)) "r0")
     (should (string-search "[ Resume at reset ]" (t3-limit-test--block session)))))
 
+(ert-deftest t3-shell-limit-a-snoozed-thread-has-exactly-one-wake-button ()
+  (t3-limit-test--with (3600)
+    (setq row (append `((shelf . "snoozed") (snoozedUntil . ,reset)) row))
+    ;; A normal snooze doesn't have to be related to the limit.
+    (should (string-search "[ Wake ]" (or (t3-shell--shelf-block session) "")))
+    (setf (alist-get 'limitRecovery row) `((runId . "r1") (resetAt . ,reset) (snooze . t)))
+    (should (string-search "[ Wake now ]" (t3-limit-test--block session)))
+    (should-not (t3-shell--shelf-block session))
+    (setf (alist-get 'usageLimitResetAt row) nil)
+    (should (string-search "[ Wake ]" (or (t3-shell--shelf-block session) "")))))
+
 (ert-deftest t3-shell-limit-after-the-reset ()
   (t3-limit-test--with (-60)
     (let ((text (t3-limit-test--block session)))

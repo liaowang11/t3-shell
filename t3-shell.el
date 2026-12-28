@@ -614,8 +614,10 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
   (let* ((row (t3-shell-session-row session))
          (notice (cond ((t3-shell-lifecycle-archived-p session) '("Archived" "Unarchive" t3-shell-unarchive))
                        ((equal "settled" (alist-get 'shelf row)) '("Settled" "Un-settle" t3-shell-settle))
-                       ;; The usage-limit notice has its own Wake.
-                       ((and (equal "snoozed" (alist-get 'shelf row)) (not (t3-shell-limit--state session)))
+                       ;; Only a snooze tied to an actionable limit has its own Wake.
+                       ((and (equal "snoozed" (alist-get 'shelf row))
+                             (not (let ((limit (t3-shell-limit--state session)))
+                                    (and (plist-get limit :schedule) (plist-get limit :snoozed)))))
                         (list (if (t3-shell-time (alist-get 'snoozedUntil row))
                                   (concat "Snoozed until " (t3-shell-limit--clock (alist-get 'snoozedUntil row)))
                                 "Snoozed")
