@@ -1,0 +1,263 @@
+;;; t3-shell-pull-request-unit.el --- Reviewing and changing a pull request -*- lexical-binding: t; -*-
+;; emacs -Q --batch -L . -l tests/t3-shell-pull-request-unit.el -f ert-run-tests-batch-and-exit
+(require 'ert)
+(require 't3-shell-pull-request)
+
+(defconst t3-pull-unit--patch
+  "diff --git a/src/a.ts b/src/a.ts
+--- a/src/a.ts
++++ b/src/a.ts
+@@ -10,4 +10,5 @@ function a()
+ ten
+-old eleven
++new eleven
++new twelve
+ twelve
+ thirteen
+@@ -40,2 +41,1 @@
+ forty
+-gone
+diff --git a/old.ts b/new.ts
+similarity index 90%
+rename from old.ts
+rename to new.ts
+--- a/old.ts
++++ b/new.ts
+@@ -1 +1 @@
+-before
++after
+")
+
+(defconst t3-pull-unit--ref '((projectId . "p") (host . "h") (repository . "o/r") (number . 7)))
+
+(defconst t3-pull-unit--can
+  '((actions "close" "draft") (mergeMethods "squash") (updateMethods "merge")
+    (verdicts "comment" "approve" "request-changes") (edit . t) (labels . t) (reviewers . t)))
+
+(defconst t3-pull-unit--detail
+  `(,@t3-pull-unit--ref (title . "Fix 100%") (url . "https://h.invalid/o/r/pull/7") (state . "open") (body . "What")
+    (viewer . "bo") (headSha . "abc") (headBranch . "pr-head") (baseBranch . "main") (additions . 1) (deletions . 1)
+    (mergeability . "mergeable") (updatedAt . "2026-12-01T00:00:00Z") (createdAt . "2026-12-01T00:00:00Z")
+    (author (login . "ann")) (can ,@t3-pull-unit--can) (capabilities (diff . t))
+    (reviewThreads ((id . "t1") (path . "src/a.ts") (line . 12) (side . "right") (canReply . t) (canResolve . t)
+                    (comments ((id . "r1") (body . "Why?")))))))
+
+(defvar t3-pull-unit--requests nil "Requests held, as (METHOD PARAMS CALLBACK), newest first.")
+
+(defun t3-pull-unit--answer (result &optional failure method)
+  "Answer the newest request, or the newest of METHOD, with RESULT or FAILURE."
+  (let ((request (if method (assoc method t3-pull-unit--requests) (car t3-pull-unit--requests))))
+    (should request)
+    (setq t3-pull-unit--requests (delq request t3-pull-unit--requests))
+    (funcall (nth 2 request) result failure)))
+
+(defmacro t3-pull-unit--with-page (&rest body)
+  "Run BODY on the shown page of a pull request; `env' and `page' are bound."
+  (declare (indent 0))
+  `(save-window-excursion
+     (let* ((directory (make-temp-file "t3-pull-unit-" t))
+            (t3-shell-pull-request-file (expand-file-name "reviews.eld" directory))
+            (t3-shell-pull-request--reviews 'unread)
+            (t3-pull-unit--requests nil) (before (buffer-list)) page
+            (env (t3-shell-env--make :url "https://h.invalid" :name "Host" :id "one" :state 'connected)))
+       (cl-letf (((symbol-function 't3-shell-request)
+                  (lambda (_ method params &optional callback &rest _) (push (list method params callback) t3-pull-unit--requests)))
+                 ((symbol-function 't3-shell-markdown-render) #'identity)
+                 ((symbol-function 'yes-or-no-p) (lambda (_) t))
+                 ((symbol-function 'message) #'ignore))
+         (unwind-protect
+             (progn
+               (t3-shell-forge-open-pull-request env "p" t3-pull-unit--ref)
+               (setq page (current-buffer))
+               (t3-pull-unit--answer (copy-tree t3-pull-unit--detail))
+               ,@body)
+           (dolist (buffer (seq-difference (buffer-list) before))
+             (with-current-buffer buffer (set-buffer-modified-p nil) (let (kill-buffer-query-functions) (kill-buffer))))
+           (delete-directory directory t))))))
+
+(defun t3-pull-unit--show-diff (&optional text more)
+  "Open the changes from the page and answer with TEXT and MORE."
+  (call-interactively (key-binding "d"))
+  (t3-pull-unit--answer-diff text more))
+
+(defun t3-pull-unit--answer-diff (&optional text more)
+  "Answer the diff asked for with TEXT and MORE."
+  (t3-pull-unit--answer
+   `(,@more (patch . ,(or text t3-pull-unit--patch)) (headSha . "abc") (title . "Fix 100%") (url . "https://h.invalid/o/r/pull/7")
+     (viewer . "bo") (workspaceRoot . "/srv/checkout") (truncated . :false) (omitted)
+     (can (verdicts "comment" "approve" "request-changes") (comment . t) (range . t)))
+   nil "pr-diff"))
+
+(defun t3-pull-unit--comment (text)
+  "Comment TEXT on the line at point or the region and keep it."
+  (call-interactively (key-binding "c"))
+  (should (derived-mode-p 't3-shell-dashboard-compose-mode))
+  (erase-buffer)
+  (insert text)
+  (t3-shell-dashboard-send))
+
+(defun t3-pull-unit--region (from to)
+  "Select the text from FROM to TO, as a user would."
+  (goto-char (point-min)) (search-forward from) (goto-char (pos-bol))
+  (push-mark (point) t t)
+  (search-forward to) (goto-char (min (point-max) (1+ (pos-eol))))
+  (setq transient-mark-mode t mark-active t))
+
+(defun t3-pull-unit--shown ()
+  "The text of this buffer's overlays."
+  (mapconcat (lambda (o) (or (overlay-get o 'after-string) "")) (overlays-in (point-min) (point-max)) ""))
+
+(defun t3-pull-unit--header ()
+  "The header line's text; batch Emacs does not format one."
+  (mapconcat (lambda (part) (pcase part (`(:eval ,form) (eval form t)) (_ part))) (ensure-list header-line-format) ""))
+
+(ert-deftest t3-pull-request-shows-the-changes-and-goes-to-a-thread ()
+  (t3-pull-unit--with-page
+    (t3-pull-unit--show-diff)
+    (should (derived-mode-p 't3-shell-pull-diff-mode))
+    (should (string-search "new eleven" (buffer-string)))
+    (should (string-search "Fix 100%%" (t3-pull-unit--header)))
+    (should (string-search "2 files" (t3-pull-unit--header)))
+    ;; RET on a review thread of the page opens its line.
+    (switch-to-buffer page)
+    (goto-char (point-min)) (search-forward "src/a.ts:12")
+    (call-interactively (key-binding (kbd "RET")))
+    (t3-pull-unit--answer-diff)
+    (should (equal "+new twelve" (buffer-substring-no-properties (pos-bol) (pos-eol))))
+    ;; What the host left out is said, not hidden.
+    (revert-buffer)
+    (t3-pull-unit--answer-diff nil '((omitted "big.json" "b.lock")))
+    (should (string-search "2 files not shown" (t3-pull-unit--header)))))
+
+(ert-deftest t3-pull-request-review-is-sent-whole-and-pinned ()
+  (t3-pull-unit--with-page
+    (t3-pull-unit--show-diff)
+    (let ((diff (current-buffer)))
+      (goto-char (point-min)) (search-forward "-old eleven")
+      (t3-pull-unit--comment "Why drop it?")
+      ;; Nothing is sent, and the comment shows below its line.
+      (should-not t3-pull-unit--requests)
+      (switch-to-buffer diff)
+      (should (string-search "Why drop it?" (t3-pull-unit--shown)))
+      (t3-pull-unit--region "+new eleven" "\n twelve")
+      (t3-pull-unit--comment "Both lines\n\nand why")
+      (switch-to-buffer diff)
+      (goto-char (point-min)) (search-forward "+after")
+      (t3-pull-unit--comment "Renamed")
+      (switch-to-buffer diff)
+      (should (string-search "3 pending" (t3-pull-unit--header)))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Approve")))
+        (call-interactively (key-binding (kbd "C-c C-c"))))
+      (let ((draft (current-buffer)))
+        ;; An approval needs no summary.
+        (t3-shell-dashboard-send)
+        (pcase-let ((`(,method ,params ,_) (car t3-pull-unit--requests)))
+          (should (equal "pr-review" method))
+          (should (equal "approve" (alist-get 'verdict params)))
+          (should (equal "abc" (alist-get 'expectedHeadSha params)))
+          (should (equal "" (alist-get 'body params)))
+          (should (equal 7 (alist-get 'number params)))
+          (should (equal
+                   '[((path . "src/a.ts") (position (kind . "deleted") (oldLine . 11)) (body . "Why drop it?"))
+                     ((path . "src/a.ts") (startPosition (kind . "added") (newLine . 11))
+                      (position (kind . "context") (oldLine . 12) (newLine . 13) (side . "right")) (body . "Both lines\n\nand why"))
+                     ((path . "new.ts") (oldPath . "old.ts") (position (kind . "added") (newLine . 1)) (body . "Renamed"))]
+                   (alist-get 'comments params))))
+        ;; Refused: nothing is lost.
+        (t3-pull-unit--answer nil "The pull request has new commits.")
+        (should (buffer-live-p draft))
+        (should (= 3 (length (t3-shell-pull-request--pending env t3-pull-unit--ref))))
+        (with-current-buffer draft (insert "Looks good") (t3-shell-dashboard-send))
+        (should (equal "Looks good" (alist-get 'body (nth 1 (car t3-pull-unit--requests)))))
+        (t3-pull-unit--answer nil)
+        (should-not (buffer-live-p draft))
+        (should-not (t3-shell-pull-request--pending env t3-pull-unit--ref))
+        (with-current-buffer diff (should-not (string-search "Why drop it?" (t3-pull-unit--shown))))
+        ;; The page is read again.
+        (should (assoc "pr-detail" t3-pull-unit--requests))))))
+
+(ert-deftest t3-pull-request-pending-comments-outlive-buffers-and-emacs ()
+  (t3-pull-unit--with-page
+    (t3-pull-unit--show-diff)
+    (search-forward "+new twelve")
+    (t3-pull-unit--comment "Keep me")
+    (mapc #'kill-buffer (seq-filter (lambda (b) (with-current-buffer b (derived-mode-p 't3-shell-pull-diff-mode))) (buffer-list)))
+    ;; As after a restart.
+    (setq t3-shell-pull-request--reviews 'unread)
+    (switch-to-buffer page)
+    (t3-shell-dashboard-refresh)
+    (t3-pull-unit--answer (copy-tree t3-pull-unit--detail))
+    (should (string-search "1 comment not submitted" (buffer-string)))
+    (t3-pull-unit--show-diff)
+    (should (string-search "Keep me" (t3-pull-unit--shown)))
+    ;; `c' on its line edits it, `x' takes it away.
+    (goto-char (point-min)) (search-forward "+new twelve")
+    (let ((diff (current-buffer)))
+      (call-interactively (key-binding "c"))
+      (should (equal "Keep me" (buffer-string)))
+      (goto-char (point-max)) (insert ", please")
+      (t3-shell-dashboard-send)
+      (switch-to-buffer diff)
+      (should (= 1 (length (t3-shell-pull-request--pending env t3-pull-unit--ref))))
+      (should (string-search "Keep me, please" (t3-pull-unit--shown)))
+      (call-interactively (key-binding "x"))
+      (should (equal "Keep me, please" (current-kill 0)))
+      (should-not (t3-shell-pull-request--pending env t3-pull-unit--ref))
+      (should (equal "" (t3-pull-unit--shown)))
+      (should-error (call-interactively (key-binding "x")) :type 'user-error))))
+
+(ert-deftest t3-pull-request-comment-refuses-what-a-host-cannot-take ()
+  (t3-pull-unit--with-page
+    (t3-pull-unit--show-diff)
+    ;; Outside a hunk, and over two hunks.
+    (goto-char (point-min))
+    (should-error (call-interactively (key-binding "c")) :type 'user-error)
+    (t3-pull-unit--region "+new twelve" " forty")
+    (should-error (call-interactively (key-binding "c")) :type 'user-error)
+    (deactivate-mark)
+    ;; A host without ranges takes single lines.
+    (revert-buffer)
+    (t3-pull-unit--answer-diff nil '((can (verdicts "comment") (comment . t) (range . :false))))
+    (t3-pull-unit--region "+new eleven" "+new twelve")
+    (should-error (call-interactively (key-binding "c")) :type 'user-error)
+    (deactivate-mark)
+    (revert-buffer)
+    (t3-pull-unit--answer-diff nil '((can (verdicts) (comment . :false))))
+    (goto-char (point-min)) (search-forward "+new twelve")
+    (should-error (call-interactively (key-binding "c")) :type 'user-error)
+    (should-error (call-interactively (key-binding (kbd "C-c C-c"))) :type 'user-error)))
+
+(ert-deftest t3-pull-request-review-says-when-the-code-moved-on ()
+  (t3-pull-unit--with-page
+    (t3-pull-unit--show-diff)
+    (search-forward "+new twelve")
+    (let ((diff (current-buffer)) asked)
+      (t3-pull-unit--comment "Old remark")
+      (switch-to-buffer diff)
+      (revert-buffer)
+      (t3-pull-unit--answer-diff nil '((headSha . "def")))
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Comment"))
+                ((symbol-function 'yes-or-no-p) (lambda (text) (setq asked text) t)))
+        (call-interactively (key-binding (kbd "C-c C-c")))
+        (t3-shell-dashboard-send))
+      (should (string-search "older version" asked))
+      (should (equal "def" (alist-get 'expectedHeadSha (nth 1 (car t3-pull-unit--requests))))))))
+
+(ert-deftest t3-pull-request-source-opens-in-the-checkout-on-this-machine ()
+  (t3-pull-unit--with-page
+    (let* ((root (file-name-as-directory directory)) (file (expand-file-name "src/a.ts" root)))
+      (make-directory (file-name-directory file) t)
+      (with-temp-file file (dotimes (n 20) (insert (format "line %d\n" (1+ n)))))
+      (setf (t3-shell-env-url env) "http://127.0.0.1:1")
+      (t3-pull-unit--show-diff nil `((workspaceRoot . ,root)))
+      (search-forward "+new twelve")
+      (call-interactively (key-binding (kbd "RET")))
+      (should (equal (file-truename file) (file-truename buffer-file-name)))
+      (should (equal "line 12" (buffer-substring (pos-bol) (pos-eol))))
+      ;; Without one here, say so; never open a namesake.
+      (setf (t3-shell-env-url env) "https://h.invalid")
+      (switch-to-buffer (seq-find (lambda (b) (with-current-buffer b (derived-mode-p 't3-shell-pull-diff-mode))) (buffer-list)))
+      (should-error (call-interactively (key-binding (kbd "RET"))) :type 'user-error)
+      (let ((t3-shell-remote-file-name-function (lambda (_env workspace path) (expand-file-name path workspace))))
+        (call-interactively (key-binding (kbd "RET")))
+        (should (equal (file-truename file) (file-truename buffer-file-name)))))))

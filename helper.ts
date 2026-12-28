@@ -3092,7 +3092,7 @@ function scheduledView(task: ScheduledTask) {
 function pullRequestAccess(session: ConnectedSession) {
   if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
   return { client: session.client, run: <A, E>(request: Effect.Effect<A, E>) => runRpc(session, request),
-    error: (text: string) => new HelperError(text) };
+    fetch: (path: string, init: RequestInit) => authedFetch(session, path, init), error: (text: string) => new HelperError(text) };
 }
 
 async function handle(method: unknown, params: Params) {

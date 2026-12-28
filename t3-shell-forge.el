@@ -4,6 +4,10 @@
 (require 't3-shell-dashboard)
 (require 'button)
 
+(autoload 't3-shell-pull-request-files "t3-shell-pull-request" nil t)
+(autoload 't3-shell-pull-request-review "t3-shell-pull-request" nil t)
+(autoload 't3-shell-pull-request-insert-pending "t3-shell-pull-request")
+
 (defvar-local t3-shell-forge--kind 'pr)
 (defvar-local t3-shell-forge--rows nil)
 (defvar-local t3-shell-forge--cursors nil)
@@ -215,6 +219,14 @@ problems of every page: T3 reports each only with the page it met it on."
         (insert "\n")))
     (put-text-property start (point) 't3-shell-forge-thread thread)))
 
+(defun t3-shell-forge-visit ()
+  "Go to the line of the review thread at point in the files changed."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-forge--ensure-page)
+  (unless (t3-shell-string (alist-get 'path (t3-shell-forge--thread-at-point)))
+    (user-error "This thread is about the whole change"))
+  (t3-shell-pull-request-files))
+
 (defun t3-shell-forge--more-replies (thread cursor)
   "Add the page of THREAD's comments at CURSOR to those shown."
   (let ((detail t3-shell-forge--detail))
@@ -241,7 +253,12 @@ problems of every page: T3 reports each only with the page it met it on."
                        " · ")
           "\n"
           (propertize (substitute-command-keys
-                       (concat "\\<t3-shell-forge-detail-mode-map>\\[t3-shell-forge-comment] comment   "
+                       (concat "\\<t3-shell-forge-detail-mode-map>"
+                               (when (eq t3-shell-forge--kind 'pr)
+                                 (concat "\\[t3-shell-pull-request-files] files changed   "
+                                         "\\[t3-shell-pull-request-review] submit review   "
+                                         "\\[t3-shell-forge-reply] reply   \\[t3-shell-forge-resolve] resolve   "))
+                               "\\[t3-shell-forge-comment] comment   "
                                "\\[t3-shell-forge-change-state] change state   \\[t3-shell-forge-browse] browser   "
                                "\\[quit-window] back\n"))
                       'face 'shadow))
@@ -253,6 +270,8 @@ problems of every page: T3 reports each only with the page it met it on."
   (when-let* ((labels (alist-get 'labels detail)))
     (insert "Labels  " (mapconcat (lambda (l) (alist-get 'name l)) labels ", ") "\n"))
   (when-let* ((sha (alist-get 'headSha detail))) (insert "Head  " sha "\n"))
+  (when (eq t3-shell-forge--kind 'pr)
+    (t3-shell-pull-request-insert-pending t3-shell-dashboard--env t3-shell-forge--ref))
   (t3-shell-forge--insert-checks (alist-get 'checks detail))
   (insert "\n" (t3-shell-forge--body (alist-get 'body detail)) "\n")
   (when (t3-shell-truthy (alist-get 'commentsUnavailable detail)) (insert "Comments unavailable.\n"))
@@ -444,6 +463,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
 (defvar-keymap t3-shell-forge-mode-map
   :parent special-mode-map
   "f" #'t3-shell-forge-filter "/" #'t3-shell-forge-search
+  "d" #'t3-shell-pull-request-files
   "RET" #'t3-shell-forge-detail "<mouse-1>" #'t3-shell-forge-detail "b" #'t3-shell-forge-browse "]" #'t3-shell-forge-next-page
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
 (define-derived-mode t3-shell-forge-mode special-mode "T3 Tracker"
@@ -451,12 +471,13 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
 
 \\{t3-shell-forge-mode-map}"
   (setq-local t3-shell-dashboard-row-property 't3-shell-forge-row))
-(t3-shell--evil-panel-keys t3-shell-forge-mode-map "RET" "/" "f" "b" "]")
+(t3-shell--evil-panel-keys t3-shell-forge-mode-map "RET" "/" "f" "b" "]" "d")
 
 (defvar-keymap t3-shell-forge-detail-mode-map
   :parent special-mode-map
   "]" #'t3-shell-forge-more-comments
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row
+  "RET" #'t3-shell-forge-visit "d" #'t3-shell-pull-request-files "C-c C-c" #'t3-shell-pull-request-review
   "r" #'t3-shell-forge-reply "x" #'t3-shell-forge-resolve
   "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
   "b" #'t3-shell-forge-browse)
@@ -466,7 +487,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
 \\{t3-shell-forge-detail-mode-map}"
   (setq-local t3-shell-dashboard-row-property 't3-shell-forge-comment)
   (t3-shell-wrap-lines))
-(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "c" "s" "b" "]" "r" "x")
+(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "RET" "c" "s" "b" "]" "r" "x" "d")
 
 ;;;###autoload
 (defun t3-shell-pull-requests (env)
