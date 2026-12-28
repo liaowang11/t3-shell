@@ -69,7 +69,11 @@
       (t3-shell-forge--list `((entries . (,old))) nil)
       (t3-shell-forge--list `((entries . (,old ,new))) t)
       (should (< (string-search "Newer" (buffer-string)) (string-search "Older" (buffer-string))))
-      (should (= 2 (length t3-shell-forge--rows))))))
+      (should (= 2 (length t3-shell-forge--rows)))
+      ;; Sorted by creation, the one changed last is not first.
+      (setq t3-shell-forge--filters '((sort . "created")))
+      (t3-shell-forge--list `((entries . (((createdAt . "2026-10-09T00:00:00Z") ,@old) ((createdAt . "2026-09-01T00:00:00Z") ,@new)))) nil)
+      (should (< (string-search "Older" (buffer-string)) (string-search "Newer" (buffer-string)))))))
 
 (ert-deftest t3-shell-forge-offers-only-the-state-changes-the-pr-allows ()
   (with-temp-buffer
