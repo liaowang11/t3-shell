@@ -15,6 +15,7 @@
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
 (autoload 't3-shell-settings "t3-shell-settings" nil t)
 (autoload 't3-shell-mcp-servers "t3-shell-mcp" nil t)
+(autoload 't3-shell-access "t3-shell-access" nil t)
 (autoload 't3-shell-git "t3-shell-git" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
@@ -284,7 +285,8 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
-     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-mcp-servers t3-shell-connections t3-shell-connect
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-mcp-servers t3-shell-access t3-shell-connections
+     t3-shell-connect
      t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
@@ -511,7 +513,8 @@ For Undo and plan export it identifies the targets.
      ("Manage scheduled tasks" t3-shell-scheduled-tasks)
      ("Inspect usage and account limits" t3-shell-usage)
      ("Manage providers and server settings" t3-shell-settings)
-     ("Manage the MCP servers of a server" t3-shell-mcp-servers))
+     ("Manage the MCP servers of a server" t3-shell-mcp-servers)
+     ("Manage who can connect to a server, and linked machines" t3-shell-access))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
    '(("Connect to a server" t3-shell-connect))
    (when (t3-shell--environments-on) '(("Disconnect a server" t3-shell-disconnect)))))

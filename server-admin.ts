@@ -16,12 +16,17 @@ import { compareSemverVersions } from "@t3tools/shared/semver";
 import { crossesReleaseTrack, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import type { Client } from "./helper.ts";
 import { MCP_METHODS } from "./mcp-servers.ts";
+import { ACCESS_METHODS } from "./server-access.ts";
 
 export interface AdminAccess {
   readonly client: Client;
   readonly origin: string;
   /** FAILURE replaces an error that T3 did not write for the user. */
   readonly run: <A, E>(request: Effect.Effect<A, E>, failure: string, timeout?: number) => Promise<A>;
+  /** Sends BODY to PATH of the server and reads its answer as SCHEMA. */
+  readonly post: <A>(path: string, body: unknown, schema: Schema.Codec<A, unknown>, failure: string) => Promise<A>;
+  /** Whether this computer reaches the server ENVIRONMENT-ID at URL. */
+  readonly reaches: (url: string, environmentId: string) => Promise<boolean>;
   readonly auth: () => Promise<AuthSessionState | null>;
   readonly server: { readonly version: string; readonly capabilities: ExecutionEnvironmentCapabilities };
   readonly config: () => Promise<{ readonly settings: ServerSettings; readonly providers: readonly ServerProvider[] }>;
@@ -127,6 +132,7 @@ export type AdminMethods = Readonly<Record<string, (access: AdminAccess, params:
 
 const METHODS: AdminMethods = {
   ...MCP_METHODS,
+  ...ACCESS_METHODS,
   async "provider-update"(access, params) {
     const instanceId = Schema.decodeUnknownSync(ProviderInstanceId)(params.instanceId);
     const provider = (await access.config()).providers.find((item) => item.instanceId === instanceId);

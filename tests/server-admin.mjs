@@ -242,3 +242,78 @@ const providers = [catalog("codex", behind(true)), catalog("grok", behind(false)
       ["server.updateSettings", { patch: { mcpServers: { linear: null } } }]]);
   }, { settings });
 }
+
+{
+  const HOUR = 3_600_000, at = (ms) => new Date(Date.now() + ms).toISOString();
+  const client = (sessionId, fields) => ({ sessionId, subject: "owner", scopes: [], permissions: ["orchestration:read"], method: "bearer-access-token",
+    client: { label: sessionId, deviceType: "desktop" }, issuedAt: at(-HOUR), expiresAt: at(HOUR), lastConnectedAt: null, connected: false, current: false, ...fields });
+  const link = { id: "l1", scopes: [], permissions: ["orchestration:read"], subject: "one-time-token", label: "Phone", createdAt: at(-1000), expiresAt: at(HOUR) };
+  const peer = (environmentId, fields) => ({ environmentId, label: environmentId, urls: ["https://peer.invalid"], access: "full-access", linkedAt: NOW,
+    expiresAt: at(80 * 24 * HOUR), lastReachedAt: NOW, lastError: null, status: "reachable", ...fields });
+  const posts = [];
+  const http = async (req, res) => {
+    if (req.method !== "POST" || req.url.startsWith("/api/auth/websocket-ticket")) return false;
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    posts.push([req.url, body ? JSON.parse(body) : null]);
+    const [status, value] = req.url === "/api/auth/pairing-token" ? [200, { id: "l2", credential: "PAIRCODE", expiresAt: at(HOUR) }]
+      : req.url.endsWith("/revoke-others") ? [200, { revokedCount: 2 }]
+      : req.url === "/api/auth/clients/revoke" && JSON.parse(body).sessionId === "mine"
+        ? [403, { _tag: "EnvironmentOperationForbiddenError", code: "operation_forbidden", reason: "current_session_revoke_not_allowed", traceId: "t" }]
+        : [200, { revoked: true }];
+    res.writeHead(status, { "Content-Type": "application/json", Connection: "close" }).end(JSON.stringify(value));
+    return true;
+  };
+  const permissions = ["orchestration:read", "filesystem:read", "access:read", "access:write"];
+  let other;
+  await scenario("Who can connect is listed and changed, and machines are linked.", {
+    "subscribeAuthAccess": (_, { send }) => send({ version: 1, revision: 1, type: "snapshot", payload: { pairingLinks: [link],
+      clientSessions: [client("tablet"), client("mine", { current: true, connected: true, method: "dpop-access-token" }), client("web", { connected: true })] } }),
+    "peerLinks.list": (_, { reply }) => reply({ links: [peer("office"), peer("attic", { status: "unreachable", lastError: "Timed out" })] }),
+    "peerLinks.link": ({ url }, { reply, fail }) => url === "https://new.invalid" ? reply(peer("new"))
+      : fail({ _tag: "PeerLinkError", reason: "pairing_rejected", message: "That code was refused." }),
+    "peerLinks.unlink": (_, { reply }) => reply({ removed: true, endedThere: false }),
+    "peerLinks.pairClient": ({ environmentId }, { reply }) => reply(environmentId === "office"
+      ? { type: "credential", environmentId, label: "Office", urls: ["http://127.0.0.1:1", other.origin], credential: "ONCE", expiresAt: at(HOUR) }
+      : { type: "unsupported", environmentId, label: "Attic", urls: ["https://attic.invalid"], reason: "link_access" }),
+  }, async ({ ask, helper, server, calls }) => {
+    const { clients, links, scopes, presets, unavailable, machines, canLink } = await ask("access");
+    assert.equal(canLink, true);
+    assert.equal(unavailable, null);
+    assert.deepEqual(clients.map(({ id, name, current, live, permissions: count }) => [id, name, current, live, count]),
+      [["mine", "mine", true, true, "1 scope"], ["web", "web", false, true, "1 scope"], ["tablet", "tablet", false, false, "1 scope"]]);
+    assert.match(clients[1].consequence, /new pairing link/);
+    assert.deepEqual(links.map(({ id, name }) => [id, name]), [["l1", "Phone"]]);
+    assert.deepEqual(scopes.map(({ scope }) => scope), permissions, "only what this session may hand on");
+    assert.deepEqual(presets.map(({ label, scopes: granted }) => [label, granted]), [["Standard", permissions], ["Read-only", ["orchestration:read", "filesystem:read"]]]);
+    assert.deepEqual(machines.map(({ id, status, access, problem }) => [id, status, access, problem]),
+      [["office", "reachable", "full-access", null], ["attic", "unreachable", "full-access", "Timed out"]]);
+
+    const created = await ask("access-create-link", { name: "Phone", scopes: ["orchestration:read"] });
+    assert.equal(created.url, `${server.origin}/pair#token=PAIRCODE`);
+    assert.equal(created.local, true);
+    assert.deepEqual(posts.at(-1), ["/api/auth/pairing-token", { label: "Phone", scopes: ["orchestration:read"] }]);
+    await ask("access-revoke-link", { id: "l1" });
+    assert.deepEqual(posts.at(-1), ["/api/auth/pairing-links/revoke", { id: "l1" }]);
+    await ask("access-revoke-client", { id: "web" });
+    assert.deepEqual(posts.at(-1), ["/api/auth/clients/revoke", { sessionId: "web" }]);
+    assert.match((await helper.request("access-revoke-client", { id: "mine" })).error, /keeps the session you are using/);
+    assert.deepEqual(await ask("access-revoke-others"), { text: "Revoked 2 clients" });
+
+    assert.deepEqual(await ask("machine-link", { address: "https://new.invalid/pair#token=ABC", access: "auto" }), { label: "new" });
+    assert.deepEqual(calls.at(-1), ["peerLinks.link", { url: "https://new.invalid", pairingCode: "ABC", access: "auto" }]);
+    assert.match((await helper.request("machine-link", { address: "https://bad.invalid", code: "X", access: "auto" })).error, /That code was refused/);
+    assert.deepEqual(await ask("machine-unlink", { id: "office" }), { endedThere: false });
+
+    other = await startServer({ descriptor: { ...environment, environmentId: "office" } });
+    try {
+      assert.deepEqual(await ask("machine-pair", { id: "office" }), { label: "Office", url: other.origin, code: "ONCE" }, "the address that answers as that machine");
+      const { label, url, text } = await ask("machine-pair", { id: "attic" });
+      assert.deepEqual([label, url], ["Attic", "https://attic.invalid"]);
+      assert.match(text, /full access/);
+    } finally { await other.stop(); }
+
+    permissions.length = 0;
+    assert.match((await ask("access")).unavailable, /does not have permission/);
+  }, { permissions, http, descriptor: { ...environment, capabilities: { ...environment.capabilities, peerLinks: true } } });
+}

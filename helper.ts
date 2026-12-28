@@ -3364,7 +3364,7 @@ function scheduledView(task: ScheduledTask) {
 
 // T3 writes these for the user; they hold no code, address or token.
 const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError",
-  "ProviderMcpSignInError"]);
+  "ProviderMcpSignInError", "PeerLinkError"]);
 
 function adminAccess(session: ConnectedSession): AdminAccess {
   return { client: session.client, origin: session.origin,
@@ -3385,6 +3385,20 @@ function adminAccess(session: ConnectedSession): AdminAccess {
       });
     },
     lost: (error) => error instanceof HelperError && error.code === "lost",
+    async post(path, body, schema, failure) {
+      try {
+        const response = await authedFetch(session, path, { method: "POST", signal: rpcSignal(session), headers: { "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        if (response.ok) return Schema.decodeUnknownSync(Schema.toCodecJson(schema))(await response.json());
+        const { reason } = await response.json().catch(() => ({})) as { reason?: unknown };
+        throw new HelperError(reason === "current_session_revoke_not_allowed" ? "The server keeps the session you are using. Unpair Emacs to give it up."
+          : response.status === 403 ? "This session lacks permission for this." : failure);
+      } catch (error) {
+        if (error instanceof HelperError || error instanceof DpopAuthError) throw error;
+        throw new HelperError(failure);
+      }
+    },
+    reaches: (url, environmentId) => fetchDescriptor(url, rpcSignal(session, 8_000)).then((found) => found.environmentId === environmentId, () => false),
     error: (text) => new HelperError(text) };
 }
 

@@ -40,6 +40,8 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
 | Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. A sign-in that needs a terminal stays in T3 Code. |
 | MCP servers | `t3-shell-mcp-unit.el`, helper fixture `server-admin`, `shell-mcp-servers` | List by sign-in as the web does, add, change, turn on or off, sign in and out, remove, and import from the agents' own configs. Saved secrets never leave the server. What T3 refuses stays on the page to send again. A project's own servers and per-thread switches stay in T3 Code. |
+| Sharing and access | `t3-shell-access-unit.el`, helper fixture `server-admin`, `shell-access` | Pairing links with chosen permissions (kill ring only), clients with this Emacs marked, revoking either, signing out all others. The server refuses to end the session that asks, so revoking this Emacs unpairs it, after two questions. T3 sets a link's expiry. QR codes, T3 Connect devices and app sign-ins stay in T3 Code. |
+| Linked machines | `t3-shell-access-unit.el`, helper fixture `server-admin`, `shell-access` | List, link by address and pairing code or by pairing link, unlink, and connect Emacs to a linked machine with a code the server gets from it. |
 | Provider and server updates | Settings and connections ERT, helper fixture `server-admin` | Update, install, cancel and remove a provider with progress. Each server's T3 version, the newest release of its own track, and an update with progress where the server can do it; else the command to run there. Switching between Stable and Nightly stays in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 | Usage limit | Limit and viewport parity ERT, `shell-limit` | The shell and latest reading page show the reset time and offer to resume or snooze the thread. |
@@ -181,7 +183,7 @@ T3's own workflow runs (their page, definitions and questions) are off by defaul
 view here. Which files of a pull request were viewed stays in T3 Code.
 
 Emacs manages appearance and keybindings. T3 Code handles secret stores,
-devices, guest links, mobile notifications and the background service.
+guest links, mobile notifications and the background service.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
 (falling back to an Emacs `shell`), open browser previews and signed file-asset previews in
 the system browser, display remote unmapped text files read-only via T3 Code's file RPCs,

@@ -28,7 +28,7 @@
 
 (defun t3-shell-dashboard-refresh ()
   "Reload this view from its original server."
-  (declare (modes t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-delivery-mode t3-shell-mcp-mode
+  (declare (modes t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-delivery-mode t3-shell-mcp-mode t3-shell-access-mode
                   t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-git-mode))
   (interactive)
   (unless (functionp t3-shell-dashboard--refresh) (user-error "Not in a T3 dashboard"))
@@ -105,7 +105,7 @@ WANTED gets the value of PROPERTY of each row.  Return non-nil when found."
 (defun t3-shell-dashboard-next-row (&optional n)
   "Move to the start of the next row.
 With a prefix argument N, move N rows; a negative N moves back."
-  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-forge-mode
+  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-access-mode t3-shell-forge-mode
                   t3-shell-forge-detail-mode))
   (interactive "p")
   (unless t3-shell-dashboard-row-property (user-error "This view has no rows"))
@@ -124,7 +124,7 @@ With a prefix argument N, move N rows; a negative N moves back."
 (defun t3-shell-dashboard-previous-row (&optional n)
   "Move to the start of the previous row.
 With a prefix argument N, move N rows back."
-  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-forge-mode
+  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-access-mode t3-shell-forge-mode
                   t3-shell-forge-detail-mode))
   (interactive "p")
   (t3-shell-dashboard-next-row (- (or n 1))))
