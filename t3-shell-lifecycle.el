@@ -36,6 +36,8 @@
 (declare-function t3-shell-workspace-choose-branch "t3-shell-workspace")
 (declare-function t3-shell-workspace-create-branch "t3-shell-workspace")
 (declare-function t3-shell-workspace--check-still "t3-shell-workspace")
+(declare-function t3-shell-workspace-move-to-project "t3-shell-workspace")
+(declare-function t3-shell-workspace--row "t3-shell-workspace")
 (declare-function t3-shell-retarget-draft "t3-shell")
 (declare-function t3-shell-read-checkout "t3-shell")
 (declare-function t3-shell-checkouts "t3-shell")
@@ -1046,7 +1048,7 @@ worktree and a planned new worktree with the worktree glyph."
   (let* ((session (t3-shell-current-session))
          (shell (t3-shell-session-buffer session)))
     (when (t3-shell-session-thread-id session)
-      (user-error "This thread has started and stays in its checkout.  Start a new thread to work elsewhere"))
+      (user-error "This draft has started"))
     (when (plist-get (t3-shell-session-draft session) :side-parent)
       (user-error "A side chat runs in its parent's checkout"))
     (unless (buffer-live-p shell) (user-error "This draft's shell is closed"))
@@ -1105,12 +1107,20 @@ They are in its shell, on its compose page or parked behind its view page."
                ""))))
 
 (defun t3-shell-set-destination ()
-  "Choose the project this unsent draft goes to, on any connected server.
-\"No project\" gives it a scratch workspace.  The typed prompt, its mentions
-and staged files stay, and models are reloaded for a new project.  In a new
-project the draft uses that project's default; \\[t3-shell-set-checkout]
-changes that.  Nothing is sent."
+  "Choose the project this draft or thread belongs to; nothing is sent.
+A draft can go to any connected server; a started thread stays on its own.
+\"No project\" gives it a scratch workspace.  The typed prompt,
+its mentions and staged files stay, and models are reloaded for a new
+project.  In a new project a draft uses that project's default checkout;
+\\[t3-shell-set-checkout] changes that."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let ((session (t3-shell-current-session)))
+    (if (t3-shell-session-thread-id session)
+        (t3-shell-workspace-move-to-project (t3-shell-session-check-server session) (t3-shell-workspace--row session))
+      (t3-shell-lifecycle--set-draft-destination))))
+
+(defun t3-shell-lifecycle--set-draft-destination ()
+  "Choose the project this unsent draft goes to, on any connected server."
   (let* ((session (t3-shell-lifecycle--movable-draft))
          (draft (t3-shell-session-draft session))
          (here (t3-shell--session-checkout t))

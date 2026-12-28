@@ -213,5 +213,86 @@
     (should (string-search "Remove workspace file mentions" (car messages)))
     (should-not t3-shell-lifecycle--changing-ref)))
 
+;;;; Another project
+
+(defmacro t3-workspace-test--with-projects (thread &rest body)
+  "As `t3-workspace-test--with', on a server that moves threads between projects."
+  (declare (indent 1))
+  `(t3-workspace-test--with ,thread
+     (setf (t3-shell-env-capabilities env) '((workspaceMoves . t) (projectFromScratch . t)))
+     (puthash (t3-shell-env-url env)
+              '(((id . "p1") (title . "alpha") (workspaceRoot . "/srv/alpha"))
+                ((id . "p2") (title . "beta") (workspaceRoot . "/srv/beta"))
+                ((id . "old") (title . "gone") (workspaceRoot . "/srv/gone") (archived . t))
+                ((id . "none") (title . "scratch") (workspaceRoot . "/srv/scratch") (scratch . t)))
+              t3-shell--projects)
+     (puthash (t3-shell-env-url env) t t3-shell--projects-loaded)
+     ,@body))
+
+(ert-deftest t3-shell-workspace-moves-a-thread-to-a-project ()
+  (t3-workspace-test--with-projects '((branch . "main"))
+    (setq t3-shell--branch "main" t3-shell--launch-options '((models))
+          replies '(("thread-move-workspace" ((projectId . "p2") (cwd . "/srv/beta")) nil)))
+    (should (equal '("Move this thread to another project") (t3-workspace-test--labels session 't3-shell-set-destination)))
+    (cl-letf (((symbol-function 't3-shell-connected-environments) (lambda () (list env))))
+      (t3-workspace-test--choosing "beta"
+        (t3-shell-set-destination)
+        ;; Neither the project it is in, nor an archived one.
+        (should (equal '("beta  /srv/beta" "No project (scratch)") offered)))
+      (should (equal '("thread-move-workspace" (threadId . "t1") (target . ((type . "project") (projectId . "p2")))) (car sent)))
+      (should (equal "This thread now runs in beta, in /srv/beta" (car messages)))
+      ;; What was known of the old checkout and project no longer holds.
+      (should-not t3-shell--branch)
+      (should-not t3-shell--launch-options)
+      (t3-workspace-test--choosing "No project" (t3-shell-set-destination))
+      (should (equal '((type . "scratch")) (alist-get 'target (cdar sent)))))))
+
+(ert-deftest t3-shell-workspace-moves-only-what-t3-moves ()
+  (dolist (fields '(((lineage (sideChat . t))) ((lineage (relationshipToParent . "subagent")))
+                    ((handoff (state . "departed"))) ((archivedAt . "2026-12-08T00:00:00Z"))))
+    (t3-workspace-test--with-projects fields
+      (should-not (t3-workspace-test--labels session 't3-shell-set-destination))
+      (should-error (t3-shell-set-destination) :type 'user-error)
+      (should-not sent)))
+  (t3-workspace-test--with-projects nil
+    (setq row (cons '(status . "running") row))
+    (should-error (t3-shell-set-destination) :type 'user-error)
+    ;; An old server has no such move.
+    (setq row (cdr row))
+    (setf (t3-shell-env-capabilities env) nil)
+    (should-not (t3-workspace-test--labels session 't3-shell-set-destination))
+    (should-error (t3-shell-set-destination) :type 'user-error)
+    (should-not sent)))
+
+(ert-deftest t3-shell-workspace-turns-a-thread-into-a-project ()
+  (t3-workspace-test--with-projects '((projectId . "none") (worktreePath . "/srv/scratch/t1"))
+    (setq replies '(("project-promote" ((id . "p9")) nil)))
+    (should (t3-workspace-test--labels session 't3-shell-turn-into-project))
+    (t3-shell-turn-into-project)
+    (should (equal '("project-promote" (threadId . "t1")) (car sent)))
+    (should (string-search "is a project now" (car messages))))
+  ;; A thread of a project is in one already.
+  (t3-workspace-test--with-projects '((worktreePath . "/trees/x"))
+    (should-not (t3-workspace-test--labels session 't3-shell-turn-into-project))
+    (should-error (t3-shell-turn-into-project) :type 'user-error)
+    (should-not sent)))
+
+(ert-deftest t3-shell-workspace-sidebar-rows-move-too ()
+  (require 't3-shell-sidebar)
+  (t3-workspace-test--with-projects '((projectId . "none") (worktreePath . "/srv/scratch/t1"))
+    (setq replies '(("thread-move-workspace" ((projectId . "p1") (cwd . "/srv/alpha")) nil)))
+    (let ((commands (mapcar #'cdr (t3-shell-sidebar--menu-items (cons env row)))))
+      (should (memq 't3-shell-sidebar-move-to-project commands))
+      (should (memq 't3-shell-sidebar-turn-into-project commands)))
+    (cl-letf (((symbol-function 't3-shell-sidebar--check) #'ignore)
+              ((symbol-function 't3-shell-sidebar--entry) (lambda () (cons env row)))
+              ((symbol-function 't3-shell-connected-environments) (lambda () (list env))))
+      (t3-workspace-test--choosing "alpha" (t3-shell-sidebar-move-to-project))
+      (should (equal '((type . "project") (projectId . "p1")) (alist-get 'target (cdar sent))))
+      (t3-shell-sidebar-turn-into-project)
+      (should (equal "project-promote" (caar sent))))
+    (setf (t3-shell-env-capabilities env) nil)
+    (should-not (memq 't3-shell-sidebar-move-to-project (mapcar #'cdr (t3-shell-sidebar--menu-items (cons env row)))))))
+
 (provide 't3-shell-workspace-unit)
 ;;; t3-shell-workspace-unit.el ends here

@@ -18,6 +18,10 @@
 (declare-function t3-shell-lifecycle-ref-label "t3-shell-lifecycle")
 (declare-function t3-shell-lifecycle--mention-count "t3-shell-lifecycle")
 (defvar t3-shell-lifecycle--changing-ref)
+(declare-function t3-shell-checkouts "t3-shell")
+(declare-function t3-shell-read-checkout "t3-shell")
+(defvar t3-shell--launch-options)
+(defvar t3-shell--options-requested)
 (defvar t3-shell--branch)
 (defvar t3-shell--branch-checked)
 
@@ -183,6 +187,98 @@ CALLBACK, when given, receives (BRANCH FAILURE)."
   (when (string-blank-p name) (user-error "Enter a branch name"))
   (t3-shell-workspace--change session "thread-create-ref" `((checkout . ,checkout) (refName . ,name))
                               (t3-shell-workspace--changed session callback)))
+
+;;;; Another project
+
+(defun t3-shell-workspace--able-p (env capability)
+  (t3-shell-truthy (alist-get capability (t3-shell-env-capabilities env))))
+
+(defun t3-shell-workspace-movable-p (env row)
+  "Non-nil when the server ENV can move the thread ROW to another project."
+  (let ((lineage (alist-get 'lineage row)))
+    (and (t3-shell-workspace--able-p env 'workspaceMoves)
+         (not (t3-shell-truthy (alist-get 'sideChat lineage)))
+         (not (equal "subagent" (alist-get 'relationshipToParent lineage)))
+         (not (t3-shell-string (alist-get 'archivedAt row)))
+         (member (alist-get 'state (alist-get 'handoff row)) '(nil "failed")))))
+
+(defun t3-shell-workspace-promotable-p (env row)
+  "Non-nil when the thread ROW of ENV is in no project and can become one."
+  (and (t3-shell-workspace--able-p env 'projectFromScratch)
+       (t3-shell-string (alist-get 'worktreePath row))
+       (not (t3-shell-truthy (alist-get 'sideChat (alist-get 'lineage row))))
+       (t3-shell-truthy (alist-get 'scratch (t3-shell-project env (alist-get 'projectId row))))))
+
+(defun t3-shell-workspace--check-idle (row)
+  "Signal a `user-error' while the thread ROW works."
+  (when (memq (car (t3-shell-row-status row)) '(working blocked))
+    (user-error "Finish or stop the thread's current work before moving it")))
+
+(defun t3-shell-workspace--moved (env id)
+  "Forget what an open shell of thread ID on ENV knew of its old place."
+  (when-let* ((session (t3-shell-find-session env id)))
+    (when (buffer-live-p (t3-shell-session-buffer session))
+      (with-current-buffer (t3-shell-session-buffer session)
+        (setq t3-shell--launch-options nil t3-shell--options-requested nil)))
+    (t3-shell-workspace--set-branch session nil)))
+
+(defun t3-shell-workspace--move (env id target)
+  "Move thread ID on ENV to TARGET, a destination of T3's threads.moveWorkspace."
+  (t3-shell-thread-call
+   env id "thread-move-workspace" `((target . ,target))
+   (lambda (result failure)
+     (if failure (message "T3: %s" failure)
+       (t3-shell-workspace--moved env id)
+       (message "This thread now runs %s, in %s"
+                (if (equal "scratch" (alist-get 'type target)) "without a project"
+                  (concat "in " (t3-shell-project-name env (alist-get 'projectId result))))
+                (abbreviate-file-name (alist-get 'cwd result)))))))
+
+(defun t3-shell-workspace-move-to-project (env row)
+  "Choose the project that the thread ROW of ENV belongs to, or none.
+The conversation goes along; files stay in their folder."
+  (unless (t3-shell-workspace-movable-p env row)
+    (user-error (if (t3-shell-workspace--able-p env 'workspaceMoves) "This thread cannot change projects"
+                  "This T3 server cannot move threads between projects")))
+  (t3-shell-workspace--check-idle row)
+  (let* ((project (alist-get 'projectId row))
+         (in-root (not (t3-shell-string (alist-get 'worktreePath row))))
+         (none (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project))))
+         (places (seq-filter (lambda (place)
+                               (and (eq env (car place))
+                                    (if (cdr place) (not (and in-root (equal project (cdr place)))) (not none))))
+                             (t3-shell-checkouts t)))
+         (target (t3-shell-read-checkout "Move thread to project: " places)))
+    ;; A single choice is not asked for.
+    (when (or (cdr places) (yes-or-no-p (format "Move this thread to %s? "
+                                                (if (cdr target) (t3-shell-project-name env (cdr target)) "no project"))))
+      (t3-shell-workspace--move env (alist-get 'id row)
+                                (if (cdr target) `((type . "project") (projectId . ,(cdr target))) '((type . "scratch")))))))
+
+(defun t3-shell-workspace-promote (env row)
+  "Make the folder of the thread ROW of ENV, which has no project, a project."
+  (unless (t3-shell-workspace-promotable-p env row)
+    (user-error "Only a thread without a project, in its own folder, can become one"))
+  (t3-shell-workspace--check-idle row)
+  (t3-shell-thread-call
+   env (alist-get 'id row) "project-promote" nil
+   (lambda (_result failure)
+     (if failure (message "T3: %s" failure)
+       (t3-shell-workspace--moved env (alist-get 'id row))
+       (message "\"%s\" is a project now" (alist-get 'title row))))))
+
+(defun t3-shell-workspace--row (session)
+  "SESSION's row, which says more than the open thread, or its thread."
+  (or (t3-shell-session-row session) (t3-shell-session-thread session)))
+
+;;;###autoload
+(defun t3-shell-turn-into-project ()
+  "Make the folder of this thread, which has no project, a project of its own.
+The other threads in that folder go along."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (let ((session (t3-shell-workspace--thread-session)))
+    (t3-shell-workspace-promote (t3-shell-session-check-server session) (t3-shell-workspace--row session))))
 
 (provide 't3-shell-workspace)
 ;;; t3-shell-workspace.el ends here

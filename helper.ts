@@ -68,6 +68,8 @@ import {
   OrchestrationV2TurnItemJson,
   TurnItemId,
   OrchestrationV2ThreadLaunchInput,
+  OrchestrationDispatchCommandError,
+  type ThreadWorkspaceDestination,
   type VcsRef,
   WS_METHODS,
   T3_PROJECT_FILE_NAME,
@@ -448,6 +450,8 @@ interface Session {
   gitWrites?: Set<string>;
   watchingClones?: boolean;
   serverBrowser?: boolean;
+  workspaceMoves?: boolean;
+  projectFromScratch?: boolean;
   cloneFrame?: object;
   client?: Client;
   connected: boolean;
@@ -544,7 +548,7 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
 function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
-      serverBrowser: session.serverBrowser } };
+      serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -840,6 +844,8 @@ async function prepareSocket(session: Session): Promise<string> {
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.serverBrowser = descriptor.capabilities.serverBrowser === true;
+  session.workspaceMoves = descriptor.capabilities.threadWorkspaceMoves === true;
+  session.projectFromScratch = descriptor.capabilities.threadProjectFromScratch === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.issues = descriptor.capabilities.issues === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
@@ -3199,6 +3205,23 @@ async function createThreadBranch(session: ConnectedSession, threadId: ThreadId,
   });
 }
 
+function moveTarget(value: unknown): ThreadWorkspaceDestination {
+  const target = value !== null && typeof value === "object" ? value as Params : {};
+  switch (target.type) {
+    case "project": return { type: "project", projectId: ProjectId.make(stringParam(target, "projectId")) };
+    case "scratch": return { type: "scratch" };
+    case "directory":
+    case "project-directory": return { type: target.type, path: stringParam(target, "path").trim() };
+    default: throw new HelperError("Unknown destination for this thread.");
+  }
+}
+
+/** The answer of a call that moves a thread.  T3 writes the reasons of these refusals for users. */
+const moveWorkspace = <T>(answer: Promise<T>, unknown: string): Promise<T> => answer.catch((error) => {
+  throw new HelperError(error instanceof OrchestrationDispatchCommandError ? error.message
+    : tag(error) === "EnvironmentAuthorizationError" ? "The T3 session does not have permission to move threads." : unknown);
+});
+
 /** Put a project checkout back on its thread's branch. */
 async function restoreBranch(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
   const { thread } = selectedThread(session, threadId).projection;
@@ -3777,13 +3800,22 @@ async function handle(method: unknown, params: Params) {
       return runRpc(session, session.client[WS_METHODS.filesystemBrowse]({ partialPath: path }),
         "T3 could not browse this folder. Check the server-side path and filesystem:read scope.");
     }
-    case "project-create":
+    case "thread-move-workspace": {
+      const session = attached();
+      return moveWorkspace(runRpc(session, session.client[WS_METHODS.threadsMoveWorkspace]({
+        threadId: ThreadId.make(stringParam(params, "threadId")), target: moveTarget(params.target),
+      })), "T3 could not confirm the move. Check the thread's project before retrying.");
+    }
     case "project-promote": {
       const session = attached();
-      const operation = method === "project-create"
-        ? session.client[WS_METHODS.projectsCreateNew]({ name: stringParam(params, "title").trim() })
-        : session.client[WS_METHODS.projectsCreateFromThread]({ threadId: ThreadId.make(stringParam(params, "threadId")) });
-      const result = await runRpc(session, operation,
+      const { projectId } = await moveWorkspace(runRpc(session, session.client[WS_METHODS.projectsCreateFromThread]({
+        threadId: ThreadId.make(stringParam(params, "threadId")),
+      })), "T3 could not confirm project creation. Refresh the project list before retrying.");
+      return { id: projectId };
+    }
+    case "project-create": {
+      const session = attached();
+      const result = await runRpc(session, session.client[WS_METHODS.projectsCreateNew]({ name: stringParam(params, "title").trim() }),
         "T3 could not confirm project creation. Refresh the project list before retrying.");
       return { id: result.projectId, ...("commitError" in result ? { commitError: result.commitError } : {}) };
     }

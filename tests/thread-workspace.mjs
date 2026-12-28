@@ -51,6 +51,7 @@ async function scenario(name, { fields = {}, git = {}, permissions = PERMISSIONS
   try {
     const connected = await helper.request("connect", { url: server.origin, token: TOKEN });
     assert.equal(connected.error, undefined, `${name}: ${connected.error}`);
+    world.capabilities = connected.result.capabilities;
     const opened = await helper.request("open", { threadId: "a", keep: true });
     assert.equal(opened.error, undefined, `${name}: ${opened.error}`);
     const sent = (tag) => server.calls.filter((call) => call.tag === tag).map((call) => call.payload);
@@ -176,4 +177,38 @@ await scenario("A started thread gets a new branch in its own checkout.", { fiel
 await scenario("An archived thread keeps its branch.", { fields: { branch: "main", archivedAt: "2026-12-08T00:00:00.000Z" }, git: { refs } }, async ({ helper, sent }) => {
   assert.match((await pick(helper, "topic")).error, /Unarchive/);
   assert.deepEqual(sent("vcs.switchRef"), []);
+});
+
+// A thread changes its project or its folder.
+const moves = { ...environment, capabilities: { ...environment.capabilities, threadWorkspaceMoves: true, threadProjectFromScratch: true } };
+const moved = (answer) => ({
+  server: { descriptor: moves },
+  rpc(frame, _send, reply, fail) {
+    if (frame.tag !== "threads.moveWorkspace" && frame.tag !== "projects.createFromThread") return false;
+    if (answer._tag) fail(answer); else reply(answer);
+    return true;
+  },
+});
+
+await scenario("A thread moves to a project, to none and to a folder.", moved({ projectId: "p2", cwd: "/srv/beta" }), async ({ helper, sent, world }) => {
+  assert.deepEqual([world.capabilities.workspaceMoves, world.capabilities.projectFromScratch], [true, true]);
+  const move = (target) => helper.request("thread-move-workspace", { threadId: "a", target });
+  assert.deepEqual((await move({ type: "project", projectId: "p2" })).result, { projectId: "p2", cwd: "/srv/beta" });
+  await move({ type: "scratch" });
+  await move({ type: "directory", path: " /srv/beta " });
+  assert.deepEqual(sent("threads.moveWorkspace").map(({ target }) => target),
+    [{ type: "project", projectId: "p2" }, { type: "scratch" }, { type: "directory", path: "/srv/beta" }]);
+  assert.match((await move({ type: "elsewhere" })).error, /destination/);
+});
+
+await scenario("T3's own reason for refusing a move is shown.", moved({ _tag: "OrchestrationDispatchCommandError", message: "Finish or stop the thread's current work before moving it." }),
+  async ({ helper }) => {
+    const target = { type: "scratch" };
+    assert.equal((await helper.request("thread-move-workspace", { threadId: "a", target })).error, "Finish or stop the thread's current work before moving it.");
+    assert.equal((await helper.request("project-promote", { threadId: "a" })).error, "Finish or stop the thread's current work before moving it.");
+  });
+
+await scenario("A thread without a project becomes one.", moved({ projectId: "p3" }), async ({ helper, sent }) => {
+  assert.deepEqual((await helper.request("project-promote", { threadId: "a" })).result, { id: "p3" });
+  assert.deepEqual(sent("projects.createFromThread"), [{ threadId: "a" }]);
 });

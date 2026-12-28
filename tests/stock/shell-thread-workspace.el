@@ -24,6 +24,13 @@
     (when failure (error "%s: %s" prefix failure))
     branch))
 
+(defun t3-ws-move (shell prefix)
+  "Move the thread of SHELL to the project whose entry starts with PREFIX."
+  (cl-letf (((symbol-function 'completing-read)
+             (lambda (_prompt choices &rest _)
+               (or (seq-find (lambda (l) (string-prefix-p prefix l)) (all-completions "" choices)) (error "No project %s" prefix)))))
+    (t3-shell-test-in shell "C-c C-x t")))
+
 (t3-shell-test-run
  (lambda ()
    (let* ((env (t3-shell-test-connect))
@@ -81,4 +88,24 @@
      (t3-ws-pick shell "main")
      (t3-shell-test-wait "the project folder" (lambda () (null (t3-shell-string (alist-get 'worktreePath (t3-shell-test-thread shell))))) 30)
      (princ "A started thread switched branches, moved to a worktree, got a new branch there and came back.\n")
+     ;; Another project, then none, then a project of its own.
+     (let ((beta (getenv "T3_TEST_BETA")) added)
+       (t3-shell-request env "project-add" `((title . "beta") (workspaceRoot . ,beta)) (lambda (r f) (setq added (or f (alist-get 'id r)))))
+       (t3-shell-test-wait "the second project" (lambda () (and added (t3-shell-project env added))) 30)
+       (t3-ws-move shell "beta")
+       (t3-shell-test-wait "the move to beta" (lambda () (equal added (alist-get 'projectId (t3-shell-test-thread shell)))) 30)
+       (t3-lc-turn shell "workspace: in beta" "WORKSPACE-REPLY")
+       (unless (string-search "beta" (with-current-buffer shell (t3-shell--header-line))) (error "The header does not name beta"))
+       (t3-ws-move shell "No project")
+       (t3-shell-test-wait "no project" (lambda () (not (equal added (alist-get 'projectId (t3-shell-test-thread shell))))) 30)
+       (let ((folder (alist-get 'worktreePath (t3-shell-test-thread shell))) (none (alist-get 'projectId (t3-shell-test-thread shell))))
+         (unless (and folder (file-directory-p folder)) (error "No folder without a project: %S" folder))
+         (t3-lc-turn shell "workspace: without a project" "WORKSPACE-REPLY")
+         (with-current-buffer shell (t3-shell-turn-into-project))
+         (t3-shell-test-wait "its own project" (lambda () (not (equal none (alist-get 'projectId (t3-shell-test-thread shell))))) 30)
+         (t3-shell-test-wait "the new project" (lambda () (t3-shell-project env (alist-get 'projectId (t3-shell-test-thread shell)))) 30)
+         (let ((project (t3-shell-project env (alist-get 'projectId (t3-shell-test-thread shell)))))
+           (unless (equal (file-truename folder) (file-truename (alist-get 'workspaceRoot project))) (error "The project is %S" project)))))
+     (t3-lc-snap "03-own-project" :path (t3-shell-test-web-path shell))
+     (princ "The thread moved to another project, to none and became a project; it answered in each.\n")
      (princ "PASS shell-thread-workspace\n"))))
