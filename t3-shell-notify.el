@@ -8,7 +8,8 @@
 ;; or its turn finishes or fails, `t3-shell-notify-function' says so in one line.
 ;; Changes that come close together share that line.  Archived, snoozed and
 ;; settled threads stay quiet, and so do subagents, side chats and delegated
-;; tasks: what they ask is reported for their parent.
+;; tasks: what they ask is reported for their parent.  A workflow run that
+;; begins to wait for the user is told in the same way.
 
 ;;; Code:
 
@@ -23,7 +24,8 @@
 (defcustom t3-shell-notify-function #'t3-shell-notify-echo
   "How to tell the user about threads out of sight, or nil to stay silent.
 The function gets (TEXT CHANGES).  TEXT is one line about all of them; each of
-CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
+CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'.
+Workflow runs that wait are in TEXT only."
   :type '(choice (const :tag "Echo area" t3-shell-notify-echo)
                  (const :tag "Desktop notification" t3-shell-notify-desktop)
                  (const :tag "Off" nil)
@@ -36,6 +38,8 @@ CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
 (defvar t3-shell-notify--pending nil
   "Changes not reported yet, newest first, at most one for each thread.")
 (defvar t3-shell-notify--timer nil)
+(defvar t3-shell-notify--workflows nil
+  "Servers where a workflow run began to wait since the last report.")
 
 ;;;; What to report
 
@@ -82,6 +86,17 @@ CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
   (unless (timerp t3-shell-notify--timer)
     (setq t3-shell-notify--timer (run-at-time t3-shell-notify--delay nil #'t3-shell-notify--flush))))
 
+(defun t3-shell-notify--on-workflow-needs (env old new)
+  "Queue ENV when more of its workflow runs wait, NEW after OLD, than before."
+  (when (and t3-shell-notify-function old (> new old)
+             ;; Its page, when shown, follows by itself.
+             (not (seq-some (lambda (window)
+                              (with-current-buffer (window-buffer window)
+                                (and (derived-mode-p 't3-shell-workflows-mode) (eq env (t3-shell-context-environment)))))
+                            (window-list nil 'no-minibuffer))))
+    (cl-pushnew env t3-shell-notify--workflows)
+    (t3-shell-notify--schedule)))
+
 ;;;; Saying it
 
 (defun t3-shell-notify--describe (change)
@@ -101,12 +116,15 @@ CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
                              "finished; background work goes on"))
               (_ "finished")))))
 
-(defun t3-shell-notify--text (changes)
-  "One line for CHANGES, those that need the user first."
+(defun t3-shell-notify--text (changes &optional workflows)
+  "One line for CHANGES, those that need the user first.
+WORKFLOWS are servers where a workflow run waits, too."
   (let* ((blocked (lambda (change) (eq 'blocked (nth 3 change))))
          (changes (append (seq-filter blocked changes) (seq-remove blocked changes)))
          (more (- (length changes) 3)))
-    (concat "T3: " (mapconcat #'t3-shell-notify--describe (take 3 changes) " · ")
+    (concat "T3: " (string-join (append (mapcar (lambda (env) (format "a workflow run on %s needs you" (t3-shell-env-display-label env))) workflows)
+                                        (mapcar #'t3-shell-notify--describe (take 3 changes)))
+                                " · ")
             (if (> more 0) (format " · %d more" more) ""))))
 
 (defun t3-shell-notify--echo-busy-p ()
@@ -119,10 +137,11 @@ CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
   (if (and (eq t3-shell-notify-function #'t3-shell-notify-echo) (t3-shell-notify--echo-busy-p))
       (t3-shell-notify--schedule)
     (let ((changes (seq-remove (lambda (change) (t3-shell-notify--shown-p (car change) (alist-get 'id (cadr change))))
-                               (nreverse t3-shell-notify--pending))))
-      (setq t3-shell-notify--pending nil)
-      (when (and changes t3-shell-notify-function)
-        (funcall t3-shell-notify-function (t3-shell-notify--text changes) changes)))))
+                               (nreverse t3-shell-notify--pending)))
+          (workflows (seq-filter (lambda (env) (> (t3-shell-workflow-needs env) 0)) t3-shell-notify--workflows)))
+      (setq t3-shell-notify--pending nil t3-shell-notify--workflows nil)
+      (when (and (or changes workflows) t3-shell-notify-function)
+        (funcall t3-shell-notify-function (t3-shell-notify--text changes workflows) changes)))))
 
 (defun t3-shell-notify-echo (text &optional _changes)
   "Show TEXT in the echo area."
@@ -150,6 +169,7 @@ Use D-Bus, or osascript on macOS.  Where neither works, use the echo area."
     (t3-shell-notify-echo text changes)))
 
 (add-hook 't3-shell-thread-status-functions #'t3-shell-notify--on-status)
+(add-hook 't3-shell-workflow-needs-functions #'t3-shell-notify--on-workflow-needs)
 
 (provide 't3-shell-notify)
 ;;; t3-shell-notify.el ends here

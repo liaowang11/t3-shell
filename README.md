@@ -136,6 +136,20 @@ Remote servers require HTTPS by default. For a direct Tailscale IP or MagicDNS c
 
 Plain HTTP carries credentials or WebSocket tickets without TLS server identity checks. Use `:allow-http t` only over a trusted encrypted route (such as Tailscale WireGuard). T3 Shell checks `:allow-http t` against the configured origin (scheme, host and port) before every pairing or connection attempt, and pins the server's `environmentId` when paired.
 
+#### A host that you reach over SSH
+
+`M-x t3-shell-connect-ssh` takes a host as you would give it to `ssh`: an alias of `~/.ssh/config`, a host name or `USER@HOST:PORT`. T3 Shell finds the T3 server there or starts the T3 Code that is installed, forwards a local port to it and pairs by itself. If T3 Code is missing, it asks before it downloads it to `~/.t3/runtime` on that host. The connection returns by itself when the network does.
+
+It runs the system's `ssh`, so keys, agents and jump hosts work as in a terminal. It never asks for an SSH password: load your key with `ssh-add`, and accept a new host's key once in a terminal. For a host with a second factor, turn on `ControlMaster` for it in `~/.ssh/config` and sign in once in a terminal.
+
+To have the host in every session, add its address:
+
+```elisp
+(:url "ssh://build-box" :name "build box")
+```
+
+Pages of a development server on that host open through a forwarded port. The server goes on when you disconnect. `M-x t3-shell-ssh-stop-server` stops one that T3 Shell started.
+
 ### 2 · Get the Node helper
 
 By default, T3 Shell looks for the helper in this order:
@@ -235,17 +249,21 @@ Optional integrations (opt-in):
 | `M-x t3-shell-thread-issues` | List the issues this thread is linked to and read or unlink one, or link another by its URL or number. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own server, `s` asks before stopping a running agent. |
 | `M-x t3-shell-scheduled-tasks` | List tasks, with times in the server’s time zone. `c` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r`, delete with `D` or open the task’s thread with `o`. For a webhook task, `w` copies its URL. The URL is a password, so T3 Shell does not show it. The buttons on the row renew the URL and list recent requests. |
+| `M-x t3-shell-workflows` | Follow T3’s workflow runs (T3 Settings, Labs, Workflows), those that wait for you first. `RET` shows a run’s steps and opens an agent’s thread or a definition, `a` answers a question, `r` resumes a paused run, `x` cancels one after asking, `^` goes back. |
 | `M-x t3-shell-project-scripts` | Add or edit scripts for the selected project. Confirm the displayed command and checkout to run a script in an Emacs compilation buffer. |
-| `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL. `C-u` skips discovery. |
+| `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL; a host connected over SSH needs none. `C-u` skips discovery. |
+| `M-x t3-shell-stop-dev-server` | Stop a development server that this thread started, after asking. |
 | `M-x t3-shell-browser-watch` | Watch the browser tab that the thread's agent has open, as a live picture in a buffer. The header names the page, its address, the connection and who has control. It only watches: nothing you do there reaches the page. `t` switches tabs, `g` reconnects, `o` opens the page in the system browser, `w` copies its address, `q` closes. It follows a popup and returns when that closes. Pictures stop while no window shows the buffer. `t3-shell-browser-watch-frame-rate` (10 a second) and `t3-shell-browser-watch-max-size` (2560 pixels) limit them. In a terminal frame it opens the page in the system browser. Works with T3 Code 0.1.11 and later; versions up to 0.1.14 do not say what opened a popup, so choose it with `t`. |
 | `M-x t3-shell-terminal` | Open or reuse a Ghostel buffer bridged to T3 Code's server PTY for the current thread (`C-u` opens another terminal; `t3-shell-terminal-clear`, `-restart`, and `-close` via `M-x` or `C-c .`), falling back to an Emacs `shell` when Ghostel or bridge support is unavailable (`t3-shell-terminal-backend`). When an installed Ghostel is too old or lacks its module, the echo area says so. Fallback shells use `t3-shell-remote-file-name-function` with path `.`. |
+| `M-x t3-shell-find-file`, `t3-shell-search-files` | Find a file of the thread's or project's checkout, or search the text of its files (`C-u` for a regexp). A checkout that Emacs can reach uses Emacs's own project commands. On another server T3 completes and searches there; `next-error` visits the matches, and the file opens as [below](#files-on-another-server). |
 | `M-x t3-shell-settings` | Choose a server. `RET` confirms a change to one provider or preference, including default models, worktrees and automatic settling. An MCP server that did not start, or needs a sign-in, is listed under its provider; `RET` there signs in. `r` refreshes a provider, `C` opens Emacs customization. A provider that is not signed in says so and has a button: it opens the page, and the row under the provider shows what to do next, such as a code to enter or to paste. `s` signs in, `S` signs out for every client of that server. A shell whose provider cannot start links here. A provider that has an update, or that T3 can install, says so: `u` updates or installs it with progress and cancels it; `M-x t3-shell-settings-remove-provider` removes what T3 installed. |
 | `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model (the costliest first), `r` changes the date range. Point at a token count for the exact number. A plus sign marks partial pricing. The limits include the accounts of the server's pooled usage sources. An account with banked reset credits has a button that spends one, and a provider T3 may not read yet has **Allow**; both ask first. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. `c` starts a thread in the project at point, `f` or `/` filters, `n`/`p` move. |
 | `M-x t3-shell-switch`, `t3-shell-jump-back`/`-forward` | Switch threads with completion; move through jump history. |
-| `M-x t3-shell-sidebar-jump-to-attention` | Open the thread that most needs you: waiting on an answer first, then an unread finished turn. Skips the thread you are in, so repeating it moves on; `C-u` shows it in another window. |
+| `M-x t3-shell-sidebar-jump-to-attention` | Open the thread that most needs you: waiting on an answer first, then a server’s waiting workflow runs, then an unread finished turn. Skips the thread you are in, so repeating it moves on; `C-u` shows it in another window. |
 | `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials after a confirmation (only paired servers are offered). |
+| `M-x t3-shell-connect-ssh` | Connect to the T3 server on an SSH host, starting it if need be. |
 | `M-x t3-shell-mcp-servers` | The MCP servers that every agent on a T3 server gets, and those your agents have in their own configs. `c` adds one by command or address; `RET` signs in or out, turns one on or off, changes its address, command, variables or headers, removes it, or imports one from an agent. Secret values are read without showing them. |
 | `M-x t3-shell-access` | Who can connect to a T3 server. `c` creates a pairing link with the permissions you choose and puts it in the kill ring; the server decides how long it lasts. `RET` revokes a client or a link. Also lists the machines the server is linked to: link another by address and pairing code, unlink one, or connect Emacs to it without a code. |
 | `M-x t3-shell-connections` | Check each server, connect, retry, pair, disconnect, unpair or inspect diagnostics. A connected server shows its T3 version and a newer release; `RET` lists the row's actions, among them `Update`, which asks first because the server restarts. `n`/`p` move, `g` refreshes. `M-x t3-shell-update-server` updates the current buffer's server. |
@@ -336,11 +354,24 @@ When the connected helper supports remote file access (`remoteFileAccess`),
 such as HTML, PDF, images, audio and video) in your system browser via a
 short-lived same-origin `/api/assets/...` URL (falling back to any mapped
 file on failure), opens mapped workspace files in Emacs, and opens unmapped
-workspace files or safe remote host paths (`/tmp/...`, `~/...`) read-only in
-Emacs via T3 Code's `projects.readFile` (`g` refresh, `b` browser preview,
-`w` copy location, `q` quit). Press `C-u RET` to choose explicitly (or copy
-location), and legacy helpers continue offering **Copy location** / **Cancel**
-for unmapped workspace links. Web links need no mapping.
+workspace files or safe remote host paths (`/tmp/...`, `~/...`) through T3
+Code. Press `C-u RET` to choose explicitly (or copy location), and legacy
+helpers continue offering **Copy location** / **Cancel** for unmapped workspace
+links. Web links need no mapping.
+
+#### Files on another server
+
+A file that Emacs cannot reach by a path opens for reading. `e` or `C-x C-q`
+edits it, `C-x C-s` saves it on the server and `C-x C-q` returns to reading.
+When the file changed there after you opened it, T3 Shell asks: show the
+difference, save your text over it, or take the server's text. A save that
+fails, for example while the server is away, leaves your text in the buffer.
+Files outside the checkout, longer than 1 MB or under `.git` stay read-only,
+with the reason.
+
+`c` puts a comment on the line or region in the thread's draft, as in a diff.
+`d` downloads the file, `g` reads it again, `b` previews it in the browser,
+`w` copies its location and `q` closes it.
 
 ### Events
 

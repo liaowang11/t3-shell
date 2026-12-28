@@ -24,6 +24,8 @@
 (declare-function url-retrieve-synchronously "url" (url &optional silent inhibit-cookies timeout))
 (defvar url-http-response-status)
 (defvar url-http-end-of-headers)
+(autoload 't3-shell-connect-ssh "t3-shell-ssh" nil t)
+(autoload 't3-shell-ssh--settled "t3-shell-ssh")
 
 (defgroup t3-shell nil
   "An agent-shell style frontend for T3 Code."
@@ -99,11 +101,14 @@ manually."
     "server-voice.ts"
     "server-methods.ts"
     "source-aliases.mjs"
+    "ssh-host.ts"
     "t3code.lock.json"
     "terminal-attach.ts"
     "thread-history.ts"
     "thread-notices.ts"
-    "thread-workspace.ts")
+    "thread-workspace.ts"
+    "workflow-runs.ts"
+    "workspace-files.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
 
 (defvar t3-shell--install-require-compatible nil
@@ -133,7 +138,9 @@ Never put credentials here."
 
 (defcustom t3-shell-servers nil
   "T3 servers to connect to, as a list of plists.
-Each entry has :url (an HTTP(S) origin).  Authentication defaults to
+Each entry has :url (an HTTP(S) origin).  A host that you reach with ssh
+is \"ssh://HOST\", where HOST may be an alias of ~/.ssh/config; it needs
+nothing else.  Authentication defaults to
 bearer tokens (:auth nil or :auth bearer), using one of :token-file (a
 file holding a session token), :token (a function returning one), or
 `auth-source'.  Set :auth to pairing to use a renewable one-time pairing
@@ -187,7 +194,7 @@ structures (backtraces, inspectors) never show a token.")
   handshake-in-flight (connect-generation 0) auth-failed
   ;; Authentication method (`bearer' or `pairing') and optional client label.
   (auth-mode 'bearer) client-label
-  ;; Error code carried by the most recent failed helper RPC reply.
+  ;; While a request's callback runs, the error code of its failure, or nil.
   last-error-code
   ;; Plist (:token-file ... :token ...) used to refresh short-lived tokens on reconnect.
   token-source
@@ -197,6 +204,8 @@ structures (backtraces, inspectors) never show a token.")
   server-version missing-methods
   ;; The address another T3 server can pair with, or nil on loopback.
   peer-address
+  ;; For an SSH host: the origin of its forwarded port, and what the next connect may do there.
+  web-origin connect-params
   ;; Helper build metadata from connect/helper-info reply.
   helper-info)
 
@@ -217,16 +226,31 @@ command such as \"command:thread.group.set\".  See `server-methods.ts'."
 (defvar t3-shell--pair-history nil
   "Transient history list cleared immediately so pairing secrets are not saved.")
 
+(defun t3-shell--ssh-address (url)
+  "URL as the address of an SSH host, \"ssh://[USER@]HOST[:PORT]\", or nil.
+Case counts: an alias of ~/.ssh/config is written as it is there."
+  (when (and (stringp url)
+             (string-match (rx bos "ssh://" (? (any "a-zA-Z0-9_.+") (* (any "a-zA-Z0-9_.+-")) "@")
+                               (or (seq "[" (+ (any "0-9a-fA-F:.")) "]") (seq (any "a-zA-Z0-9_") (* (any "a-zA-Z0-9_.-"))))
+                               (? ":" (+ digit)) (? "/") eos)
+                           (string-trim url)))
+    (string-remove-suffix "/" (string-trim url))))
+
+(defun t3-shell-env-ssh-p (env)
+  "Non-nil when T3 Shell reaches ENV over SSH."
+  (and (t3-shell--ssh-address (t3-shell-env-url env)) t))
+
 (defun t3-shell--loopback-url-p (url)
   "Non-nil when URL targets a local loopback host."
   (let ((host (downcase (or (url-host (url-generic-parse-url url)) ""))))
     (member host '("127.0.0.1" "localhost" "::1" "[::1]"))))
 
 (defun t3-shell--http-allowed-p (url &optional allow-http)
-  "Return non-nil when URL uses HTTPS, loopback HTTP, or opted-in ALLOW-HTTP."
+  "Return non-nil when URL uses HTTPS, SSH, loopback HTTP, or opted-in ALLOW-HTTP."
   (let* ((parsed (url-generic-parse-url url))
          (scheme (downcase (or (url-type parsed) ""))))
     (or (equal scheme "https")
+        (t3-shell--ssh-address url)
         (and (equal scheme "http")
              (or (eq allow-http t)
                  (t3-shell--loopback-url-p url))))))
@@ -289,8 +313,9 @@ command such as \"command:thread.group.set\".  See `server-methods.ts'."
         (string-match-p "[#?&]token=[^&#]+" trimmed))))
 
 (defun t3-shell-env-local-p (env)
-  "Non-nil when ENV connects to a local loopback T3 server."
-  (t3-shell--loopback-url-p (t3-shell-env-url env)))
+  "Non-nil when ENV connects to a local loopback T3 server.
+\"ssh://localhost\" does not count: its port may lead to a virtual machine."
+  (and (t3-shell--loopback-url-p (t3-shell-env-url env)) (not (t3-shell-env-ssh-p env))))
 
 (defun t3-shell-environments ()
   "Return every known environment, connected or not, in the order first connected."
@@ -318,7 +343,7 @@ command such as \"command:thread.group.set\".  See `server-methods.ts'."
 (defun t3-shell-env-label (env)
   "A short human label for ENV."
   (or (t3-shell-env-name env)
-      (replace-regexp-in-string "\\`https?://" "" (t3-shell-env-url env))))
+      (replace-regexp-in-string "\\`\\(?:https?\\|ssh\\)://" "" (t3-shell-env-url env))))
 
 (defun t3-shell-env-display-label (env &optional detail)
   "Label ENV, including its origin on an alias collision or when DETAIL is set."
@@ -1026,7 +1051,8 @@ They are told even if ENV was already disconnected: it no longer retries."
             (t3-shell-env-auth-failed env) nil))
     (when (and (eq state 'disconnected) (t3-shell-env-wanted env))
       (cond
-       ((equal code "incompatible_descriptor")
+       ;; What only the user can change; for SSH, retries could also lock the account.
+       ((member code '("incompatible_descriptor" "ssh_sign_in" "ssh_host_key" "ssh_not_installed" "ssh_no_program"))
         (setf (t3-shell-env-wanted env) nil
               stop-helper t
               notify-msg (format "T3 Shell (%s): %s" (t3-shell-env-label env) (t3-shell-env-message env))))
@@ -1078,11 +1104,17 @@ timer's error."
   "Non-nil in the callback of a request that got no answer.
 T3 may have done what it asked for.")
 
-(defun t3-shell--finish (env entry result failure)
+(defun t3-shell--call-back (env callback result failure &optional code)
+  "Call CALLBACK of a request to ENV with RESULT and FAILURE.
+CODE is the server's code for that failure; one of T3 Shell's own has none."
+  (cl-letf (((t3-shell-env-last-error-code env) code))
+    (funcall callback result failure)))
+
+(defun t3-shell--finish (env entry result failure &optional code)
   (cancel-timer (car entry))
   (when-let* ((callback (cdr entry)))
     (condition-case err
-        (funcall callback result (t3-shell--redact env failure))
+        (t3-shell--call-back env callback result (t3-shell--redact env failure) code)
       (error (message "T3 Shell callback error: %s" (error-message-string err))))))
 
 (defun t3-shell--fail-pending (env failure)
@@ -1098,6 +1130,9 @@ T3 may have done what it asked for.")
      ((equal event "connection")
       (let ((state (pcase (alist-get 'state frame)
                      ("connected" 'connected) ("connecting" 'connecting) (_ 'disconnected))))
+        ;; Finding or installing T3 on an SSH host takes a while.
+        (when (and (eq state 'connecting) (alist-get 'message frame) (t3-shell-env-ssh-p env))
+          (message "T3 Shell: %s…" (alist-get 'message frame)))
         (t3-shell--set-state env state (alist-get 'message frame) (alist-get 'code frame))))
      ((equal event "provider-status-error")
       (message "T3 Shell (%s): %s" (t3-shell-env-label env) (alist-get 'message frame)))
@@ -1107,9 +1142,8 @@ T3 may have done what it asked for.")
              (entry (gethash id (t3-shell-env-pending env))))
         (when entry
           (remhash id (t3-shell-env-pending env))
-          (setf (t3-shell-env-last-error-code env)
-                (when (alist-get 'error frame) (alist-get 'errorCode frame)))
-          (t3-shell--finish env entry (alist-get 'result frame) (alist-get 'error frame))))))))
+          (t3-shell--finish env entry (alist-get 'result frame) (alist-get 'error frame)
+                            (when (alist-get 'error frame) (alist-get 'errorCode frame)))))))))
 
 (defun t3-shell--filter (process chunk)
   "Decode newline-delimited helper output without rescanning partial lines.
@@ -1334,6 +1368,8 @@ connect replays.  A shorter wait reports a timeout for work that then runs."
                                        (file-attribute-size (file-attributes (file-truename path)))
                                      (file-error nil)))
               sum (+ 60 (ceiling (or size 0) 65536)))
+     ;; An SSH host may have to download and start T3 first.
+     (if (and (equal method "connect") (t3-shell-env-ssh-p env)) 1200 0)
      (if (and (equal method "connect") (fboundp 't3-shell--replay-count))
          (* 30 (t3-shell--replay-count env))
        0)))
@@ -1344,7 +1380,7 @@ PARAMS is an alist (or nil).  Returns the request id."
   (let* ((process (t3-shell-env-process env))
          (id (cl-incf (t3-shell-env-next-id env))))
     (unless (process-live-p process)
-      (if callback (funcall callback nil "The T3 helper is not running")
+      (if callback (t3-shell--call-back env callback nil "The T3 helper is not running")
         (user-error "T3 server %s is not connected" (t3-shell-env-label env))))
     (when (process-live-p process)
       (let ((timer (run-at-time (or timeout (t3-shell--request-seconds env method params)) nil
@@ -1411,15 +1447,16 @@ PARAMS is an alist (or nil).  Returns the request id."
           (t (read-passwd (format "T3 token for %s: " (plist-get server :url)))))))
 
 (defun t3-shell--bare-origin (url)
-  "Normalize a bare HTTP(S) URL, never a path, credential or pairing link."
-  (let ((case-fold-search t))
-    (when (and (stringp url)
-               (string-match-p (rx bos "http" (? "s") "://"
-                                   (or (seq "[" (+ (any "0-9a-fA-F:.")) "]")
-                                       (+ (or alnum (any "._-"))))
-                                   (? (seq ":" (+ digit))) (? "/") eos)
-                               url))
-      (t3-shell--url-origin url))))
+  "Normalize a bare HTTP(S) or SSH URL, never a path, credential or pairing link."
+  (or (t3-shell--ssh-address url)
+      (let ((case-fold-search t))
+        (when (and (stringp url)
+                   (string-match-p (rx bos "http" (? "s") "://"
+                                       (or (seq "[" (+ (any "0-9a-fA-F:.")) "]")
+                                           (+ (or alnum (any "._-"))))
+                                       (? (seq ":" (+ digit))) (? "/") eos)
+                                   url))
+          (t3-shell--url-origin url)))))
 
 (defun t3-shell--environment-key (url)
   "Canonical registry key for a bare origin; retain all other URLs verbatim."
@@ -1434,7 +1471,7 @@ PARAMS is an alist (or nil).  Returns the request id."
 
 (defun t3-shell--server-auth-mode (server)
   "Validate and return SERVER's authentication mode symbol (`bearer' or `pairing')."
-  (let ((mode (or (plist-get server :auth) 'bearer)))
+  (let ((mode (or (and (t3-shell--ssh-address (plist-get server :url)) 'pairing) (plist-get server :auth) 'bearer)))
     (unless (memq mode '(bearer pairing))
       (user-error "Invalid :auth mode %S for T3 server %s (expected `bearer' or `pairing')"
                   mode (or (plist-get server :url) server)))
@@ -1510,6 +1547,9 @@ Old release bundles may report the same version as development Elisp."
         (failure (funcall callback nil failure))
         ((not (eq process (t3-shell-env-process env)))
          (funcall callback nil "T3 helper changed during pairing. Retry the operation."))
+        ((and (t3-shell-env-ssh-p env) (not (eq t (alist-get 'sshHosts (alist-get 'helperCapabilities info)))))
+         (setf (t3-shell-env-last-error-code env) "unsupported_helper")
+         (funcall callback nil "This T3 helper cannot connect over SSH; update it with M-x t3-shell-install-helper"))
         ((not (eq t (alist-get 'renewablePairing (alist-get 'helperCapabilities info))))
          (setf (t3-shell-env-last-error-code env) "unsupported_helper")
          (funcall callback nil
@@ -1530,6 +1570,8 @@ A newer attempt supersedes this one: GENERATION tells their replies apart."
           (pairing (eq (t3-shell-env-auth-mode env) 'pairing))
           (configured (t3-shell--configured-server url)))
      `((url . ,url)
+       ,@(prog1 (t3-shell-env-connect-params env) (setf (t3-shell-env-connect-params env) nil))
+       ,@(when-let* ((label (and (t3-shell-env-ssh-p env) (t3-shell-string (t3-shell-env-client-label env))))) `((clientLabel . ,label)))
        ,@(if pairing
              `((authMode . "pairing")
                (authDir . ,(expand-file-name t3-shell-auth-directory)))
@@ -1550,6 +1592,7 @@ A newer attempt supersedes this one: GENERATION tells their replies apart."
        (setf (t3-shell-env-server-version env) (t3-shell-string (alist-get 'serverVersion result)))
        (setf (t3-shell-env-missing-methods env) (append (alist-get 'missingMethods result) nil))
        (setf (t3-shell-env-peer-address env) (t3-shell-string (alist-get 'peerPairingAddress result)))
+       (setf (t3-shell-env-web-origin env) (t3-shell-string (alist-get 'webOrigin result)))
        (let ((info (cl-loop for k in '(helperVersion helperProtocol helperSourceHash
                                        t3CodeTag t3CodeRev helperCapabilities)
                             when (assq k result) collect (cons k (alist-get k result)))))
@@ -1721,6 +1764,7 @@ fails before starting a helper or scheduling reconnects."
   "Connect to already-paired T3 server at URL using persisted DPoP auth.
 Calls CALLBACK with (ENV ERROR) when settled.  Returns ENV."
   (setq url (t3-shell--environment-key url))
+  (when (and (null callback) (t3-shell--ssh-address url)) (setq callback (t3-shell-ssh--settled url)))
   (let* ((configured (t3-shell--configured-server url))
          (allow-http (eq t (plist-get configured :allow-http))))
     (if (not (t3-shell--http-allowed-p url allow-http))
@@ -1760,7 +1804,7 @@ Calls CALLBACK with (ENV ERROR) when settled.  Returns ENV."
          (matched (cdr (assoc raw pairing-choices)))
          (target (if matched (plist-get matched :url) (string-trim (or raw ""))))
          (code (unless (t3-shell--pairing-url-has-credential-p target)
-                 (read-passwd "One-time pairing code: "))))
+                 (unless (t3-shell--ssh-address target) (read-passwd "One-time pairing code: ")))))
     (list target code (plist-get matched :name) nil (plist-get matched :client-label))))
 
 ;;;###autoload
@@ -1768,7 +1812,8 @@ Calls CALLBACK with (ENV ERROR) when settled.  Returns ENV."
   "Pair with a T3 server using a pairing link or URL and one-time CODE.
 INPUT may be a full pairing link (direct, hosted, or `t3code://pair') or a
 server URL (or configured server :name when CODE is supplied).  Persists a
-per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
+per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR).
+An SSH host (\"ssh://HOST\") needs no code: logging in there is enough."
   (interactive (t3-shell--read-pair-interactive))
   (t3-shell--forget-typed-secret 't3-shell-pair)
   (let* ((raw-input (string-trim (or input "")))
@@ -1783,6 +1828,8 @@ per-environment proof key and connects on success.  CALLBACK gets (ENV ERROR)."
       (let ((err "Enter a T3 pairing link or server URL"))
         (when callback (funcall callback nil err))
         (unless callback (user-error "%s" err))))
+     ((t3-shell--ssh-address effective-input)
+      (t3-shell-connect-ssh effective-input name callback client-label '((pair . t))))
      ((and (not is-link) (not (t3-shell-string trimmed-code)))
       (let ((err "Enter a one-time pairing code"))
         (when callback (funcall callback nil err))
@@ -1908,13 +1955,13 @@ confirm first; answering no does nothing."
                   choices)))))
 
 (defun t3-shell--connect-unlisted ()
-  (if (equal (completing-read (format-prompt "T3 authentication method" "pairing")
-                              '("pairing" "bearer") nil t nil nil "pairing")
-             "pairing")
-      (call-interactively #'t3-shell-pair)
-    (t3-shell-connect (let ((default "http://127.0.0.1:3773"))
-                        (read-string (format-prompt "T3 server URL" default) nil nil default))
-                      (read-passwd "T3 token: "))))
+  (pcase (completing-read (format-prompt "T3 authentication method" "pairing")
+                          '("pairing" "bearer" "ssh") nil t nil nil "pairing")
+    ("pairing" (call-interactively #'t3-shell-pair))
+    ("ssh" (call-interactively #'t3-shell-connect-ssh))
+    (_ (t3-shell-connect (let ((default "http://127.0.0.1:3773"))
+                           (read-string (format-prompt "T3 server URL" default) nil nil default))
+                         (read-passwd "T3 token: ")))))
 
 ;;;###autoload
 (defun t3-shell-connect (url token &optional name callback token-source)

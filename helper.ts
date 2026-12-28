@@ -12,7 +12,10 @@ import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
-import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
+import { guardClient, missingMessage, missingMethods, serverAtLeast } from "./server-methods.ts";
+import { editRefusal, findFiles, saveDownload, saveFile, searchFiles } from "./workspace-files.ts";
+import { workflowRunView, workflowsView } from "./workflow-runs.ts";
+import { type Forward, forwardPort, reachServer, SshError, sshAddress, sshHost, stopRemoteServer } from "./ssh-host.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { usageLimits } from "./usage-limits.ts";
 import { preferencePatch, preferenceRows } from "./preferences.ts";
@@ -36,6 +39,7 @@ import { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPa
 import { findPromptLinkProjects, findPromptLinkPullRequestThread, resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
 import { applyCommandOutputFrame, EMPTY_COMMAND_OUTPUT } from "@t3tools/client-runtime/state/command-output";
 import { resolveV2ItemSupport } from "@t3tools/client-runtime/state/item-support";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import { canForkProjectedAssistantItem, deriveThreadQueueWorkflowState, getUserQueuedThreadRuns, resolveActiveThreadRun, resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
@@ -50,11 +54,14 @@ import {
   AuthSessionState,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   requiredScopesForServerSettingsPatch,
   AuthSourceControlWriteScope,
   AuthWebSocketTicketResult,
   type ChatAttachment,
+  WorkflowRequestError,
+  PreviewStopLocalServerError,
   ChatFileAttachment,
   ChatImageAttachment,
   ClientServerSettingsPatch,
@@ -249,7 +256,7 @@ declare const __T3_CODE_REV__: string | undefined;
 
 function helperMeta() {
   return {
-    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true, browserWatch: true },
+    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true, browserWatch: true, sshHosts: true },
     helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
     helperProtocol: typeof __T3_HELPER_PROTOCOL__ === "number" ? __T3_HELPER_PROTOCOL__ : 1,
     helperSourceHash: typeof __T3_HELPER_SOURCE_HASH__ === "string" ? __T3_HELPER_SOURCE_HASH__ : null,
@@ -486,6 +493,7 @@ interface Session {
   readonly compactions: Map<ThreadId, { readonly messageId: MessageId; readonly until: number }>;
   watchingClones?: boolean;
   serverBrowser?: boolean;
+  localServerStop?: boolean;
   workspaceMoves?: boolean;
   projectFromScratch?: boolean;
   cloneFrame?: object;
@@ -887,6 +895,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.serverBrowser = descriptor.capabilities.serverBrowser === true;
+  session.localServerStop = descriptor.capabilities.localServerStop === true;
   session.workspaceMoves = descriptor.capabilities.threadWorkspaceMoves === true;
   session.projectFromScratch = descriptor.capabilities.threadProjectFromScratch === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
@@ -1116,6 +1125,17 @@ function runSocket(session: Session, url: string) {
       })),
       Effect.forkScoped,
     );
+    // Runs that wait on a person need attention as threads do.  T3 sends zeros while workflows are off.
+    if (!missingMethods(session.serverVersion ?? "").has(WS_METHODS.workflowsCounts)) {
+      yield* client[WS_METHODS.workflowsCounts]({}).pipe(
+        Stream.runForEach((counts) => Effect.sync(() => {
+          if (active === session) emit({ event: "workflow-counts", needsYou: counts.needsYou, active: counts.active });
+        })),
+        // Only the count is lost with it; the page still reads the runs itself.
+        Effect.catchCause(() => Effect.void),
+        Effect.forkScoped,
+      );
+    }
     yield* client[rpc.subscribeShell](session.shellOlderSettled ? { omitOlderSettled: true } : {}).pipe(
       Stream.runForEach((item) => Effect.sync(() => applyShell(session, item))),
       Effect.mapError((error) => subscriptionError(error, "Could not subscribe to the T3 thread list.")),
@@ -1560,6 +1580,123 @@ async function connect(origin: string, auth: SessionAuth) {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/** The way to a server that only SSH reaches; it outlives a session, so that a reconnect can use it again. */
+let tunnel: Forward & { readonly address: string } | undefined;
+let reaching: AbortController | undefined;
+/** Ports of that host that a preview needs, by "host:port" as the host names them. */
+const previewForwards = new Map<string, Promise<Forward>>();
+const localOrigin = (port: number) => `http://127.0.0.1:${port}`;
+const sshError = (error: unknown) => error instanceof SshError ? new HelperError(error.message, error.code) : error;
+
+function closePreviews(): void {
+  for (const forward of previewForwards.values()) void forward.then((opened) => opened.close(), () => {});
+  previewForwards.clear();
+}
+
+function closeTunnel(): void {
+  tunnel?.close();
+  tunnel = undefined;
+  closePreviews();
+}
+
+async function answersAsT3(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`${localOrigin(port)}/.well-known/t3/environment`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    const descriptor: unknown = await response.json();
+    return response.ok && typeof (descriptor as { environmentId?: unknown } | null)?.environmentId === "string";
+  } catch {
+    return false;
+  }
+}
+
+/** Connect to the T3 server of the host that URL (ssh://HOST) names; whoever may log in there may pair with it. */
+async function connectOverSsh(url: string, params: Params) {
+  const host = sshHost(url);
+  if (!host) throw new HelperError("Name the host as ssh does, such as ssh://build-box or ssh://me@build-box:2222.");
+  const authDir = stringParam(params, "authDir").trim();
+  if (!authDir) throw new HelperError("Enter an auth storage directory.");
+  const address = sshAddress(host);
+  reaching?.abort();
+  const attempt = reaching = new AbortController();
+  if (active) {
+    const superseded = active;
+    active = undefined;
+    closeSession(superseded, "The connection attempt was superseded.");
+  }
+  let record = await readAuthRecord(authDir, address);
+  if (attempt.signal.aborted) throw new HelperError("The connection attempt was superseded.");
+  const pair = params.pair === true || record === null;
+  if (!pair && record!.accessToken === null) {
+    throw new HelperError("The paired T3 session expired or was revoked. Re-pair with M-x t3-shell-pair.", "re-pair");
+  }
+  if (tunnel?.address !== address) closeTunnel();
+  const previous = tunnel;
+  let code: string | undefined;
+  if (pair || !previous?.open() || !await answersAsT3(previous.port)) {
+    previous?.close();
+    // What broke the tunnel broke these too, though their ssh may not have noticed yet.
+    closePreviews();
+    const reached = await reachServer(host, {
+      pair,
+      install: params.install === true,
+      version: typeof __T3_CODE_TAG__ === "string" ? __T3_CODE_TAG__.replace(/^v/, "") : "",
+      ...(previous ? { preferredPort: previous.port } : {}),
+      signal: attempt.signal,
+      progress: (text) => connection("connecting", text),
+      answers: answersAsT3,
+    }).catch((error) => { throw sshError(error); });
+    if (attempt.signal.aborted) {
+      reached.close();
+      throw new HelperError("The connection attempt was superseded.");
+    }
+    tunnel = { ...reached, address };
+    code = reached.code;
+  }
+  const origin = localOrigin(tunnel!.port);
+  if (previous) savedThreads = savedThreads.map((cursor) => cursor.origin === localOrigin(previous.port) ? { ...cursor, origin } : cursor);
+  if (code !== undefined) {
+    record = await pairServer({ origin, address, credential: code, authDir, ...(typeof params.clientLabel === "string" ? { clientLabel: params.clientLabel.trim() } : {}) });
+    savedThreads = [];
+  }
+  return { ...await connect(origin, { kind: "dpop", authDir, record: record!, privateKey: createPrivateKey(record!.privateKeyPem) }), webOrigin: origin };
+}
+
+/** Exchange CREDENTIAL at ORIGIN for a session of our own, and keep it under ADDRESS. */
+async function pairServer(input: { origin: string; address: string; credential: string; authDir: string; clientLabel?: string }): Promise<PairedAuthRecord> {
+  const { origin, address, credential, authDir, clientLabel } = input;
+  const descriptor = await fetchDescriptor(origin, AbortSignal.timeout(15_000));
+  if (descriptor.capabilities.accessTokenRenewal !== true) {
+    throw new DpopAuthError(
+      "This T3 server does not support renewable pairing (requires T3 Code v0.1.11+). Use :auth bearer instead.",
+      "unsupported_server",
+    );
+  }
+  const keyPair = generateDpopKeyPair();
+  const issued = await exchangePairingCredential({
+    origin,
+    credential,
+    privateKey: keyPair.privateKey,
+    publicJwk: keyPair.publicJwk,
+    ...(clientLabel ? { clientLabel } : {}),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const nowIso = new Date().toISOString();
+  const record: PairedAuthRecord = {
+    version: 1,
+    origin: address,
+    environmentId: descriptor.environmentId,
+    thumbprint: keyPair.thumbprint,
+    privateKeyPem: keyPair.privateKeyPem,
+    publicJwk: keyPair.publicJwk,
+    accessToken: issued.accessToken,
+    expiresAtEpochMs: issued.expiresAtEpochMs,
+    pairedAt: nowIso,
+    lastRenewedAt: nowIso,
+  };
+  await writeAuthRecord(authDir, record);
+  return record;
 }
 
 type ConnectedSession = Session & { client: Client };
@@ -2445,7 +2582,7 @@ function mapFileReadError(error: unknown): HelperError {
     case "resolved_path_outside_root":
       return new HelperError("This file path is outside the allowed T3 root.", "outside_root");
     default:
-      return new HelperError("T3 could not read this file.");
+      return new HelperError("T3 could not read this file. Check that it exists and that the server may read it.");
   }
 }
 
@@ -3552,6 +3689,20 @@ const updateThread = (session: ConnectedSession, threadId: ThreadId,
   fields: Partial<Extract<OrchestrationV2Command, { type: "thread.metadata.update" }>>) =>
   dispatch(session, { type: "thread.metadata.update", commandId: CommandId.make(randomUUID()), threadId, ...fields });
 
+async function workflowRuns(session: ConnectedSession) {
+  const snapshot = await runRpc(session, session.client[WS_METHODS.workflowsSubscribe]({}).pipe(Stream.runHead),
+    "T3 could not list the workflow runs. Check the server and session permissions.");
+  if (Option.isNone(snapshot) || "_tag" in snapshot.value) throw new HelperError("The list of workflow runs ended before its first update.");
+  return snapshot.value;
+}
+
+/** Run REQUEST; T3 words its refusals of workflow requests for people. */
+function workflowRequest<A, E>(session: ConnectedSession, request: Effect.Effect<A, E>, failure: string): Promise<A> {
+  return runRpc(session, request).catch((error: unknown) => {
+    throw new HelperError(error instanceof WorkflowRequestError ? error.message : failure);
+  });
+}
+
 /** Record BRANCH, which is checked out now, as the thread's in place of WAS.  T3 does so for a worktree by itself and may be first. */
 const recordBranch = (session: ConnectedSession, threadId: ThreadId, branch: string, was: string | null, more: { expectedWorktreePath?: string | null } = {}) =>
   updateThread(session, threadId, { branch, expectedBranch: was, ...more }).catch((error) => {
@@ -3633,6 +3784,9 @@ function pullRequestAccess(session: ConnectedSession) {
     folder: (cwd: string) => folderInRepository(session, cwd), error: (text: string, code?: string) => new HelperError(text, code) };
 }
 
+const fileAccess = (session: ConnectedSession) => ({ client: session.client,
+  run: <A, E>(request: Effect.Effect<A, E>, failure?: string) => runRpc(session, request, failure),
+  error: (text: string, code?: string) => new HelperError(text, code) });
 const sourceControlAccess = (session: ConnectedSession): IssueAccess => ({
   client: session.client, run: (request, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
   error: (text, code) => new HelperError(text, code) });
@@ -3651,6 +3805,7 @@ const threadProject = (session: ConnectedSession, threadId: ThreadId) =>
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect": {
+      if (stringParam(params, "url").startsWith("ssh:")) return connectOverSsh(stringParam(params, "url"), params);
       const origin = endpoint(stringParam(params, "url"), params.allowHttp === true);
       const authMode = params.authMode === "pairing" ? "pairing" : "bearer";
       if (authMode === "pairing") {
@@ -3682,56 +3837,54 @@ async function handle(method: unknown, params: Params) {
       if (!authDir) throw new HelperError("Enter an auth storage directory.");
       const clientLabel = typeof params.clientLabel === "string" ? params.clientLabel.trim() : undefined;
 
-      const descriptor = await fetchDescriptor(safeOrigin, AbortSignal.timeout(15_000));
-      if (descriptor.capabilities.accessTokenRenewal !== true) {
-        throw new DpopAuthError(
-          "This T3 server does not support renewable pairing (requires T3 Code v0.1.11+). Use :auth bearer instead.",
-          "unsupported_server",
-        );
-      }
-      const keyPair = generateDpopKeyPair();
-      const issued = await exchangePairingCredential({
-        origin: safeOrigin,
-        credential,
-        privateKey: keyPair.privateKey,
-        publicJwk: keyPair.publicJwk,
-        ...(clientLabel ? { clientLabel } : {}),
-        signal: AbortSignal.timeout(15_000),
-      });
-      const nowIso = new Date().toISOString();
-      await writeAuthRecord(authDir, {
-        version: 1,
-        origin: safeOrigin,
-        environmentId: descriptor.environmentId,
-        thumbprint: keyPair.thumbprint,
-        privateKeyPem: keyPair.privateKeyPem,
-        publicJwk: keyPair.publicJwk,
-        accessToken: issued.accessToken,
-        expiresAtEpochMs: issued.expiresAtEpochMs,
-        pairedAt: nowIso,
-        lastRenewedAt: nowIso,
-      });
+      const record = await pairServer({ origin: safeOrigin, address: safeOrigin, credential, authDir, ...(clientLabel ? { clientLabel } : {}) });
       // New authorization need not grant access to the old threads, even on
       // the same environment. Do not restore old projection/replay cursors.
       if (active?.origin === safeOrigin) disconnect(active, "T3 pairing replaced.");
       savedThreads = savedThreads.filter((cursor) => cursor.origin !== safeOrigin);
       return {
         origin: safeOrigin,
-        environmentId: descriptor.environmentId,
-        expiresAtEpochMs: issued.expiresAtEpochMs,
-        thumbprint: keyPair.thumbprint,
+        environmentId: record.environmentId,
+        expiresAtEpochMs: record.expiresAtEpochMs,
+        thumbprint: record.thumbprint,
       };
     }
     case "unpair": {
-      const origin = endpoint(stringParam(params, "url"), true);
+      const host = sshHost(stringParam(params, "url"));
+      const origin = host ? sshAddress(host) : endpoint(stringParam(params, "url"), true);
       const authDir = stringParam(params, "authDir").trim();
       if (!authDir) throw new HelperError("Enter an auth storage directory.");
-      const session = active?.origin === origin ? active : undefined;
+      const session = active && (active.auth.kind === "dpop" ? active.auth.record.origin : active.origin) === origin ? active : undefined;
       const thumbprint = session?.auth.kind === "dpop" ? session.auth.record.thumbprint : undefined;
       const removed = await deleteAuthRecord(authDir, origin, thumbprint);
       if (session) disconnect(session, "Unpaired from T3.", "unpaired");
+      if (tunnel?.address === origin) closeTunnel();
       savedThreads = savedThreads.filter((cursor) => cursor.origin !== origin);
       return { origin, removed };
+    }
+    case "ssh-stop": {
+      const host = sshHost(stringParam(params, "url"));
+      if (!host) throw new HelperError("T3 Shell reaches this server without SSH.");
+      await stopRemoteServer(host, AbortSignal.timeout(60_000)).catch((error) => { throw sshError(error); });
+      return null;
+    }
+    case "ssh-forward": {
+      // A page the host serves only to itself, such as a development server.
+      const host = sshHost(stringParam(params, "url"));
+      const page = new URL(stringParam(params, "page"));
+      if (!host || !tunnel?.open()) throw new HelperError("Not connected over SSH.");
+      const port = Number(page.port || (page.protocol === "https:" ? 443 : 80));
+      const target = page.hostname === "0.0.0.0" ? "127.0.0.1" : page.hostname === "[::]" ? "[::1]" : page.hostname;
+      const key = `${target}:${port}`;
+      let forward = await previewForwards.get(key)?.catch(() => undefined);
+      if (!forward?.open()) {
+        const opening = forwardPort(host, target, port, AbortSignal.timeout(60_000), port);
+        previewForwards.set(key, opening);
+        forward = await opening.catch((error) => { throw sshError(error); });
+      }
+      page.hostname = page.hostname === "localhost" ? "localhost" : "127.0.0.1";
+      page.port = String(forward.port);
+      return { url: page.toString() };
     }
     case "renew-auth": {
       const session = attached();
@@ -3864,11 +4017,11 @@ async function handle(method: unknown, params: Params) {
     case "previews": {
       const session = attached();
       const projectId = optionalProjectId(params);
-      const choices = new Map<string, string>();
+      const choices = new Map<string, { name: string; pid?: number; port?: number }>();
       if (projectId) {
         const { settings } = await readServerConfig(session);
         for (const script of resolveProjectScripts(settings, requireProject(session, projectId))) {
-          if (script.previewUrl) choices.set(script.previewUrl, script.name);
+          if (script.previewUrl) choices.set(script.previewUrl, { name: script.name });
         }
       }
       const snapshot = await runRpc(session, session.client[WS_METHODS.subscribeDiscoveredLocalServers]({}).pipe(Stream.runHead),
@@ -3876,9 +4029,20 @@ async function handle(method: unknown, params: Params) {
       for (const server of Option.getOrUndefined(snapshot)?.servers ?? []) {
         const owner = server.agent?.threadId ?? server.terminal?.threadId;
         if (owner && owner !== params.threadId) continue;
-        if (!choices.has(server.url)) choices.set(server.url, server.processName ?? "Local server");
+        choices.set(server.url, { name: choices.get(server.url)?.name ?? server.processName ?? "Local server",
+          // Only what this thread started is this thread's to stop.
+          ...(owner && server.pid !== null && session.localServerStop ? { pid: server.pid, port: server.port } : {}) });
       }
-      return Array.from(choices, ([url, name]) => ({ url, name }));
+      return Array.from(choices, ([url, choice]) => ({ url, ...choice }));
+    }
+    case "preview-stop": {
+      const session = attached();
+      await runRpc(session, session.client[WS_METHODS.previewStopLocalServer]({ pid: numberParam(params, "pid"), port: numberParam(params, "port") }))
+        .catch((error: unknown) => {
+          throw new HelperError(error instanceof PreviewStopLocalServerError ? error.message
+            : "T3 could not stop this server. Check terminal:operate access.");
+        });
+      return null;
     }
     case "browser-tabs":
       return browserTabs(attached(), ThreadId.make(stringParam(params, "threadId")));
@@ -3918,6 +4082,39 @@ async function handle(method: unknown, params: Params) {
       await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }), "T3 could not save project scripts.");
       return null;
     }
+    case "workflows": {
+      const session = attached();
+      const { settings } = await readServerConfig(session);
+      if (settings.workflowsEnabled !== true) return { enabled: false };
+      const [snapshot, definitions] = await Promise.all([workflowRuns(session),
+        // The folder needs filesystem:read, which the runs do not.
+        runRpc(session, session.client[WS_METHODS.workflowsGetDefinition]({})).catch(() => null)]);
+      return { enabled: true, ...workflowsView(snapshot, definitions) };
+    }
+    case "workflow-run": {
+      const session = attached();
+      const runId = stringParam(params, "runId");
+      const [snapshot, detail] = await Promise.all([workflowRuns(session),
+        workflowRequest(session, session.client[WS_METHODS.workflowsGet]({ runId }), "T3 could not read this workflow run.")]);
+      return workflowRunView(snapshot, detail);
+    }
+    case "workflow-answer": {
+      const session = attached();
+      const reason = typeof params.reason === "string" ? params.reason.trim() : "";
+      await workflowRequest(session, session.client[WS_METHODS.workflowsAnswer]({ runId: stringParam(params, "runId"),
+        name: stringParam(params, "name"), choice: stringParam(params, "choice"), ...(reason ? { reason } : {}) }),
+        "T3 could not confirm the answer. Refresh the run before you answer again.");
+      return null;
+    }
+    case "workflow-resume":
+    case "workflow-cancel": {
+      const session = attached();
+      const runId = stringParam(params, "runId");
+      await workflowRequest(session, session.client[method === "workflow-resume" ? WS_METHODS.workflowsResume : WS_METHODS.workflowsCancel]({ runId }),
+        `T3 could not confirm the ${method === "workflow-resume" ? "resume" : "cancellation"}. Refresh the run before you try again.`);
+      return null;
+    }
+
     case "scheduled-tasks": {
       const result = await scheduledTasks(attached());
       return { tasks: result.tasks.map(scheduledView), timeZone: result.timeZone };
@@ -5444,6 +5641,7 @@ async function handle(method: unknown, params: Params) {
       const threadId = threadIdRaw === undefined ? undefined : ThreadId.make(threadIdRaw);
       const cwd = optionalNonEmptyString(params, "cwd") ?? (threadId === undefined ? undefined : threadWorkspace(session, threadId));
       if (!cwd) throw new HelperError("No workspace is available to read this file.");
+      const auth = readAuthSession(session).catch(() => null);
       const outcome = await runRpc(
         session,
         session.client[WS_METHODS.projectsReadFile]({
@@ -5467,7 +5665,30 @@ async function handle(method: unknown, params: Params) {
         truncated: result.truncated,
         exists: "exists" in result && typeof result.exists === "boolean" ? result.exists : true,
         readOnly: "readOnly" in result && typeof result.readOnly === "boolean" ? result.readOnly : false,
+        revision: fileContentRevision(result.contents),
+        // A server that does not say what this session may do refuses the save itself.
+        refusal: editRefusal(rawPath, result, await auth.then((state) => state === null || sessionGrantsScope(state, AuthFilesystemWriteScope))),
       };
+    }
+    case "files-find":
+      return findFiles(fileAccess(attached()), stringParam(params, "cwd"), typeof params.query === "string" ? params.query : "");
+    case "files-search":
+      return searchFiles(fileAccess(attached()), stringParam(params, "cwd"), stringParam(params, "query"),
+        { regexp: params.regexp === true, caseSensitive: params.caseSensitive === true, wholeWord: params.wholeWord === true });
+    case "file-write": {
+      const session = attached();
+      if (typeof params.contents !== "string") throw new HelperError("There is nothing to save.");
+      return saveFile(fileAccess(session), { cwd: stringParam(params, "cwd"), path: validatedFilePathParam(params), contents: params.contents,
+        revision: optionalNonEmptyString(params, "revision"), checks: serverAtLeast(session.serverVersion ?? "", "0.1.18") });
+    }
+    case "file-download": {
+      const session = attached();
+      const path = stringParam(params, "destination");
+      if (!isAbsolute(path)) throw new HelperError("The name of the local file must be absolute.");
+      const { url } = await handle("file-asset-url", { ...params, download: true }) as { url: string };
+      try { await saveDownload(await fetch(url, { redirect: "error", signal: session.lifetime.signal }), path); }
+      catch { throw new HelperError("T3 could not download this file."); }
+      return { path };
     }
     case "file-asset-url": {
       const session = attached();
@@ -6151,6 +6372,8 @@ function shutdown(): void {
   active = undefined;
   if (session !== undefined) closeSession(session, "The T3 helper closed.");
   for (const subscriptionId of [...browserWatches.keys()]) removeBrowserWatch(subscriptionId);
+  reaching?.abort();
+  closeTunnel();
   input.close();
   stdin.pause();
 }

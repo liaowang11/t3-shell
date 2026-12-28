@@ -214,6 +214,7 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
 (require 't3-shell-usage)
 (require 't3-shell-settings)
 (require 't3-shell-scheduled)
+(require 't3-shell-workflows)
 (require 't3-shell-forge)
 (require 't3-shell-access)
 (require 't3-shell-mcp)
@@ -226,6 +227,7 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
     t3-shell-settings-edit t3-shell-settings-refresh-provider
     t3-shell-scheduled-new t3-shell-scheduled-edit t3-shell-scheduled-toggle t3-shell-scheduled-run
     t3-shell-scheduled-delete t3-shell-scheduled-open
+    t3-shell-workflows-open t3-shell-workflows-answer t3-shell-workflows-resume t3-shell-workflows-cancel t3-shell-workflows-up
     t3-shell-forge-search t3-shell-forge-filter t3-shell-forge-next-page t3-shell-forge-browse
     t3-shell-forge-detail t3-shell-forge-comment t3-shell-forge-change-state t3-shell-forge-more-comments)
   "Commands that only work in one kind of T3 view.")
@@ -262,7 +264,8 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
               (should (eq env (t3-shell-context-environment)))
               ;; g is special-mode's revert-buffer, which reloads through the view.
               (dolist (mode '(t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode
-                              t3-shell-forge-mode t3-shell-forge-detail-mode))
+                              t3-shell-forge-mode t3-shell-forge-detail-mode
+                              t3-shell-workflows-mode t3-shell-workflow-run-mode))
                 ;; Evil's g r copies the map's own g binding before the mode first runs.
                 (should (eq 'revert-buffer (lookup-key (symbol-value (intern (format "%s-map" mode))) "g")))
                 (with-temp-buffer (funcall mode) (should (eq 'revert-buffer (key-binding "g")))))
@@ -284,7 +287,7 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
                  (setq offered default) (car (rassq one choices)))))
       (with-temp-buffer
         (setq-local t3-shell-context-environment-function (lambda () two))
-        (dolist (command '(t3-shell-usage t3-shell-settings t3-shell-scheduled-tasks
+        (dolist (command '(t3-shell-usage t3-shell-settings t3-shell-scheduled-tasks t3-shell-workflows
                                           t3-shell-pull-requests t3-shell-issues))
           (setq opened nil offered nil)
           (let ((current-prefix-arg nil)) (catch 'opened (call-interactively command)))

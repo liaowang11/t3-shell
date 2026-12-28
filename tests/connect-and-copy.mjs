@@ -72,6 +72,9 @@ server.on("upgrade", (req, socket) => {
       case "projects.ensureScratch":
         exit(socket, frame, { _tag: "Success", value: { projectId: SCRATCH_PROJECT_ID } });
         break;
+      case "workflows.counts":
+        wsSend(socket, { _tag: "Chunk", requestId: frame.id, values: [{ needsYou: 0, active: 0, total: 0 }] });
+        break;
       case "orchestration.launchThread":
         // The payload is what this test checks; refusing it keeps the fixture free of a full projection.
         launches.push(frame.payload);

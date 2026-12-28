@@ -24,12 +24,16 @@
 (autoload 't3-shell-issue-choices "t3-shell-issue")
 (autoload 't3-shell-thread-issues "t3-shell-issue" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
+(autoload 't3-shell-workflows "t3-shell-workflows" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal-clear "t3-shell-terminal" nil t)
 (autoload 't3-shell-terminal-restart "t3-shell-terminal" nil t)
 (autoload 't3-shell-terminal-close "t3-shell-terminal" nil t)
 (autoload 't3-shell-browser "t3-shell-tools" nil t)
+(autoload 't3-shell-stop-dev-server "t3-shell-tools" nil t)
+(autoload 't3-shell-find-file "t3-shell-files" nil t)
+(autoload 't3-shell-search-files "t3-shell-files" nil t)
 (autoload 't3-shell-browser-watch "t3-shell-browser-watch" nil t)
 (autoload 't3-shell-recall "t3-shell-recall" nil t)
 (autoload 't3-shell-projects-index "t3-shell-projects" nil t)
@@ -51,6 +55,12 @@
 (declare-function t3-shell-sidebar--undo-run "t3-shell-sidebar")
 (declare-function t3-shell-sidebar--name-entries "t3-shell-sidebar")
 
+(defvar t3-shell-dashboard--env)
+(defvar t3-shell-dashboard--id)
+(defvar t3-shell-workflows--run-id)
+(declare-function t3-shell-workflows--row "t3-shell-workflows" (&optional type))
+(declare-function t3-shell-workflows--identity "t3-shell-workflows" (row))
+(defvar t3-shell-files--search)
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
@@ -83,6 +93,11 @@ Its shell must be open: that is where the thread's commands run."
   (and (derived-mode-p 't3-shell-projects-mode)
        (memq (car-safe (tabulated-list-get-id)) '(group checkout))))
 
+(defun t3-shell-actions--file-target (context)
+  "The server and the file or search that CONTEXT, a plist, is about."
+  (cons (t3-shell-env-id (plist-get context :env))
+        (mapcar (lambda (key) (plist-get context key)) '(:owner-id :workspace :source :path :query :regexp))))
+
 (defun t3-shell-actions--target ()
   "Identify this context without fetching anything or inspecting credentials."
   (cons major-mode
@@ -104,6 +119,14 @@ Its shell must be open: that is where the thread's commands run."
                                         (cons t3-shell-dashboard--env t3-shell-forge--ref))))
             (append (list (t3-shell-env-url env) (t3-shell-env-id env) ref)
                     (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))))
+         ((derived-mode-p 't3-shell-workflows-mode 't3-shell-workflow-run-mode)
+          (let ((row (t3-shell-workflows--row)))
+            (list (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id t3-shell-workflows--run-id
+                  (and row (list (t3-shell-workflows--identity row) (alist-get 'name (cdr row)))))))
+         ((derived-mode-p 't3-shell-file-search-mode)
+          (cons (get-text-property (pos-bol) 't3-shell-files-match) (t3-shell-actions--file-target t3-shell-files--search)))
+         ((bound-and-true-p t3-shell-file--remote-context)
+          (t3-shell-actions--file-target t3-shell-file--remote-context))
          ((bound-and-true-p t3-shell-dashboard--env)
           (list (t3-shell-env-url t3-shell-dashboard--env) (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id
                 (and t3-shell-dashboard-row-property (get-text-property (point) t3-shell-dashboard-row-property))))
@@ -298,7 +321,9 @@ Commands at point are offered in the shell and on a view page."
     ("Project and model" t3-shell-set-destination t3-shell-turn-into-project t3-shell-set-checkout t3-shell-set-model
      t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
-     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
+     t3-shell-remote-file-edit t3-shell-remote-file-finish t3-shell-remote-file-comment t3-shell-remote-file-download
+     t3-shell-remote-file-refresh t3-shell-remote-file-preview t3-shell-remote-file-copy-location
+     t3-shell-find-file t3-shell-search-files t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-stop-dev-server t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
      t3-shell-thread-issues
      t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
@@ -307,7 +332,7 @@ Commands at point are offered in the shell and on a view page."
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
      t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-mcp-servers t3-shell-access t3-shell-connections
-     t3-shell-connect
+     t3-shell-connect t3-shell-connect-ssh t3-shell-workflows
      t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
@@ -442,10 +467,23 @@ For Undo and plan export it identifies the targets.
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s))
      '(("Watch the agent's browser tab" t3-shell-browser-watch)
+       ("Stop a development server" t3-shell-stop-dev-server)
        ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)
        ("Issues of this thread: read, link or unlink" t3-shell-thread-issues)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
+   (when (or (and s (t3-shell--context-workspace s)) (t3-shell-actions--project-row-p)
+             (derived-mode-p 't3-shell-file-search-mode) (bound-and-true-p t3-shell-file--remote-context))
+     '(("Find a file in this checkout" t3-shell-find-file)
+       ("Search the files of this checkout" t3-shell-search-files)))
+   (when (bound-and-true-p t3-shell-file--remote-context)
+     `(,(if (bound-and-true-p t3-shell-remote-file-edit-mode) '("Finish editing this file" t3-shell-remote-file-finish)
+          '("Edit this file" t3-shell-remote-file-edit))
+       ("Comment on these lines" t3-shell-remote-file-comment)
+       ("Download this file" t3-shell-remote-file-download)
+       ("Reload this file" t3-shell-remote-file-refresh)
+       ("Preview this file in the browser" t3-shell-remote-file-preview)
+       ("Copy this file's location" t3-shell-remote-file-copy-location)))
    (when-let* ((limit (and s (t3-shell-limit--state s))) ((plist-get limit :schedule)))
      (append `((,(cond ((plist-get limit :passed) "Resume this thread now")
                        ((plist-get limit :resumes) "Cancel resuming when the usage limit resets")
@@ -544,12 +582,13 @@ For Undo and plan export it identifies the targets.
      ("Browse pull requests" t3-shell-pull-requests)
      ("Browse issues" t3-shell-issues)
      ("Manage scheduled tasks" t3-shell-scheduled-tasks)
+     ("Browse workflow runs" t3-shell-workflows)
      ("Inspect usage and account limits" t3-shell-usage)
      ("Manage providers and server settings" t3-shell-settings)
      ("Manage the MCP servers of a server" t3-shell-mcp-servers)
      ("Manage who can connect to a server, and linked machines" t3-shell-access))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
-   '(("Connect to a server" t3-shell-connect))
+   '(("Connect to a server" t3-shell-connect) ("Connect to a host over SSH" t3-shell-connect-ssh))
    (when (t3-shell--environments-on) '(("Disconnect a server" t3-shell-disconnect)))))
 
 ;;;###autoload

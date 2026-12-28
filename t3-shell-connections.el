@@ -8,6 +8,7 @@
 
 (require 'cl-lib)
 (require 't3-shell-client)
+(require 't3-shell-ssh)
 (require 't3-shell-util)
 
 (declare-function t3-shell-rows "t3-shell-session" (env))
@@ -167,7 +168,7 @@ Never expose an invalid configured URL (it might contain a pairing secret)."
 (defun t3-shell-connections--name (url)
   (or (plist-get (t3-shell--configured-server url) :name)
       (when-let* ((env (t3-shell-env-by-url url))) (t3-shell-env-name env))
-      (string-remove-prefix "https://" (string-remove-prefix "http://" url))))
+      (replace-regexp-in-string "\\`\\(?:https?\\|ssh\\)://" "" url)))
 
 (defun t3-shell-connections--state (url)
   "User-facing connection state of URL without initiating an attempt."
@@ -190,15 +191,20 @@ Never expose an invalid configured URL (it might contain a pairing secret)."
                  (concat " · " (if env (t3-shell--redact env reason) reason)) ""))))
 
 (defun t3-shell-connections--act (url &optional detail retry-projects)
-  "Choose an explicit action for URL.  Optionally show DETAIL and RETRY-PROJECTS."
-  (if (not url)
-      (let ((t3-shell-servers (seq-filter (lambda (server) (t3-shell--bare-origin (plist-get server :url))) t3-shell-servers)))
-        (call-interactively #'t3-shell-connect))
+  "Choose an explicit action for URL.  Optionally show DETAIL and RETRY-PROJECTS.
+URL is nil to connect or pair another server, or `ssh' for an SSH host."
+  (cond
+   ((eq url 'ssh) (call-interactively #'t3-shell-connect-ssh))
+   ((not url)
+    (let ((t3-shell-servers (seq-filter (lambda (server) (t3-shell--bare-origin (plist-get server :url))) t3-shell-servers)))
+      (call-interactively #'t3-shell-connect)))
+   (t
     (let* ((env (t3-shell-env-by-url url))
            (server (t3-shell--configured-server url))
            (state (t3-shell-connections--state url))
+           (ssh (t3-shell--ssh-address url))
            (id (and env (t3-shell-env-id env))) (release (and (equal state "Ready") (t3-shell-connections--release url)))
-           (pairing (or (eq (plist-get server :auth) 'pairing) (and env (eq (t3-shell-env-auth-mode env) 'pairing))))
+           (pairing (or ssh (eq (plist-get server :auth) 'pairing) (and env (eq (t3-shell-env-auth-mode env) 'pairing))))
            (actions (append (when retry-projects '("Retry projects"))
                             (when (and pairing (equal state "Needs pairing")) '("Pair"))
                             (unless (member state '("Ready" "Loading")) (list (if env "Retry" "Connect")))
@@ -207,6 +213,7 @@ Never expose an invalid configured URL (it might contain a pairing secret)."
                               (list (if (equal (alist-get 'how release) "copy") "Copy update command" "Update")))
                             '("Diagnostics")
                             (when (and env (memq env (t3-shell--environments-on))) '("Disconnect"))
+                            (when (and ssh (equal state "Ready")) '("Stop T3 on the host"))
                             (when (and env (eq (t3-shell-env-auth-mode env) 'pairing)
                                        (not (eq (t3-shell-env-auth-failed env) 'unpaired)))
                               '("Unpair"))))
@@ -222,11 +229,12 @@ Never expose an invalid configured URL (it might contain a pairing secret)."
          (let ((t3-shell-context-environment-function (lambda () env))
                (current-prefix-arg nil))
            (call-interactively #'t3-shell-unpair)))
-        ("Pair" (t3-shell-pair url (read-passwd (format "One-time pairing code for %s: " (t3-shell-connections--name url)))
+        ("Stop T3 on the host" (t3-shell-ssh-stop-server env))
+        ("Pair" (t3-shell-pair url (unless ssh (read-passwd (format "One-time pairing code for %s: " (t3-shell-connections--name url))))
                                (plist-get server :name) nil (plist-get server :client-label)))
         ((or "Connect" "Retry")
          (if server (t3-shell--connect-configured-server server)
-           (t3-shell-reconnect-now env)))))))
+           (t3-shell-reconnect-now env))))))))
 
 (defun t3-shell-connections--insert (&optional urls hosts-only)
   "Insert keyboard-accessible host rows for URLS (or all hosts).
@@ -237,7 +245,8 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
                                 (if hosts-only "" (t3-shell-connections--version url)))
                         't3-shell-connection-row (list url) 'mouse-face 'highlight)))
   (unless hosts-only
-    (insert (propertize "  Connect or pair…  [RET]\n" 't3-shell-connection-row '(nil) 'mouse-face 'highlight))))
+    (insert (propertize "  Connect or pair…  [RET]\n" 't3-shell-connection-row '(nil) 'mouse-face 'highlight)
+            (propertize "  Connect over SSH…  [RET]\n" 't3-shell-connection-row '(ssh) 'mouse-face 'highlight))))
 
 (defun t3-shell-connections-act-at-point (&optional event)
   "Choose an action for the server on the current line, or at mouse EVENT."

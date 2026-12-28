@@ -94,6 +94,18 @@ when the thread has been opened again.")
   "List of active provider banner alists for ENV."
   (append (gethash (t3-shell-env-url env) t3-shell--provider-banners) nil))
 
+(defvar t3-shell--workflow-needs (make-hash-table :test #'equal)
+  "Environment URL -> how many workflow runs there wait for the user.")
+
+(defun t3-shell-workflow-needs (env)
+  "How many workflow runs on ENV wait for the user."
+  (gethash (t3-shell-env-url env) t3-shell--workflow-needs 0))
+
+(defvar t3-shell-workflow-needs-functions nil
+  "Abnormal hook run with (ENV OLD NEW) when the runs that wait on ENV change.
+Both are numbers, as `t3-shell-workflow-needs' returns.  OLD is nil for the
+first number after a connection.")
+
 (defvar t3-shell-rows-changed-hook nil
   "Hook run after any environment's rows or projects change.")
 
@@ -865,6 +877,14 @@ A close queued while offline reaches the helper only after replay."
   "Signal that SERVER cannot take a command now, and say what to do."
   (user-error "%s" (t3-shell--not-connected server)))
 
+(defun t3-shell-check-server (env id remedy)
+  "Signal a `user-error' unless ENV takes commands and is still the server ID.
+Ask this again after a prompt or a slow answer: another server may have
+taken over the address.  REMEDY says what helps then."
+  (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
+  (unless (equal id (t3-shell-env-id env))
+    (user-error "A different T3 server now answers at %s.  %s" (t3-shell-env-url env) remedy)))
+
 (defun t3-shell-thread-call (env thread-id method &optional params callback)
   "Call thread METHOD on ENV for THREAD-ID with PARAMS; no open buffer is needed.
 For row-level actions (thread-organize, thread-link, search) from lists and
@@ -980,6 +1000,12 @@ Its thread was deleted."
          (setf (t3-shell-session-setup session) (alist-get 'setup frame))
          (t3-shell--emit "worktree-setup" session))))
     ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
+    ("workflow-counts"
+     (let* ((url (t3-shell-env-url env)) (old (gethash url t3-shell--workflow-needs)))
+       (puthash url (alist-get 'needsYou frame) t3-shell--workflow-needs)
+       (cl-incf t3-shell--rows-version)
+       (run-hooks 't3-shell-rows-changed-hook)
+       (run-hook-with-args 't3-shell-workflow-needs-functions env old (alist-get 'needsYou frame))))
     ("providers-changed" (t3-shell--emit "providers-changed" nil (list :env env)))
     ("provider-banners"
      (let ((banners (alist-get 'banners frame)))
@@ -1003,6 +1029,7 @@ Its thread was deleted."
       (remhash url t3-shell--projects-loaded)
       (remhash url t3-shell--refreshed-generation)
       (remhash url t3-shell--provider-banners)
+      (remhash url t3-shell--workflow-needs)
       (remhash env t3-shell--older-settled)
       ;; Its delegated tasks no longer flag threads on the servers still connected.
       (t3-shell--roll-up-delegated)
