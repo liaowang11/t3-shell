@@ -210,6 +210,26 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
         (should (equal "@big:L4-L7001" (car (t3-shell-diff--range (match-beginning 0) (point-max)))))
         (should (< lines 10))))))
 
+(ert-deftest t3-shell-diff-asks-for-commits-and-branches-from-the-reading-page ()
+  "The shell is current then, but its page is shown."
+  (t3-shell-diff-unit--with-diff
+    (dolist (stay '(t nil))
+      (with-temp-buffer
+        (let ((page (current-buffer)) asked)
+          (switch-to-buffer page)
+          (with-current-buffer shell (t3-shell-review--ask session "/srv/checkout" "review-commits" nil (lambda (_) (setq asked t))))
+          (unless stay (switch-to-buffer shell))
+          (cl-letf (((symbol-function 't3-shell--continue-later) #'funcall))
+            (funcall (nth 2 (car requests)) nil nil))
+          (should (eq stay asked)))))))
+
+(ert-deftest t3-shell-diff-header-ends-with-the-checkout ()
+  (t3-shell-diff-unit--with-diff
+    (setf (plist-get t3-shell-diff--context :whitespace-hidden) t)
+    (t3-shell-diff--show t3-shell-diff-unit--patch "Since main · Fix 100%\nCheckout: /a/long%path")
+    (should (string-match-p "\\` Since main · Fix 100%% · whitespace changes hidden   .*c comment.*refresh   Checkout: /a/long%%path\\'"
+                            header-line-format))))
+
 (provide 't3-shell-diff-unit)
 ;;; t3-shell-diff-unit.el ends here
 

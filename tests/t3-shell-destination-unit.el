@@ -744,7 +744,11 @@ Collect (PROMPT DEFAULT . CANDIDATES) in ASKED, last first."
     (let ((viewport (t3-shell-viewport-compose)))
       (t3-shell-retarget-draft session lab "q1")
       (should (string-search "Remote" (buffer-name viewport)))
-      (should-not (string-search "Demo" (buffer-name viewport))))))
+      (should-not (string-search "Demo" (buffer-name viewport)))
+      ;; Also when it hears of the title before the shell does.
+      (cl-letf (((symbol-function 't3-shell--buffer-name) (lambda (_) "T3 @ Remote: Named by T3")))
+        (with-current-buffer viewport (t3-shell-viewport--on-event (list :event "title-changed" :session session))))
+      (should (string-search "Named by T3" (buffer-name viewport))))))
 
 (ert-deftest t3-shell-directory-follows-the-checkout-of-the-thread ()
   (let* ((root (file-name-as-directory (file-truename (make-temp-file "t3-follow" t))))

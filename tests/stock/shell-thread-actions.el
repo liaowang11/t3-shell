@@ -91,7 +91,7 @@ ANSWERS is an alist (REGEXP . VALUE); a VALUE for a choice is a regexp too."
        (t3-shell-test-wait "the empty list" (lambda () (t3-shell-test-text view "No scheduled tasks")) 20)
        (with-current-buffer view
          (t3-actions-test-answering '(("Project" . "") ("Task title" . "Fixture task") ("Prompt" . "Check the fixture.")
-                                      ("Schedule" . "interval") ("Minutes" . "45"))
+                                      ("Schedule" . "Every so many minutes") ("Minutes" . "45"))
            (cl-letf (((symbol-function 'read-number) (lambda (&rest _) 45)))
              (call-interactively (key-binding (kbd "c"))))))
        (set-buffer (window-buffer))

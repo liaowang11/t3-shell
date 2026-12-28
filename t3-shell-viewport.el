@@ -150,6 +150,8 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
     ("clean-up" (let ((kill-buffer-query-functions nil)) (kill-buffer (current-buffer))))
     ("title-changed"
      (when (buffer-live-p t3-shell-viewport--shell)
+       ;; The shell may hear of its new title only after this page.
+       (with-current-buffer t3-shell-viewport--shell (t3-shell--rename))
        (rename-buffer (concat (buffer-name t3-shell-viewport--shell) t3-shell-viewport--suffix) t)
        ;; A draft sent elsewhere runs in another checkout.
        (setq default-directory (buffer-local-value 'default-directory t3-shell-viewport--shell)))

@@ -93,6 +93,10 @@
           (let ((capf (t3-shell-compose-completion-at-point)))
             (should (equal '("README.md") (all-completions "README" (nth 2 capf))))
             (should (equal '("README.md") (all-completions "README" (nth 2 capf))))
+            ;; Orderless setups clear these when they load.
+            (let ((completion-category-defaults nil))
+              (completion-metadata "README" (nth 2 capf) nil)
+              (should (equal '((styles t3-shell-passthrough)) (alist-get 't3-shell-file completion-category-defaults))))
             (funcall (plist-get (nthcdr 3 capf) :exit-function) "README.md" 'finished))
           (should (equal (cons (or dir "/root") '("README.md"))
                          (t3-shell-compose-mentions))))

@@ -4250,7 +4250,9 @@ async function handle(method: unknown, params: Params) {
         resolution: "day", awaitRefresh: true,
       });
       const [summary, config] = await Promise.all([
-        runRpc(session, session.client[WS_METHODS.serverGetUsageSummary](input), "T3 could not read usage for this date range."),
+        runRpc(session, session.client[WS_METHODS.serverGetUsageSummary](input).pipe(Effect.mapError((error) =>
+          new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This session lacks permission to read usage (diagnostics:read)."
+            : "T3 could not read usage for this date range.")))),
         readServerConfig(session),
       ]);
       return { ...summary, ...await usageLimits(adminAccess(session), session.environmentId!, config.providers as readonly ServerProvider[]) };

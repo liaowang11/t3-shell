@@ -83,7 +83,7 @@ Input that ends in a slash lists that folder, with the files Git ignores."
   (let ((answers (make-hash-table :test #'equal)))
     (lambda (string pred action)
       (if (eq action 'metadata)
-          '(metadata (category . t3-shell-file) (display-sort-function . identity) (cycle-sort-function . identity))
+          (t3-shell-compose-file-metadata)
         (let ((paths (gethash string answers 'unknown)))
           (when (eq paths 'unknown)
             (let* ((ask (lambda ()

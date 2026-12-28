@@ -346,6 +346,8 @@ The file that was asked for stays."
   (let ((view-read-only nil)) (read-only-mode 1)))
 (t3-shell--evil-panel-keys t3-shell-diff-mode-map "RET" "c" "TAB" "<backtab>" "i" "t" "B")
 (with-eval-after-load 'evil
+  ;; Evil keeps n, p, N and P for searches and pasting.
+  (evil-define-key* '(normal motion) t3-shell-diff-mode-map (kbd "] ]") #'diff-file-next (kbd "[ [") #'diff-file-prev)
   ;; The lines to comment on are often a visual selection.
   (evil-define-key* 'visual t3-shell-diff-mode-map (kbd "c") #'t3-shell-diff-comment))
 
@@ -421,7 +423,8 @@ MORE is added to `t3-shell-diff--context'."
          (setf (plist-get t3-shell-diff--context :tests-hidden) (t3-shell-diff--drop-tests)))
     (t3-shell-diff--start-mode)
     (setq header-line-format
-          (concat " " (string-replace "%" "%%" (string-replace "\n" " · " header)) (t3-shell-diff-notes) "   "
+          ;; The checkout, on the second line of HEADER, may be long: it comes last.
+          (concat " " (t3-shell-mode-line-escape (car (split-string header "\n"))) (t3-shell-diff-notes) "   "
                   (substitute-command-keys
                    "\\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] comment  \\[t3-shell-diff-goto-source] source  \
 \\[t3-shell-diff-goto-file] file  ")
@@ -430,7 +433,8 @@ MORE is added to `t3-shell-diff--context'."
                                    (substitute-command-keys (format "\\<t3-shell-diff-mode-map>\\[%s] %s  " command label)) ""))
                              '((:base t3-shell-diff-set-base "base") (:whitespace t3-shell-diff-toggle-whitespace "whitespace")
                                (:tests t3-shell-diff-toggle-tests "tests")))
-                  (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")
+                  (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh"
+                  (mapconcat (lambda (line) (concat "   " (t3-shell-mode-line-escape line))) (cdr (split-string header "\n"))))
           buffer-undo-list nil)
     (set-buffer-modified-p nil))
   (when-let* ((shown (plist-get t3-shell-diff--context :shown))) (funcall shown)))

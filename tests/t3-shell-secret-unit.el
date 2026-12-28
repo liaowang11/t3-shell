@@ -224,6 +224,29 @@ as they were when sent."
               (should (equal (concat t3-secret-test--reference " ") (t3-shell--input))))
           (kill-buffer viewport))))))
 
+(ert-deftest t3-shell-secret-parked-draft-keeps-its-point ()
+  "What was before, at or after the key is still there when composing goes on."
+  (dolist (pasted '(nil t))
+    (pcase-dolist (`(,place . ,expected) '((before . "Log |") (end . "REF|") (after . "REF and g|")))
+      (t3-secret-test--with "hunter2-hunter2"
+        (let ((viewport (t3-shell-viewport-compose)) (kill-ring nil) end)
+          (unwind-protect
+              (with-current-buffer viewport
+                (insert "Log in with ")
+                (when pasted (t3-secret-test--paste t3-secret-test--key '((name . "API_KEY"))))
+                (t3-shell-add-secret)
+                (setq end (point))
+                (insert " and go on")
+                (goto-char (pcase place ('before 5) ('end end) ('after (+ end 6))))
+                (t3-shell-viewport--park-draft)
+                (t3-shell-viewport--enter-view)
+                (funcall (nth 2 (assoc "store-secret" t3-secret-calls)) `((name . "API_KEY") (text . ,t3-secret-test--reference)) nil)
+                (t3-shell-viewport--enter-compose)
+                (should (equal (format "Log in with %s and go on" t3-secret-test--reference) (t3-shell--input)))
+                (should (string-suffix-p (string-trim-right (string-replace "REF" t3-secret-test--reference expected) "|")
+                                         (buffer-substring-no-properties (point-min) (point)))))
+            (kill-buffer viewport)))))))
+
 (ert-deftest t3-shell-secret-submitted-command-stays-on-the-compose-page ()
   "As when completion runs it, the reference goes where /secret was typed."
   (t3-secret-test--with "hunter2-hunter2"
@@ -236,6 +259,8 @@ as they were when sent."
             (funcall (nth 2 (car t3-secret-calls)) `((name . "API_KEY") (text . ,t3-secret-test--reference)) nil)
             (should (derived-mode-p 't3-shell-viewport-compose-mode))
             (should (equal (concat t3-secret-test--reference " ") (t3-shell--input)))
+            ;; What is typed next goes after it.
+            (should (= (point) (point-max)))
             (should (equal "" (with-current-buffer shell (t3-shell--input)))))
         (kill-buffer viewport)))))
 

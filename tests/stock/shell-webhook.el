@@ -22,7 +22,7 @@
                 (lambda (prompt &rest _) (if (string-prefix-p "Task title" prompt) "Hook task" "Look at {{body.ref}}.")))
                ((symbol-function 'completing-read)
                 (lambda (prompt table &rest _)
-                  (if (string-prefix-p "Schedule" prompt) "webhook" (car (all-completions "" table))))))
+                  (if (string-prefix-p "Schedule" prompt) "When a webhook is called" (car (all-completions "" table))))))
        (t3-shell-scheduled-tasks env)
        (let ((view (current-buffer))
              (row (lambda () (goto-char (point-min)) (search-forward "Hook task")))

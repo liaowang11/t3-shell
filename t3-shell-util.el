@@ -140,6 +140,11 @@ real answer.  PREDICATE, DEFAULT and HISTORY are as in `completing-read'."
          (choice (completing-read prompt collection predicate t nil history default)))
     (if (member choice '(nil "")) (user-error "Nothing chosen") choice)))
 
+(defun t3-shell-shown ()
+  "What the selected window shows, to tell later whether the user stayed there.
+A viewport's pages share one buffer, so its mode counts too."
+  (cons (window-buffer) (buffer-local-value 'major-mode (window-buffer))))
+
 (defun t3-shell-distinct-choices (choices more)
   "CHOICES, an alist, with labels that repeat told apart.
 MORE says of such a choice's value what follows its label."
@@ -183,6 +188,17 @@ CATEGORY, a symbol, names the kind of its candidates."
 Quitting stays on q.  Use g r for refresh so g remains a navigation prefix."
   (with-eval-after-load 'evil
     (t3-shell--evil-panel-keys-1 map keys)))
+
+(defconst t3-shell--no-snipe-modes
+  '(t3-shell-browser-watch-mode t3-shell-connections-mode t3-shell-details-mode t3-shell-diff-mode
+    t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-git-mode t3-shell-projects-mode
+    t3-shell-settings-mode t3-shell-sidebar-mode)
+  "Panels with a command of their own on s, S, f, F, t or T.")
+
+(defvar evil-snipe-disabled-modes)
+(with-eval-after-load 'evil-snipe
+  ;; Its keys outrank those of a major mode.
+  (dolist (mode t3-shell--no-snipe-modes) (add-to-list 'evil-snipe-disabled-modes mode)))
 
 (provide 't3-shell-util)
 ;;; t3-shell-util.el ends here

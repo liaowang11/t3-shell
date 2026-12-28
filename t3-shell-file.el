@@ -388,7 +388,9 @@ shows only its start."
 (define-minor-mode t3-shell-remote-file-mode
   "Minor mode for reading files fetched from T3 Code."
   :lighter " T3-File"
-  :keymap t3-shell-remote-file-mode-map)
+  :keymap t3-shell-remote-file-mode-map
+  ;; Evil reads the keys of a minor mode only when it enters a state.
+  (when (and (bound-and-true-p evil-local-mode) (fboundp 'evil-normalize-keymaps)) (evil-normalize-keymaps)))
 
 (defvar-keymap t3-shell-remote-file-edit-mode-map
   :doc "Keymap for `t3-shell-remote-file-edit-mode'."

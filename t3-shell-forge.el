@@ -48,8 +48,8 @@ Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
 
 (defun t3-shell-forge--state-label (row)
   (cond ((eq t3-shell-forge--kind 'issue) (t3-shell-get row 'state 'name))
-        ((t3-shell-truthy (alist-get 'isDraft row)) "draft")
-        (t (alist-get 'state row))))
+        ((t3-shell-truthy (alist-get 'isDraft row)) "Draft")
+        (t (capitalize (or (alist-get 'state row) "")))))
 
 (defun t3-shell-forge--insert-more (label command)
   "Insert a line LABEL that runs COMMAND, naming its key."
@@ -79,8 +79,8 @@ Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
 
 (defun t3-shell-forge--insert-list (result)
   "Insert the rows of this query and the problems RESULT reports."
-  (insert (format "%d results  ·  %s  ·  %s  %s\n" (length t3-shell-forge--rows)
-                  t3-shell-forge--state t3-shell-forge--involvement (or t3-shell-forge--query ""))
+  (insert (format "%d %s  ·  %s  ·  %s  %s\n" (length t3-shell-forge--rows)
+                  (if (length= t3-shell-forge--rows 1) "result" "results") t3-shell-forge--state t3-shell-forge--involvement (or t3-shell-forge--query ""))
           (propertize (substitute-command-keys
                        (concat "\\<t3-shell-forge-mode-map>\\[t3-shell-forge-detail] details   "
                                "\\[t3-shell-forge-search] search   \\[t3-shell-forge-filter] filters   "

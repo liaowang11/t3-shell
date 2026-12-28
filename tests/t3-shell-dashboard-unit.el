@@ -169,11 +169,14 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
       (save-window-excursion
         (let* ((submit (lambda (text finish)
                          (unless answer (user-error "Not sent"))
+                         ;; A question it asks comes before anything is sent.
+                         (should-not mode-line-process)
                          (push text sent) (setq done finish)))
                (buffer (t3-shell-dashboard-compose env "Comment · one#1" "post" submit)))
           (with-current-buffer buffer
             (should (derived-mode-p 'text-mode))
-            (should (string-search "C-c C-c post" (car header-line-format)))
+            (should (string-prefix-p " C-c C-c post" (car header-line-format)))
+            (should (string-suffix-p "Comment · one#1" (car header-line-format)))
             (should-error (t3-shell-dashboard-send) :type 'user-error) ; nothing written
             (insert "First line\n\nBody\n")
             (should-error (t3-shell-dashboard-send) :type 'user-error) ; answered no
@@ -184,6 +187,7 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
             (setq answer t)
             (call-interactively (key-binding (kbd "C-c C-c")))
             (should (equal '("First line\n\nBody") sent))
+            (should (equal " Sending…" mode-line-process))
             (should-error (t3-shell-dashboard-send) :type 'user-error) ; still sending
             (funcall done "Comment not acknowledged")
             (should (string-search "not acknowledged" said))
