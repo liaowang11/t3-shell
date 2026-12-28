@@ -34,7 +34,7 @@ Keep T3 authoritative for identity, permissions, Git, provider execution, projec
 
 ## Moving to a new T3 Code release
 
-Change `t3code.lock.json`, then run `node scripts/new-server-methods.mjs OLD NEW` on the two T3 checkouts and add what it prints to [server-methods.ts](server-methods.ts). The helper refuses those methods on an older server, and Emacs asks `t3-shell-env-has-p` before it offers an action that needs one.
+Change `t3code.lock.json`, then run `node scripts/new-server-methods.mjs OLD NEW` on the checkouts of each two releases that follow each other and add what it prints to [server-methods.ts](server-methods.ts). The helper refuses those methods on an older server, and Emacs asks `t3-shell-env-has-p` before it offers an action that needs one.
 
 ## Verification setup
 
