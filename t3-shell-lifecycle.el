@@ -727,6 +727,7 @@ Use the same base as the helper's launch when the project prefers worktrees."
 
 (defun t3-shell-new-scratch (env)
   "Open a new draft on ENV with no project; T3 gives it a scratch workspace."
+  (declare (obsolete t3-shell-new-thread "0.4.0"))
   (interactive (list (t3-shell-read-context-environment "Scratch thread on: " current-prefix-arg t)))
   (t3-shell-new env nil nil t))
 

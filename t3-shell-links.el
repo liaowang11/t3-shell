@@ -21,7 +21,8 @@
 ;;   quote (paging older history in until the quoted text is on screen).
 ;;   `t3-shell-links-open-at-point' opens the link at point, or a reference a sent prompt
 ;;   carries.  Markdown links in a shell follow T3 links in Emacs instead of the browser.
-;; * `t3-shell-links-menu' offers all of these; `t3-shell-links-map' holds them for binding.
+;; * `t3-shell-links-menu' offers all of these; `t3-shell-links-map' holds them for
+;;   you to bind to a prefix, for example with (keymap-global-set "C-c l" t3-shell-links-map).
 ;;
 ;; Keys live in `t3-shell-mode-map' (C-c C-w menu, C-c M-w, C-c M-y, C-c C-x l).  Sends
 ;; pick up pasted references through `t3-shell-compose-params-functions'.

@@ -484,6 +484,9 @@ you send one. On a view page:
 | `?`, `C-c ?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
 | `g`, `q` | Redraw the page; quit the window. |
 
+`t3-shell-links-map` holds the link commands on one key each. It is not bound:
+give it a prefix of your own if you use them often.
+
 Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
 `-yank` put their text on the compose page, after the draft.
 
