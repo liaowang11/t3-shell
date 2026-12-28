@@ -122,7 +122,10 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
         (dolist (case '(("^[+]new twelve" . "one%20file.el:12") ("^[+]```b" . "../two.md:1")))
           (goto-char (point-min)) (re-search-forward (car case))
           (call-interactively #'t3-shell-diff-goto-source)
-          (should (equal (cdr case) opened)))))))
+          (should (equal (cdr case) opened)))))
+    ;; The agent works in the checkout too, so a comment names the file from there.
+    (goto-char (point-min)) (search-forward "+new twelve")
+    (should (equal "@one file.el:L12" (car (t3-shell-diff--range (pos-bol) (1+ (pos-eol))))))))
 
 (ert-deftest t3-shell-diff-comment-joins-the-draft-being-composed ()
   "Returning from the diff to compose and sending includes the comment."
