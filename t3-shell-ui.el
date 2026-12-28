@@ -273,16 +273,37 @@ they are, so copying the text copies no indentation.  Modifies TEXT."
   "The end of command output TEXT as a terminal leaves it."
   (t3-shell-ui-terminal-text (t3-shell-ui--tail text)))
 
+(defun t3-shell-ui--terminal-links (text)
+  "TEXT with the links a program wrote in it (OSC 8) as links.
+Links other than web pages and files become plain text."
+  (let ((pos 0) (from 0) dest parts)
+    (cl-flet ((add (end)
+                (let ((part (substring text from end)))
+                  (when dest
+                    (add-text-properties 0 (length part) (t3-shell-markdown--link-props dest) part))
+                  (push part parts))))
+      ;; Output that still runs can end inside a link's address.
+      (while (string-match "\e\\]8;[^;\a\e]*;\\([^\a\e]*\\)\\(?:\a\\|\e\\\\\\|\\'\\)" text pos)
+        (let ((url (match-string 1 text)))
+          (add (match-beginning 0))
+          (setq pos (match-end 0) from pos
+                dest (cond ((string-match-p "\\`\\(?:https?\\|mailto\\):" url) url)
+                           ;; It names the machine the command ran on, the thread's own.
+                           ((string-match "\\`file://[^/]*\\(/.+\\)" url) (match-string 1 url))))))
+      (add nil))
+    (apply #'concat (nreverse parts))))
+
 (defun t3-shell-ui-terminal-text (text)
   "Command output TEXT as a terminal leaves it.
-Colors become faces, and a rewritten line shows its last state."
+Colors become faces, links can be followed, and a rewritten line shows its last
+state."
   (when (string-search "\e" text)
-    (setq text (let ((ansi-color-context nil)) (ansi-color-apply text)))
+    (setq text (let ((ansi-color-context nil)) (ansi-color-apply (t3-shell-ui--terminal-links text))))
     (let ((pos 0))
       (while (< pos (length text))
         (let ((next (next-single-property-change pos 'font-lock-face text (length text))))
           (when-let* ((face (get-text-property pos 'font-lock-face text)))
-            (put-text-property pos next 'face face text)
+            (add-face-text-property pos next face nil text)
             (remove-text-properties pos next '(font-lock-face nil) text))
           (setq pos next)))))
   (if (string-search "\r" text)

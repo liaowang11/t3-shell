@@ -16,6 +16,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 't3-shell-client)
+(require 't3-shell-markdown)
 (require 't3-shell-session)
 
 (declare-function t3-shell-row-at-point "t3-shell-lifecycle")
@@ -154,6 +155,13 @@ This is stock's output panel."
           (setq buffer (generate-new-buffer (format "*T3 Output: %s*" (truncate-string-to-width command 40 nil nil "…")))))
         (with-current-buffer buffer
           (special-mode)
+          ;; Only the thread knows how to open a file on its machine.
+          (setq-local t3-shell-markdown-link-function
+                      (let ((shell (t3-shell-session-buffer session)))
+                        (lambda (dest)
+                          (unless (buffer-live-p shell) (user-error "The shell of this command is closed"))
+                          (with-current-buffer shell
+                            (t3-shell-markdown-follow-destination dest)))))
           (setq t3-shell-output--env env t3-shell-output--key key)
           (add-hook 'kill-buffer-hook #'t3-shell-output--unwatch nil t)))
       (with-current-buffer buffer (t3-shell-output--sync))

@@ -796,3 +796,24 @@
           (should-not (assoc "close" calls)))
       (when (buffer-live-p reopened)
         (let ((kill-buffer-query-functions nil)) (kill-buffer reopened))))))
+
+;; The thread knows where a file its command names is; the output buffer does not.
+(ert-deftest t3-shell-output-links-open-as-in-the-thread ()
+  (require 't3-shell-output)
+  (let* ((buffer (t3-shell-reconnect-unit--shell 'connected)) opened output)
+    (unwind-protect
+        (save-window-excursion
+          (switch-to-buffer buffer)
+          (setq-local t3-shell-markdown-link-function (lambda (dest) (push (cons (current-buffer) dest) opened)))
+          (cl-letf (((symbol-function 't3-shell-request) #'ignore)
+                    ((symbol-function 't3-shell-output--tool-row)
+                     (lambda (_) '((item . ((id . "c1") (type . "command_execution") (input . "ls")))))))
+            (t3-shell-command-output)
+            (setq output (current-buffer))
+            (t3-shell-output--update t3-shell-output--subscription
+                                     '((running . t) (text . "\e]8;;file:///repo/a.txt\aa.txt\e]8;;\a"))))
+          (goto-char (point-min))
+          (call-interactively (key-binding (kbd "RET")))
+          (should (equal (list (cons buffer "/repo/a.txt")) opened)))
+      (when (buffer-live-p output) (cl-letf (((symbol-function 't3-shell-request) #'ignore)) (kill-buffer output)))
+      (let ((kill-buffer-query-functions nil)) (kill-buffer buffer)))))
