@@ -61,7 +61,7 @@ T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper bina
 
 ## Install
 
-Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code server you can reach. For source builds, start with the T3 release in `t3code.lock.json`; the dependency script selects pnpm from that upstream checkout.
+Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code server you can reach. For source builds, start with the T3 release in `t3code.lock.json`; the dependency script selects pnpm from that upstream checkout. Linux and macOS are tested; Windows is untested.
 
 ### 1 · Install T3 Shell in Emacs
 
