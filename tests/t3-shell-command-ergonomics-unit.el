@@ -215,8 +215,8 @@
       (should-not (key-binding (kbd "C-c m")))
       ;; The viewport composer reaches dictation through its thread commands.
       (should (lookup-key (t3-shell-viewport--thread-map) "V"))))
-  ;; The panel binds nothing under C-c; q closes it.
-  (should-not (keymap-lookup t3-shell-details-mode-map "C-c"))
+  ;; The panel binds only Actions under C-c; q closes it.
+  (map-keymap (lambda (key _) (should (eq key ?.))) (keymap-lookup t3-shell-details-mode-map "C-c"))
   (should (eq (quote kill-current-buffer) (keymap-lookup t3-shell-details-mode-map "q"))))
 
 (ert-deftest t3-shell-ergo-motion-and-find-repeat ()
