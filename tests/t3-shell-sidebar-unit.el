@@ -2784,3 +2784,10 @@ Return the id of the thread it opened."
     (should (equal "Working" (funcall label 970 '(blockedOnThreadWait . t))))
     (should (equal "Input" (funcall label 970 '(pendingRuntimeRequest . ((kind . "user_input"))))))
     (let ((t3-shell-long-step-after nil)) (should (equal "Working" (funcall label 970))))))
+
+(ert-deftest t3-shell-sidebar-dates-a-snooze-more-than-six-days-away ()
+  (let ((until (time-add nil (* 86400 20))))
+    (should (string-search (format-time-string "Wakes %F %H:" until)
+                           (t3-shell-sidebar-detail
+                            (t3-shell-sidebar-unit--row "a" "Alpha" 'shelf "snoozed"
+                                                        'snoozedUntil (format-time-string "%FT%TZ" until t)))))))
