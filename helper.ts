@@ -1554,6 +1554,19 @@ async function dispatch(session: ConnectedSession, command: OrchestrationV2Comma
   }
 }
 
+async function stopThread(session: ConnectedSession, id: ThreadId, projection?: OrchestrationV2ThreadProjection) {
+  if (session.threadStop === true) {
+    return dispatch(session, { type: "thread.stop", commandId: CommandId.make(randomUUID()), threadId: id });
+  }
+  const { runs } = projection ?? await runRpc(session, session.client[rpc.getThreadProjection]({ threadId: id }),
+    "T3 could not read the thread to stop.");
+  const run = runs.findLast(({ status }) =>
+    status === "preparing" || status === "starting" || status === "running" || status === "waiting");
+  if (run === undefined) throw new HelperError("No foreground T3 run to stop.");
+  return dispatch(session, { type: "run.interrupt", commandId: CommandId.make(randomUUID()), threadId: id, runId: run.id,
+    holdQueue: true });
+}
+
 function stringParam(params: Params, key: string): string {
   const value = params[key];
   if (typeof value !== "string" || value.trim() === "") throw new HelperError(`Missing or empty ${key}.`);
@@ -5240,25 +5253,18 @@ async function handle(method: unknown, params: Params) {
       if (!agent?.runId || !["running", "waiting", "pending"].includes(agent.status)) {
         throw new HelperError("That subagent is no longer running.");
       }
-      return dispatch(session, { type: "subagent.stop", commandId: CommandId.make(randomUUID()),
+      const stopped = dispatch(session, { type: "subagent.stop", commandId: CommandId.make(randomUUID()),
         threadId: id, runId: agent.runId, subagentId: agent.id });
+      const child = agent.origin === "app_owned" ? agent.childThreadId : null;
+      if (child === null) return stopped;
+      // T3 leaves the end of such a task to a stop of its own thread, and older servers refuse the first command.
+      await stopped.catch(() => undefined);
+      return stopThread(session, child);
     }
     case "stop": {
       const session = attached();
       const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
-      if (session.threadStop === true) {
-        return dispatch(session, { type: "thread.stop", commandId: CommandId.make(randomUUID()), threadId: id });
-      }
-      const run = projection.runs.findLast(({ status }) =>
-        status === "preparing" || status === "starting" || status === "running" || status === "waiting");
-      if (run === undefined) throw new HelperError("No foreground T3 run to stop.");
-      return dispatch(session, {
-        type: "run.interrupt",
-        commandId: CommandId.make(randomUUID()),
-        threadId: id,
-        runId: run.id,
-        holdQueue: true,
-      });
+      return stopThread(session, id, projection);
     }
     case "dismiss-question":
     case "answer-questions": {

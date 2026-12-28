@@ -455,3 +455,41 @@ await scenario("Half an emoji does not make a frame unreadable.", {
     assert.deepEqual(sent, ["early"]);
   });
 }
+
+{
+  const projection = threadProjection("a", 1);
+  const commands = [];
+  const agent = { threadId: "a", runId: "a-run-1", parentNodeId: "n", createdBy: "agent", driver: "claudeAgent",
+    providerInstanceId: "claude", providerThreadId: null, childThreadId: null, nativeTaskRef: null, prompt: "work", title: "Child",
+    model: null, status: "running", result: null, startedAt: null, completedAt: null, updatedAt: projection.updatedAt };
+  // The server without `threadStop' also refuses the first command for a task that has its own thread.
+  for (const threadStop of [true, false]) await scenario(`A subagent that has its own thread is stopped there${threadStop ? "" : ", also by an older server"}.`, {
+    descriptor: { ...environment, capabilities: { ...environment.capabilities, threadStop } },
+    rpc(frame, send, reply, fail) {
+      if (frame.tag === "orchestration.dispatchCommand") {
+        const { type, threadId, runId, subagentId } = frame.payload;
+        commands.push([type, threadId, runId]);
+        if (!threadStop && subagentId === "task") fail({ _tag: "OrchestrationV2DispatchCommandError", commandType: type, message: "no" });
+        else reply({ sequence: 2 });
+        return true;
+      }
+      if (frame.tag === "orchestration.getThreadProjection") {
+        reply({ ...threadProjection("b", 1), runs: [run("b-run", 1, "running")] });
+        return true;
+      }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      send({ kind: "snapshot", snapshotSequence: 1, projection: { ...projection, subagents: [
+        { ...agent, id: "native", origin: "provider_native" },
+        { ...agent, id: "task", origin: "app_owned", childThreadId: "b" }] } }, { kind: "synchronized" });
+      return true;
+    },
+  }, async ({ helper }) => {
+    await helper.request("open", { threadId: "a", keep: true });
+    const stop = (subagentId) => helper.request("stop-subagent", { threadId: "a", subagentId, runId: agent.runId });
+    assert.equal((await stop("native")).error, undefined);
+    assert.deepEqual(commands.splice(0), [["subagent.stop", "a", "a-run-1"]]);
+    assert.equal((await stop("task")).error, undefined);
+    assert.deepEqual(commands.splice(0), [["subagent.stop", "a", "a-run-1"],
+      threadStop ? ["thread.stop", "b", undefined] : ["run.interrupt", "b", "b-run"]]);
+  });
+}
