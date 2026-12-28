@@ -69,7 +69,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
          (id (t3-shell-session-thread-id session))
          (host (t3-shell-env-id env))
          (cwd (t3-shell--context-workspace session))
-         (branch (t3-shell-string (alist-get 'branch thread)))
+         (branch (t3-shell--branch-label session))
          (cp (t3-shell-review--latest-checkpoint session))
          (pr (t3-shell--pull-request session))
          (url (t3-shell-string (alist-get 'url pr)))

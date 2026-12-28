@@ -270,6 +270,7 @@ This is the shell's `t3-shell-context-environment-function'."
   (add-hook 'window-selection-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'window-buffer-change-functions #'t3-shell--maybe-visit nil t)
   (add-hook 'window-buffer-change-functions #'t3-shell-ui-fill-window nil t)
+  (add-hook 'post-self-insert-hook #'t3-shell--check-branch-shown nil t)
   (add-hook 'post-command-hook #'t3-shell--update-busy-hint nil t)
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (t3-shell--insert-prompt))
@@ -846,6 +847,8 @@ are substituted when the tooltip shows."
   "Ask which branch the project checkout of the thread shown here is on.
 A thread in its own worktree does not share it.  At most every ten seconds."
   (when-let* ((session t3-shell--session)
+              (asked (float-time))
+              ((> (- asked t3-shell--branch-checked) 10))
               (thread (t3-shell-session-thread session))
               ((t3-shell-session-opened session))
               ((t3-shell-string (alist-get 'branch thread)))
@@ -856,8 +859,6 @@ A thread in its own worktree does not share it.  At most every ten seconds."
               ((t3-shell-env-ready-p env))
               (server (t3-shell-env-id env))
               ((equal server (t3-shell-session-env-id session)))
-              (asked (float-time))
-              ((> (- asked t3-shell--branch-checked) 10))
               (cwd (t3-shell--context-workspace session))
               (buffer (current-buffer)))
     (setq t3-shell--branch-checked asked)
@@ -872,6 +873,10 @@ A thread in its own worktree does not share it.  At most every ten seconds."
                         (equal cwd (t3-shell--context-workspace session)) (not (equal branch t3-shell--branch)))
                (setq t3-shell--branch branch)
                (force-mode-line-update t)))))))))
+
+(defun t3-shell--check-branch-shown ()
+  "Check the branch as you type, in the shell or on its compose page."
+  (when-let* ((shell (t3-shell--shell-read))) (with-current-buffer shell (t3-shell--check-branch))))
 
 (defun t3-shell--destination-place (session)
   "SESSION's server, project and checkout as (SERVER PROJECT CHECKOUT)."
@@ -976,6 +981,8 @@ A caller adds its own :head, :hints, :files and :position."
     (list :attention (concat (t3-shell--header-child-inputs session) (t3-shell--header-delegator session))
           :to "To: "
           :place (t3-shell--destination-place session)
+          :moved (let ((last (t3-shell-string (alist-get 'branch (t3-shell-session-thread session)))))
+                   (and last (not (equal last (t3-shell--checkout-branch session)))))
           :movable (t3-shell--movable-draft-p session)
           :pr (when pr (t3-shell--header-segment (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request
                                                  (format "Open %s" (alist-get 'url pr))))
@@ -1005,7 +1012,8 @@ The status always shows.")
   "Join header PARTS, fitted to WIDTH columns when non-nil.
 PARTS is a plist: :head (the page name), :attention (a waiting child, a
 delegator), :to (the destination's prefix), :place (SERVER PROJECT
-CHECKOUT), :movable (the destination is a button that changes it), :pr,
+CHECKOUT), :moved (the checkout changed branch, so its name outlasts the
+settings), :movable (the destination is a button that changes it), :pr,
 :title, :settings (an alist as `t3-shell--header-settings' returns), :plan
 \(the interaction mode is not the default), :status, :progress, :files (a
 list of names), :hints (a list) and :position, which ends the line.
@@ -1086,8 +1094,14 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                                         (max 0 (funcall room (funcall build drop title place 0)))
                                       attention)))
                     (funcall build drop title place attention))))
+               (steps (or steps t3-shell--header-steps))
+               (steps (if (plist-get parts :moved)
+                          (let ((late '(checkout no-checkout pr no-place short-place)))
+                            (append (seq-remove (lambda (step) (memq step late)) steps)
+                                    (seq-filter (lambda (step) (memq step late)) steps)))
+                        steps))
                (steps (mapcan (lambda (step) (if (eq step 'hints) (make-list (length hints) 'hint) (list step)))
-                              (copy-sequence (or steps t3-shell--header-steps))))
+                              (copy-sequence steps)))
                (drop nil))
     (while (and width steps (> (string-width (funcall render drop)) width))
       (push (pop steps) drop))

@@ -1221,6 +1221,7 @@ While the agent works, name what each submit key does: steer or queue."
   (t3-shell-compose-setup-attachments)
   (t3-shell-compose-continue-lists)
   (when t3-shell-viewport-markdown-preview (t3-shell-markdown-preview-mode 1))
+  (add-hook 'post-self-insert-hook #'t3-shell--check-branch-shown nil t)
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'window-selection-change-functions #'t3-shell--visit-shown nil t)

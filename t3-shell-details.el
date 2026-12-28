@@ -144,7 +144,7 @@
          (project (t3-shell-project-name env (t3-shell-session-project-id session)))
          (group (or (t3-shell-get thread 'group 'name) (t3-shell-get (plist-get (t3-shell-session-draft session) :group) 'name)))
          (state (list title project workspace (t3-shell-env-state env) (t3-shell-session-status session)
-                      (alist-get 'branch thread) labels group steps usage pr agents (t3-shell-session-thread-id session))))
+                      (t3-shell--branch-label session) labels group steps usage pr agents (t3-shell-session-thread-id session))))
     (unless (equal state t3-shell-details--content)
       (let ((inhibit-read-only t))
         (t3-shell-redraw #'t3-shell-details--row-key
@@ -154,7 +154,7 @@
           (t3-shell-details--field "Project" project)
           (t3-shell-details--field "Group" group)
           (t3-shell-details--field "Checkout" workspace)
-          (t3-shell-details--field "Branch" (alist-get 'branch thread))
+          (t3-shell-details--field "Branch" (t3-shell--branch-label session))
           (t3-shell-details--field "Status" (if (eq (t3-shell-env-state env) 'connected)
                                                (t3-shell-session-status session) (t3-shell-env-state env)))
           (when model
