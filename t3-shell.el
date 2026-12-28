@@ -1251,13 +1251,19 @@ A launched thread that never ran shows its shelf, as stock does."
   "The shell of the shown thread you marked unread, until you leave it.")
 
 (defun t3-shell-keep-unread (env thread-id)
-  "Leave THREAD-ID of ENV, just marked unread, unread while you still look at it."
+  "Leave THREAD-ID of ENV, being marked unread, unread while you still look at it.
+Return its shell if it was not kept so already, for `t3-shell-release-unread'."
   (when-let* ((shell (t3-shell--shell-read))
               (session (t3-shell-buffer-session shell))
-              ((and (eq env (t3-shell-session-env session)) (equal thread-id (t3-shell-session-thread-id session)))))
-    (setq t3-shell--kept-unread shell)
+              ((and (eq env (t3-shell-session-env session)) (equal thread-id (t3-shell-session-thread-id session))))
+              ((not (eq shell t3-shell--kept-unread))))
     (add-hook 'window-selection-change-functions #'t3-shell--leave-unread)
-    (add-hook 'window-buffer-change-functions #'t3-shell--leave-unread)))
+    (add-hook 'window-buffer-change-functions #'t3-shell--leave-unread)
+    (setq t3-shell--kept-unread shell)))
+
+(defun t3-shell-release-unread (shell)
+  "Stop keeping SHELL's thread unread, since T3 did not mark it."
+  (when (and shell (eq shell t3-shell--kept-unread)) (setq t3-shell--kept-unread nil)))
 
 (defun t3-shell--leave-unread (&rest _)
   "Forget the thread kept unread once the selected window shows something else."

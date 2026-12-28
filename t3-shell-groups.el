@@ -29,6 +29,7 @@
 (defun t3-shell-sidebar--group-rows ()
   "Read all non-archived group members, even outside this sidebar's page."
   (cl-loop for env in (t3-shell-connected-environments)
+           for server = (t3-shell-env-id env)
            for rows = (if (alist-get 'counts (gethash env t3-shell--older-settled))
                           (t3-shell-request-sync env "threads" `((archived . :false)
                                                                 (workingShelf . ,(if t3-shell-working-shelf t :false))) 30)
@@ -36,7 +37,7 @@
            nconc (cl-loop for row in rows
                           when (and (alist-get 'group row) (not (equal "archive" (alist-get 'shelf row)))
                                     (t3-shell-truthy (alist-get 'canGroup row)))
-                          collect (cons env row))))
+                          collect (t3-shell-sidebar--stamp (cons env row) server))))
 
 (defun t3-shell-sidebar--choose-group (targets)
   (let ((groups (make-hash-table :test #'equal)) choices)
@@ -57,17 +58,13 @@
 
 (defun t3-shell-sidebar-group-threads ()
   "Assign the marked threads or this thread to a new or existing T3 group.
-On a named group heading, choose an operation for the group instead."
+On a named group heading with no marks, choose an operation for the group."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (if (get-text-property (point) 't3-shell-sidebar-thread-group)
+  (if (and (not t3-shell-sidebar--marks) (get-text-property (point) 't3-shell-sidebar-thread-group))
       (t3-shell-sidebar-group-menu)
-    (let* ((targets (t3-shell-sidebar--targets))
-           (hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-           (group (t3-shell-sidebar--choose-group targets)))
-      (unless (equal hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-        (user-error "A target server changed. Select the threads again"))
-      (t3-shell-sidebar--set-thread-group targets group))))
+    (let ((targets (t3-shell-sidebar--targets)))
+      (t3-shell-sidebar--set-thread-group targets (t3-shell-sidebar--choose-group targets)))))
 
 (defun t3-shell-sidebar--new-in-group (targets group)
   (let* ((t3-shell-sidebar--scope
@@ -88,7 +85,6 @@ same way they are done."
          (targets (seq-filter (lambda (e) (equal id (t3-shell-get (cdr e) 'group 'id)))
                               (t3-shell-sidebar--group-rows)))
          (group (alist-get 'group (cdar targets)))
-         (hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
          (loose (seq-remove #'t3-shell-sidebar--pinned-p targets))
          (sleeping (seq-filter (lambda (e) (equal "snoozed" (alist-get 'shelf (cdr e)))) targets))
          (settled (seq-filter (lambda (e) (equal "settled" (alist-get 'shelf (cdr e)))) targets)))
@@ -112,8 +108,7 @@ same way they are done."
       (when (and (equal choice "Ungroup threads")
                  (not (y-or-n-p (format "Ungroup the %d threads of “%s”? " (length affected) name))))
         (user-error "Group unchanged"))
-      (unless (equal hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-        (user-error "A target server changed. Reopen the group"))
+      (mapc #'t3-shell-sidebar--check-server targets)
       (pcase choice
         ("New thread in group" (t3-shell-sidebar--new-in-group targets group))
         ("Rename group" (t3-shell-sidebar--set-thread-group targets `((id . ,id) (name . ,rename))))

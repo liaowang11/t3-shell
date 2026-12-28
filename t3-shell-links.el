@@ -225,10 +225,20 @@ With a prefix argument (ID-ONLY), copy the thread's id instead."
     (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
                (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
       (user-error "The server changed.  Reopen this thread"))
-    (delq nil (list (and (t3-shell-env-ready-p env) '("Thread link" . link))
-                    (cons "Thread ID" (t3-shell-session-thread-id session))
-                    (when-let* ((branch (t3-shell--checkout-branch session))) (cons "Branch" branch))
-                    (when-let* ((path (t3-shell--context-workspace session))) (cons "Checkout path" path))))))
+    (seq-remove (lambda (choice) (and (eq 'link (cdr choice)) (not (t3-shell-env-ready-p env))))
+                (t3-shell-links-copy-values (t3-shell-session-thread-id session) (t3-shell--checkout-branch session)
+                                            (t3-shell--context-workspace session)))))
+
+(defun t3-shell-links-copy-values (id branch path)
+  "What a thread with ID, BRANCH and PATH offers to copy: (LABEL . VALUE) pairs.
+The link, which the server makes, is the symbol `link'."
+  `(("Thread link" . link) ("Thread ID" . ,id)
+    ,@(and branch `(("Branch" . ,branch))) ,@(and path `(("Checkout path" . ,path)))))
+
+(defun t3-shell-links-copy-value (value)
+  "Copy string VALUE and say so."
+  (kill-new value)
+  (message "Copied %s" value))
 
 (defun t3-shell-links-copy ()
   "Copy this thread's link, ID, checkout branch or path."
@@ -239,8 +249,7 @@ With a prefix argument (ID-ONLY), copy the thread's id instead."
     (unless (and (eq session (t3-shell-links--live-session)) (member choice (t3-shell-links--copy-choices session)))
       (user-error "The thread or checkout changed.  Choose again"))
     (if (eq (cdr choice) 'link) (t3-shell-links-copy-thread-link)
-      (kill-new (cdr choice))
-      (message "Copied %s" (cdr choice)))))
+      (t3-shell-links-copy-value (cdr choice)))))
 
 (defun t3-shell-links-copy-transcript (&optional callback)
   "Copy this thread's full server transcript as JSON Lines.

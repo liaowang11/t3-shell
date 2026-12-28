@@ -70,7 +70,10 @@
          ((bound-and-true-p t3-shell-terminal--state)
           (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-sidebar-mode)
-          (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks)
+          (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
+                      (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))
+                              t3-shell-sidebar--marks)
+                      (get-text-property (point) 't3-shell-sidebar-thread-group))
                 (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
                   (list (t3-shell-env-url (car entry)) (t3-shell-env-id (car entry)) (alist-get 'id (cdr entry)))))))))
 
@@ -101,6 +104,10 @@
                 (list "Queue prompt after this turn" queue (if (eq 'queue (car busy)) primary alt)))
         (list (list (if (t3-shell-session-thread-id session) "Send prompt" "Send first prompt and start thread")
                     send primary))))))
+
+(defconst t3-shell-actions--send-commands
+  '(t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue)
+  "Commands of `t3-shell-actions--submission', which send the prompt.")
 
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
@@ -143,7 +150,10 @@ Effort and options are checked only against launch options already cached."
   "The last thread action, while T3 can undo it."
   (when-let* (((featurep 't3-shell-sidebar)) (run (t3-shell-sidebar--undo-run)))
     `((,(format "Undo %s %s" (cdr (assoc (car run) t3-shell-sidebar--undoable)) (t3-shell-sidebar--name-entries (cdr run)))
-       t3-shell-undo))))
+       t3-shell-undo-last
+       ;; In an archived thread that key unarchives it instead.
+       ,(cond ((derived-mode-p 't3-shell-sidebar-mode) 't3-shell-sidebar-undo)
+              ((not (t3-shell-lifecycle-archived-p (t3-shell-actions--session))) 't3-shell-undo))))))
 
 (defun t3-shell-actions--thread-choices (s)
   "Thread commands of `t3-shell-thread-map' whose own guards S passes here.
@@ -199,10 +209,12 @@ Commands at point are offered only in the shell, where point is on a row."
   "Actions on the transcript of SESSION's shell or view page."
   (let ((item (alist-get 'item (get-text-property (point) 't3-shell-row))))
     (append '(("Copy, quote or open a link at point" t3-shell-links-menu))
+            (when (and (equal "proposed_plan" (alist-get 'type item)) (not (derived-mode-p 't3-shell-mode)))
+              '(("Copy, download or save the plan at point" t3-shell-export-plan)))
             (when (or (get-text-property (point) 't3-shell-code) (get-text-property (point) 't3-shell-table))
               '(("Copy the code block or table at point" t3-shell-copy-block)))
             (when (t3-shell-session-thread-id session)
-              (append '(("Find a message in this thread" t3-shell-find))
+              (append '(("Search this thread" t3-shell-find))
                       (when (or (equal (alist-get 'type item) "user_message")
                                 (and (equal (alist-get 'type item) "assistant_message")
                                      (equal (alist-get 'status item) "completed")))
@@ -216,7 +228,7 @@ Commands at point are offered only in the shell, where point is on a row."
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
-     t3-shell-rename t3-shell-regenerate-title t3-shell-undo t3-shell-settle t3-shell-snooze t3-shell-pin
+     t3-shell-rename t3-shell-regenerate-title t3-shell-undo-last t3-shell-settle t3-shell-snooze t3-shell-pin
      t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
      t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
@@ -275,6 +287,15 @@ Commands at point are offered only in the shell, where point is on a row."
 This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
   (interactive)
   (t3-shell '(16)))
+
+(define-obsolete-function-alias 't3-shell-new-in-project #'t3-shell-new-thread "0.4.0")
+
+(defun t3-shell-inspect-request-in-shell ()
+  "Show this viewport's pending request in its shell; keep the draft."
+  (declare (obsolete t3-shell-jump-to-request "0.4.0"))
+  (interactive nil t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (pop-to-buffer (t3-shell-session-buffer (t3-shell-current-session)) t3-shell-display-action)
+  (t3-shell-jump-to-request))
 
 (defun t3-shell-actions--child-parent ()
   "Return the displayed parent (ENV . ID); never infer it from a title or marks."
@@ -351,7 +372,7 @@ headings."
                   t3-shell-limit-snooze)))))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's project" t3-shell-set-destination)))
-   (t3-shell-actions--undo-choices)
+   (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
@@ -375,9 +396,10 @@ headings."
        ("New draft in this project" t3-shell-projects-new-thread)
        ("Search messages and titles in this project" t3-shell-projects-search)))
     ((derived-mode-p 't3-shell-sidebar-mode)
-     (append (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
-               `(("Open this thread" t3-shell-sidebar-activate)
-                 ("Preview this thread" t3-shell-sidebar-peek)
+     (append (when (t3-shell-sidebar--entry-at-point) '(("Open this thread" t3-shell-sidebar-activate)))
+             (t3-shell-actions--undo-choices)
+             (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
+               `(("Preview this thread" t3-shell-sidebar-peek)
                  ,@(mapcar (pcase-lambda (`(,label . ,command)) (list label command nil 'row))
                            (t3-shell-sidebar--menu-items entry))))
              (when (get-text-property (point) 't3-shell-sidebar-thread-group)
@@ -427,7 +449,7 @@ A prefix argument is passed on to the chosen command; for example,
          (choices (t3-shell-actions--choices))
          ;; Do not send a different draft that arrived during completion.
          ;; Check only the composer, not streamed changes to the transcript.
-         (draft (when (seq-some #'caddr choices)
+         (draft (when (seq-some (lambda (choice) (memq (cadr choice) t3-shell-actions--send-commands)) choices)
                   (cons (t3-shell-prompt-text)
                         (copy-tree t3-shell-compose--files))))
          (table (t3-shell-actions--table
@@ -441,7 +463,7 @@ A prefix argument is passed on to the chosen command; for example,
     (when selected
       (unless (and (eq (current-buffer) buffer) (equal target (t3-shell-actions--target))
                    (member selected (t3-shell-actions--choices))
-                   (or (not (nth 2 selected))
+                   (or (not (memq (cadr selected) t3-shell-actions--send-commands))
                        (and (equal-including-properties (car draft) (t3-shell-prompt-text))
                             (equal (cdr draft) t3-shell-compose--files))))
         (user-error "T3 context changed; reopen Actions before continuing"))

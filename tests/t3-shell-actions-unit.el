@@ -184,14 +184,14 @@
     (t3-actions-test--queue session "r1")
     (with-current-buffer (t3-shell-viewport-view)
       (let ((labels (mapcar #'car (t3-shell-actions--choices))))
-        (dolist (label '("Find a message in this thread" "Review work in this thread"
+        (dolist (label '("Search this thread" "Review work in this thread"
                          "Inspect queued prompts" "Follow up from the minibuffer"))
           (should (member label labels)))))
     (with-current-buffer (t3-shell-viewport-compose)
       (let ((labels (mapcar #'car (t3-shell-actions--choices))))
         (should (member "Inspect queued prompts" labels))
         (should (member "Review work in this thread" labels))
-        (should-not (member "Find a message in this thread" labels))))))
+        (should-not (member "Search this thread" labels))))))
 
 (ert-deftest t3-shell-actions-viewport-queue-acts-on-its-own-shell ()
   (t3-actions-test--with-shell
@@ -262,7 +262,7 @@
         (should (equal '(2 . 2) (t3-shell-viewport-position)))
         (should-not (t3-shell-viewport--page-of-key (t3-shell-viewport-pages session) "a1"))
         (cl-letf (((symbol-function 'completing-read)
-                   (t3-actions-test--answers "Find a message in this thread"))
+                   (t3-actions-test--answers "Search this thread"))
                   ((symbol-function 'read-string) (lambda (&rest _) "needle")))
           (t3-shell-actions))
         (should (equal "find" (nth 1 (car (last calls)))))
@@ -469,7 +469,7 @@
       (should (equal "Open this thread" (car labels)))
       ;; The same words as in the thread itself, and nothing that needs its shell.
       (dolist (label '("Settle this thread" "Snooze this thread" "Pin this thread" "Rename this thread" "Archive this thread"
-                       "Delete this thread" "Mark this thread unread" "Find a message in this thread" "Browse issues"))
+                       "Delete this thread" "Mark this thread unread" "Search this thread" "Browse issues"))
         (should (member label labels)))
       (dolist (label (cons "Fork from the latest response" t3-actions-test--model-labels)) (should-not (member label labels)))
       (should-not (seq-find (lambda (label) (string-search "marked" label)) labels)))

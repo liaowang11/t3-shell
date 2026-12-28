@@ -65,7 +65,7 @@
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
            (bound-and-true-p t3-shell-viewport--session))
       t3-shell--session
-      (user-error "Not in a T3 shell or viewport")))
+      (t3-shell--need-shell)))
 
 (defun t3-shell-lifecycle--live-session ()
   (let ((session (t3-shell-lifecycle--session)))
@@ -444,6 +444,14 @@ usually on the thread before this one."
       (t3-shell-unarchive)
     (t3-shell-sidebar--undo)))
 
+;;;###autoload
+(defun t3-shell-undo-last ()
+  "Undo the settle, snooze, unpin or archive of the last few seconds.
+Unlike \\[t3-shell-undo], do so in an archived thread too."
+  (interactive)
+  (require 't3-shell-sidebar)
+  (t3-shell-sidebar--undo))
+
 (defun t3-shell-lifecycle-archived-p (session)
   "Whether SESSION's thread is archived."
   (and session (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))))
@@ -464,7 +472,8 @@ Then show the next thread in its project."
   (let* ((session (t3-shell-lifecycle--live-session))
          (buffer (t3-shell-session-buffer session))
          (entry (cons (t3-shell-session-env session)
-                      `((id . ,(t3-shell-session-thread-id session)) (projectId . ,(t3-shell-session-project-id session))))))
+                      `((serverId . ,(t3-shell-session-env-id session))
+                        (id . ,(t3-shell-session-thread-id session)) (projectId . ,(t3-shell-session-project-id session))))))
     (require 't3-shell-sidebar)
     (unless (t3-shell-confirm-delete-threads (list (t3-shell-session-title session)))
       (user-error "Not deleted"))
