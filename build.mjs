@@ -19,6 +19,7 @@ export const HELPER_SOURCE_FILES = [
   'prompt-links.ts',
   'protocol-state.ts',
   'pull-requests.ts',
+  'server-admin.ts',
   'server-methods.ts',
   'source-aliases.mjs',
   't3code.lock.json',

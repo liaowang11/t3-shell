@@ -5,6 +5,7 @@ import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdent
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
+import { type AdminAccess, adminRequest, isAdminMethod } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
@@ -3346,7 +3347,17 @@ function scheduledView(task: ScheduledTask) {
     runCount, blockedByPolicy, createdBy, creationSource, ...editable } = task;
   return { id, updatedAt, lastRunAt, nextRunAt, lastRunStatus, lastRunError, runCount, blockedByPolicy,
     title: task.title, projectId: task.projectId, schedule: task.schedule, enabled: task.enabled,
-    threadId: task.threadId, edit: JSON.stringify(editable) };
+    threadId: task.threadId, webhook: webhook !== undefined, edit: JSON.stringify(editable) };
+}
+
+function adminAccess(session: ConnectedSession): AdminAccess {
+  return { client: session.client, origin: session.origin,
+    tasks: async () => (await scheduledTasks(session)).tasks,
+    run: (request, failure, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }).catch((error: unknown) => {
+      if (error instanceof HelperError) throw error;
+      throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This session lacks permission for this." : failure);
+    }),
+    error: (text) => new HelperError(text) };
 }
 
 function pullRequestAccess(session: ConnectedSession) {
@@ -5654,6 +5665,7 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isAdminMethod(method)) return adminRequest(adminAccess(attached()), method, params);
       if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
       throw new HelperError("Unknown helper method.");
   }

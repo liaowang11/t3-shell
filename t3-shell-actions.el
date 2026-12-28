@@ -268,6 +268,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
+    ("This page")
     ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-forge-reply t3-shell-forge-resolve
      t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
      t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
@@ -291,6 +292,7 @@ Commands at point are offered in the shell and on a view page."
   (pcase (nth 3 choice)
     ('row "This thread")
     ('marked "Marked threads")
+    ('here "This page")
     (_ (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))))
 
 (defun t3-shell-actions--group-index (choice)
@@ -394,8 +396,8 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
 (defun t3-shell-actions--choices ()
   "The (LABEL COMMAND [SHORTCUT-COMMAND ABOUT]) choices here, in menu order.
 In the sidebar ABOUT is `row' for the thread at point and `marked' for the
-marked ones, whose commands are the same.  For Undo and plan export it
-identifies the targets.
+marked ones, whose commands are the same; `here' marks a server view's own.
+For Undo and plan export it identifies the targets.
 `t3-shell-actions--groups' has the headings."
   ;; `sort' is stable: each group keeps its entries' order, safe navigation first.
   (sort (copy-sequence (t3-shell-actions--raw-choices (t3-shell-actions--session)))
@@ -462,6 +464,8 @@ identifies the targets.
              '(("Return to this thread's shell" t3-shell-viewport-toggle)
                ("Show available keys" t3-shell-viewport-help))))
     ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode) (t3-shell-pull-request-choices))
+    ((bound-and-true-p t3-shell-dashboard-choices-function)
+     (mapcar (pcase-lambda (`(,label ,command)) (list label command nil 'here)) (funcall t3-shell-dashboard-choices-function)))
     ((t3-shell-actions--project-row-p)
      '(("Browse threads in this project" t3-shell-projects-open)
        ("New draft in this project" t3-shell-projects-new-thread)

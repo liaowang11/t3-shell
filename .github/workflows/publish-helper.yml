@@ -9,6 +9,7 @@ on:
       - "dpop-auth.ts"
       - "protocol-state.ts"
       - "pull-requests.ts"
+      - "server-admin.ts"
       - "server-methods.ts"
       - "thread-history.ts"
       - "thread-workspace.ts"
