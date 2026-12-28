@@ -3,6 +3,7 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'project)
 (require 't3-shell)
 (require 't3-shell-files)
 (require 't3-shell-projects)
@@ -292,7 +293,9 @@ Later work runs at once; every buffer BODY makes is killed."
 
 (ert-deftest t3-shell-files-find-uses-emacs-where-the-checkout-can-be-reached ()
   (t3-files-test--with nil
-    (let ((dir (file-name-as-directory (file-truename (make-temp-file "t3-mapped" t)))))
+    (let* ((dir (file-name-as-directory (file-truename (make-temp-file "t3-mapped" t))))
+           ;; Emacs remembers the project; keep that out of the user's own list.
+           (project-list-file (expand-file-name "projects.eld" dir)) (project--list 'unset))
       (unwind-protect
           (t3-files-test--in-shell
             (with-temp-file (expand-file-name "here.txt" dir) (insert "needle here\n"))
