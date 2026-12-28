@@ -1188,6 +1188,7 @@ While the agent works, name what each submit key does: steer or queue."
     (define-key map (kbd "M-p") #'t3-shell-viewport-compose-previous-input)
     (define-key map (kbd "M-n") #'t3-shell-viewport-compose-next-input)
     (define-key map (kbd "M-r") #'t3-shell-recall-input)
+    (define-key map (kbd "C-c M-y") #'t3-shell-links-yank)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
     (define-key map (kbd "C-c C-v") #'t3-shell-set-model)
     (define-key map (kbd "C-c C-t") #'t3-shell-set-effort)

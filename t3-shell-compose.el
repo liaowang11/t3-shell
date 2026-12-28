@@ -600,12 +600,14 @@ After an empty item, end the list instead.  Pasted text is left alone."
 
 (defun t3-shell-yank (&optional arg)
   "Attach the image on the clipboard, or `yank' when it holds text or no image.
+A yanked T3 thread link or reference becomes a reference the send carries.
 ARG is as in `yank'.  From the transcript it goes to the end of the prompt."
   (interactive "P" t3-shell-mode t3-shell-viewport-compose-mode)
   (unless (and (null arg) (display-graphic-p) (not (t3-shell-compose--clipboard-text-p))
                (condition-case nil (progn (t3-shell-paste-image) t) (user-error nil)))
     (when (and t3-shell--input-start (< (point) t3-shell--input-start)) (goto-char (point-max)))
-    (yank arg)))
+    (yank arg)
+    (unless arg (t3-shell-links-adopt-yank (mark t) (point)))))
 (put 't3-shell-yank 'delete-selection 'yank)
 
 (defun t3-shell-compose-drop (uri _action)

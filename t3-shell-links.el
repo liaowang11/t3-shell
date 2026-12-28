@@ -15,6 +15,7 @@
 ;;   the head of the prompt.
 ;; * Paste: `t3-shell-links-yank' pastes the last kill, turning copied T3 thread links and
 ;;   references into context references; the send then carries them as `threadReferences'.
+;;   `t3-shell-links-adopt-yank' does the same to text that C-y has just pasted.
 ;; * Open: `t3-shell-links-open' opens a T3 thread link (on the server it names, when that
 ;;   server is connected), a new-thread prompt link (as an unsent draft), or an assistant
 ;;   quote (paging older history in until the quoted text is on screen).
@@ -397,6 +398,38 @@ A reference RECORDS resolve reads @TITLE; any other is stock's dashed
     `((threadReferences . ,(vconcat (mapcar #'t3-shell-json-ready records))))))
 
 (add-hook 't3-shell-compose-params-functions #'t3-shell-links--references-params)
+
+(defun t3-shell-links-adopt-yank (start end)
+  "Turn T3 thread links and references just yanked from START to END to context.
+T3 says what they name; until then, without a connection, or when the text
+changed meanwhile, it stays as yanked."
+  (let* ((text (buffer-substring-no-properties start end))
+         (session (t3-shell-links--buffer-session (current-buffer)))
+         (env (and session (t3-shell-session-env session))))
+    (when (and (string-match-p (concat "t3-context://v1/\\|t3-thread://v[12]/"
+                                       "\\|\\(?:t3code://\\|https://app\\.t3\\.codes/\\)threads/")
+                               text)
+               ;; Text from another prompt here brings its references along.
+               (not (t3-shell-links-records (buffer-substring start end)))
+               env (eq (t3-shell-env-state env) 'connected))
+      (let ((html (t3-shell-links--kill-html (current-kill 0 t)))
+            (start (copy-marker start))
+            (end (copy-marker end)))
+        (t3-shell-request
+         env "paste-thread-context" `((text . ,text) ,@(when html `((html . ,html))))
+         (lambda (result _failure)
+           (when-let* (((buffer-live-p (marker-buffer start)))
+                       (records (alist-get 'records result)))
+             (with-current-buffer (marker-buffer start)
+               (save-restriction
+                 (widen)
+                 (when (and t3-shell--input-start (>= start t3-shell--input-start)
+                            (equal text (buffer-substring-no-properties start end)))
+                   (delete-region start end)
+                   (t3-shell-links--insert-reference (current-buffer) (marker-position start)
+                                                     (alist-get 'text result) records)))))
+           (set-marker start nil)
+           (set-marker end nil)))))))
 
 (defun t3-shell-links-yank (&optional callback)
   "Paste the last kill into the prompt, keeping T3 thread references.

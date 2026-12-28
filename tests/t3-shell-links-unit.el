@@ -1191,4 +1191,55 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (should-not requests)
       (should-not kill-ring))))
 
+;; C-y pastes at once; T3's answer then turns the pasted text into the reference.
+(ert-deftest t3-shell-links-plain-yank-takes-a-reference-with-its-context ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((record '((kind . "thread") (contextId . "c1") (environmentId . "e1") (threadId . "src") (title . "Source")))
+           (link "https://app.t3.codes/threads/e1/src") (ref "[Source](t3-context://v1/thread/c1)")
+           later
+           (shell (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection)))
+           (compose (with-current-buffer shell (t3-shell-viewport-compose))))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method params &optional callback _timeout)
+                   (push (cons method params) requests)
+                   (setq later callback))))
+        (unwind-protect
+            (dolist (buffer (list compose shell))
+              (with-current-buffer buffer
+                (goto-char (point-max))
+                (insert "See ")
+                (t3-shell-links--kill link "<fragment>")
+                (call-interactively (key-binding (kbd "C-y")))
+                (should (equal (concat "See " link) (t3-shell-links-unit--input buffer)))
+                (should (equal `("paste-thread-context" (text . ,link) (html . "<fragment>")) (car requests)))
+                (insert " now")
+                (funcall later `((text . ,ref) (records ,record)) nil)
+                (should (equal (concat "See " ref " now") (t3-shell-links-unit--input buffer)))
+                (should (equal (list record) (t3-shell-links-records (buffer-string))))
+                (should (= (point) (point-max)))
+                ;; Pasted text that changed meanwhile, and a failure, stay as they are.
+                (t3-shell--set-input "")
+                (call-interactively (key-binding (kbd "C-y")))
+                (goto-char (+ 5 t3-shell--input-start)) (insert "X")
+                (funcall later `((text . ,ref) (records ,record)) nil)
+                (should (equal "httpsX://app.t3.codes/threads/e1/src" (t3-shell-links-unit--input buffer)))
+                (t3-shell--set-input "")
+                (goto-char (point-max))
+                (call-interactively (key-binding (kbd "C-y")))
+                (funcall later nil "T3 said no")
+                (should (equal link (t3-shell-links-unit--input buffer)))
+                ;; Other text asks T3 nothing, and neither does a server that is away.
+                (setq requests nil)
+                (t3-shell--set-input "")
+                (kill-new "https://example.com/threads/e1/src")
+                (call-interactively (key-binding (kbd "C-y")))
+                (setf (t3-shell-env-state env) 'disconnected)
+                (t3-shell-links--kill link "<fragment>")
+                (call-interactively (key-binding (kbd "C-y")))
+                (setf (t3-shell-env-state env) 'connected)
+                (should-not requests)
+                (t3-shell--set-input "")))
+          (kill-buffer compose))))))
+
 ;;; t3-shell-links-unit.el ends here

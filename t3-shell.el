@@ -58,6 +58,7 @@
 (autoload 't3-shell-links-copy "t3-shell-links" nil t)
 (autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
+(autoload 't3-shell-links-adopt-yank "t3-shell-links")
 (autoload 't3-shell-links-quote "t3-shell-links" nil t)
 (autoload 't3-shell-links-reply "t3-shell-links" nil t)
 (autoload 't3-shell-links-bookmark-jump "t3-shell-links")
