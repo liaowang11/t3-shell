@@ -3,6 +3,7 @@
 import { PROJECT_SEARCH_CONTENTS_QUERY_MAX_LENGTH, type ProjectReadFileResult, WS_METHODS } from "@t3tools/contracts";
 import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import type * as Effect from "effect/Effect";
+import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { rename, rm } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -91,7 +92,7 @@ export async function saveFile({ client, run, error }: FileAccess, { cwd, path, 
 /** Write the body of RESPONSE to DESTINATION, which keeps its old content until all of it is there. */
 export async function saveDownload(response: Response, destination: string) {
   if (!response.ok || !response.body) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
-  const partial = `${destination}.${process.pid}.part`;
+  const partial = `${destination}.${randomUUID()}.part`;
   try {
     await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(partial, { flags: "wx" }));
     await rename(partial, destination);
