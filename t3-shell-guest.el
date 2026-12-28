@@ -108,7 +108,8 @@ Read which one with PROMPT when there are several."
                         ;; Only a message that is sent runs something there.
                         (when (equal decision "send")
                           (list (t3-shell-session-project-id session) (t3-shell--context-workspace session)
-                                (alist-get 'branch (t3-shell-session-thread session)))))))
+                                (alist-get 'branch (t3-shell-session-thread session))
+                                (t3-shell--checkout-branch session))))))
          (before (funcall place))
          (index 0)
          (choices (mapcar (lambda (message) (cons (format "%d. %s" (cl-incf index) (t3-shell-guest--label message)) message))

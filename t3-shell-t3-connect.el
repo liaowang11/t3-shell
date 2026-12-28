@@ -88,7 +88,12 @@ The helper runs only while something is asked."
                                                   ;; The wait for a new helper has marked it as connecting.
                                                   (setf (t3-shell-env-state env) 'disconnected
                                                         (t3-shell-env-handshake-in-flight env) nil)
-                                                  (if failure (funcall finish nil failure) (funcall send))))
+                                                  ;; A sign-in or list dropped meanwhile is not worth asking; a sign-out
+                                                  ;; still has a file to delete.
+                                                  (if (or failure (not (or (= generation t3-shell-t3-connect--generation)
+                                                                           (equal method "sign-out"))))
+                                                      (funcall finish nil failure)
+                                                    (funcall send))))
                   (error (funcall finish nil (t3-shell--helper-start-failure err)) 'failed))))
     (unless (memq start '(updating failed)) (funcall send))))
 

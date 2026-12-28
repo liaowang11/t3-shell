@@ -124,6 +124,15 @@
         (should-error (t3-shell-guest-send) :type 'user-error)
         (should-not calls)))))
 
+(ert-deftest t3-shell-guest-choice-notices-another-branch-in-the-checkout ()
+  "The thread's record names the old branch until its next turn."
+  (t3-guest-test--with (list (t3-guest-test--message "g1" "Try tabs") (t3-guest-test--message "g2" "Or not"))
+    (setq t3-shell--branch "main")
+    (cl-letf (((symbol-function 't3-shell-read-choice)
+               (lambda (&rest _) (with-current-buffer shell (setq t3-shell--branch "hotfix")) "2. Or not")))
+      (should-error (t3-shell-guest-send) :type 'user-error)
+      (should-not calls))))
+
 (ert-deftest t3-shell-guest-choice-is-for-the-branch-it-was-made-on ()
   (dolist (decision '(t3-shell-guest-send t3-shell-guest-dismiss))
     (dolist (key '(branch projectId))

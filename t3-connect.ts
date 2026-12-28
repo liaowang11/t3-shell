@@ -36,6 +36,12 @@ const decodeTokens = Schema.decodeUnknownSync(Schema.Struct({ access_token: Sche
 const decodeMachines = Schema.decodeUnknownSync(Schema.toCodecJson(RelayListEnvironmentsResponse));
 
 let signingIn: { readonly settings: Settings; readonly deviceCode: string; interval: number; readonly until: number; readonly ended: AbortController } | undefined;
+// The last sign-in begun, also while its code is not here yet.
+let attempt: AbortController | undefined;
+export const endConnectSignIn = () => {
+  attempt?.abort();
+  attempt = signingIn = undefined;
+};
 // The listings under way, which a sign-out ends.
 const listings = new Set<AbortController>();
 
@@ -148,10 +154,10 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
   switch (method) {
     case "t3-connect-sign-in": {
       const settings = readSettings(params, fail);
-      signingIn?.ended.abort();
-      signingIn = undefined;
-      const ended = new AbortController();
+      endConnectSignIn();
+      const ended = attempt = new AbortController();
       const answer = await post(settings, "/oauth/device_authorization", { scope: CONNECT_OAUTH_SCOPES.join(" ") }, ended.signal);
+      if (ended.signal.aborted) throw fail("The sign-in to T3 Connect was cancelled.", "cancelled");
       if (answer === undefined || answer.status >= 500) throw fail("T3 Connect could not be reached. Check your connection.");
       if (answer.status >= 400) throw fail(refusal(answer.status, answer.body));
       let code: ReturnType<typeof decodeCode>;
@@ -202,8 +208,7 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
       }
     }
     case "t3-connect-cancel":
-      signingIn?.ended.abort();
-      signingIn = undefined;
+      endConnectSignIn();
       return null;
     case "t3-connect-machines": {
       if (await readPrivateFile(file) === null) throw signedOut(fail);
@@ -237,7 +242,7 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
         return { identity: saved.identity, signIn: saved.signIn, machines: await Promise.all(machines.map(async ({ environmentId: id, label, endpoint }) => {
           let url: string | null = null;
           try {
-            url = assertAllowedOrigin(new URL(endpoint.httpBaseUrl).origin, false);
+            url = assertAllowedOrigin(endpoint.httpBaseUrl, false);
           } catch { /* No address a pairing code may go to. */ }
           return { id, label, url, paired: url !== null && await paired(url) === id, server: servers.find((server) => server.id === id)?.url ?? null };
         })) };
@@ -246,8 +251,7 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
       }
     }
     case "t3-connect-sign-out": {
-      signingIn?.ended.abort();
-      signingIn = undefined;
+      endConnectSignIn();
       for (const ended of listings) ended.abort();
       const wanted = text(params, "signIn");
       return { signedOut: await locked(async () => {

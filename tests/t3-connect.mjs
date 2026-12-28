@@ -17,8 +17,10 @@ async function scenario(name, options, body) {
   const file = join(authDir, "t3-connect.json");
   const helpers = [];
   const said = [];
+  let child;
   const open = () => {
     const helper = startHelper();
+    child = helper.child;
     helpers.push(helper);
     helper.child.stdout.on("data", (chunk) => said.push(String(chunk)));
     return (method, params = {}) => helper.request(`t3-connect-${method}`, { ...fake.settings, authDir, ...params });
@@ -30,7 +32,7 @@ async function scenario(name, options, body) {
     return { start: start.result, end: await request("wait") };
   };
   try {
-    await body({ fake, ask, open, signIn, authDir, file, saved: async () => JSON.parse(await readFile(file, "utf8")),
+    await body({ fake, ask, child, open, signIn, authDir, file, saved: async () => JSON.parse(await readFile(file, "utf8")),
       signedIn: () => stat(file).then(() => true, () => false) });
     for (const secret of fake.secrets) assert.ok(!said.join("").includes(secret), "no token or device code reaches Emacs");
     assert.ok(!said.join("").includes("PRIVATE"), "no raw server text reaches Emacs");
@@ -125,6 +127,40 @@ await scenario("A cancelled sign-in stores nothing, also when the approval was o
     assert.ok(fake.polls.length <= polls + 1, "it stops asking");
     assert.equal(await signedIn(), false);
     assert.match((await ask("wait")).error, /No sign-in/);
+  });
+
+for (const [what, next] of [["cancelled", "cancel"], ["ended by a sign-out", "sign-out"], ["replaced", undefined]]) {
+  await scenario(`A sign-in ${what} before its code is there leaves the next one alone.`, {}, async ({ fake, ask, signIn, signedIn }) => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    let first = true, reached = false;
+    fake.hold = async (kind) => { if (kind === "device" && first) { first = false; reached = true; await gate; } };
+    const slowOne = ask("sign-in");
+    await until(() => reached);
+    if (next) assert.equal((await ask(next)).error, undefined);
+    const start = await ask("sign-in");
+    assert.equal(start.error, undefined);
+    release();
+    assert.equal((await slowOne).errorCode, "cancelled");
+    assert.equal((await ask("wait")).error, undefined);
+    assert.ok(await signedIn());
+  });
+}
+
+await scenario("A sign-in under way does not keep the helper of an Emacs that is gone.", { answers: ["authorization_pending"] }, async ({ fake, ask, child }) => {
+  await ask("sign-in");
+  void ask("wait").catch(() => {});
+  await until(() => fake.polls.length > 0);
+  child.stdin.end();
+  await until(() => child.exitCode === 0);
+});
+
+await scenario("A machine whose address is more than an origin gets no pairing code.",
+  { machines: ["https://relay.example.invalid/env/1", "https://ana:pw@desk.example.invalid/", "https://desk.example.invalid/?a=1", "https://desk.example.invalid/"]
+    .map((url, index) => ({ id: `env-${index}`, label: "Desk", url })) },
+  async ({ ask, signIn }) => {
+    await signIn();
+    assert.deepEqual((await ask("machines")).result.machines.map(({ url }) => url), [null, null, null, "https://desk.example.invalid"]);
   });
 
 await scenario("Settings are checked before anything is asked.", {}, async ({ fake, ask, signIn }) => {
