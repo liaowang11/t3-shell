@@ -1385,8 +1385,8 @@ Avoid copying the draft on redisplay."
 (defun t3-shell--update-busy-hint ()
   "Show what the submit keys do below a busy prompt, or an empty one that resumes.
 It is never in the editable text."
-  (if-let* ((actions (or (t3-shell--busy-key-actions)
-                         (and (t3-shell-agent-empty-prompt-resumes-p t3-shell--session) 'resume)))
+  (if-let* ((actions (if (t3-shell-agent-empty-prompt-resumes-p t3-shell--session) 'resume
+                       (t3-shell--busy-key-actions)))
             ((t3-shell--in-input-p))
             ((not (t3-shell--slash-input-p))))
       (progn
@@ -1492,12 +1492,13 @@ prompt, this saves the edit."
         (if (string-empty-p question)
             (progn (t3-shell--set-input "") (t3-shell-side-chat))
           (let ((composition (t3-shell-compose-take)))
-            (t3-shell-session-call
-             session "side-chat-create"
-             `((text . ,question) ,@(t3-shell-compose-params composition))
-             (lambda (result failure)
-               (t3-shell-compose-settle buffer composition failure)
-               (funcall (t3-shell-lifecycle--open-result session) result failure)))))))
+            (t3-shell--or-settle buffer composition
+              (t3-shell-session-call
+               session "side-chat-create"
+               `((text . ,question) ,@(t3-shell-compose-params composition))
+               (lambda (result failure)
+                 (t3-shell-compose-settle buffer composition failure)
+                 (funcall (t3-shell-lifecycle--open-result session) result failure))))))))
      (builtin (t3-shell--set-input "") (t3-shell-compose-run-builtin builtin))
      (t
       (when (and (string-blank-p raw) (null t3-shell-compose--files)) (user-error "Type a prompt first"))
@@ -2151,11 +2152,13 @@ The current model is the default.  T3's model pickers list favorites first."
     (t3-shell--options
      (lambda (options)
        (let* ((session t3-shell--session)
+              (env (t3-shell-session-check-server session))
               (model (t3-shell-read-model "Add or remove favorite model" (alist-get 'models options)
                                           (car (t3-shell--settings session))))
-              ;; Another server can take its place during the question.
-              (env (t3-shell-session-check-server session))
               (favorite (not (t3-shell-truthy (alist-get 'favorite model)))))
+         ;; During the question another server can take its place, or the draft move to one.
+         (unless (eq env (t3-shell-session-check-server session))
+           (user-error "This draft moved to another server; its favorites did not change"))
          (t3-shell-request
           env "model-favorite" `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))
                                  (favorite . ,(if favorite t :false)))

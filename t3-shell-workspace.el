@@ -46,18 +46,26 @@
   (seq-filter (lambda (session) (and (eq env (t3-shell-session-env session)) (equal id (t3-shell-session-thread-id session))))
               t3-shell--sessions))
 
+(defun t3-shell-workspace--held-p (env id)
+  "Non-nil while T3 changes the checkout of thread ID on ENV."
+  (seq-some (lambda (thread) (and (eq (car thread) env) (equal (cdr thread) id))) t3-shell-workspace--changing))
+
 (defun t3-shell-workspace-changing-p (session)
   "Non-nil while T3 changes the checkout of SESSION's thread or draft."
   (let ((shell (t3-shell-session-buffer session)) (id (t3-shell-session-thread-id session)))
     (or (and (buffer-live-p shell) (buffer-local-value 't3-shell-lifecycle--changing-ref shell))
-        (and id (seq-some (lambda (thread) (and (eq (car thread) (t3-shell-session-env session)) (equal (cdr thread) id)))
-                          t3-shell-workspace--changing)))))
+        (and id (t3-shell-workspace--held-p (t3-shell-session-env session) id)))))
+
+(defun t3-shell-workspace--check-free (env id)
+  "Signal a `user-error' while thread ID's checkout, or a prompt for it, moves.\nIts server is ENV."
+  (when (t3-shell-workspace--held-p env id) (user-error "Wait for the checkout to change"))
+  (mapc #'t3-shell-workspace--check-still (t3-shell-workspace--sessions env id)))
 
 (defun t3-shell-workspace--hold (env id change)
   "Hold the prompts of thread ID on ENV while CHANGE runs.
 CHANGE is called with a function that ends the hold.  Refuse when a prompt is
 on its way, or another change."
-  (dolist (session (t3-shell-workspace--sessions env id)) (t3-shell-workspace--check-still session))
+  (t3-shell-workspace--check-free env id)
   (let* ((thread (cons env id))
          (release (lambda () (setq t3-shell-workspace--changing (delq thread t3-shell-workspace--changing)))))
     (push thread t3-shell-workspace--changing)
@@ -72,30 +80,32 @@ on its way, or another change."
               (and (buffer-live-p shell) (> (buffer-local-value 't3-shell-compose--sending shell) 0)))
       (user-error "Wait until T3 has your prompt"))))
 
-(defun t3-shell-workspace--thread (env id)
-  "What is known now of thread ID on ENV, or nil."
+(defun t3-shell-workspace--thread (env id &optional row)
+  "What is known now of thread ID on ENV, or nil.
+ROW stands in for an older settled thread, which only the page that lists it knows."
   (or (seq-some (lambda (session) (and (t3-shell-session-opened session) (t3-shell-session-thread session)))
                 (t3-shell-workspace--sessions env id))
-      (t3-shell-row env id)))
+      (t3-shell-row env id) row))
 
-(defun t3-shell-workspace--place (env id)
-  "Where thread ID on ENV runs: its server, project, worktree and the folder."
-  (when-let* ((thread (t3-shell-workspace--thread env id)))
+(defun t3-shell-workspace--place (env id &optional row)
+  "Where thread ID on ENV runs: its server, project, worktree and the folder.
+ROW is as in `t3-shell-workspace--thread'."
+  (when-let* ((thread (t3-shell-workspace--thread env id row)))
     (list (t3-shell-env-id env) (alist-get 'projectId thread) (t3-shell-string (alist-get 'worktreePath thread))
           (alist-get 'workspaceRoot (t3-shell-project env (alist-get 'projectId thread))))))
 
-(defun t3-shell-workspace--stay (env id &optional session)
+(defun t3-shell-workspace--stay (env id &optional session row)
   "Return a function that refuses once thread ID on ENV is elsewhere.
 A question about a thread takes a while to answer; call it after each one.
 With SESSION, whose shell asks, that shell must stay open and what is known of
-its missing folder must stay the same."
-  (let ((place (t3-shell-workspace--place env id))
+its missing folder must stay the same.  ROW is as in `t3-shell-workspace--thread'."
+  (let ((place (t3-shell-workspace--place env id row))
         (shell (and session (t3-shell-session-buffer session)))
         (folder (and session (t3-shell-workspace-missing session) (t3-shell-session-folder session))))
     (lambda ()
       (when (and shell (not (buffer-live-p shell))) (user-error "This thread's shell is closed"))
       (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
-      (unless (and place (equal place (t3-shell-workspace--place env id))
+      (unless (and place (equal place (t3-shell-workspace--place env id row))
                    (or (null folder) (equal folder (t3-shell-session-folder session))))
         (user-error "This thread's project or checkout changed meanwhile")))))
 
@@ -175,13 +185,17 @@ uncommitted changes."
                       (format "You have uncommitted changes.  They move to %s, or stop the switch if they conflict.  Switch? "
                               branch))
                 (funcall stay)))
-      (t3-shell-workspace--change
-       session "restore-branch"
-       `((checkout . ,checkout) (current . ,current) (branch . ,branch) ,@(and dirty '((dirty . t))))
-       (lambda (result failure)
-         (if failure (message "T3: %s" failure)
-           (t3-shell-workspace--set-branch session (alist-get 'refName result))
-           (message "Back on %s" (alist-get 'refName result))))))))
+      (let* ((env (t3-shell-session-env session)) (id (t3-shell-session-thread-id session))
+             (place (t3-shell-workspace--place env id)))
+        (t3-shell-workspace--change
+         session "restore-branch"
+         `((checkout . ,checkout) (current . ,(or current :null)) (branch . ,branch) ,@(and dirty '((dirty . t))))
+         (lambda (result failure)
+           (if failure (message "T3: %s" failure)
+             (let ((now (alist-get 'refName result)))
+               ;; The thread can run elsewhere by now.
+               (t3-shell-workspace--set-branch session (and (equal place (t3-shell-workspace--place env id)) now))
+               (message "Back on %s" now)))))))))
 
 ;;;; Another branch or checkout
 
@@ -205,7 +219,9 @@ FAILURE), and is not called when you decline."
                  (funcall stay)
                  (when (yes-or-no-p (format "\"%s\" is working in this checkout.  Change its branch anyway? " title))
                    (funcall stay)
-                   (t3-shell-workspace--change session method (append params '((busy . t))) callback))))
+                   (t3-shell-workspace--change session method (append (assq-delete-all 'busy (copy-sequence params))
+                                                                         ;; The answer is about this turn, not one after it.
+                                                                         `((busy . ,(alist-get 'turn result)))) callback))))
             (funcall callback result failure))))))))
 
 (defun t3-shell-workspace--changed (session callback)
@@ -312,10 +328,11 @@ CALLBACK, when given, receives (BRANCH FAILURE)."
       (setf (t3-shell-session-folder session) (cons (car folder) 'present)))
     (t3-shell-workspace--set-branch session nil)))
 
-(defun t3-shell-workspace--relocate (env id method params done)
+(defun t3-shell-workspace--relocate (env id method params done &optional row)
   "Give thread ID on ENV another place with METHOD and PARAMS.
-Its prompts wait meanwhile.  DONE receives the result."
-  (let ((thread (t3-shell-workspace--thread env id)))
+Its prompts wait meanwhile.  DONE receives the result.  ROW is as in
+`t3-shell-workspace--thread'."
+  (let ((thread (t3-shell-workspace--thread env id row)))
     (t3-shell-workspace--hold
      env id
      (lambda (release)
@@ -330,9 +347,10 @@ Its prompts wait meanwhile.  DONE receives the result."
             (t3-shell-workspace--moved env id)
             (funcall done result))))))))
 
-(defun t3-shell-workspace--move (env id target stay)
+(defun t3-shell-workspace--move (env id target stay &optional row)
   "Move thread ID on ENV to TARGET, a destination of T3's threads.moveWorkspace.
-STAY refuses once the thread is elsewhere."
+STAY refuses once the thread is elsewhere.  ROW is as in
+`t3-shell-workspace--thread'."
   (funcall stay)
   (t3-shell-workspace--relocate
    env id "thread-move-workspace" `((target . ,target))
@@ -342,7 +360,8 @@ STAY refuses once the thread is elsewhere."
        (pcase (alist-get 'type target)
          ("scratch" (message "This thread now runs without a project, in %s" folder))
          ("project-directory" (message "Project %s and all its threads now use %s" project folder))
-         (_ (message "This thread now runs in %s, in %s" project folder)))))))
+         (_ (message "This thread now runs in %s, in %s" project folder)))))
+   row))
 
 (defun t3-shell-workspace-move-to-project (env row &optional session)
   "Choose the project that the thread ROW of ENV belongs to, or none.
@@ -352,9 +371,9 @@ the shell that asks, if one does."
     (user-error (if (t3-shell-workspace--able-p env 'workspaceMoves) "This thread cannot change projects"
                   "This T3 server cannot move threads between projects")))
   (t3-shell-workspace--check-idle row)
-  (dolist (session (t3-shell-workspace--sessions env (alist-get 'id row))) (t3-shell-workspace--check-still session))
+  (t3-shell-workspace--check-free env (alist-get 'id row))
   (let* ((id (alist-get 'id row))
-         (stay (t3-shell-workspace--stay env id session))
+         (stay (t3-shell-workspace--stay env id session row))
          (project (alist-get 'projectId row))
          (in-root (not (t3-shell-string (alist-get 'worktreePath row))))
          (none (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project))))
@@ -369,7 +388,7 @@ the shell that asks, if one does."
                                                 (if (cdr target) (t3-shell-project-name env (cdr target)) "no project"))))
       (t3-shell-workspace--move env id
                                 (if (cdr target) `((type . "project") (projectId . ,(cdr target))) '((type . "scratch")))
-                                stay))))
+                                stay row))))
 
 (defun t3-shell-workspace-promote (env row)
   "Make the folder of the thread ROW of ENV, which has no project, a project."
@@ -377,7 +396,8 @@ the shell that asks, if one does."
     (user-error "Only a thread without a project, in its own folder, can become one"))
   (t3-shell-workspace--check-idle row)
   (t3-shell-workspace--relocate env (alist-get 'id row) "project-promote" nil
-                                (lambda (_) (message "\"%s\" is a project now" (alist-get 'title row)))))
+                                (lambda (_) (message "\"%s\" is a project now" (alist-get 'title row)))
+                                row))
 
 (defun t3-shell-workspace--row (session)
   "SESSION's row, which says more than the open thread, or its thread."
@@ -519,6 +539,7 @@ A thread in its project's folder changes the folder of the whole project."
   "Browse the folders of server ENV from PATH; call USE with the chosen one.
 WHAT says in the prompt what the folder is for.  STAY refuses once the thread
 is elsewhere."
+  (funcall stay)
   (t3-shell-request
    env "project-browse" `((path . ,path))
    (lambda (listing failure)

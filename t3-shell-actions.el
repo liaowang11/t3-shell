@@ -406,7 +406,7 @@ identifies the targets.
      `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
    ;; The last element names what is acted on: a choice made for one goal or turn
    ;; does not go to the next.
-   (when-let* ((run (and s (t3-shell-agent-resumable-run s))))
+   (when-let* ((run (and s (not (t3-shell-workspace-missing s)) (t3-shell-agent-resumable-run s))))
      `(("Resume the stopped turn" t3-shell-resume-turn nil nil ,run)))
    (when-let* ((goal (and s (t3-shell-agent-goal s))) (objective (alist-get 'objective goal)))
      (append (when (t3-shell-agent-goal-can-p s 'canResume)

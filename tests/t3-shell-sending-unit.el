@@ -149,7 +149,15 @@ Timers wait in `timers', newest first, each (SECONDS . THUNK)."
       (should-not (t3-shell-sending-p session))
       ;; It can go out again.
       (t3-shell-send-input)
-      (should (equal "Keep me" (alist-get 'text (nth 1 (t3-sending-test--sent calls))))))))
+      (should (equal "Keep me" (alist-get 'text (nth 1 (t3-sending-test--sent calls)))))))
+  ;; As /side in a started thread.
+  (t3-sending-test--with "t1"
+    (t3-shell--set-input "/side keep this")
+    (let ((t3-shell-compose-params-functions (list (lambda (_) (user-error "No")))))
+      (should-error (t3-shell-send-input) :type 'user-error))
+    (should-not (t3-sending-test--sent calls))
+    (should (equal "/side keep this" (t3-shell--input)))
+    (should (= 0 t3-shell-compose--sending))))
 
 (ert-deftest t3-shell-sending-queued-prompt-becomes-its-card ()
   (t3-sending-test--with "t1"
