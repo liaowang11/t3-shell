@@ -11,6 +11,7 @@
 (require 't3-shell-browser-watch)
 (require 't3-shell-connections)
 (require 't3-shell-pull-request)
+(require 't3-shell-issue)
 
 (defconst t3-shell-command-scope-unit--commands
   '(t3-shell-consult-line t3-shell-consult-imenu
@@ -25,6 +26,7 @@
     t3-shell-pull-request-files t3-shell-pull-request-review
     t3-shell-pull-request-ask t3-shell-pull-request-checkout t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts
     t3-shell-forge-switch-server t3-shell-thread-pull-requests t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers t3-shell-pull-request-set-labels
+    t3-shell-thread-issues t3-shell-issue-link t3-shell-issue-work t3-shell-issue-set-assignees
     t3-shell-pull-diff-comment t3-shell-pull-diff-remove-comment t3-shell-pull-diff-goto-source t3-shell-pull-diff-browse)
   "Commands that only work in particular buffers.")
 

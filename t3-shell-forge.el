@@ -8,6 +8,7 @@
 (autoload 't3-shell-pull-request-review "t3-shell-pull-request" nil t)
 (autoload 't3-shell-pull-request-edit "t3-shell-pull-request" nil t)
 (autoload 't3-shell-pull-request-insert-pending "t3-shell-pull-request")
+(autoload 't3-shell-issue-insert-links "t3-shell-issue")
 
 (defvar-local t3-shell-forge--kind 'pr)
 (defvar-local t3-shell-forge--rows nil)
@@ -20,14 +21,20 @@
 (defvar-local t3-shell-forge--involvement "all")
 (defvar-local t3-shell-forge--query nil)
 (defvar-local t3-shell-forge--filters nil
-  "What else a list of pull requests is narrowed by, an alist as T3 takes it.
-Its keys are `author', `labels' (a list), `draft', `review' and `checks'.")
+  "What else this list is narrowed by, an alist as T3 takes it.
+Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
+(defvar-local t3-shell-forge--scopes nil
+  "The repositories and trackers that a list of issues covers.")
 (defvar-local t3-shell-forge--ref nil)
 (defvar-local t3-shell-forge--detail nil)
 (defvar-local t3-shell-forge--source nil)
 (defvar-local t3-shell-forge--writing nil)
 (defvar-local t3-shell-forge--unfolded nil
   "The ids of the resolved review threads whose comments are shown.")
+
+(defun t3-shell-forge--noun ()
+  "What this buffer shows, for the user."
+  (if (eq t3-shell-forge--kind 'pr) "pull request" "issue"))
 
 (defun t3-shell-forge--reference (row)
   "The exact target on its original host, independent of its display label."
@@ -58,6 +65,7 @@ Its keys are `author', `labels' (a list), `draft', `review' and `checks'.")
       (puthash (t3-shell-forge--reference row) row known))
     (setq t3-shell-forge--cursors (alist-get 'nextCursors result)
           t3-shell-forge--problems (list (assq 'errors result) (assq 'truncated result))
+          t3-shell-forge--scopes (or (alist-get 'scopes result) t3-shell-forge--scopes)
           t3-shell-forge--rows (sort (hash-table-values known)
                                      :key (lambda (row) (list (alist-get 'updatedAt row) (t3-shell-forge--label row)))
                                      :reverse t :in-place t))
@@ -100,11 +108,7 @@ problems of every page: T3 reports each only with the page it met it on."
    (format "%s-list" t3-shell-forge--kind)
    `((state . ,t3-shell-forge--state) (involvement . ,t3-shell-forge--involvement) (limit . 50)
      ,@(when t3-shell-forge--query `((query . ,t3-shell-forge--query)))
-     ,@(when t3-shell-forge--filters
-         `((filters . ,(mapcar (pcase-lambda (`(,key . ,value))
-                                 ;; Each label must match; T3 takes groups of which one must.
-                                 (cons key (if (eq key 'labels) (vconcat (mapcar #'vector value)) value)))
-                               t3-shell-forge--filters))))
+     ,@(t3-shell-forge--filter-params)
      ,@(when cursors `((cursors . ,cursors))))
    (lambda (result)
      (let ((all (append `((entries . ,(append (alist-get 'entries before) (alist-get 'entries result) nil))
@@ -147,32 +151,56 @@ problems of every page: T3 reports each only with the page it met it on."
   (t3-shell-forge--query))
 
 (defconst t3-shell-forge--filter-kinds
-  '((author . "Author") (labels . "Label") (draft . "Draft") (review . "Review") (checks . "Checks"))
+  '((pr (author . "Author") (labels . "Label") (draft . "Draft") (review . "Review") (checks . "Checks"))
+    (issue (labels . "Label") (assignee . "Assignee") (sort . "Sort") (projectId . "Project")))
   "The keys of `t3-shell-forge--filters' and their names, in menu order.")
 
-(defun t3-shell-forge--filter-text (value)
-  "VALUE of a filter as it is shown."
-  (if (listp value) (string-join value "+") value))
+(defun t3-shell-forge--filter-params ()
+  "What this list is narrowed by, as T3 takes it."
+  (when t3-shell-forge--filters
+    (if (eq t3-shell-forge--kind 'issue)
+        (mapcar (pcase-lambda (`(,key . ,value)) (cons key (if (eq key 'labels) (vconcat value) value))) t3-shell-forge--filters)
+      `((filters . ,(mapcar (pcase-lambda (`(,key . ,value))
+                              ;; Each label must match; T3 takes groups of which one must.
+                              (cons key (if (eq key 'labels) (vconcat (mapcar #'vector value)) value)))
+                            t3-shell-forge--filters))))))
+
+(defun t3-shell-forge--filter-text (key)
+  "The filter KEY as it is shown."
+  (let ((value (alist-get key t3-shell-forge--filters)))
+    (cond ((null value) (if (eq key 'sort) "updated" "any"))
+          ((eq key 'projectId) (t3-shell-project-name t3-shell-dashboard--env value))
+          ((listp value) (string-join value "+"))
+          (t value))))
 
 (defun t3-shell-forge--filter-line ()
   "What this list is filtered by, for its header line."
   (if (null t3-shell-forge--filters) ""
     (string-replace "%" "%%"
                     (concat "    filtered: "
-                            (mapconcat (pcase-lambda (`(,key . ,name))
-                                         (concat (downcase name) " " (t3-shell-forge--filter-text (alist-get key t3-shell-forge--filters))))
-                                       (seq-filter (lambda (kind) (assq (car kind) t3-shell-forge--filters)) t3-shell-forge--filter-kinds) ", ")))))
+                            (mapconcat (pcase-lambda (`(,key . ,name)) (concat (downcase name) " " (t3-shell-forge--filter-text key)))
+                                       (seq-filter (lambda (kind) (assq (car kind) t3-shell-forge--filters))
+                                                   (alist-get t3-shell-forge--kind t3-shell-forge--filter-kinds)) ", ")))))
 
 (defun t3-shell-forge--set-filter (key value)
-  "Narrow this list of pull requests to VALUE of KEY, or not by KEY if nil."
+  "Narrow this list to VALUE of KEY, or not by KEY if nil."
   (setf (alist-get key t3-shell-forge--filters nil t) value)
   (t3-shell-forge--query))
 
+(defun t3-shell-forge--filter-scopes ()
+  "The scopes whose labels and people a filter of issues can name."
+  (or t3-shell-forge--scopes
+      ;; T3 may not name them; its rows do.
+      (seq-uniq (mapcar (lambda (row) (mapcar (lambda (key) (assq key row)) '(projectId tracker host scope))) t3-shell-forge--rows)
+                (lambda (a b) (equal (cdr a) (cdr b))))))
+
 (defun t3-shell-forge--read-filter-option (key)
-  "Fetch and offer the values the filter KEY, `author' or `labels', can have."
-  (let ((list (current-buffer)))
+  "Fetch and offer the values the filter KEY can have.
+KEY is `author', `assignee' or `labels'."
+  (let ((list (current-buffer)) (kind `(kind . ,(pcase key ('author "authors") ('assignee "assignees") (_ "labels")))))
     (t3-shell-request
-     (t3-shell-dashboard-host) "pr-filter-options" `((kind . ,(if (eq key 'author) "authors" "labels")))
+     (t3-shell-dashboard-host) (format "%s-filter-options" t3-shell-forge--kind)
+     (if (eq t3-shell-forge--kind 'pr) (list kind) `(,kind (scopes . ,(vconcat (t3-shell-forge--filter-scopes)))))
      (lambda (names failure)
        (if failure (message "T3: %s" failure)
          (t3-shell--continue-later
@@ -180,29 +208,35 @@ problems of every page: T3 reports each only with the page it met it on."
             (when (eq list (window-buffer))
               (with-current-buffer list
                 (t3-shell-forge--set-filter
-                 key (if (eq key 'author) (t3-shell-string (completing-read "Author (empty for any): " names nil nil))
-                       (delete "" (completing-read-multiple "Labels, all to match (empty for any): " names)))))))))))))
+                 key (if (eq key 'labels) (delete "" (completing-read-multiple "Labels, all to match (empty for any): " names))
+                       (t3-shell-string (completing-read (format "%s (empty for any): " (capitalize (symbol-name key))) names nil nil)))))))))))))
 
-(defun t3-shell-forge--filter-pull-requests ()
-  "Choose what to narrow this list of pull requests by, or clear that."
-  (let* ((set (lambda (key) (t3-shell-forge--filter-text (or (alist-get key t3-shell-forge--filters) "any"))))
+(defun t3-shell-forge--filter-by ()
+  "Choose what to narrow this list by, or clear that."
+  (let* ((pr (eq t3-shell-forge--kind 'pr))
          (choices `(,@(when (or t3-shell-forge--filters (not (equal '("open" "all") (list t3-shell-forge--state t3-shell-forge--involvement))))
                         '(("Clear all filters" . clear)))
                     (,(concat "State: " t3-shell-forge--state) . state)
                     (,(concat "Involvement: " t3-shell-forge--involvement) . involvement)
-                    ,@(mapcar (pcase-lambda (`(,key . ,name)) (cons (concat name ": " (funcall set key)) key)) t3-shell-forge--filter-kinds)))
+                    ,@(mapcar (pcase-lambda (`(,key . ,name)) (cons (concat name ": " (t3-shell-forge--filter-text key)) key))
+                              (alist-get t3-shell-forge--kind t3-shell-forge--filter-kinds))))
          (key (cdr (assoc (t3-shell-read-choice "Filter by: " choices) choices)))
          (among (lambda (values) (let ((value (t3-shell-read-choice (format "%s: " (capitalize (symbol-name key))) values)))
                                    (unless (equal value "any") value)))))
     (t3-shell-dashboard-host)
     (pcase key
       ('clear (setq t3-shell-forge--filters nil t3-shell-forge--state "open" t3-shell-forge--involvement "all") (t3-shell-forge--query))
-      ('state (setq t3-shell-forge--state (funcall among '("open" "closed" "merged" "all"))) (t3-shell-forge--query))
-      ('involvement (setq t3-shell-forge--involvement (funcall among '("all" "reviewing" "authored"))) (t3-shell-forge--query))
-      ((or 'author 'labels) (t3-shell-forge--read-filter-option key))
+      ('state (setq t3-shell-forge--state (funcall among `("open" "closed" ,@(and pr '("merged")) "all"))) (t3-shell-forge--query))
+      ('involvement (setq t3-shell-forge--involvement (funcall among (if pr '("all" "reviewing" "authored") '("all" "assigned" "authored" "mentioned"))))
+                    (t3-shell-forge--query))
+      ((or 'author 'assignee 'labels) (t3-shell-forge--read-filter-option key))
       ('draft (t3-shell-forge--set-filter key (funcall among '("any" "only" "hide"))))
       ('review (t3-shell-forge--set-filter key (funcall among '("any" "approved" "changes-requested" "review-required" "none"))))
-      ('checks (t3-shell-forge--set-filter key (funcall among '("any" "passing" "failing")))))))
+      ('checks (t3-shell-forge--set-filter key (funcall among '("any" "passing" "failing"))))
+      ('sort (t3-shell-forge--set-filter key (car (member (funcall among '("updated" "created")) '("created")))))
+      ('projectId (let ((projects (t3-shell-project-choices t3-shell-dashboard--env)))
+                    (t3-shell-forge--set-filter
+                     key (alist-get 'id (cdr (assoc (t3-shell-read-choice "Project: " (cons "any" projects)) projects)))))))))
 
 (defun t3-shell-forge-switch-server ()
   "Show this list for another connected server."
@@ -215,22 +249,10 @@ problems of every page: T3 reports each only with the page it met it on."
 
 (defun t3-shell-forge-filter ()
   "Choose what to filter by; the header line names what a list is narrowed to.
-Issues are filtered by state and involvement, pull requests also by author,
-label, draft, review and checks."
+Issues can also be sorted by when they were created."
   (interactive nil t3-shell-forge-mode)
   (t3-shell-dashboard-ensure "a T3 pull request or issue list" 't3-shell-forge-mode)
-  (if (eq t3-shell-forge--kind 'pr) (t3-shell-forge--filter-pull-requests) (t3-shell-forge--filter-issues)))
-
-(defun t3-shell-forge--filter-issues ()
-  "Filter by state and involvement; the current filters are the defaults."
-  (let* ((state (completing-read (format-prompt "State" t3-shell-forge--state) '("open" "closed" "all")
-                                 nil t nil nil t3-shell-forge--state))
-         (who (completing-read (format-prompt "Involvement" t3-shell-forge--involvement)
-                               '("all" "assigned" "authored" "mentioned")
-                               nil t nil nil t3-shell-forge--involvement)))
-    (t3-shell-dashboard-host)
-    (setq t3-shell-forge--state state t3-shell-forge--involvement who)
-    (t3-shell-forge--query)))
+  (t3-shell-forge--filter-by))
 
 (defun t3-shell-forge--row ()
   (or t3-shell-forge--detail (get-text-property (point) 't3-shell-forge-row) (user-error "Select an item")))
@@ -339,12 +361,11 @@ label, draft, review and checks."
                                (when (eq t3-shell-forge--kind 'pr)
                                  (concat "\\[t3-shell-pull-request-files] files changed   "
                                          "\\[t3-shell-pull-request-review] submit review   "
-                                         "\\[t3-shell-forge-reply] reply   \\[t3-shell-forge-resolve] resolve   "
-                                         "\\[t3-shell-pull-request-edit] edit   "))
+                                         "\\[t3-shell-forge-reply] reply   \\[t3-shell-forge-resolve] resolve   "))
+                               "\\[t3-shell-pull-request-edit] edit   "
                                "\\[t3-shell-forge-comment] comment   "
                                "\\[t3-shell-forge-change-state] change state   \\[t3-shell-forge-browse] browser   "
-                               (if (eq t3-shell-forge--kind 'pr) "\\[t3-shell-actions] more   " "")
-                               "\\[quit-window] back\n"))
+                               "\\[t3-shell-actions] more   \\[quit-window] back\n"))
                       'face 'shadow))
   (if (eq t3-shell-forge--kind 'pr)
       (insert (format "%s → %s   +%d −%d   %s" (alist-get 'headBranch detail) (alist-get 'baseBranch detail)
@@ -360,8 +381,9 @@ label, draft, review and checks."
   (when-let* ((labels (alist-get 'labels detail)))
     (insert "Labels  " (mapconcat (lambda (l) (alist-get 'name l)) labels ", ") "\n"))
   (when-let* ((sha (alist-get 'headSha detail))) (insert "Head  " sha "\n"))
-  (when (eq t3-shell-forge--kind 'pr)
-    (t3-shell-pull-request-insert-pending t3-shell-dashboard--env t3-shell-forge--ref))
+  (if (eq t3-shell-forge--kind 'pr)
+      (t3-shell-pull-request-insert-pending t3-shell-dashboard--env t3-shell-forge--ref)
+    (t3-shell-issue-insert-links t3-shell-dashboard--env detail))
   (t3-shell-forge--insert-checks (alist-get 'checks detail))
   (insert "\n" (t3-shell-forge--body (alist-get 'body detail)) "\n")
   (when (t3-shell-truthy (alist-get 'commentsUnavailable detail)) (insert "Comments unavailable.\n"))
@@ -402,6 +424,11 @@ On the last line, load more items."
 (defun t3-shell-forge-open-pull-request (env project-id pr)
   "Show PR, a pull request link of a thread in PROJECT-ID on ENV, with its talk."
   (t3-shell-forge--open env 'pr `((projectId . ,project-id) ,@pr) nil))
+
+;;;###autoload
+(defun t3-shell-forge-open-issue (env issue)
+  "Show ISSUE, a row or a link of a thread, on ENV with its talk."
+  (t3-shell-forge--open env 'issue issue nil))
 
 (defun t3-shell-forge--open (env kind row source)
   "Show the details of ROW, of KIND, on ENV; SOURCE is the list it is from."
@@ -614,7 +641,8 @@ With a prefix argument, choose the server."
 With a prefix argument, choose the server."
   (interactive (list (t3-shell-read-context-environment "Issues on: " current-prefix-arg t)))
   (t3-shell-dashboard-open env "Issues" #'t3-shell-forge-mode #'t3-shell-forge--fetch)
-  (setq t3-shell-forge--kind 'issue)
+  (setq t3-shell-forge--kind 'issue
+        header-line-format (append header-line-format '((:eval (t3-shell-forge--filter-line)))))
   (t3-shell-forge--fetch))
 
 (provide 't3-shell-forge)

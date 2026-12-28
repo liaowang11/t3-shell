@@ -2365,6 +2365,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
     throw new HelperError("Only a Git project can use worktrees.");
   }
   const pullRequest = typeof params.pullRequestUrl === "string" ? pullRequestLink(params.pullRequestUrl) : null;
+  const issue = params.issue === undefined ? null : Schema.decodeUnknownSync(IssueRef)(params.issue);
   let input: OrchestrationV2ThreadLaunchInput;
   try {
     input = decodeLaunch({
@@ -2407,6 +2408,13 @@ async function launchThread(session: ConnectedSession, params: Params) {
       await dispatch(session, { type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId, ...pullRequest });
     } catch {
       return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the pull-request link." };
+    }
+  }
+  if (issue !== null) {
+    try {
+      await linkIssue(session, result.threadId, issue);
+    } catch {
+      return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the issue link." };
     }
   }
   return { threadId: result.threadId };
@@ -3366,6 +3374,9 @@ function issueAccess(session: ConnectedSession): IssueAccess {
     error: (text) => new HelperError(text) };
 }
 
+const linkIssue = async (session: ConnectedSession, threadId: ThreadId, ref: IssueRef) =>
+  dispatch(session, { type: "thread.issue.link", commandId: CommandId.make(randomUUID()), threadId, ...await issueLink(issueAccess(session), ref) });
+
 const threadProject = (session: ConnectedSession, threadId: ThreadId) =>
   session.details.get(threadId)?.projection?.thread.projectId ?? session.rows.get(threadId)?.row.projectId;
 
@@ -3730,7 +3741,7 @@ async function handle(method: unknown, params: Params) {
       const ref = params.issue === undefined
         ? await resolveIssueReference(access, stringParam(params, "reference"), session.environmentId!, session.projects, threadProject(session, threadId))
         : Schema.decodeUnknownSync(IssueRef)(params.issue);
-      return dispatch(session, { type: "thread.issue.link", commandId: CommandId.make(randomUUID()), threadId, ...await issueLink(access, ref) });
+      return linkIssue(session, threadId, ref);
     }
     case "thread-issue-unlink":
       return dispatch(attached(), { type: "thread.issue.unlink", commandId: CommandId.make(randomUUID()),

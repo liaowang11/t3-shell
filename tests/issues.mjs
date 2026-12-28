@@ -1,7 +1,7 @@
 // Reading and changing an issue, and tying it to a thread, through the built helper, against an
 // in-process stand-in for a T3 server.
 import assert from "node:assert/strict";
-import { environment, project, startHelper, startServer, THREAD_ID, TOKEN } from "./fixture-server.mjs";
+import { environment, project, startHelper, startServer, THREAD_ID, threadProjection, TOKEN } from "./fixture-server.mjs";
 
 const NOW = "2026-12-08T00:00:00.000Z";
 const capabilities = { ...environment.capabilities, issues: true, issueLinkedThreads: true };
@@ -117,7 +117,12 @@ await scenario("The prompt for work on an issue keeps its title on one line and 
 
 {
   const sent = [];
-  const answers = { ...reading, "orchestration.dispatchCommand": ({ commandId, ...command }) => { sent.push(command); return { sequence: sent.length }; } };
+  let unreadable = false;
+  const answers = { ...reading, "issues.detail": () => unreadable ? failed("no") : detail, 
+    "vcs.listRefs": () => ({ isRepo: false, refs: [], hasPrimaryRemote: false, nextCursor: null, totalCount: 0 }),
+    "projects.readFile": () => ({ relativePath: "t3.json", exists: false, contents: "", byteLength: 0, truncated: false }),
+    "orchestration.launchThread": () => ({ threadId: "th-new", projection: threadProjection("th-new", 0), resumed: false }),
+    "orchestration.dispatchCommand": ({ commandId, ...command }) => { sent.push(command); return { sequence: sent.length }; } };
   const threadId = THREAD_ID;
   const link = { type: "thread.issue.link", threadId, ...ref, url: detail.url, displayKey: "#7", title: detail.title, source: "manual" };
   const project2 = { ...project, repositoryIdentity: { canonicalKey: "github.com/example/fixture", provider: "github", displayName: "example/fixture",
@@ -135,9 +140,17 @@ await scenario("The prompt for work on an issue keeps its title on one line and 
     await ok("thread-issue-unlink", { threadId, ...key });
     assert.deepEqual(sent.at(-1), { type: "thread.issue.unlink", threadId, ...key });
     assert.equal(sent.length, 4);
+    // A draft made for the issue gets the link once its thread exists.
+    const draft = { projectId: project.id, text: "Work", modelSelection: { instanceId: "codex", model: "gpt-5" }, issue: ref };
+    assert.deepEqual(await ok("launch", draft), { threadId: "th-new" });
+    assert.deepEqual(sent.at(-1), { ...link, threadId: "th-new" });
+    unreadable = true;
+    const unlinked = await ok("launch", draft);
+    assert.equal(unlinked.threadId, "th-new");
+    assert.match(unlinked.warning, /issue link/);
   }, { projects: [project2] });
   await scenario("A number needs the repository of the project.", answers, async ({ refused }) => {
     assert.match(await refused("thread-issue-link", { threadId, reference: "7" }), /full issue URL/);
-    assert.equal(sent.length, 4);
+    assert.equal(sent.length, 5);
   });
 }

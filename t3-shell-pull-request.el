@@ -370,25 +370,26 @@ It must be in a checkout on this machine or one that
      text (null extra))))
 
 (defun t3-shell-pull-request-edit ()
-  "Edit your comment at point, or this pull request's title or description.
+  "Edit your comment at point, or the title or description of this page.
+That is a pull request's or an issue's; T3 cannot edit comments of issues.
 The buffer keeps the text until the server accepts it."
   (interactive nil t3-shell-forge-detail-mode)
-  (t3-shell-pull-request--here)
-  (let* ((detail t3-shell-forge--detail) (id (get-text-property (point) 't3-shell-forge-comment))
+  (t3-shell-forge--ensure-page)
+  (let* ((update (format "%s-update" t3-shell-forge--kind)) (detail t3-shell-forge--detail) (id (get-text-property (point) 't3-shell-forge-comment))
          (comment (seq-find (lambda (comment) (equal id (alist-get 'id comment)))
                             (append (alist-get 'comments detail)
                                     (seq-mapcat (lambda (thread) (alist-get 'comments thread)) (alist-get 'reviewThreads detail))))))
     (cond ((and comment (t3-shell-truthy (alist-get 'canEdit comment)))
            (t3-shell-pull-request--edit (format "Edit comment %s" id) 'body (alist-get 'body comment) "pr-update-comment"
                                         `((commentId . ,id) (kind . ,(alist-get 'kind comment)))))
-          ((not (t3-shell-truthy (t3-shell-get detail 'can 'edit))) (user-error "This account cannot edit this pull request"))
+          ((not (t3-shell-truthy (t3-shell-get detail 'can 'edit))) (user-error "This account cannot edit this %s" (t3-shell-forge--noun)))
           ((equal "Title" (t3-shell-read-choice "Edit: " '("Title" "Description")))
-           (t3-shell-pull-request--edit "Edit title" 'title (alist-get 'title detail) "pr-update" nil))
-          (t (t3-shell-pull-request--edit "Edit description" 'body (or (alist-get 'body detail) "") "pr-update" nil)))))
+           (t3-shell-pull-request--edit "Edit title" 'title (alist-get 'title detail) update nil))
+          (t (t3-shell-pull-request--edit "Edit description" 'body (or (alist-get 'body detail) "") update nil)))))
 
 (defun t3-shell-pull-request--change-names (what read write)
-  "Edit the list of WHAT of this pull request, read by READ and changed by WRITE."
-  (t3-shell-pull-request--here)
+  "Edit the list of WHAT of this page, read by READ and changed by WRITE."
+  (t3-shell-forge--ensure-page)
   (let ((page (current-buffer)) (ref t3-shell-forge--ref))
     (t3-shell-request
      (t3-shell-dashboard-host) read ref
@@ -415,12 +416,13 @@ The buffer keeps the text until the server accepts it."
 (defun t3-shell-pull-request-set-reviewers ()
   "Edit who is asked to review this pull request."
   (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-pull-request--here)
   (t3-shell-pull-request--change-names "Reviewers" "pr-reviewers" "pr-set-reviewers"))
 
 (defun t3-shell-pull-request-set-labels ()
-  "Edit the labels of this pull request."
+  "Edit the labels of this pull request or issue."
   (interactive nil t3-shell-forge-detail-mode)
-  (t3-shell-pull-request--change-names "Labels" "pr-labels" "pr-set-labels"))
+  (t3-shell-pull-request--change-names "Labels" (format "%s-labels" t3-shell-forge--kind) (format "%s-set-labels" t3-shell-forge--kind)))
 
 ;;;; Working on it
 
@@ -431,6 +433,12 @@ The buffer keeps the text until the server accepts it."
     (let ((row (t3-shell-forge--row)))
       (list (t3-shell-dashboard-host) (t3-shell-forge--reference row) row))))
 
+(defun t3-shell-pull-request--thread-name (row rows)
+  "The title of ROW; two of ROWS may have one title, so their ids tell them apart."
+  (let ((title (alist-get 'title row)))
+    (concat title (when (seq-some (lambda (other) (and (not (eq row other)) (equal title (alist-get 'title other)))) rows)
+                    (format " (%s)" (alist-get 'id row))))))
+
 (defun t3-shell-pull-request--place (env ref detail task)
   "Ask where to do TASK on the pull request REF of ENV with DETAIL.
 Return `worktree' or `local' for a new thread with that checkout, nil for one
@@ -440,12 +448,7 @@ without, or the row of a thread already linked to it."
          (threads (unless (equal task "checkout")
                     (seq-remove (lambda (row) (t3-shell-string (alist-get 'archivedAt row)))
                                 (t3-shell-pull-request--threads env ref))))
-         (name (lambda (row)
-                 (let ((title (alist-get 'title row)))
-                   ;; Two threads may have one title; their ids tell them apart.
-                   (concat "In thread: " title
-                           (when (seq-some (lambda (other) (and (not (eq row other)) (equal title (alist-get 'title other)))) threads)
-                             (format " (%s)" (alist-get 'id row)))))))
+         (name (lambda (row) (concat "In thread: " (t3-shell-pull-request--thread-name row threads))))
          ;; The own checkout last: it moves the branch someone may be working on.
          (places (append (list (car new)) (mapcar (lambda (row) (cons (funcall name row) row)) threads) (cdr new)))
          (place (if (cdr places) (cdr (assoc (t3-shell-read-choice "Where: " places) places)) (cdar places))))

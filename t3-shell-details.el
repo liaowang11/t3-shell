@@ -13,6 +13,7 @@
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
 (autoload 't3-shell-browser "t3-shell-tools" nil t)
 (autoload 't3-shell-browser-watch "t3-shell-browser-watch" nil t)
+(autoload 't3-shell-forge-open-issue "t3-shell-forge")
 
 (defconst t3-shell-details--name "*T3 Details*")
 (defvar-local t3-shell-details--session nil)
@@ -140,12 +141,13 @@
          (steps (alist-get 'tasks projection))
          (usage (alist-get 'contextWindow projection))
          (pr (t3-shell--pull-request session))
+         (issues (t3-shell-issues-of session))
          (title (t3-shell-session-title session))
          (workspace (t3-shell--context-workspace session))
          (project (t3-shell-project-name env (t3-shell-session-project-id session)))
          (group (or (t3-shell-get thread 'group 'name) (t3-shell-get (plist-get (t3-shell-session-draft session) :group) 'name)))
          (state (list title project workspace (t3-shell-env-state env) (t3-shell-session-status session)
-                      (t3-shell--branch-label session) labels group steps usage pr agents (t3-shell-session-thread-id session))))
+                      (t3-shell--branch-label session) labels group steps usage pr issues agents (t3-shell-session-thread-id session))))
     (unless (equal state t3-shell-details--content)
       (let ((inhibit-read-only t))
         (t3-shell-redraw #'t3-shell-details--row-key
@@ -168,6 +170,9 @@
           (when (t3-shell-session-thread-id session)
             (t3-shell-details--button "Watch the agent's browser" #'t3-shell-browser-watch))
           (when pr (t3-shell-details--button (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request))
+          (dolist (issue issues)
+            (t3-shell-details--button (t3-shell-issue-label issue)
+                                      (lambda () (interactive) (t3-shell-forge-open-issue env issue))))
           (when (t3-shell-session-thread-id session)
             (t3-shell-details--button "Review changes" #'t3-shell-review-work))
           (when usage
