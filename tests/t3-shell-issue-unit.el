@@ -193,7 +193,7 @@
 
 (ert-deftest t3-issue-same-login-in-another-case-is-the-same-person ()
   (t3-issue-unit--with-page
-    (cl-letf (((symbol-function 'completing-read-multiple) (lambda (&rest _) '("ann" "cy"))))
+    (cl-letf (((symbol-function 'completing-read-multiple) (lambda (&rest _) '("Ann" "ann" "cy" "CY"))))
       (t3-shell-issue-set-assignees)
       (t3-issue-unit--answer "issue-assignees" '((names "ann" "cy") (current "Ann")))
       (should (equal '((add . ["cy"]) (remove . [])) (seq-filter (lambda (cell) (memq (car cell) '(add remove))) (t3-issue-unit--sent "issue-set-assignees")))))))
