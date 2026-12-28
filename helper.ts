@@ -5622,6 +5622,20 @@ async function handle(method: unknown, params: Params) {
       await stopped.catch(() => undefined);
       return stopThread(session, child);
     }
+    case "stop-workflow": {
+      const session = attached();
+      const { id, projection } = selectedThread(session, stringParam(params, "threadId"));
+      const agent = projection.subagents.find((agent) => agent.id === params.subagentId);
+      if (agent?.workflow === undefined || agent.status !== "running") throw new HelperError("This workflow is no longer running.");
+      return runRpc(session, session.client[rpc.stopWorkflow]({ threadId: id, subagentId: agent.id }).pipe(Effect.mapError((error) =>
+        // Its message is a plain sentence that says why.
+        new HelperError(error._tag === "OrchestrationV2StopWorkflowError" ? error.message : "T3 could not stop the workflow."))));
+    }
+    case "native-child-work": {
+      const session = attached();
+      return runRpc(session, session.client[rpc.getNativeChildWork]({ threadId: ThreadId.make(stringParam(params, "childThreadId")) }),
+        "T3 could not read the subagent's steps.");
+    }
     case "stop": {
       const session = attached();
       const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);

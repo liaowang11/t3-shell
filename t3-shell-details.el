@@ -66,6 +66,12 @@
           (push (list host child nil (cdr entry)) records))))
     (nreverse records)))
 
+(defun t3-shell-details--steps-thread (agent)
+  "The thread whose steps T3 can read for AGENT, or nil.
+Only Antigravity's own subagents leave them out of their thread."
+  (and (equal "provider_native" (alist-get 'origin agent)) (equal "antigravity" (alist-get 'driver agent))
+       (alist-get 'childThreadId agent)))
+
 (defun t3-shell-details--insert-agents (agents)
   (let ((start (point)))
     (t3-shell-details--heading (format "Subagents & children · %d" (length agents)))
@@ -73,6 +79,10 @@
   (when agents (insert (propertize (substitute-command-keys
                                       "\\<t3-shell-details-mode-map>\\[t3-shell-details-open-child] inspect   \\[t3-shell-details-stop-agent] stop agent\n")
                                      'face 'shadow)))
+  (when (seq-some (lambda (record) (t3-shell-details--steps-thread (nth 2 record))) agents)
+    (insert (propertize (substitute-command-keys
+                         "\\<t3-shell-details-mode-map>\\[t3-shell-details-agent-steps] read what a subagent did\n")
+                        'face 'shadow)))
   (dolist (record agents)
     (pcase-let* ((`(,host ,child ,agent ,row) record)
                  (owner (and host (t3-shell-env-by-id host)))
@@ -83,7 +93,10 @@
               (if owner (t3-shell-env-display-label owner) (or host "unavailable")) "\n  "
               (propertize status 'face (if (alist-get 'attention row) 'warning 'shadow))
               (if-let* ((model (or (alist-get 'executedModel agent) (alist-get 'model agent))))
-                  (concat " · " model) "") "\n")
+                  (concat " · " model) "")
+              (if-let* ((workflow (alist-get 'workflow agent)))
+                  (format " · workflow of %d agents" (length (alist-get 'agents workflow))) "")
+              "\n")
       (when-let* ((progress (t3-shell-string (alist-get 'progress agent))))
         (insert "  " (t3-shell--one-line progress) "\n"))
       (put-text-property pos (point) 't3-shell-agent record))))
@@ -112,17 +125,66 @@
             (when-let* ((text (t3-shell-string (alist-get field agent))))
               (princ (format "%s\n%s\n\n" (capitalize (symbol-name field)) text)))))))))
 
+(defun t3-shell-details--step-label (name)
+  "T3's step type or status NAME, in words."
+  (let ((words (downcase (string-replace "_" " " name))))
+    (concat (upcase (substring words 0 (min 1 (length words)))) (substring words (min 1 (length words))))))
+
+(defun t3-shell-details--insert-steps (child)
+  "Insert the role, prompt and steps of CHILD, one of T3's native child records."
+  (insert (propertize (or (t3-shell-string (alist-get 'role child)) "Subagent") 'face 'bold) "\n"
+          (alist-get 'prompt child) "\n\n")
+  (when (t3-shell-truthy (alist-get 'truncated child))
+    (insert (propertize "Earlier steps are not shown." 'face 'shadow) "\n\n"))
+  (unless (alist-get 'steps child) (insert (propertize "No transcript yet." 'face 'shadow) "\n\n"))
+  (seq-doseq (step (alist-get 'steps child))
+    (let ((status (t3-shell-string (alist-get 'status step))))
+      (insert (propertize (concat (t3-shell-details--step-label (alist-get 'type step))
+                                  (if (or (null status) (equal status "DONE")) ""
+                                    (concat " · " (t3-shell-details--step-label status))))
+                          'face 'font-lock-function-name-face)
+              "\n"))
+    (seq-doseq (call (alist-get 'toolCalls step))
+      (insert (propertize (format "%s %s" (alist-get 'name call) (alist-get 'input call)) 'face 'fixed-pitch) "\n"))
+    (when-let* ((text (t3-shell-string (alist-get 'text step)))) (insert text "\n"))
+    (insert "\n")))
+
+(defun t3-shell-details-agent-steps ()
+  "Read what the provider's own subagent at point did.
+You cannot send it messages.  Call this again for its newer steps."
+  (interactive nil t3-shell-details-mode)
+  (t3-shell-details--require-panel)
+  (let* ((agent (nth 2 (or (get-text-property (point) 't3-shell-agent) (user-error "Move to a subagent"))))
+         (thread (or (t3-shell-details--steps-thread agent)
+                     (user-error "The steps of this subagent are in its thread: %s"
+                                 (substitute-command-keys "\\<t3-shell-details-mode-map>\\[t3-shell-details-open-child]"))))
+         (title (or (t3-shell-string (alist-get 'title agent)) "Subagent")))
+    (t3-shell-session-call
+     t3-shell-details--session "native-child-work" `((childThreadId . ,thread))
+     (lambda (result failure)
+       (if failure (message "T3: %s" failure)
+         (with-help-window "*T3 Agent*"
+           (with-current-buffer standard-output
+             (insert (propertize title 'face 'bold) "\n\n")
+             (if-let* ((children (append (alist-get 'children result) nil)))
+                 (mapc #'t3-shell-details--insert-steps children)
+               (insert "The provider has no record of which subagents this call started.\n")))))))))
+
 (defun t3-shell-details-stop-agent ()
-  "Stop only the selected running task, after confirmation."
+  "Stop only the selected running task, after confirmation.
+On a workflow, stop all its agents."
   (interactive nil t3-shell-details-mode)
   (t3-shell-details--require-panel)
   (let* ((session t3-shell-details--session)
          (agent (nth 2 (get-text-property (point) 't3-shell-agent))))
     (unless (and (alist-get 'runId agent) (member (alist-get 'status agent) '("running" "waiting" "pending")))
       (user-error "Move to a running subagent"))
-    (when (y-or-n-p (format "Stop %s? " (or (alist-get 'title agent) (alist-get 'id agent))))
-      (t3-shell-session-call session "stop-subagent"
-                             `((subagentId . ,(alist-get 'id agent)) (runId . ,(alist-get 'runId agent)))))))
+    (let ((name (or (alist-get 'title agent) (alist-get 'id agent))) (workflow (alist-get 'workflow agent)))
+      (when (y-or-n-p (if workflow (format "Stop the whole workflow %s, with its %d agents? " name (length (alist-get 'agents workflow)))
+                        (format "Stop %s? " name)))
+        (t3-shell-session-call session (if workflow "stop-workflow" "stop-subagent")
+                               `((subagentId . ,(alist-get 'id agent)) (runId . ,(alist-get 'runId agent)))
+                               (lambda (_result failure) (when failure (message "T3: %s" failure))))))))
 
 (defun t3-shell-details--render ()
   "Update this panel, leaving each window on the line it shows."
@@ -229,6 +291,7 @@
   "q" #'kill-current-buffer
   "RET" #'t3-shell-details-open-child
   "s" #'t3-shell-details-stop-agent
+  "w" #'t3-shell-details-agent-steps
   "TAB" #'forward-button
   "<tab>" #'forward-button
   "<backtab>" #'backward-button)
@@ -245,7 +308,7 @@
   (add-hook 'window-selection-change-functions #'t3-shell-details--follow)
   (add-hook 'window-buffer-change-functions #'t3-shell-details--follow))
 ;; After the mode: `g' comes from `special-mode-map', the parent keymap.
-(t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "q" "TAB" "<tab>" "<backtab>")
+(t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "w" "q" "TAB" "<tab>" "<backtab>")
 
 (defun t3-shell-details ()
   "Toggle the live thread details panel beside a shell or viewport."

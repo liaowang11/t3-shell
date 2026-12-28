@@ -78,6 +78,7 @@
     t3-shell-stash t3-shell-stash-prompt t3-shell-stash-restore
     t3-shell-dictate t3-shell-insert-transcript t3-shell-command-output
     t3-shell-details t3-shell-subagents t3-shell-details-open-child t3-shell-details-stop-agent
+    t3-shell-details-agent-steps
     t3-shell-figures-toggle t3-shell-copy-block)
   "Commands that only work in particular T3 buffers.")
 
@@ -308,6 +309,49 @@
                    (lambda (_s method params &rest _) (setq stopped (list method params)))))
           (call-interactively #'t3-shell-details-stop-agent))
         (should (equal "stop-subagent" (car stopped)))))))
+
+;; What a workflow runs stops together; what a provider's own subagent did opens to read.
+(ert-deftest t3-shell-ergo-details-workflow-and-steps ()
+  (t3-ergo-test--with-shell
+    (setf (t3-shell-session-projection session)
+          '((thread . ((id . "t1") (title . "Ergo")))
+            (subagents . (((id . "a1") (title . "Release") (runId . "r1") (status . "running") (origin . "provider_native")
+                           (driver . "claudeAgent") (workflow . ((phases) (agents . (((index . 0)) ((index . 1)))))))
+                          ((id . "a2") (title . "Worker") (runId . "r1") (status . "running") (origin . "provider_native")
+                           (driver . "antigravity") (childThreadId . "c2"))))))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (t3-shell-details)
+      (with-current-buffer "*T3 Details*"
+        (should (string-search "workflow of 2 agents" (buffer-string)))
+        (let (calls reply)
+          (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (should (string-search "whole workflow Release, with its 2 agents" prompt)) t))
+                    ((symbol-function 't3-shell-session-call)
+                     (lambda (_s method params callback) (push (cons method params) calls) (setq reply callback))))
+            (goto-char (point-min))
+            (search-forward "Release")
+            (backward-char)
+            (call-interactively (key-binding "s"))
+            (should (equal '("stop-workflow" (subagentId . "a1") (runId . "r1")) (car calls)))
+            (should-error (call-interactively (key-binding "w")) :type 'user-error)
+            (search-forward "Worker")
+            (backward-char)
+            (call-interactively (key-binding "w"))
+            (should (equal '("native-child-work" (childThreadId . "c2")) (car calls)))
+            (unwind-protect
+                (progn
+                  (funcall reply '((children . (((role . "Researcher") (prompt . "Find it") (truncated . t)
+                                                 (steps . (((index . 0) (type . "TOOL_CALL") (status . "RUNNING")
+                                                            (toolCalls . (((name . "grep") (input . "needle")))))
+                                                           ((index . 1) (type . "MESSAGE") (status . "DONE") (text . "Found it"))))))))
+                           nil)
+                  (with-current-buffer "*T3 Agent*"
+                    (should (string-match-p (concat "Researcher\nFind it\n\nEarlier steps are not shown.\n\n"
+                                                    "Tool call · Running\ngrep needle\n\nMessage\nFound it\n")
+                                            (buffer-string))))
+                  (funcall reply nil nil)
+                  (with-current-buffer "*T3 Agent*" (should (string-search "no record" (buffer-string)))))
+              (kill-buffer "*T3 Agent*"))))))))
 
 ;; A question card shown in a viewport keeps its option labels as data.
 (ert-deftest t3-shell-ergonomics-answer-digit-works-on-a-viewport-card ()
