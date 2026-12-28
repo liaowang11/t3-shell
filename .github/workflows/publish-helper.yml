@@ -10,6 +10,7 @@ on:
       - "protocol-state.ts"
       - "server-methods.ts"
       - "thread-history.ts"
+      - "thread-notices.ts"
       - "inbox-order.ts"
       - "prompt-links.ts"
       - "source-aliases.mjs"

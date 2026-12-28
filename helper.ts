@@ -2,6 +2,7 @@ import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
+import { threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -1149,7 +1150,7 @@ async function writeDetail(session: Session, detail: Detail): Promise<void> {
   // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
   const line = frame({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
     projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [], visibleTurnItems: shownTurnItems(projection.visibleTurnItems) })), turnItems: undefined,
-      ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
+      ...projectedToolDisplay(projection), ...threadProgress(projection), ...threadNotices(projection) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
   stdout.write(line, () => resolve());
   offerSuggestion(session, detail);

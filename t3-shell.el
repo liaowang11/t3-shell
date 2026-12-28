@@ -36,6 +36,7 @@
 (require 't3-shell-lifecycle)
 (require 't3-shell-requests)
 (require 't3-shell-limit)
+(require 't3-shell-agent)
 (require 't3-shell-suggest)
 (require 't3-shell-context)
 
@@ -598,6 +599,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
+    (when-let* ((goal (t3-shell-agent-goal-block session)))
+      (push (cons "goal" goal) blocks))
     (when-let* ((shelf (t3-shell--shelf-block session)))
       (push (cons "shelf" shelf) blocks))
     (when-let* ((compose (and (not viewport) (t3-shell-compose-block))))
