@@ -528,6 +528,18 @@ await uploading("A later answer does not overtake one whose file is on its way."
 });
 
 {
+  const { held, rpc } = hold("orchestration.dispatchCommand");
+  await scenario("No answer overtakes a dismissal.", { projection: asked("message"), rpc }, async ({ helper }) => {
+    const dismissing = helper.request("dismiss-question", { threadId: "a", requestId: "q" });
+    await until("the dismissal", () => held.length === 1);
+    assert.match((await answer(helper, { files: { one: files } })).error, /still on its way/);
+    held[0]();
+    assert.equal((await dismissing).error, undefined);
+    assert.equal(held.length, 1);
+  });
+}
+
+{
   const { held, rpc } = hold("vcs.switchRef");
   await scenario("An answer starts no turn in a checkout while its branch changes.", { fields: { branch: "topic" }, projection: asked("message"), rpc }, async ({ helper, updates }) => {
     const restoring = restore(helper);

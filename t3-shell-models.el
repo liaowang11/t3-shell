@@ -78,13 +78,13 @@ A comma ends a label in `completing-read-multiple', so none has one."
 
 (defun t3-shell-models--read (models current failed unsure base)
   "Read some of MODELS as (LABEL . MODEL); each starts from the branch BASE.
-The default are the FAILED ones, or CURRENT.  After some may have started,
-as UNSURE says, there is none: CURRENT has the prompt, or may have it."
+The default are the FAILED ones, or CURRENT.  After a try that left FAILED or
+UNSURE ones, it is never CURRENT, which has the prompt or may have it."
   (let* ((choices (t3-shell-models--choices models current))
          (labels (lambda (wanted)
                    (cl-loop for (label . model) in choices
                             when (seq-some (lambda (other) (t3-shell-model= model other)) wanted) collect label)))
-         (default (string-join (or (funcall labels failed) (unless unsure (funcall labels (list current))))
+         (default (string-join (or (funcall labels failed) (unless (or failed unsure) (funcall labels (list current))))
                                ","))
          (chosen (completing-read-multiple
                   (format-prompt "Send to models, each in a new worktree from %s as committed (separate with commas)"
