@@ -47,6 +47,8 @@
   suggestion
   ;; Options chosen on question cards but not sent: request id -> question id -> labels.
   picks
+  ;; Questions whose answer or dismissal T3 has not acknowledged yet: request ids.
+  answering
   ;; What T3 sent on demand of tool items: item id -> (REVISION GENERATION STATE ITEM),
   ;; see `t3-shell-ui--detail'.
   details
