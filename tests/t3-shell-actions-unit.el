@@ -625,5 +625,26 @@
         (should (member "Browse pull requests" labels))
         (should-not (member "Rename this thread" labels))))))
 
+;; The page can change while the menu is open: the action is for the row it was opened on.
+(ert-deftest t3-shell-actions-of-a-server-view-stay-with-its-row-and-server ()
+  (require 't3-shell-scheduled)
+  (let ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected))
+        (tasks (lambda (&rest ids) `((tasks . ,(mapcar (lambda (id) `((id . ,id) (title . ,id) (enabled . t) (schedule (type . "interval") (everyMs . 60000)))) ids)))))
+        ran)
+    (dolist (change (list #'ignore
+                          (lambda () (t3-shell-scheduled--render (funcall tasks "b")) (goto-char (point-min)) (t3-shell-dashboard-next-row))
+                          (lambda () (setf (t3-shell-env-id env) "two"))
+                          (lambda () (setq t3-shell-dashboard--id "two"))))
+      (with-temp-buffer
+        (t3-shell-scheduled-mode)
+        (setf (t3-shell-env-id env) "one")
+        (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one" ran nil)
+        (t3-shell-scheduled--render (funcall tasks "a" "b"))
+        (cl-letf (((symbol-function 't3-shell-scheduled-run) (lambda () (interactive) (setq ran t)))
+                  ((symbol-function 'completing-read) (lambda (&rest _) (funcall change) "Run this task now")))
+          (if (eq change #'ignore) (progn (t3-shell-actions) (should ran))
+            (should-error (t3-shell-actions) :type 'user-error)
+            (should-not ran)))))))
+
 (provide 't3-shell-actions-unit)
 ;;; t3-shell-actions-unit.el ends here

@@ -30,7 +30,7 @@
                    (key . "12019") (displayKey . "ENG-44") (title . "Fix build") (writable . t)
                    (url . "https://jira.invalid/ENG-44") (commentAudiences . t) (state (name . "Open"))
                    (states . (((name . "Open")) ((name . "In review")))) (capabilities (comment . t))
-                   (viewerPermissions (comment . t) (setState . t)))) writes)
+                   (can (comment . t) (state . t)))) writes)
       (setq t3-shell-dashboard--env (t3-shell-env--make :url "unit" :id "one" :state 'connected)
             t3-shell-dashboard--id "one" t3-shell-forge--kind 'issue t3-shell-forge--detail issue
             t3-shell-forge--ref (t3-shell-forge--reference issue))
@@ -53,8 +53,9 @@
         (setq t3-shell-forge--writing nil)
         (t3-shell-forge-change-state)
         (should (equal "In review" (alist-get 'state (cdar writes))))
-        (setf (alist-get 'writable issue) :false)
+        (setf (alist-get 'can issue) '((comment . :false) (state . :false)))
         (should-error (t3-shell-forge-comment) :type 'user-error)
+        (should-error (t3-shell-forge-change-state) :type 'user-error)
         (should (= 2 (length writes)))))))
 
 (ert-deftest t3-shell-forge-pages-sort-across-repositories-without-duplicates ()
@@ -201,6 +202,11 @@
           (should-not requests)
           ;; The page reloaded meanwhile: same item, new object.
           (with-current-buffer page (setq t3-shell-forge--detail (copy-tree detail)))
+          ;; Another server answers there by the time of the yes.
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (setf (t3-shell-env-id env) "two") t)))
+            (should-error (t3-shell-dashboard-send) :type 'user-error))
+          (should-not requests)
+          (setf (t3-shell-env-id env) "one")
           (setq answer t)
           (t3-shell-dashboard-send)
           (should (equal "pr-comment" (car (car requests))))

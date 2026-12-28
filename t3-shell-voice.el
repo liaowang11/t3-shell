@@ -7,8 +7,9 @@
 (defvar-local t3-shell-voice--pending nil)
 (defvar-local t3-shell-voice--asked nil "What the server is asked now, a unique object.")
 (defvar-local t3-shell-voice--recording nil
-  "The recording being made or sent, as (FILE . PLACE).
-PLACE is as `t3-shell-voice--place' returns it.")
+  "The recording being made or sent, as (FILE PLACE SERVER).
+PLACE is as `t3-shell-voice--place' returns it, SERVER as
+`t3-shell-voice--server' does.")
 
 (defun t3-shell-voice--cancel ()
   (setq t3-shell-voice--asked nil)
@@ -67,9 +68,11 @@ Nil when there is none."
                                          ('gnu/linux '("pulse" "-i" "default")))))
                       `(("ffmpeg" "-nostdin" "-loglevel" "error" "-y" "-f" ,@input "-ac" "1" "-ar" "16000" "-f" "s16le")))))))
 
-(defun t3-shell-voice--env ()
-  "The server of the thread this composer writes to."
-  (t3-shell-session-env (t3-shell-current-session)))
+(defun t3-shell-voice--server ()
+  "Who transcribes for this composer: (ENV ID PROJECT-ID).
+It stays the same while the draft can move to another server."
+  (let* ((session (t3-shell-current-session)) (env (t3-shell-session-env session)))
+    (list env (t3-shell-env-id env) (t3-shell-session-project-id session))))
 
 (defun t3-shell-voice--forget-recording ()
   "Delete the recording, if there is one."
@@ -77,41 +80,47 @@ Nil when there is none."
     (setq t3-shell-voice--recording nil)
     (ignore-errors (delete-file file))))
 
-(defun t3-shell-voice--ask (method params then &optional failed)
-  "Send METHOD with PARAMS and call THEN here with the result.
+(defun t3-shell-voice--forget-all ()
+  "Delete the recordings of every composer as Emacs exits."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer (t3-shell-voice--forget-recording))))
+
+(defun t3-shell-voice--ask (server method params then &optional failed)
+  "Send METHOD with PARAMS to SERVER and call THEN here with the result.
 On an error call FAILED with it.  Neither runs once dictation was cancelled."
-  (let ((buffer (current-buffer)) (asked (list method)))
+  (let* ((buffer (current-buffer)) (asked (list method)) (env (car server))
+         (done (lambda (result failure)
+                 (when (buffer-live-p buffer)
+                   (with-current-buffer buffer
+                     (when (eq asked t3-shell-voice--asked)
+                       (setq t3-shell-voice--asked nil)
+                       (cond ((not failure) (funcall then result))
+                             (failed (funcall failed failure))
+                             (t (message "T3: %s" failure)))))))))
     (setq t3-shell-voice--asked asked)
-    (t3-shell-request (t3-shell-voice--env) method params
-                      (lambda (result failure)
-                        (when (buffer-live-p buffer)
-                          (with-current-buffer buffer
-                            (when (eq asked t3-shell-voice--asked)
-                              (setq t3-shell-voice--asked nil)
-                              (cond ((not failure) (funcall then result))
-                                    (failed (funcall failed failure))
-                                    (t (message "T3: %s" failure)))))))
-                      600)))
+    (if (equal (nth 1 server) (t3-shell-env-id env)) (t3-shell-request env method params done 600)
+      (funcall done nil (format "A different T3 server now answers at %s." (t3-shell-env-url env))))))
 
 (defun t3-shell-voice--start-recording ()
   "Record for the server to transcribe, once it says that it can."
-  (let ((default-directory temporary-file-directory) (env (t3-shell-voice--env)))
+  (let* ((default-directory temporary-file-directory) (server (t3-shell-voice--server)) (env (car server)))
     (unless (t3-shell-truthy (alist-get 'voiceTranscription (t3-shell-env-capabilities env)))
       (user-error "%s does not transcribe speech.  Set `t3-shell-voice-command' to a local dictation program" (t3-shell-env-label env)))
     (unless (t3-shell-voice--recorder)
       (user-error "No program to record with.  Install ffmpeg or sox, or set `t3-shell-voice-recorder'"))
     (let ((place (t3-shell-voice--place)))
-      (t3-shell-voice--ask "voice-ready" nil
+      (t3-shell-voice--ask server "voice-ready" nil
                            (lambda (problem)
                              (if (t3-shell-string problem) (message "T3: %s" problem)
-                               (t3-shell-voice--record place)))))))
+                               (t3-shell-voice--record place server)))))))
 
-(defun t3-shell-voice--record (place)
-  "Record what is dictated at PLACE until `t3-shell-dictate' runs again."
+(defun t3-shell-voice--record (place server)
+  "Record what is dictated at PLACE, for SERVER, until dictation is repeated."
   (let* ((default-directory temporary-file-directory)
          (source (current-buffer)) (file (make-temp-file "t3-shell-voice-" nil ".raw"))
          (command (append (t3-shell-voice--recorder) (list file))))
-    (setq t3-shell-voice--recording (cons file place))
+    (setq t3-shell-voice--recording (list file place server))
+    (add-hook 'kill-emacs-hook #'t3-shell-voice--forget-all)
     (add-hook 'kill-buffer-hook #'t3-shell-voice--cancel nil t)
     (add-hook 'change-major-mode-hook #'t3-shell-voice--cancel nil t)
     (condition-case nil
@@ -128,18 +137,17 @@ On an error call FAILED with it.  Neither runs once dictation was cancelled."
                   (user-error "Could not start %s" (car command))))
     (process-put t3-shell-voice--process 'recording t)
     (message "T3: Recording for %s to transcribe.  Repeat to finish, use a prefix argument to cancel"
-             (t3-shell-env-label (t3-shell-voice--env)))))
+             (t3-shell-env-label (car server)))))
 
 (defun t3-shell-voice--transcribe ()
   "Have the server transcribe the recording, which stays until it did."
-  (pcase-let ((`(,file . ,place) t3-shell-voice--recording))
+  (pcase-let ((`(,file ,place ,server) t3-shell-voice--recording))
     (if (zerop (or (file-attribute-size (file-attributes file)) 0))
         (progn (t3-shell-voice--forget-recording)
                (message "T3: Nothing was recorded.  Check the microphone, and that Emacs may use it"))
       (message "T3: Transcribing…")
-      (t3-shell-voice--ask "voice-transcribe"
-                           `((path . ,file) ,@(when-let* ((project (t3-shell-session-project-id (t3-shell-current-session))))
-                                                `((projectId . ,project))))
+      (t3-shell-voice--ask server "voice-transcribe"
+                           `((path . ,file) ,@(when-let* ((project (nth 2 server))) `((projectId . ,project))))
                            (lambda (text)
                              (t3-shell-voice--forget-recording)
                              (t3-shell-voice--deliver (or text "") place))

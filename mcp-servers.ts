@@ -72,9 +72,10 @@ function changed(draft: McpServerDraft, changes: typeof ChangesInput.Type): McpS
 export const MCP_METHODS: AdminMethods = {
   async "mcp-servers"(access) {
     const { client, run } = access;
-    const [{ settings }, gateway, agents] = await Promise.all([access.config(),
+    // First: a T3 without this method has no MCP servers of its own either, and is refused here.
+    const [gateway, { settings }, agents] = await Promise.all([
       run(client[WS_METHODS.mcpGatewayServers]({}), "T3 could not tell which servers need a sign-in.", 30_000).catch(() => null),
-      readAgentServers(access).catch(() => null)]);
+      access.config(), readAgentServers(access).catch(() => null)]);
     const configs = settings.mcpServers;
     // A server that cannot say how its sign-ins stand still has its list.
     const states: readonly McpGatewayServer[] = gateway?.servers ?? [];

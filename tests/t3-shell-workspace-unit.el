@@ -183,7 +183,7 @@
 
 (ert-deftest t3-shell-workspace-asks-before-switching-under-a-working-thread ()
   (t3-workspace-test--with '((branch . "main"))
-    (setq replies `(,t3-workspace-test--refs ("thread-switch-ref" ((working . "Other thread")) nil)))
+    (setq replies `(,t3-workspace-test--refs ("thread-switch-ref" ((working . "Other thread") (turn . "r7")) nil)))
     (let (asked answer)
       (cl-letf (((symbol-function 'yes-or-no-p)
                  (lambda (q) (push q asked)
@@ -192,9 +192,9 @@
         (t3-workspace-test--choosing "topic" (t3-shell-set-checkout))
         (should (string-search "\"Other thread\" is working" (car asked)))
         (should (= 1 (seq-count (lambda (call) (equal "thread-switch-ref" (car call))) sent)))
-        (setq answer t replies `(,t3-workspace-test--refs ("thread-switch-ref" ((working . "Other thread")) nil)))
+        (setq answer t replies `(,t3-workspace-test--refs ("thread-switch-ref" ((working . "Other thread") (turn . "r7")) nil)))
         (t3-workspace-test--choosing "topic" (t3-shell-set-checkout))
-        (should (equal '(busy . t) (car (last (car sent)))))))))
+        (should (equal '(busy . "r7") (car (last (car sent)))))))))
 
 (ert-deftest t3-shell-workspace-started-thread-gets-a-new-branch ()
   (t3-workspace-test--with '((branch . "in-tree") (worktreePath . "/trees/x"))
@@ -215,6 +215,38 @@
     (should-not (t3-shell-workspace-changing-p session))))
 
 ;;;; A question outlives what it is about
+
+(ert-deftest t3-shell-workspace-a-late-restore-says-nothing-of-another-checkout ()
+  (t3-workspace-test--with-projects '((branch . "topic"))
+    (setq t3-shell--branch "main")
+    (let (answer)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_e method _params &optional callback _t)
+                   (if (equal method "checkout-branch") (funcall callback '((refName . "main") (dirty . :false)) nil)
+                     (setq answer callback)))))
+        (t3-shell-restore-branch)
+        (push '(worktreePath . "/trees/y") (alist-get 'thread (t3-shell-session-projection session)))
+        (funcall answer '((refName . "topic")) nil))
+      (should-not t3-shell--branch)
+      (should-not (t3-shell-workspace-changing-p session)))))
+
+(ert-deftest t3-shell-workspace-restores-from-a-detached-head ()
+  (t3-workspace-test--with '((branch . "topic"))
+    (setq t3-shell--branch "main" replies '(("checkout-branch" ((refName . :null) (dirty . :false)) nil)))
+    (t3-shell-restore-branch)
+    (should (eq :null (alist-get 'current (cdar sent))))))
+
+(ert-deftest t3-shell-workspace-browses-only-the-server-it-asked-about ()
+  (dolist (answers '(("child/") ("Go to another path") ("Browse again")))
+    (t3-workspace-test--with-projects nil
+      (setq replies `(("workspace-folder" ((missing . t)) nil)
+                      ("project-browse" ,@(if (equal answers '("Browse again")) '(nil "No such folder")
+                                            '(((parentPath . "/srv/") (entries . (((name . "child") (fullPath . "/srv/child"))))) nil)))))
+      (t3-workspace-test--lose session "/srv/alpha" "e1")
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (setf (t3-shell-env-id env) "env2") (car answers)))
+                ((symbol-function 'read-string) (lambda (&rest _) (setf (t3-shell-env-id env) "env2") "/else")))
+        (should-error (t3-shell-choose-folder) :type 'user-error))
+      (should (= 1 (seq-count (lambda (call) (equal "project-browse" (car call))) sent))))))
 
 (ert-deftest t3-shell-workspace-answers-count-only-where-they-were-asked ()
   "The thread moves, its server changes or its shell closes during a question."
@@ -294,6 +326,13 @@
     (setf (alist-get 'resumableRunId (t3-shell-session-projection session)) "r1")
     (t3-shell-resume-turn)
     (should (equal '("resume-turn" (threadId . "t1") (runId . "r1") (branch . "main")) (car sent)))))
+
+(ert-deftest t3-shell-workspace-resume-uses-the-model-that-is-shown ()
+  (t3-workspace-test--with '((modelSelection . ((instanceId . "codex") (model . "gone"))))
+    (setq t3-shell--launch-options '((models . (((instanceId . "codex") (model . "new") (name . "New") (isDefault . t))))))
+    (setf (alist-get 'resumableRunId (t3-shell-session-projection session)) "r1")
+    (t3-shell-resume-turn)
+    (should (equal "new" (alist-get 'model (alist-get 'modelSelection (cdar sent)))))))
 
 (ert-deftest t3-shell-workspace-an-archived-thread-keeps-its-branch ()
   (t3-workspace-test--with '((branch . "topic") (archivedAt . "2026-12-08T00:00:00Z"))
@@ -383,6 +422,19 @@
       (should (equal '((type . "project") (projectId . "p1")) (alist-get 'target (cdar sent))))
       (t3-shell-sidebar-turn-into-project)
       (should (equal "project-promote" (caar sent))))
+    ;; An older settled thread is known only to the page that lists it, and moves once at a time.
+    (setq t3-shell--sessions nil sent nil replies nil t3-shell-workspace--changing nil)
+    (cl-letf (((symbol-function 't3-shell-sidebar--check) #'ignore)
+              ((symbol-function 't3-shell-sidebar--entry) (lambda () (cons env row)))
+              ((symbol-function 't3-shell-connected-environments) (lambda () (list env))))
+      (t3-shell-sidebar-turn-into-project)
+      (should (equal '("project-promote" (threadId . "t1") (projectId . "none") (worktreePath . "/srv/scratch/t1")) (car sent)))
+      (should-error (t3-shell-sidebar-turn-into-project) :type 'user-error)
+      (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (error "Asked"))))
+        (should-error (t3-shell-sidebar-move-to-project) :type 'user-error))
+      (setq t3-shell-workspace--changing nil)
+      (t3-workspace-test--choosing "alpha" (t3-shell-sidebar-move-to-project))
+      (should (equal '("project-promote" "thread-move-workspace") (reverse (mapcar #'car sent)))))
     (setf (t3-shell-env-capabilities env) nil)
     (should-not (memq 't3-shell-sidebar-move-to-project (mapcar #'cdr (t3-shell-sidebar--menu-items (cons env row)))))))
 
@@ -404,6 +456,11 @@
     ;; The same failure is not looked at again.
     (t3-workspace-test--lose session "/srv/alpha" "e1")
     (should (= 1 (length sent)))
+    ;; A stopped turn cannot go on there either.
+    (setf (alist-get 'resumableRunId (t3-shell-session-projection session)) "r1")
+    (should-not (string-search "Resume turn" (t3-workspace-test--notices session)))
+    (should-not (t3-workspace-test--labels session 't3-shell-resume-turn))
+    (setf (alist-get 'resumableRunId (t3-shell-session-projection session)) nil)
     (t3-shell--set-input "Keep me")
     (should (string-search "/srv/alpha" (cadr (should-error (t3-shell-send-input) :type 'user-error))))
     (should (equal "Keep me" (t3-shell--input)))

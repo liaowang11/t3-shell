@@ -59,18 +59,58 @@
 
 ;;;; Asking the server
 
+(defun t3-shell-dashboard-connected-p ()
+  "Non-nil when this view's own server is connected."
+  (and t3-shell-dashboard--env (t3-shell-env-ready-p t3-shell-dashboard--env)
+       (equal t3-shell-dashboard--id (t3-shell-env-id t3-shell-dashboard--env))))
+
+(defun t3-shell-dashboard--same ()
+  "Return a function that says whether this view still shows this server.
+Another server at the same URL takes over the buffer when the view is
+opened again.  What was asked, typed or answered for the first must not
+reach the second."
+  (let ((buffer (current-buffer)) (env t3-shell-dashboard--env) (host t3-shell-dashboard--id))
+    (lambda ()
+      (and (eq buffer (current-buffer)) (eq env t3-shell-dashboard--env) (equal host t3-shell-dashboard--id)))))
+
+(defun t3-shell-dashboard-ask (read &rest args)
+  "Call READ, which prompts, with ARGS and return its answer.
+Signal a user error if this view shows another server by then."
+  (let ((same (t3-shell-dashboard--same)))
+    (prog1 (apply read args)
+      (unless (funcall same) (user-error "This view shows another T3 server now; nothing was sent")))))
+
+(defun t3-shell-dashboard-later (function)
+  "Call FUNCTION here after the current reply, where it can prompt.
+Signal a user error instead if this view's server was replaced by then."
+  (let ((buffer (current-buffer)) (same (t3-shell-dashboard--same)))
+    (t3-shell--continue-later
+     (lambda ()
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (unless (funcall same) (user-error "This view shows another T3 server now; start again"))
+           (t3-shell-dashboard-host)
+           (funcall function)))))))
+
+(defun t3-shell-dashboard-reread ()
+  "Read this view again after a reply; return nil if its server is gone.
+Then the reply says so already, and a refusal here would hide it."
+  (when (t3-shell-dashboard-connected-p)
+    (funcall t3-shell-dashboard--refresh)
+    t))
+
 (defun t3-shell-dashboard-call (method params then &optional failed timeout)
   "Send METHOD with PARAMS to this view's server; call THEN here with the result.
 On an error show it and call FAILED, if given.  Neither runs once the view is
 gone or shows another server.  TIMEOUT is in seconds."
-  (let ((env (t3-shell-dashboard-host)) (buffer (current-buffer)) (host t3-shell-dashboard--id))
+  (let ((env (t3-shell-dashboard-host)) (buffer (current-buffer)) (same (t3-shell-dashboard--same)))
     (t3-shell-request
      env method params
      (lambda (result failure)
        (when failure (message "T3: %s" failure))
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
-           (when (and (eq env t3-shell-dashboard--env) (equal host t3-shell-dashboard--id))
+           (when (funcall same)
              (if failure (when failed (funcall failed)) (funcall then result))))))
      (or timeout 60))))
 
@@ -176,6 +216,8 @@ yet, start on the first one."
 (defvar-local t3-shell-dashboard--saving nil)
 (defvar-local t3-shell-dashboard--may-be-empty nil
   "Non-nil when this editor's text can be sent empty.")
+(defvar-local t3-shell-dashboard--original nil
+  "The text this editor's draft began with, if any.")
 
 (defun t3-shell-dashboard--confirm-discard ()
   "Non-nil when this editor has no unsent edits or the user gives them up."
@@ -224,9 +266,16 @@ With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
   (let ((buffer (get-buffer-create (t3-shell-dashboard--buffer-name env title))))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-dashboard-compose-mode) (t3-shell-dashboard-compose-mode))
+      ;; A draft for the server that answered at this address before is not one for this.
+      (unless (or (null t3-shell-dashboard--id) (equal t3-shell-dashboard--id (t3-shell-env-id env)))
+        (unless (t3-shell-dashboard--confirm-discard) (user-error "Kept the draft for the server before"))
+        (let ((inhibit-read-only t)) (erase-buffer))
+        (set-buffer-modified-p nil))
       (t3-shell-dashboard--editor env title submit)
-      (when (and text (= (buffer-size) 0))
+      (when (and text (or (= (buffer-size) 0) (not (buffer-modified-p))))
+        (erase-buffer)
         (insert text)
+        (setq t3-shell-dashboard--original text)
         (set-buffer-modified-p nil))
       (setq t3-shell-dashboard--may-be-empty may-be-empty
             header-line-format

@@ -54,6 +54,9 @@
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
+(defvar t3-shell-dashboard--env)
+(defvar t3-shell-dashboard--id)
+(defvar t3-shell-dashboard-row-property)
 (defvar t3-shell-browser-watch--state)
 (declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
@@ -97,6 +100,9 @@ Its shell must be open: that is where the thread's commands run."
           (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
           (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))
+         ((bound-and-true-p t3-shell-dashboard--env)
+          (list (t3-shell-env-url t3-shell-dashboard--env) (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id
+                (and t3-shell-dashboard-row-property (get-text-property (point) t3-shell-dashboard-row-property))))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
                       (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))
@@ -279,7 +285,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-sidebar-group-menu)
     ("Marked threads")
     ("This page")
-    ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-forge-reply t3-shell-forge-resolve
+    ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-pull-diff-remove-comment t3-shell-forge-reply t3-shell-forge-resolve
      t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
      t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
      t3-shell-pull-request-set-labels)
@@ -306,6 +312,7 @@ Commands at point are offered in the shell and on a view page."
     ('row "This thread")
     ('marked "Marked threads")
     ('here "This page")
+    ('issue "This issue")
     (_ (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))))
 
 (defun t3-shell-actions--group-index (choice)
@@ -452,7 +459,7 @@ For Undo and plan export it identifies the targets.
      `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
    ;; The last element names what is acted on: a choice made for one goal or turn
    ;; does not go to the next.
-   (when-let* ((run (and s (t3-shell-agent-resumable-run s))))
+   (when-let* ((run (and s (not (t3-shell-workspace-missing s)) (t3-shell-agent-resumable-run s))))
      `(("Resume the stopped turn" t3-shell-resume-turn nil nil ,run)))
    (when-let* ((goal (and s (t3-shell-agent-goal s))) (objective (alist-get 'objective goal)))
      (append (when (t3-shell-agent-goal-can-p s 'canResume)
