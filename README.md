@@ -207,6 +207,15 @@ Or for bearer auth, issue a short-lived client token in another terminal on the 
 > [!WARNING]
 > Treat the token like a password. It can operate every thread on that server, not only one project. Keep HTTPS for remote servers unless you have explicitly opted in over a trusted encrypted route.
 
+Optional integrations (opt-in):
+
+- `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
+- `(t3-shell-sidebar-mode-line-mode 1)` — show pending attention count in `global-mode-string`.
+- `(setopt t3-shell-notify-function #'t3-shell-notify-desktop)` — T3 Shell tells you in the echo area when a thread you are not looking at needs you or finishes. This sends a desktop notification instead; `nil` turns it off, and your own function gets the text.
+- `(desktop-save-mode 1)` — thread shells open when Emacs exits come back in their windows. Each loads its thread when its server connects. Shells can be bookmarked too.
+- `(add-to-list 'consult-buffer-sources 't3-shell-consult-buffer-source 'append)` — narrow T3 Shell buffers under `consult-buffer` with `3`.
+- [`pele-native`](https://github.com/LuciusChen/pele.el) on `load-path` — draw Mermaid diagrams as SVG; `omp` on `PATH` draws them as text otherwise.
+
 #### T3 Connect
 
 If your machines are linked to a T3 Connect account, T3 Shell can list them, so you do not type their addresses:
@@ -222,15 +231,6 @@ In **T3 Connections**, press `s` (`M-x t3-shell-t3-connect-sign-in`) to see a co
 The code is needed because T3 Connect opens a machine only for T3's own apps: its relay refuses the kind of sign-in that a program such as Emacs gets. You need it once for each machine. To connect to a machine when Emacs starts, add its address to `t3-shell-servers`.
 
 The sign-in is kept in a private file in `t3-shell-auth-directory`, beside the pairing credentials.
-
-Optional integrations (opt-in):
-
-- `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
-- `(t3-shell-sidebar-mode-line-mode 1)` — show pending attention count in `global-mode-string`.
-- `(setopt t3-shell-notify-function #'t3-shell-notify-desktop)` — T3 Shell tells you in the echo area when a thread you are not looking at needs you or finishes. This sends a desktop notification instead; `nil` turns it off, and your own function gets the text.
-- `(desktop-save-mode 1)` — thread shells open when Emacs exits come back in their windows. Each loads its thread when its server connects. Shells can be bookmarked too.
-- `(add-to-list 'consult-buffer-sources 't3-shell-consult-buffer-source 'append)` — narrow T3 Shell buffers under `consult-buffer` with `3`.
-- [`pele-native`](https://github.com/LuciusChen/pele.el) on `load-path` — draw Mermaid diagrams as SVG; `omp` on `PATH` draws them as text otherwise.
 
 ## Use
 
