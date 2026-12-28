@@ -1053,7 +1053,9 @@ removes the whole destination.  `files' become a count.  `short-place'
 cuts the destination to 28 columns and `short-attention' a waiting child's
 notice to 40; last, `place' and then `attention' are cut to the room left.
 The status always shows.  An unsent draft keeps its checkout longer than
-`access'.")
+`access': `short-project' first cuts what is before it to the room left, no
+less than 16 columns, and `access' stays if there is room without the
+checkout.")
 
 (defun t3-shell--header-layout (width parts &optional steps)
   "Join header PARTS, fitted to WIDTH columns when non-nil.
@@ -1076,13 +1078,13 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                             (t (truncate-string-to-width text limit nil nil "…")))))
                ;; TITLE, PLACE and ATTENTION are column limits; nil shows the part whole.
                (build
-                (lambda (drop title place attention)
+                (lambda (drop title place attention &optional prefix)
                   (let* ((where (and (not (memq 'no-place drop))
                                      (funcall cut
                                               (if (and place (plist-get parts :moved)) checkout
                                                 (concat (plist-get parts :to)
                                                         (string-join
-                                                         (append (list server project)
+                                                         (append (list (funcall cut (concat server " · " project) prefix))
                                                                  (unless (memq 'no-checkout drop)
                                                                    (list (funcall cut checkout (and (memq 'checkout drop) 16)))))
                                                          " · ")))
@@ -1142,14 +1144,16 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                                       ((memq 'short-place drop) 28)))
                          (attention (if (memq 'attention drop)
                                         (max 0 (funcall room (funcall build drop title place 0)))
-                                      attention)))
-                    (funcall build drop title place attention))))
+                                      attention))
+                         (prefix (and (memq 'short-project drop)
+                                      (max 16 (funcall room (funcall build drop title place attention 0))))))
+                    (funcall build drop title place attention prefix))))
                (steps (or steps
                           (if (plist-get parts :movable)
                               ;; A draft's checkout is still a choice.
                               (mapcan (lambda (step) (pcase step
                                                     ((or 'no-checkout 'short-place) nil)
-                                                    ('access (list step 'no-checkout 'short-place))
+                                                    ('access (list 'short-project step 'no-checkout 'short-place))
                                                     (_ (list step))))
                                       (copy-sequence t3-shell--header-steps))
                             t3-shell--header-steps)))
@@ -1163,7 +1167,11 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                               (copy-sequence steps)))
                (drop nil))
     (while (and width steps (> (string-width (funcall render drop)) width))
-      (push (pop steps) drop))
+      (push (pop steps) drop)
+      ;; A draft's checkout can leave room for the access that went before it.
+      (when-let* (((eq 'no-checkout (car drop))) ((memq 'access drop)) (without (remq 'access drop))
+                  ((<= (string-width (funcall render without)) width)))
+        (setq drop without)))
     (funcall render drop)))
 
 (defun t3-shell--header-line (&optional width)
@@ -2123,7 +2131,7 @@ A reply requested for an earlier destination of a draft fails this."
 CALLBACK asks the user something, unless BACKGROUND is non-nil: when the
 answer comes after the user went elsewhere, only say that it is there."
   (let* ((session t3-shell--session) (buffer (current-buffer))
-         (shown (window-buffer (selected-window)))
+         (shown (t3-shell-shown))
          (command this-command)
          (env (t3-shell-session-env session))
          (project (t3-shell-session-project-id session))
@@ -2151,10 +2159,11 @@ answer comes after the user went elsewhere, only say that it is there."
 
 (defun t3-shell--options-ready (buffer callback result origin)
   "Call CALLBACK in BUFFER with the launch options RESULT.
-ORIGIN is (SHOWN-BUFFER COMMAND) when CALLBACK asks the user something."
+When CALLBACK asks the user something, ORIGIN is (SHOWN COMMAND), with
+SHOWN from `t3-shell-shown'."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (cond ((or (null origin) (eq (car origin) (window-buffer (selected-window))))
+      (cond ((or (null origin) (equal (car origin) (t3-shell-shown)))
              (condition-case failure (funcall callback result)
                ;; A timer would print this as its own error.
                (user-error (message "%s" (error-message-string failure)))))

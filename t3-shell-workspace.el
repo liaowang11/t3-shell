@@ -588,23 +588,34 @@ One that failed is, until the next prompt."
                                (alist-get 'runs (t3-shell-session-projection session)))))
            setup))))
 
+(defconst t3-shell-workspace--setup-echo
+  (cons "\\(?:\\`\\|[ \t]\\)\\(?:( __t3_command=\\$(\\|__t3_command='\\)"
+        "eval \"\\${__t3_command%_}\"\\(?: )\\(?:; printf '[^' ]\\{0,60\\}%s\\\\n' \"\\$\\?\"\\(?:; unset __t3_command\\)?\\)?\\)?")
+  "How the command that T3 wraps a setup script in begins and ends.")
+
 (defun t3-shell-workspace--setup-output (lines)
   "LINES, the last output of a setup script, without the command T3 typed.
-The terminal echoes that command, broken where its line was full."
-  (let* ((lines (mapcar #'ansi-color-filter-apply lines)) (text (string-join lines))
-         (end 0) (start 0))
-    ;; What T3 puts after the script, then what it puts around it when that end is missing.
-    (while (string-match "%s\\\\n' \"\\$\\?\"\\(?:; unset __t3_command\\)?\\|__t3_command\\|__T3_SETUP_DONE__" text end)
-      (setq end (match-end 0)))
-    (seq-drop-while (lambda (line) (prog1 (< start end) (cl-incf start (length line)))) lines)))
+The terminal echoes that command, broken where its line was full.  Only a
+whole one goes, or its first line until the rest is there."
+  (pcase-let* ((lines (mapcar #'ansi-color-filter-apply lines)) (`(,begin . ,end) t3-shell-workspace--setup-echo)
+               (first (seq-position lines nil (lambda (line _) (string-match-p begin line)))))
+    (if (null first) lines
+      (let* ((rest (nthcdr first lines)) (text (string-join rest)) (start 0)
+             (stop (if (string-match end text) (match-end 0) 1)))
+        (append (take first lines)
+                (seq-drop-while (lambda (line) (prog1 (< start stop) (cl-incf start (length line)))) rest))))))
 
 (defun t3-shell-workspace-setup-block (session)
   "The step, output and outcome of setting up SESSION's worktree, or nil."
   (when-let* ((setup (t3-shell-workspace-setup session)))
     (let* ((phase (alist-get 'phase setup)) (step (t3-shell-string (alist-get 'step setup)))
            (failure (t3-shell-string (alist-get 'error setup)))
+           (running (equal "running" phase))
+           ;; What a failure left is all there, whatever it looks like.
            (line (lambda (text)
-                   (propertize (concat "    " (t3-shell-ui--first-line (ansi-color-filter-apply text) 120) "\n") 'wrap-prefix "    "))))
+                   (let ((text (ansi-color-filter-apply text)))
+                     (propertize (concat "    " (if running (t3-shell-ui--first-line text 120) (replace-regexp-in-string "\n" "\n    " text)) "\n")
+                                 'wrap-prefix "    ")))))
       (concat "  "
               (pcase phase
                 ("running" (concat (t3-shell-ui--icon "running") " Setting up the worktree"))
@@ -615,7 +626,7 @@ The terminal echoes that command, broken where its line was full."
               (if-let* (((not failure)) (detail (t3-shell-string (alist-get 'detail setup)))) (concat "  " detail) "")
               "\n"
               (if failure (funcall line failure) "")
-              (propertize (mapconcat line (t3-shell-workspace--setup-output (alist-get 'tail setup)) "") 'face 't3-shell-dim)
+              (propertize (mapconcat line (if running (t3-shell-workspace--setup-output (alist-get 'tail setup)) (alist-get 'tail setup)) "") 'face 't3-shell-dim)
               (if (t3-shell-truthy (alist-get 'cancellable setup))
                   (concat "  " (t3-shell-ui-button "Cancel setup" #'t3-shell-cancel-setup) "\n")
                 "")

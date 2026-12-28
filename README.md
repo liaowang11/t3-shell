@@ -504,6 +504,8 @@ window. The status always shows. Short of room, these give way in turn: the
 task and context counts, the title, the provider, a Default interaction mode,
 the checkout, a linked pull request, then permissions and the model; a
 very long project name or waiting-child notice is cut to make room for them.
+A draft keeps its checkout longer than its permissions, since you can still
+change it.
 If the project checkout changes branch, the header shows the change, for
 example `main (was topic)`. That warning takes priority over the settings
 and pull request, but not over a pending permission decision.

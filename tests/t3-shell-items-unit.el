@@ -514,14 +514,14 @@
 ;; The answer to a picker can come after you went elsewhere.
 (ert-deftest t3-shell-items-late-model-list-asks-nothing-elsewhere ()
   (t3-shell-items-test--with (nil)
-    (let (asked said)
+    (let ((page (t3-shell-shown)) asked said)
       (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format format args)))))
-        (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil (list shell 't3-shell-set-model))
+        (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil (list page 't3-shell-set-model))
         (should asked)
         (setq asked nil said nil)
         (with-temp-buffer
           (set-window-buffer (selected-window) (current-buffer))
-          (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil (list shell 't3-shell-set-model))
+          (t3-shell--options-ready shell (lambda (_) (setq asked t)) nil (list page 't3-shell-set-model))
           (should-not asked)
           (should (string-prefix-p "T3's model list is here: " said))
           ;; What needs no answer goes on.

@@ -369,5 +369,32 @@ With DRAFT non-nil the session is an unsent draft with the same settings."
       (should (string-search "⑂ new worktree" header))
       (should-not (string-search "Full access" header)))))
 
+(ert-deftest t3-shell-header-of-a-draft-cuts-a-long-project-first ()
+  (t3-header-test--with-shell t
+    (setf (t3-shell-session-draft session)
+          (plist-put (t3-shell-session-draft session) :workspace-strategy '((type . "worktree") (baseRef . "main") (startFromOrigin . :false))))
+    (puthash (t3-shell-env-url env) `(((id . "p1") (title . ,(concat "Project " (make-string 70 ?n))) (workspaceRoot . "/main")))
+             t3-shell--projects)
+    (let* ((viewport (t3-shell-viewport-compose))
+           (headers (list (lambda (width) (with-current-buffer shell (t3-header-test--shell width)))
+                          (lambda (width) (with-current-buffer viewport (substring-no-properties (t3-shell-viewport--header-line width)))))))
+      (dolist (show headers)
+        ;; There is room for both once the project is cut.
+        (dolist (width '(120 100 90))
+          (let ((header (funcall show width)))
+            (should (<= (string-width header) width))
+            (dolist (part '("To: PN50 · Pro" "⑂ new worktree" "Full access"))
+              (should (string-search part header)))))
+        ;; Then the checkout stays, and without it the access is back.
+        (let ((header (funcall show 74)))
+          (should (<= (string-width header) 74))
+          (should (string-search "⑂ new worktree" header))
+          (should-not (string-search "Full access" header)))
+        (should (seq-some (lambda (width)
+                            (let ((header (funcall show width)))
+                              (should (<= (string-width header) width))
+                              (and (string-search "Full access" header) (not (string-search "⑂ new worktree" header)))))
+                          (number-sequence 72 45 -1)))))))
+
 (provide 't3-shell-header-unit)
 ;;; t3-shell-header-unit.el ends here

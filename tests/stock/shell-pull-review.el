@@ -22,7 +22,7 @@
                          (t3-pull-stock--key list "f")
                          (t3-shell-test-wait "the choices" (lambda () (null answers)) 40)))))
          (funcall narrow "Author" "maintainer")
-         (funcall sees list "1 results")
+         (funcall sees list "1 result")
          (funcall sees list "A second change")
          (unless (equal "    filtered: author maintainer" (with-current-buffer list (t3-shell-forge--filter-line))) (error "The filter is not shown"))
          (t3-stock-snap "00-filtered")

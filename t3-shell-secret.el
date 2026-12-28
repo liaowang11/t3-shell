@@ -109,14 +109,16 @@ them in this prompt.  What was right after the first stays right after it."
   "Call FUNCTION in each prompt that holds a draft of SESSION.
 Parked and hidden drafts count too.  Return whether one call was non-nil."
   (let* ((shell (t3-shell-session-buffer session)) (found nil)
-         (in-string (lambda (string)
-                      ;; The text of a draft that no composer shows.
-                      (if (not (and string (text-property-not-all 0 (length string) 't3-shell-pasted-key nil string))) string
+         (in-string (lambda (draft key)
+                      ;; The text of a draft that no composer shows, with point if it is kept.
+                      (when-let* ((string (plist-get draft key)) ((text-property-not-all 0 (length string) 't3-shell-pasted-key nil string)))
                         (with-temp-buffer
                           (insert string)
+                          (goto-char (or (plist-get draft :point) (point-max)))
                           (let ((t3-shell--input-start (point-min)))
                             (when (funcall function) (setq found t))
-                            (buffer-string)))))))
+                            (plist-put draft key (buffer-string))
+                            (when (plist-get draft :point) (plist-put draft :point (point)))))))))
     (dolist (buffer (and (buffer-live-p shell)
                          (list shell (and (fboundp 't3-shell-viewport-buffer) (t3-shell-viewport-buffer shell t)))))
       (when buffer
@@ -126,8 +128,7 @@ Parked and hidden drafts count too.  Return whether one call was non-nil."
           (pcase-dolist (`(,plist . ,key) `((t3-shell-compose--history . :draft) (t3-shell-compose--editing . :stash)
                                             (t3-shell-viewport--compose-snapshot . :string)))
             (when-let* ((draft (and (boundp plist) (symbol-value plist))))
-              (when (plist-get draft key)
-                (plist-put draft key (funcall in-string (plist-get draft key)))))))))
+              (funcall in-string draft key))))))
     found))
 
 (defun t3-shell-secret-redact (string)

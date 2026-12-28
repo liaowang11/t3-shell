@@ -140,6 +140,11 @@ real answer.  PREDICATE, DEFAULT and HISTORY are as in `completing-read'."
          (choice (completing-read prompt collection predicate t nil history default)))
     (if (member choice '(nil "")) (user-error "Nothing chosen") choice)))
 
+(defun t3-shell-shown ()
+  "What the selected window shows, to tell later whether the user stayed there.
+A viewport's pages share one buffer, so its mode counts too."
+  (cons (window-buffer) (buffer-local-value 'major-mode (window-buffer))))
+
 (defun t3-shell-distinct-choices (choices more)
   "CHOICES, an alist, with labels that repeat told apart.
 MORE says of such a choice's value what follows its label."

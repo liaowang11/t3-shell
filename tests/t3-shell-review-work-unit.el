@@ -1,6 +1,7 @@
 ;;; t3-shell-review-work-unit.el --- Review from the shell's actual key -*- lexical-binding: t; -*-
 (require 'ert)
 (require 't3-shell)
+(require 't3-shell-viewport)
 
 (defmacro t3-shell-review-test--shell (&rest body)
   (declare (indent 0))
@@ -69,6 +70,23 @@
           ;; A diff shows at once, before the reply.
           (save-window-excursion (with-current-buffer buffer (t3-shell-review-test--invoke)))
           (should (equal sent (list (nth 1 entry)))))))))
+
+(ert-deftest t3-shell-review-ask-knows-the-page-it-was-asked-on ()
+  "A viewport's pages share a buffer: no question over a draft being typed."
+  (dolist (left '(nil t))
+    (t3-shell-review-test--shell
+      (let (reply asked)
+        (cl-letf (((symbol-function 't3-shell-session-call) (lambda (_session _method _params callback) (setq reply callback)))
+                  ((symbol-function 't3-shell--continue-later) #'funcall)
+                  ((symbol-function 't3-shell-review--check-checkout) #'ignore))
+          (save-window-excursion
+            (switch-to-buffer (t3-shell-viewport-view))
+            (with-current-buffer buffer
+              (t3-shell-review--ask session "/host-only/checkout" "review-commits" nil (lambda (_) (setq asked t))))
+            (when left (t3-shell-viewport--enter-compose))
+            (funcall reply nil nil)
+            (should (eq (not left) asked)))
+          (kill-buffer (t3-shell-viewport-buffer buffer t)))))))
 
 (ert-deftest t3-shell-review-work-reads-a-linked-pull-request-here ()
   (t3-shell-review-test--shell
