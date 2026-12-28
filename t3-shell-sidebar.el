@@ -129,7 +129,12 @@ As in Claude Code, the first match wins."
 (defun t3-shell-sidebar-needs-you-p (row)
   "Whether ROW waits for the user, whichever section it is listed in.
 A pinned thread can."
-  (or (alist-get 'attention row) (eq 'blocked (car (t3-shell-row-status row)))))
+  (or (alist-get 'attention row) (eq 'blocked (car (t3-shell-row-status row))) (t3-shell-row-guest-p row)))
+
+(defun t3-shell-sidebar--guest-first-p (row)
+  "Whether a guest's message is what ROW needs you for.
+What its agent asks comes first, as in stock (resolveThreadRequest)."
+  (and (t3-shell-row-guest-p row) (not (alist-get 'attention row)) (not (eq 'blocked (car (t3-shell-row-status row))))))
 
 (defun t3-shell-sidebar--quiet-p (row)
   "Whether ROW is parked on the Snoozed or Settled shelf, drawn as one quiet line."
@@ -152,11 +157,13 @@ A pinned thread can."
 
 (defun t3-shell-sidebar-status-label (row)
   "Stock's status label for ROW (SidebarThreadRow), or nil.
-The label is Working (with the time of a long step), Waiting, Approval, Input,
-Limited, Failed, Woke or Done; nil when it has nothing to report."
+The label is Request (a guest's message waits), Working (with the time of a
+long step), Waiting, Approval, Input, Limited, Failed, Woke or Done; nil when
+it has nothing to report."
   (pcase-let ((`(,status . ,kind) (t3-shell-row-status row))
               (attention (alist-get 'attention row)))
-    (cond ((eq status 'working)
+    (cond ((t3-shell-sidebar--guest-first-p row) "Request")
+          ((eq status 'working)
            (string-join (delq nil (list "Working" (t3-shell-row-long-step row))) " "))
           ((eq status 'blocked) (if (eq kind 'question) "Input" "Approval"))
           ((equal attention "approval") "Approval")
@@ -170,7 +177,7 @@ Limited, Failed, Woke or Done; nil when it has nothing to report."
 (defun t3-shell-sidebar--label-face (label)
   (pcase label
     ((or "Working" "Waiting") 't3-shell-running)
-    ((or "Approval" "Input" "Limited" "Woke" (pred (string-prefix-p "Working "))) 'warning)
+    ((or "Approval" "Input" "Request" "Limited" "Woke" (pred (string-prefix-p "Working "))) 'warning)
     ("Failed" 't3-shell-failed)
     (_ 't3-shell-ok)))
 
@@ -224,6 +231,7 @@ childThreadInputsTitle does (\"Subagent needs approval\")."
                        (when hosts (concat " @ " (string-join hosts ", "))))))
             ((equal (alist-get 'attention row) "approval") "Subagent needs approval")
             (t "Subagent needs input")))
+     ((t3-shell-sidebar--guest-first-p row) "A guest's message waits for you")
      ((eq status 'limited)
       (let ((reset (alist-get 'usageLimitResetAt row)))
         (if (t3-shell-sidebar--time reset) (concat "Usage limit; resets " (t3-shell-limit--clock reset)) "Usage limit reached")))

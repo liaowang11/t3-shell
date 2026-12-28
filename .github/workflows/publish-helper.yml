@@ -18,6 +18,7 @@ on:
       - "preferences.ts"
       - "usage-limits.ts"
       - "server-voice.ts"
+      - "t3-connect.ts"
       - "server-methods.ts"
       - "ssh-host.ts"
       - "thread-history.ts"

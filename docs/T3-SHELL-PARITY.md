@@ -46,12 +46,14 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Provider and server preferences | Settings ERT, helper fixture `server-admin`, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults: toggles, choices, models, ages in days and texts under the web's headings, with only what the server supports. Snooze options stay in T3 Code. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. A sign-in that needs a terminal stays in T3 Code. |
 | MCP servers | `t3-shell-mcp-unit.el`, helper fixture `server-admin`, `shell-mcp-servers` | List by sign-in as the web does, add, change, turn on or off, sign in and out, remove, and import from the agents' own configs. Saved secrets never leave the server. What T3 refuses stays on the page to send again. A project's own servers and per-thread switches stay in T3 Code. |
 | Sharing and access | `t3-shell-access-unit.el`, helper fixture `server-admin`, `shell-access` | Pairing links with chosen permissions (kill ring only), clients with this Emacs marked, revoking either, signing out all others. The server refuses to end the session that asks, so revoking this Emacs unpairs it, after two questions. T3 sets a link's expiry. QR codes, T3 Connect devices and app sign-ins stay in T3 Code. |
+| T3 Connect | `t3-shell-t3-connect-unit.el`, helper fixture `t3-connect`, `shell-t3-connect` | Sign in with a code, list the account's machines in T3 Connections and sign out, against a local fake of the sign-in server and the relay. A machine still needs one pairing code: opening one without it needs a Clerk session token, and the relay refuses an OAuth token at `/v1/client/dpop-token`. That needs T3's agreement or a relay change. There is no default client id for the same reason. Never run against the real relay. |
 | Linked machines | `t3-shell-access-unit.el`, helper fixture `server-admin`, `shell-access` | List, link by address and pairing code or by pairing link, unlink, and connect Emacs to a linked machine with a code the server gets from it. |
 | Provider and server updates | Settings and connections ERT, helper fixture `server-admin` | Update, install, cancel and remove a provider with progress. Each server's T3 version, the newest release of its own track, and an update with progress where the server can do it; else the command to run there. Switching between Stable and Nightly stays in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 | Diffs of a branch | `t3-shell-diff-unit.el`, Review work ERT, `review-checkout-fixture.mjs`, `shell-git` | Uncommitted changes, the branch against T3's or a chosen base, and one of its newest 100 commits. Whitespace changes and test files can be hidden, the latter by the web's rule. T3 cannot leave whitespace changes out of a pull request's diff. |
 | New repositories | Review work ERT, `publish.mjs`, `shell-publish` | Initialize Git in a folder and publish a repository without a remote, as the web's Git menu. The remote is named `origin`, and T3 chooses between SSH and HTTPS. |
 | Usage limit | Limit and viewport parity ERT, `shell-limit` | The shell and latest reading page show the reset time and offer to resume or snooze the thread. |
+| A guest's message on a shared thread | Guest, sidebar and notify ERT, helper fixture `thread-state`, `shell-guest` | A notice with the guest's name, text and files, and Send to agent and Dismiss, in the shell and the latest reading page. The sidebar and the switcher say Request, after what the agent itself asks. `shell-guest` writes the share into the fixture's database, since T3 makes a link only over a T3 Connect tunnel; stock handles the answers. The web hides the buttons without permission; T3 Shell reports the refusal. |
 | The agent's goal (`/goal`) | Agent ERT, helper fixture `thread-state` | The shell and latest reading page show the goal's state, objective, tokens and time, with Resume goal and Clear goal where the provider takes them, as the web banner. |
 | Resume a stopped turn | Agent ERT, shell-thread-state, helper fixture `thread-state` | A notice with Resume turn, as the web composer's Resume. `RET` at an empty prompt does the same while the notice shows, and the key hint says so. The held queue follows the turn. A usage limit that resets keeps its own card. |
 | Favorite and hidden models | Models ERT, shell-thread-state, helper fixture `thread-state` | Every model picker (thread, draft, default model) lists T3's favorites first, marked with a star, then each provider in its saved order. Hidden models and the old ones that the web picker folds away wait behind "Show hidden models…". **Actions** adds or removes a favorite. Hiding and ordering models stay in T3 Code. |
@@ -186,19 +188,13 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Program status (OSC 7501) | shell-recall, shell-recall-status | shell-recall-status 01, 02 | done | blocked (permission) and error on stock; question-blocked untested (fake provider); Rex terminal itself not run |
 | Resume annotations in the `t3-shell` picker | shell-switch-resume, ERT | shell-switch-resume 01 | done | Live/Resumable · provider · model · first message · age; archived threads inline |
 
-## External or not implementable here
-
-| Feature | Status | Missing |
-| --- | --- | --- |
-| T3 Connect discovery | external | a relay account: stock's web client fixes its relay URL at build time (`VITE_T3CODE_RELAY_URL`) and the relay needs Clerk JWT, DPoP and trusted TLS, so neither client can be pointed at a local fake |
-
 ## Outside T3 Shell's scope
 
 Which files of a pull request were viewed stays in T3 Code. Workflow definitions open as files; T3's
 editor for them is not here.
 
 Emacs manages appearance and keybindings. T3 Code handles secret stores,
-guest links, devices, mobile notifications and the background service.
+making and ending guest links, devices, mobile notifications and the background service.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
 (falling back to an Emacs `shell`), open browser previews and signed file-asset previews in
 the system browser, open and edit remote unmapped text files via T3 Code's file RPCs,

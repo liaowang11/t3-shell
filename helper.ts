@@ -11,6 +11,7 @@ import { compactOnReturn, tokensToCompact } from "./idle-compaction.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
+import { connectRequest, endConnectSignIn, isConnectMethod } from "./t3-connect.ts";
 import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods, serverAtLeast } from "./server-methods.ts";
 import { editRefusal, findFiles, saveDownload, saveFile, searchFiles } from "./workspace-files.ts";
@@ -1763,6 +1764,8 @@ function threadSettingCommand(threadId: ThreadId, setting: typeof threadSettings
   return { type: "thread.model-selection.set", ...target, modelSelection };
 }
 
+const GUEST_MESSAGE_ANSWERED = "This guest's message was answered already, or the guest link ended.";
+
 async function dispatch(session: ConnectedSession, command: OrchestrationV2Command, rewindOwner?: symbol) {
   const targets = "threadId" in command ? [command.threadId] :
     "sourceThreadId" in command && "targetThreadId" in command ? [command.sourceThreadId, command.targetThreadId] : [];
@@ -1783,6 +1786,9 @@ async function dispatch(session: ConnectedSession, command: OrchestrationV2Comma
           case "OrchestrationV2DispatchCommandError":
             return new HelperError(command.type === "runtime-request.respond"
               ? "T3 rejected the approval response. The request may no longer be pending."
+              : command.type === "thread.guest-message.dismiss" ||
+                  (command.type === "message.dispatch" && command.guestMessageId !== undefined)
+                ? "T3 did not accept this answer. The guest's message may have been answered already, or the guest link ended."
               : command.type === "message.dispatch"
                 ? "T3 rejected this message. Check the thread state."
                 : command.type === "thread.stop" || command.type === "run.interrupt"
@@ -6325,7 +6331,29 @@ async function handle(method: unknown, params: Params) {
         ...(feedback ? { feedback } : {}),
       });
     }
+    case "answer-guest-message": {
+      // As the web client's Send and Dismiss: the server supplies the guest's words and files.
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { decision } = params;
+      if (decision !== "send" && decision !== "dismiss") throw new HelperError("Unknown answer to a guest's message.");
+      const waiting = projection.thread.guestShare?.messages.find((entry) =>
+        entry.id === params.guestMessageId && entry.status === "pending");
+      if (waiting === undefined) throw new HelperError(GUEST_MESSAGE_ANSWERED);
+      if (waiting.text !== params.text ||
+          !isDeepStrictEqual((waiting.attachments ?? []).map((file) => file.id), params.attachmentIds)) {
+        throw new HelperError("This guest's message changed. Read it again before you answer it.");
+      }
+      const target = { commandId: CommandId.make(randomUUID()), threadId: id, guestMessageId: waiting.id };
+      if (decision === "send" && rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      // Sent, it is a turn as any other prompt.
+      using _start = decision === "send" ? startTurn(session, id) : undefined;
+      return await dispatch(session, decision === "dismiss" ? { type: "thread.guest-message.dismiss", ...target } :
+        { type: "message.dispatch", ...target, messageId: MessageId.make(randomUUID()), text: "", attachments: [],
+          dispatchMode: { type: "queue_after_active" }, createdBy: "user", creationSource: "web" });
+    }
     default:
+      if (isConnectMethod(method)) return connectRequest(method, params, (text, code) => new HelperError(text, code));
       if (isAdminMethod(method)) return adminRequest(adminAccess(attached()), method, params);
       if (isIssueMethod(method)) return issueRequest(issueAccess(attached()), method, params);
       if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
@@ -6373,6 +6401,7 @@ function shutdown(): void {
   if (session !== undefined) closeSession(session, "The T3 helper closed.");
   for (const subscriptionId of [...browserWatches.keys()]) removeBrowserWatch(subscriptionId);
   reaching?.abort();
+  endConnectSignIn();
   closeTunnel();
   input.close();
   stdin.pause();

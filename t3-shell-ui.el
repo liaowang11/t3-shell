@@ -1564,21 +1564,21 @@ The other thread's title, and whether it opens here, change on their own."
     (cons (substring-no-properties sender)
           (and (text-property-not-all 0 (length sender) 't3-shell-action nil sender) t))))
 
+(defun t3-shell-ui--attachment (file)
+  "The name of attachment FILE, which opens it as stock's attachment chip does."
+  (let ((id (alist-get 'id file)) (name (alist-get 'name file)))
+    (if (t3-shell-string id)
+        (propertize name 'face 't3-shell-markdown-link 'mouse-face 'highlight
+                    'keymap t3-shell-ui-button-map 'follow-link t 't3-shell-attachment id
+                    't3-shell-action (lambda () (t3-shell-open-attachment id))
+                    't3-shell-figure (and (t3-shell-figures-image-attachment-p file) (list 'attachment id name))
+                    'help-echo "Open this attachment")
+      name)))
+
 (defun t3-shell-ui--user-block (item)
   (let* ((text (t3-shell-ui-strip-bootstrap (or (t3-shell-get item 'context 'guest 'text) (alist-get 'text item) "")))
          (records (append (alist-get 'records (alist-get 'context item)) nil))
-         (files (mapcar (lambda (a)
-                          (let ((id (alist-get 'id a)))
-                            ;; Stock's attachment chip opens the file; RET or a click here does too.
-                            (if (t3-shell-string id)
-                                (propertize (alist-get 'name a) 'face 't3-shell-markdown-link 'mouse-face 'highlight
-                                            'keymap t3-shell-ui-button-map 'follow-link t 't3-shell-attachment id
-                                            't3-shell-action (lambda () (t3-shell-open-attachment id))
-                                            't3-shell-figure (and (t3-shell-figures-image-attachment-p a)
-                                                                  (list 'attachment id (alist-get 'name a)))
-                                            'help-echo "Open this attachment")
-                              (alist-get 'name a))))
-                        (alist-get 'attachments item)))
+         (files (mapcar #'t3-shell-ui--attachment (alist-get 'attachments item)))
          (prompt (if t3-shell-ui-show-prompt-prefix
                      (propertize "T3> " 'face 't3-shell-prompt 't3-shell-prompt-prefix t)
                    ""))

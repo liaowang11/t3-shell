@@ -347,6 +347,33 @@ for (const [what, method, change, reason, more = {}] of [
   });
 }
 
+{
+  const guest = { id: "g1", text: "Try tabs", attachments: [], status: "pending", submittedAt: "2026-12-08T01:00:00.000Z" };
+  const fields = { branch: "topic", guestShare: { id: "share-1", host: "machine.invalid", createdAt: "2026-12-08T01:00:00.000Z",
+    expiresAt: "2026-12-09T01:00:00.000Z", guestName: "Ana", messages: [guest] } };
+  const answer = (helper, decision) => helper.request("answer-guest-message", { threadId: "a", guestMessageId: "g1", decision, text: "Try tabs", attachmentIds: [] });
+  const switching = hold("vcs.switchRef");
+  await scenario("A guest's message is not sent while the checkout changes, but can be dismissed.", { fields, rpc: switching.rpc }, async ({ helper, updates }) => {
+    const restoring = restore(helper);
+    await until("the switch", () => switching.held.length === 1);
+    assert.match((await answer(helper, "send")).error, /changing this checkout/);
+    assert.deepEqual(updates(), []);
+    assert.equal((await answer(helper, "dismiss")).error, undefined);
+    switching.held[0]();
+    assert.equal((await restoring).error, undefined);
+    assert.equal((await answer(helper, "send")).error, undefined);
+  });
+  const sending = hold("orchestration.dispatchCommand");
+  await scenario("A checkout keeps its branch while a guest's message is on its way.", { fields, rpc: sending.rpc }, async ({ helper, sent }) => {
+    const answering = answer(helper, "send");
+    await until("the message", () => sending.held.length === 1);
+    assert.match((await restore(helper)).error, /on its way/);
+    assert.deepEqual(sent("vcs.switchRef"), []);
+    sending.held[0]();
+    assert.equal((await answering).error, undefined);
+  });
+}
+
 await uploading("A prompt goes out when its branch was recorded for the thread meanwhile.", {}, async ({ helper, world, updates, held }) => {
   const sending = helper.request("send", { threadId: "a", text: "read this", branch: "main", files });
   await until("the upload", () => held.length === 1);

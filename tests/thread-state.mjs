@@ -219,3 +219,63 @@ await scenario("A prompt keeps the message id it is sent with.", {}, async ({ he
   assert.deepEqual(ids.slice(0, 2), ["mine-1", "mine-2"]);
   assert.match(ids[2], /^[0-9a-f-]{36}$/);
 });
+
+{
+  const file = { type: "file", id: "f1", name: "plan.pdf", mimeType: "application/pdf", sizeBytes: 12 };
+  const guestShare = (...messages) => ({ id: "share-1", host: "machine.invalid", createdAt: AT, expiresAt: "2026-12-09T01:00:00.000Z", guestName: "Ana",
+    messages: messages.map((fields) => ({ status: "pending", submittedAt: AT, ...fields })) });
+  const base = threadProjection("a", 2).thread;
+  const shared = (...messages) => ({ thread: { ...base, guestShare: guestShare(...messages) } });
+  const answer = (helper, decision, fields = {}) => helper.request("answer-guest-message",
+    { threadId: "a", guestMessageId: "g1", decision, text: "Try tabs", attachmentIds: [], ...fields });
+  const first = { id: "g1", text: "Try tabs" };
+  const second = { id: "g2", text: "", attachments: [file] };
+
+  await scenario("A guest's message goes to the agent or is dismissed.", shared(first, second), async ({ helper, shown, commands }) => {
+    const { messages, guestName } = (await shown()).thread.guestShare;
+    assert.deepEqual([guestName, ...messages.map(({ id }) => id)], ["Ana", "g1", "g2"]);
+    assert.equal((await answer(helper, "send")).error, undefined);
+    assert.equal((await answer(helper, "dismiss", { guestMessageId: "g2", text: "", attachmentIds: ["f1"] })).error, undefined);
+    const [send, dismiss] = commands;
+    // The server supplies the guest's words, so a client cannot pass off others as theirs.
+    assert.deepEqual([send.type, send.guestMessageId, send.text, send.attachments, send.dispatchMode, send.createdBy],
+      ["message.dispatch", "g1", "", [], { type: "queue_after_active" }, "user"]);
+    assert.deepEqual([dismiss.type, dismiss.threadId, dismiss.guestMessageId], ["thread.guest-message.dismiss", "a", "g2"]);
+  });
+  await scenario("A guest's message that is not as it was shown is not answered.", shared(first), async ({ helper, change, commands, shown }) => {
+    assert.match((await answer(helper, "send", { text: "Try spaces" })).error, /changed/);
+    assert.match((await answer(helper, "dismiss", { attachmentIds: ["f1"] })).error, /changed/);
+    assert.match((await answer(helper, "approve")).error, /Unknown/);
+    const mark = change("thread.guest-share-updated", { ...base, ...shared({ ...first, status: "sent" }).thread });
+    await shown(mark);
+    assert.match((await answer(helper, "dismiss")).error, /answered already/);
+    assert.match((await answer(helper, "send", { guestMessageId: "g9" })).error, /answered already/);
+    assert.deepEqual(commands, []);
+  });
+  await scenario("A thread without a guest link has no guest's message.", {}, async ({ helper }) => {
+    assert.match((await answer(helper, "send")).error, /answered already/);
+  });
+  for (const [name, error, expected] of [
+    ["T3 may know first that a guest's message was answered.", { _tag: "OrchestrationV2DispatchCommandError", commandId: "c", commandType: "message.dispatch", message: "no" }, /answered already/],
+    ["Answering a guest's message needs permission.", { _tag: "EnvironmentAuthorizationError", message: "no", requiredScope: "orchestration:operate" }, /permission/],
+  ]) {
+    await scenario(name, shared(first), async ({ helper }) => {
+      for (const decision of ["send", "dismiss"]) assert.match((await answer(helper, decision)).error, expected);
+    }, (frame, reply, fail) => frame.tag === "orchestration.dispatchCommand" && (fail(error), true));
+  }
+}
+
+{
+  const server = await startServer({ threads: [{ ...thread, pendingGuestMessageCount: 1 }] });
+  const helper = startHelper();
+  try {
+    assert.equal((await helper.request("connect", { url: server.origin, token: TOKEN })).error, undefined);
+    const row = (await helper.request("threads", { archived: false })).result.find(({ id }) => id === thread.id);
+    // What the agent and its subagents ask is told apart from what a guest wants.
+    assert.deepEqual([row.pendingGuestMessageCount, row.attention, row.projectActivity], [1, null, 4]);
+    console.log("A thread's row says that a guest's message waits.");
+  } finally {
+    helper.stop();
+    await server.stop();
+  }
+}

@@ -115,6 +115,8 @@ It covers every thread of a connected server, with or without a buffer, but
 not the first sight of a thread.  Functions get (ENV ROW OLD NEW), where OLD
 and NEW are statuses as `t3-shell-row-status' names them, except that a thread
 is also `blocked' while one of its subagents or tasks waits for the user.
+NEW is `guest' when a guest's message begins to wait; the turn's own statuses
+are reported apart from that.
 OLD and NEW are the same when one request, or one turn, directly followed
 another.  What happened while a server was away is reported once, on the
 first refresh after it is back.")
@@ -353,15 +355,22 @@ Stock's sidebar setting does the same."
     (run-hooks 't3-shell-rows-changed-hook)
     (t3-shell--report-thread-statuses)))
 
+(defun t3-shell-row-guest-p (row)
+  "Whether a guest's message waits for the user in shared thread ROW."
+  (let ((count (alist-get 'pendingGuestMessageCount row)))
+    (and (natnump count) (> count 0))))
+
 (defun t3-shell--thread-status (row)
   "What `t3-shell-thread-status-functions' compares of ROW.
-The value is (STATUS KIND REQUEST-ID COMPLETED-AT)."
+The value is (STATUS KIND REQUEST-ID COMPLETED-AT GUEST), where GUEST is
+how many messages of a guest wait."
   (pcase-let ((`(,status . ,kind) (t3-shell-row-status row))
               (attention (t3-shell--present (alist-get 'attention row))))
     (when (and attention (not (eq status 'blocked)))
       (setq status 'blocked kind (if (equal attention "approval") 'permission 'question)))
     (list status kind (and (eq status 'blocked) (alist-get 'id (alist-get 'pendingRuntimeRequest row)))
-          (t3-shell-string (alist-get 'latestRunCompletedAt row)))))
+          (t3-shell-string (alist-get 'latestRunCompletedAt row))
+          (if (t3-shell-row-guest-p row) (alist-get 'pendingGuestMessageCount row) 0))))
 
 (defun t3-shell--thread-status-changed-p (old new)
   "Whether NEW, a `t3-shell--thread-status', is news after OLD."
@@ -383,7 +392,9 @@ server asks through its delegator here."
                    (let ((before (and old (gethash id old))) (after (t3-shell--thread-status row)))
                      (puthash id after new)
                      (when (and before (t3-shell--thread-status-changed-p before after))
-                       (push (list env row (car before) (car after)) changes))))
+                       (push (list env row (car before) (car after)) changes))
+                     (when (and before (> (nth 4 after) (nth 4 before)))
+                       (push (list env row (car before) 'guest) changes))))
                  (t3-shell-rows env))
         (puthash env new t3-shell--thread-statuses)))
     (dolist (change (nreverse changes))

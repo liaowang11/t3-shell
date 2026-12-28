@@ -321,6 +321,28 @@ function parseStoredAuthRecord(raw: unknown, expectedOrigin: string): PairedAuth
   };
 }
 
+/** The text of a credential file, or null without one.  A link is refused. */
+export async function readPrivateFile(filePath: string): Promise<string | null> {
+  let fileStat;
+  try {
+    fileStat = await lstat(filePath);
+  } catch (error) {
+    if (isEnoent(error)) return null;
+    throw error;
+  }
+  if (!fileStat.isFile()) {
+    throw new DpopAuthError("Stored T3 pairing file must be a regular file.", "re-pair");
+  }
+
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const handle = await open(filePath, flags);
+  try {
+    return await handle.readFile({ encoding: "utf8" });
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function readAuthRecord(
   authDir: string,
   origin: string,
@@ -336,26 +358,8 @@ export async function readAuthRecord(
     throw new DpopAuthError("T3 Shell auth storage path must be a non-symlink directory.", "re-pair");
   }
 
-  const filePath = authRecordPath(authDir, origin);
-  let fileStat;
-  try {
-    fileStat = await lstat(filePath);
-  } catch (error) {
-    if (isEnoent(error)) return null;
-    throw error;
-  }
-  if (!fileStat.isFile()) {
-    throw new DpopAuthError("Stored T3 pairing file must be a regular file.", "re-pair");
-  }
-
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  const handle = await open(filePath, flags);
-  let text: string;
-  try {
-    text = await handle.readFile({ encoding: "utf8" });
-  } finally {
-    await handle.close();
-  }
+  const text = await readPrivateFile(authRecordPath(authDir, origin));
+  if (text === null) return null;
 
   let parsed: unknown;
   try {
@@ -369,10 +373,14 @@ export async function readAuthRecord(
 // Atomic rename prevents partial reads, but cannot serialize a read/compare/write
 // across Emacs processes. Use SQLite only for its crash-released OS file lock.
 // The empty sidecar contains no credentials; never unlink it while another
-// process could still hold the old inode. No network request runs under this lock.
-async function withOriginLock<T>(authDir: string, origin: string, action: () => Promise<T>): Promise<T> {
+// process could still hold the old inode. No network request runs under a pairing's lock.
+const withOriginLock = <T>(authDir: string, origin: string, action: () => Promise<T>): Promise<T> =>
+  withPrivateFileLock(authDir, authRecordPath(authDir, origin), action);
+
+/** Run ACTION while no other process changes FILE in AUTHDIR; give up after WAITMS. */
+export async function withPrivateFileLock<T>(authDir: string, file: string, action: () => Promise<T>, waitMs = 5_000): Promise<T> {
   await ensureAuthDir(authDir);
-  const path = authRecordPath(authDir, origin) + ".lock";
+  const path = file + ".lock";
   const handle = await open(path, fsConstants.O_RDWR | fsConstants.O_CREAT | fsConstants.O_NOFOLLOW, 0o600);
   try {
     if (!(await handle.stat()).isFile()) throw new Error("Invalid pairing lock file.");
@@ -383,7 +391,7 @@ async function withOriginLock<T>(authDir: string, origin: string, action: () => 
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(path);
   try {
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + waitMs;
     for (;;) {
       try {
         db.exec("BEGIN IMMEDIATE");
@@ -400,10 +408,13 @@ async function withOriginLock<T>(authDir: string, origin: string, action: () => 
   }
 }
 
-async function replaceAuthRecord(authDir: string, record: PairedAuthRecord): Promise<void> {
-  const targetPath = authRecordPath(authDir, record.origin);
+const replaceAuthRecord = (authDir: string, record: PairedAuthRecord): Promise<void> =>
+  replacePrivateFile(authDir, authRecordPath(authDir, record.origin), record);
+
+/** Write VALUE to TARGETPATH in AUTHDIR at once, readable by the user only. */
+export async function replacePrivateFile(authDir: string, targetPath: string, value: object): Promise<void> {
   const tmpPath = join(authDir, `.env-${randomUUID()}.tmp`);
-  const payload = `${JSON.stringify(record, null, 2)}\n`;
+  const payload = `${JSON.stringify(value, null, 2)}\n`;
   let handle;
   try {
     handle = await open(tmpPath, "wx", 0o600);

@@ -8,6 +8,7 @@
 
 (require 'cl-lib)
 (require 't3-shell-client)
+(require 't3-shell-t3-connect)
 (require 't3-shell-ssh)
 (require 't3-shell-util)
 
@@ -253,7 +254,8 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
   (interactive (list last-nonmenu-event) t3-shell-connections-mode)
   (when (mouse-event-p event) (posn-set-point (event-end event)))
   (if-let* ((row (get-text-property (line-beginning-position) 't3-shell-connection-row)))
-      (t3-shell-connections--act (car row))
+      (if (eq (car row) :t3-connect) (t3-shell-t3-connect--act (cadr row))
+        (t3-shell-connections--act (car row)))
     (user-error "No T3 server on this line")))
 
 
@@ -265,7 +267,8 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
 (defun t3-shell-connections--revert (&rest _)
   "Draw the page again and ask every server for a newer release."
   (t3-shell-connections--draw)
-  (t3-shell-connections--check-releases t))
+  (t3-shell-connections--check-releases t)
+  (t3-shell-t3-connect-refresh))
 
 (defun t3-shell-connections--draw ()
   (when-let* ((buffer (get-buffer "*T3 Connections*")))
@@ -273,21 +276,24 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
       (let ((inhibit-read-only t))
         (t3-shell-redraw (lambda () (get-text-property (point) 't3-shell-connection-row))
           (erase-buffer)
-          (t3-shell-connections--insert))))))
+          (t3-shell-connections--insert)
+          (t3-shell-t3-connect--insert))))))
 
 (defvar-keymap t3-shell-connections-mode-map
   :parent special-mode-map
   "RET" #'t3-shell-connections-act-at-point
   "<mouse-1>" #'t3-shell-connections-act-at-point
+  "s" #'t3-shell-t3-connect-sign-in
   "n" #'next-line
   "p" #'previous-line)
-(t3-shell--evil-panel-keys t3-shell-connections-mode-map "RET")
+(t3-shell--evil-panel-keys t3-shell-connections-mode-map "RET" "s")
 
 (define-derived-mode t3-shell-connections-mode special-mode "T3 Connections"
   "Connection state and explicit actions for T3 hosts."
   (setq-local revert-buffer-function #'t3-shell-connections--revert)
   ;; Evil sets itself up after this.
-  (setq-local header-line-format '((:eval (format " T3 servers · RET actions · %s refresh · q close" (t3-shell-refresh-key)))))
+  (setq-local header-line-format '((:eval (format " T3 servers · RET actions · %s refresh%s · q close" (t3-shell-refresh-key)
+                                                  (if (and t3-shell-t3-connect-client-id (not t3-shell-t3-connect--state)) " · s T3 Connect" "")))))
   (add-hook 'kill-buffer-hook
             (lambda () (remove-hook 't3-shell-client-state-functions #'t3-shell-connections--refresh)) nil t))
 
@@ -299,7 +305,8 @@ Unless HOSTS-ONLY, end with a row that connects or pairs a server."
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-connections-mode) (t3-shell-connections-mode))
       (add-hook 't3-shell-client-state-functions #'t3-shell-connections--refresh)
-      (t3-shell-connections--refresh))
+      (t3-shell-connections--refresh)
+      (t3-shell-t3-connect-refresh))
     (pop-to-buffer buffer)))
 
 (provide 't3-shell-connections)

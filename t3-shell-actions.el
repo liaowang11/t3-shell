@@ -299,7 +299,7 @@ Commands at point are offered in the shell and on a view page."
 
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
-     t3-shell-send-to-models t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-add-secret t3-shell-stash
+     t3-shell-send-to-models t3-shell-jump-to-request t3-shell-guest-send t3-shell-guest-dismiss t3-shell-goto-prompt t3-shell-dictate t3-shell-add-secret t3-shell-stash
      t3-shell-limit-resume t3-shell-limit-snooze t3-shell-resume-turn t3-shell-goal-resume t3-shell-goal-clear
      t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
@@ -509,6 +509,7 @@ For Undo and plan export it identifies the targets.
                `(("Resume the agent's goal" t3-shell-goal-resume nil nil ,objective)))
              (when (t3-shell-agent-goal-can-p s 'canClear)
                `(("Clear the agent's goal" t3-shell-goal-clear nil nil ,objective)))))
+   (when s (t3-shell-guest-choices s))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's project" t3-shell-set-destination)))
    (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))
