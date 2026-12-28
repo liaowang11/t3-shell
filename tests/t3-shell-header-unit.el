@@ -360,5 +360,14 @@ With DRAFT non-nil the session is an unsent draft with the same settings."
         (dolist (part '("GPT-6" "Plan" "Supervised")) (should (string-search part header)))))
     (should (string-search "Codex ➤ GPT-6 ➤ Plan ➤ Supervised" (t3-header-test--shell)))))
 
+(ert-deftest t3-shell-header-of-a-draft-keeps-its-checkout ()
+  (t3-header-test--with-shell t
+    (setf (t3-shell-session-draft session)
+          (plist-put (t3-shell-session-draft session) :workspace-strategy '((type . "worktree") (baseRef . "main") (startFromOrigin . :false))))
+    (let ((header (t3-header-test--shell 62)))
+      (should (<= (string-width header) 62))
+      (should (string-search "⑂ new worktree" header))
+      (should-not (string-search "Full access" header)))))
+
 (provide 't3-shell-header-unit)
 ;;; t3-shell-header-unit.el ends here

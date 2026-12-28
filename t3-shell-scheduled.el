@@ -94,6 +94,10 @@
   (let ((task (t3-shell-scheduled--task)))
     (t3-shell-scheduled--edit (alist-get 'edit task) task)))
 
+(defconst t3-shell-scheduled--kinds
+  '(("At a time of day" . "fixed_time") ("Every so many minutes" . "interval") ("Once" . "once") ("When a webhook is called" . "webhook"))
+  "What starts a task, by T3's name for it.")
+
 (defun t3-shell-scheduled-new ()
   "Compose a new task with the project's model and a disabled schedule.
 The project of the task at point is the default."
@@ -107,7 +111,7 @@ The project of the task at point is the default."
          (defaults (alist-get 'defaults (t3-shell-request-sync env "launch-options" `((projectId . ,project)) 30)))
          (model (or (alist-get 'modelSelection defaults) (user-error "Configure a provider first")))
          (title (read-string "Task title: ")) (prompt (read-string "Prompt: "))
-         (kind (t3-shell-read-choice "Schedule: " '("fixed_time" "interval" "once" "webhook")))
+         (kind (cdr (assoc (t3-shell-read-choice "Schedule: " t3-shell-scheduled--kinds) t3-shell-scheduled--kinds)))
          (schedule (pcase kind
                      ("fixed_time" `((timeOfDay . ,(read-string "Server time (HH:MM): " "09:00"))))
                      ("interval" `((everyMs . ,(* 60000 (read-number "Minutes: " 60)))))

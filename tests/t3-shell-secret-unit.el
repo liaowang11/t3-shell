@@ -236,6 +236,8 @@ as they were when sent."
             (funcall (nth 2 (car t3-secret-calls)) `((name . "API_KEY") (text . ,t3-secret-test--reference)) nil)
             (should (derived-mode-p 't3-shell-viewport-compose-mode))
             (should (equal (concat t3-secret-test--reference " ") (t3-shell--input)))
+            ;; What is typed next goes after it.
+            (should (= (point) (point-max)))
             (should (equal "" (with-current-buffer shell (t3-shell--input)))))
         (kill-buffer viewport)))))
 

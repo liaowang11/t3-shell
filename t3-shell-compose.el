@@ -395,7 +395,13 @@ They are cached per provider and checkout."
 (add-to-list 'completion-styles-alist
              '(t3-shell-passthrough t3-shell-compose--passthrough-try t3-shell-compose--passthrough-all
                                     "Show T3's server-side matches unfiltered."))
-(add-to-list 'completion-category-defaults '(t3-shell-file (styles t3-shell-passthrough)))
+
+(defun t3-shell-compose-file-metadata ()
+  "The completion metadata of a table whose matches T3 chose and ordered."
+  ;; Orderless setups clear these defaults when they load, which may be after this file.
+  (unless (assq 't3-shell-file completion-category-defaults)
+    (push '(t3-shell-file (styles t3-shell-passthrough)) completion-category-defaults))
+  '(metadata (category . t3-shell-file) (display-sort-function . identity) (cycle-sort-function . identity)))
 
 ;;;; Completion at point
 
@@ -440,9 +446,7 @@ MATCHES waits no longer than `t3-shell-completion-timeout' in all."
   (let (offered asked late)
     (lambda (string pred action)
       (cond
-       ((eq action 'metadata)
-        '(metadata (category . t3-shell-file) (display-sort-function . identity)
-                   (cycle-sort-function . identity)))
+       ((eq action 'metadata) (t3-shell-compose-file-metadata))
        ;; Emacs looks up the name it just inserted.  T3 was asked for the word, not
        ;; for that name, and might not find it.
        ((and (eq action 'lambda) (member string offered)) t)

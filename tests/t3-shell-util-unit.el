@@ -124,5 +124,31 @@
       (should (eq 't3-shell-util-unit-defined-later (alist-get "g r" bound nil nil #'equal)))
       (should (eq 't3-shell-util-unit-defined-later (alist-get "q" bound nil nil #'equal))))))
 
+(ert-deftest t3-shell-util-panels-keep-their-keys-from-evil-snipe ()
+  "Every panel with a command on a key of evil-snipe is one where that is off."
+  (dolist (library (directory-files (file-name-directory (locate-library "t3-shell")) nil "\\`t3-shell.*\\.el\\'"))
+    (require (intern (file-name-sans-extension library))))
+  (let (missing)
+    (mapatoms
+     (lambda (mode)
+       (when-let* (((string-match-p "\\`t3-shell-.*-mode\\'" (symbol-name mode)))
+                   (map (intern-soft (format "%s-map" mode)))
+                   ((boundp map))
+                   ((get mode 'derived-mode-parent))
+                   ;; There T3 Shell leaves Evil's own keys alone.
+                   ((not (memq mode '(t3-shell-viewport-view-mode t3-shell-mode))))
+                   ((seq-some (lambda (key)
+                                (let ((command (lookup-key (symbol-value map) key)))
+                                  (and (symbolp command) command (string-prefix-p "t3-shell" (symbol-name command)))))
+                              '("s" "S" "f" "F" "t" "T")))
+                   ((not (provided-mode-derived-p mode t3-shell--no-snipe-modes))))
+         (push mode missing))))
+    (should-not missing))
+  (defvar evil-snipe-disabled-modes)
+  (let ((evil-snipe-disabled-modes '(magit-mode)))
+    (provide 'evil-snipe)
+    (should (memq 't3-shell-settings-mode evil-snipe-disabled-modes))
+    (should (memq 'magit-mode evil-snipe-disabled-modes))))
+
 (provide 't3-shell-util-unit)
 ;;; t3-shell-util-unit.el ends here

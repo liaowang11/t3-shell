@@ -140,9 +140,9 @@ A worktree of the thread's own does not count: nobody else switches it."
   (when-let* ((change (t3-shell-workspace-branch-change session))
               ((not (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))))
               ((not (member (t3-shell-workspace--branch-key session) t3-shell-workspace--dismissed))))
-    (concat (propertize (format "  Branch changed from %s to %s; the next prompt runs there" (car change) (cdr change))
-                        'face 'warning)
-            "  " (t3-shell-ui-button "Restore branch" #'t3-shell-restore-branch
+    (concat (t3-shell-ui--indent
+             (propertize (format "Branch changed from %s to %s; the next prompt runs there" (car change) (cdr change)) 'face 'warning))
+            "\n  " (t3-shell-ui-button "Restore branch" #'t3-shell-restore-branch
                                      (format "Check out %s again" (car change)))
             " " (t3-shell-ui-button "Dismiss" (lambda () (interactive) (t3-shell-workspace--dismiss-branch session))
                                     "Hide this notice and stay on this branch")
@@ -493,8 +493,8 @@ the folder is missing or being looked at."
   "The notice that the folder of SESSION's thread is missing, or nil."
   (when-let* ((path (t3-shell-workspace-missing session)))
     (if (t3-shell-workspace--looking-p session)
-        (concat (propertize (concat "  Looking for the workspace folder " (abbreviate-file-name path)) 'face 't3-shell-dim) "\n\n")
-      (concat (propertize (concat "  ✗ Workspace folder missing: " (abbreviate-file-name path)) 'face 't3-shell-failed)
+        (concat (t3-shell-ui--indent (propertize (concat "Looking for the workspace folder " (abbreviate-file-name path)) 'face 't3-shell-dim)) "\n\n")
+      (concat (t3-shell-ui--indent (propertize (concat "✗ Workspace folder missing: " (abbreviate-file-name path)) 'face 't3-shell-failed))
               "\n  "
               (mapconcat (lambda (choice) (apply #'t3-shell-ui-button choice)) (t3-shell-workspace-folder-choices session) " ")
               "\n\n"))))
@@ -588,12 +588,23 @@ One that failed is, until the next prompt."
                                (alist-get 'runs (t3-shell-session-projection session)))))
            setup))))
 
+(defun t3-shell-workspace--setup-output (lines)
+  "LINES, the last output of a setup script, without the command T3 typed.
+The terminal echoes that command, broken where its line was full."
+  (let* ((lines (mapcar #'ansi-color-filter-apply lines)) (text (string-join lines))
+         (end 0) (start 0))
+    ;; What T3 puts after the script, then what it puts around it when that end is missing.
+    (while (string-match "%s\\\\n' \"\\$\\?\"\\(?:; unset __t3_command\\)?\\|__t3_command\\|__T3_SETUP_DONE__" text end)
+      (setq end (match-end 0)))
+    (seq-drop-while (lambda (line) (prog1 (< start end) (cl-incf start (length line)))) lines)))
+
 (defun t3-shell-workspace-setup-block (session)
   "The step, output and outcome of setting up SESSION's worktree, or nil."
   (when-let* ((setup (t3-shell-workspace-setup session)))
     (let* ((phase (alist-get 'phase setup)) (step (t3-shell-string (alist-get 'step setup)))
            (failure (t3-shell-string (alist-get 'error setup)))
-           (line (lambda (text) (concat "    " (t3-shell-ui--first-line (ansi-color-filter-apply text) 120) "\n"))))
+           (line (lambda (text)
+                   (propertize (concat "    " (t3-shell-ui--first-line (ansi-color-filter-apply text) 120) "\n") 'wrap-prefix "    "))))
       (concat "  "
               (pcase phase
                 ("running" (concat (t3-shell-ui--icon "running") " Setting up the worktree"))
@@ -604,7 +615,7 @@ One that failed is, until the next prompt."
               (if-let* (((not failure)) (detail (t3-shell-string (alist-get 'detail setup)))) (concat "  " detail) "")
               "\n"
               (if failure (funcall line failure) "")
-              (propertize (mapconcat line (alist-get 'tail setup) "") 'face 't3-shell-dim)
+              (propertize (mapconcat line (t3-shell-workspace--setup-output (alist-get 'tail setup)) "") 'face 't3-shell-dim)
               (if (t3-shell-truthy (alist-get 'cancellable setup))
                   (concat "  " (t3-shell-ui-button "Cancel setup" #'t3-shell-cancel-setup) "\n")
                 "")

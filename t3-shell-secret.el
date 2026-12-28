@@ -89,17 +89,21 @@ TYPED is non-nil when the text is a place holder for a typed key."
 (defun t3-shell-secret--replace (texts reference)
   "Put REFERENCE in place of the first of TEXTS, and nothing for the others.
 Without REFERENCE delete them all.  TEXTS are as `t3-shell-secret--texts' has
-them in this prompt."
+them in this prompt.  What was right after the first stays right after it."
   (save-restriction
     (widen)
-    (save-excursion
-      (let ((inhibit-read-only t) (first (car texts)))
+    (let* ((inhibit-read-only t) (first (car texts)) (end (nth 1 first)) (after (eql (point) end))
+           (windows (seq-filter (lambda (window) (eql (window-point window) end)) (get-buffer-window-list nil nil t))))
+      (save-excursion
         (dolist (text (reverse texts))
           (goto-char (car text))
           (delete-region (car text) (nth 1 text))
           (when (and reference (eq text first))
             (insert (propertize reference 'display (t3-shell-secret-chips reference) 'rear-nonsticky t))
-            (unless (memq (char-after) '(?\s ?\n)) (insert " "))))))))
+            (unless (memq (char-after) '(?\s ?\n)) (insert " "))
+            (setq end (point)))))
+      (when (and reference after) (goto-char end))
+      (when reference (dolist (window windows) (set-window-point window end))))))
 
 (defun t3-shell-secret--each-draft (session function)
   "Call FUNCTION in each prompt that holds a draft of SESSION.

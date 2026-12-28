@@ -1052,7 +1052,8 @@ the room left, no less than 12 columns, and `no-title' removes it.
 removes the whole destination.  `files' become a count.  `short-place'
 cuts the destination to 28 columns and `short-attention' a waiting child's
 notice to 40; last, `place' and then `attention' are cut to the room left.
-The status always shows.")
+The status always shows.  An unsent draft keeps its checkout longer than
+`access'.")
 
 (defun t3-shell--header-layout (width parts &optional steps)
   "Join header PARTS, fitted to WIDTH columns when non-nil.
@@ -1143,7 +1144,15 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                                         (max 0 (funcall room (funcall build drop title place 0)))
                                       attention)))
                     (funcall build drop title place attention))))
-               (steps (or steps t3-shell--header-steps))
+               (steps (or steps
+                          (if (plist-get parts :movable)
+                              ;; A draft's checkout is still a choice.
+                              (mapcan (lambda (step) (pcase step
+                                                    ((or 'no-checkout 'short-place) nil)
+                                                    ('access (list step 'no-checkout 'short-place))
+                                                    (_ (list step))))
+                                      (copy-sequence t3-shell--header-steps))
+                            t3-shell--header-steps)))
                (steps (if (plist-get parts :moved)
                           ;; Keep the warning instead of cutting the branch off
                           ;; the end.  A reader normally drops the whole place.

@@ -426,5 +426,15 @@
         (t3-shell-remote-file-refresh))
       (should (equal 3 line)))))
 
+(ert-deftest t3-shell-file-keys-reach-evil-at-once ()
+  "Evil takes up a minor mode's keys only when told to, or when its state changes."
+  (dolist (evil '(nil t))
+    (with-temp-buffer
+      (defvar evil-local-mode)
+      (let ((evil-local-mode evil) (told 0))
+        (cl-letf (((symbol-function 'evil-normalize-keymaps) (lambda (&rest _) (cl-incf told))))
+          (t3-shell-remote-file-mode 1)
+          (should (= told (if evil 1 0))))))))
+
 (provide 't3-shell-file-unit)
 ;;; t3-shell-file-unit.el ends here

@@ -400,6 +400,16 @@ await scenario("Usage lists the accounts of pooled sources, spends a reset credi
 }, { providers: usageProviders, permissions: ["providers:manage"],
   descriptor: { ...environment, capabilities: { ...environment.capabilities, usageLimitSources: true } } });
 
+await scenario("Usage says which permission is missing.", {
+  "server.getUsageSummary": ({ sinceDay }, { fail }) => fail(sinceDay === "2026-12-01"
+    ? { _tag: "EnvironmentAuthorizationError", message: "raw detail", requiredScope: "diagnostics:read" }
+    : { _tag: "UsageReadError", message: "raw detail" }),
+}, async ({ helper }) => {
+  assert.equal((await helper.request("usage", { sinceDay: "2026-12-01", untilDay: "2026-12-08" })).error,
+    "This session lacks permission to read usage (diagnostics:read).");
+  assert.doesNotMatch((await helper.request("usage", { sinceDay: "2026-12-02", untilDay: "2026-12-08" })).error, /permission|raw detail/);
+}, { providers: usageProviders });
+
 const recording = join(await mkdtemp(join(tmpdir(), "t3-voice-")), "recording.raw");
 await writeFile(recording, Buffer.from(new Int16Array([0, 16384, -32768]).buffer));
 const speech = { supported: true, state: "ready", modelId: "m", model: "Sample", size: 1, supportsStreaming: false, supportsTranslation: false,

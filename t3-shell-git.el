@@ -165,7 +165,7 @@ Git counts no lines for untracked, binary and renamed files."
   "Read the current checkout's working-tree diff, from the file at point on."
   (interactive nil t3-shell-git-mode)
   (let* ((env (t3-shell-git--check)) (checkout (alist-get 'checkout t3-shell-git--target)))
-    (t3-shell-review--checkout-diff t3-shell-git--session (concat (t3-shell-env-display-label env) " · " checkout)
+    (t3-shell-review--checkout-diff t3-shell-git--session (concat (t3-shell-env-display-label env) "\n" checkout)
                                     checkout (get-text-property (point) 't3-shell-git-path))))
 
 (defun t3-shell-git-open-pr ()
@@ -371,7 +371,8 @@ FAILURE is its error, if any; COMMITTED says it committed the marked files."
   "a" #'t3-shell-git-action "b" #'t3-shell-git-open-pr
   "n" #'next-line "p" #'previous-line)
 (define-derived-mode t3-shell-git-mode special-mode "T3 Git"
-  "Inspect Git status and confirm actions on a T3 checkout.")
+  "Inspect Git status and confirm actions on a T3 checkout."
+  (t3-shell-wrap-lines))
 (t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "b" "RET" "d")
 
 ;; A title is no identity: another thread may have the same one, so its id settles a clash.

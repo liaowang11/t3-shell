@@ -282,10 +282,11 @@ With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
         (set-buffer-modified-p nil))
       (setq t3-shell-dashboard--may-be-empty may-be-empty
             header-line-format
-            (list (concat (format " %s   " (string-replace "%" "%%" title))
-                          (substitute-command-keys
-                           (format "\\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] %s   \
-\\[t3-shell-dashboard-cancel] cancel" verb))))))
+            ;; The title may name a long path.
+            (list (concat (substitute-command-keys
+                           (format " \\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] %s   \
+\\[t3-shell-dashboard-cancel] cancel   " verb))
+                          (string-replace "%" "%%" title)))))
     (pop-to-buffer buffer)
     buffer))
 
@@ -298,7 +299,7 @@ With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
         (buffer (current-buffer)) sent)
     (when (and (string-blank-p text) (not t3-shell-dashboard--may-be-empty)) (user-error "Write something first"))
     (t3-shell-dashboard-host)
-    (setq t3-shell-dashboard--saving t buffer-read-only t mode-line-process " Sending…")
+    (setq t3-shell-dashboard--saving t buffer-read-only t)
     (unwind-protect
         (progn
           (funcall (nth 1 t3-shell-dashboard--save) text
@@ -307,7 +308,10 @@ With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
                      (when (buffer-live-p buffer)
                        (with-current-buffer buffer
                          (if failure (t3-shell-dashboard--unlock) (t3-shell-dashboard--close))))))
-          (setq sent t))
+          (setq sent t)
+          ;; SUBMIT may have asked something first.
+          (when (and (buffer-live-p buffer) (buffer-local-value 't3-shell-dashboard--saving buffer))
+            (with-current-buffer buffer (setq mode-line-process " Sending…") (force-mode-line-update))))
       (unless sent (t3-shell-dashboard--unlock)))))
 
 (defun t3-shell-dashboard--unlock ()

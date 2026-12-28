@@ -584,6 +584,20 @@
     (t3-workspace-test--setup env '(phase . "done") '(step) '(cancellable . :false) '(endedAt . "2026-01-01T00:00:00.000Z"))
     (should (equal "" (t3-workspace-test--notices session)))))
 
+(ert-deftest t3-shell-workspace-setup-hides-the-command-t3-typed ()
+  (dolist (case '((("bash-3.2$  ( __t3_command=$(printf '%b_' 'echo one; sleep"
+                    " 9'); eval \"${__t3_command%_}\" ); printf '\\n__T3_SETUP_DONE___a4"
+                    "ac07:%s\\n' \"$?\"" "one")
+                   "one")
+                  ;; The end broken over two lines, and what the server left out of it.
+                  (("$ ( __t3_command=$(printf '%b_' 'x" "'); eval \"${__t3_command%_}\" ); printf '\\nab:%s" "\\n' \"$?\"; unset __t3_command" "one" "two")
+                   "one" "two")
+                  (("$ __t3_command='echo" "'); eval \"${__t3_command%_}\" ); printf '" "one") "one")
+                  (("$ ( __t3_command=$(printf") )
+                  (("one" "100%s done") "one" "100%s done")
+                  (nil)))
+    (should (equal (cdr case) (t3-shell-workspace--setup-output (car case))))))
+
 (ert-deftest t3-shell-workspace-both-views-redraw-during-a-setup ()
   (t3-workspace-test--with '((worktreePath . "/trees/x"))
     (let ((drawn 0) (t3-shell-render-synchronously t))

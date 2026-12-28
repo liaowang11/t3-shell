@@ -66,8 +66,9 @@ branch left its base, and with COMMIT, as T3 lists it, those of that commit."
 
 (defun t3-shell-review--ask (session cwd method params callback)
   "Call METHOD of SESSION in CWD with PARAMS, then CALLBACK, which may prompt.
-It gets the result, unless the user has left this buffer by then."
-  (let ((origin (current-buffer)))
+It gets the result, unless the user has left the buffer shown now by then."
+  ;; Called from the reading page, the current buffer is the shell.
+  (let ((origin (window-buffer)))
     (t3-shell-session-call
      session method `((checkout . ,cwd) ,@params)
      (lambda (result failure)
