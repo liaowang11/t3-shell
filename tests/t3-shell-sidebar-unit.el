@@ -509,6 +509,18 @@
         (let ((last-command-event ?3)) (call-interactively command))))
     (should (eql 3 answered))))
 
+(ert-deftest t3-shell-sidebar-snooze-asks-nothing-of-a-replaced-server ()
+  (let* ((env (t3-shell-env--make :url "unit" :id "new" :state 'connected))
+         (t3-shell-sidebar--marks '(("unit" . "a")))
+         asked)
+    (cl-letf (((symbol-function 't3-shell-sidebar--check) #'ignore)
+              ((symbol-function 't3-shell-sidebar--targets)
+               (lambda () (list (cons env '((serverId . "old") (id . "a") (canSnooze . t) (shelf . "active"))))))
+              ((symbol-function 't3-shell-request-sync) (lambda (&rest _) (setq asked t) nil))
+              ((symbol-function 'completing-read) (lambda (&rest _) (setq asked t) (user-error "Asked"))))
+      (should-error (t3-shell-sidebar-snooze) :type 'user-error)
+      (should-not asked))))
+
 (ert-deftest t3-shell-sidebar-group-menu-confirms-only-ungrouping ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'group '((id . "g1") (name . "Batch")))

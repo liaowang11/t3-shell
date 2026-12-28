@@ -425,7 +425,8 @@ T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
     ;; A compose page completes these too; the session is the shell's.
     ("clear" (with-current-buffer (t3-shell-session-buffer (t3-shell-current-session))
                (setq t3-shell-compose--fresh t)
-               (t3-shell-rerender)))))
+               (t3-shell-rerender))
+     (force-mode-line-update))))
 
 (defun t3-shell-compose-side-question (text)
   "The question in TEXT when it is `/side QUESTION' or `/btw QUESTION', else nil."
@@ -1040,6 +1041,8 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
                           (t3-shell--set-input (or (alist-get 'text result) ""))
                           (t3-shell-rerender)
                           (force-mode-line-update)
+                          (unless (eq buffer (window-buffer))
+                            (message "The queued prompt is ready to edit in %s" (buffer-name)))
                           (t3-shell-compose-check-edit))))))))
         (error (setq t3-shell-compose--opening-edit nil)
                (signal (car err) (cdr err)))))))

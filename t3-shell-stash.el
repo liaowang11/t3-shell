@@ -150,6 +150,7 @@ This is stock's composer stash."
     (setq t3-shell-compose--files nil)
     (t3-shell--set-input "")
     (t3-shell-rerender)
+    (force-mode-line-update)
     (message "Stashed the prompt (%d in the stash; %s restores)" count
              (substitute-command-keys "\\[t3-shell-stash]"))))
 
@@ -227,6 +228,7 @@ This is stock's composer stash."
   (with-current-buffer (t3-shell-stash--shell)
     (when (equal t3-shell-compose--stashed (plist-get entry :id)) (setq t3-shell-compose--stashed nil))
     (t3-shell-rerender))
+  (force-mode-line-update)
   (goto-char (point-max))
   (message "Restored the stashed prompt"))
 
@@ -238,9 +240,10 @@ This is stock's composer stash."
                  (list entry)))
   (t3-shell-stash--save (seq-remove (lambda (e) (equal (plist-get e :id) (plist-get entry :id))) (t3-shell-stash-entries)))
   (t3-shell-stash--drop entry)
-  (when (equal t3-shell-compose--stashed (plist-get entry :id))
-    (setq t3-shell-compose--stashed nil)
-    (t3-shell-rerender))
+  (with-current-buffer (t3-shell-stash--shell)
+    (when (equal t3-shell-compose--stashed (plist-get entry :id))
+      (setq t3-shell-compose--stashed nil)
+      (t3-shell-rerender)))
   (message "Deleted the stashed prompt"))
 
 (defun t3-shell-stash (&optional restore)

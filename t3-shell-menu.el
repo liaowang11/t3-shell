@@ -38,18 +38,19 @@
 
 ;;;; Menus
 
-(defun t3-shell-menu--run (command position)
-  "Run COMMAND from a menu, at buffer POSITION when it is non-nil."
+(defun t3-shell-menu--run (command position &optional about)
+  "Run COMMAND from a menu, at buffer POSITION when it is non-nil.
+ABOUT is that of `t3-shell-actions--choices'."
   (when position (goto-char position))
-  (call-interactively (t3-shell-actions--command command)))
+  (t3-shell-actions--run command about))
 
 (defun t3-shell-menu--items (&optional position)
   "The current buffer's actions as `easy-menu' submenus, one per heading.
 Each runs at POSITION when it is non-nil."
   (mapcar (lambda (group)
             (cons (or (car group) "Other")
-                  (mapcar (pcase-lambda (`(,label ,command ,shortcut))
-                            (vector label `(t3-shell-menu--run ',command ,position)
+                  (mapcar (pcase-lambda (`(,label ,command ,shortcut ,about))
+                            (vector label `(t3-shell-menu--run ',command ,position ',about)
                                     :keys (if-let* ((key (t3-shell-actions--key (or shortcut command))))
                                               (key-description key)
                                             "")))

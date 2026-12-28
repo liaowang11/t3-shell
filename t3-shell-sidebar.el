@@ -1732,14 +1732,14 @@ to threads of its own project."
 
 (defun t3-shell-sidebar--show-in (window buffer &optional draft)
   "Show shell BUFFER in WINDOW, as a viewport when WINDOW shows one.
-With DRAFT, that is the viewport's compose page.  A viewport another window
-shows stays on its page."
+With DRAFT, that is the viewport's compose page.  Any other viewport stays on
+the page you left it on."
   (let* ((viewport (with-current-buffer (window-buffer window)
                      (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)))
          (page (and viewport (t3-shell-viewport-buffer buffer t))))
     (with-selected-window window
       (when (functionp t3-shell-before-display-function) (funcall t3-shell-before-display-function buffer))
-      (if (and page (get-buffer-window page 'visible)) (switch-to-buffer page)
+      (if (and page (not draft)) (switch-to-buffer page)
         (switch-to-buffer buffer)
         (when viewport (if draft (t3-shell-viewport-compose) (t3-shell-viewport-view)))))))
 
@@ -1859,6 +1859,8 @@ Wake them when they are all snoozed."
         (t3-shell-sidebar--apply "Woke" "wake" targets)
       (unless (seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
         (user-error "A thread that is working or waits for you cannot be snoozed"))
+      ;; The presets come from the server too.
+      (mapc #'t3-shell-sidebar--check-server targets)
       (let ((until (t3-shell-sidebar--read-wake (car (car targets)))))
         (t3-shell-sidebar--apply "Snoozed" "snooze" targets (lambda (_) `((snoozedUntil . ,until))))))))
 

@@ -532,5 +532,70 @@
           (should-not (t3-shell-compose-builtin-at-submit "/usage-limits in text" session)))
         (should-not t3-parity-unit--calls)))))
 
+(ert-deftest t3-shell-viewport-narrowed-compose-page-sends-and-guards-the-whole-draft ()
+  (t3-parity-unit--with
+    (t3-shell-viewport-reply)
+    (insert "first line\nsecond line")
+    (narrow-to-region (point-min) (line-end-position 0))
+    (should (equal "first line" (buffer-string)))
+    ;; What is outside the narrowing counts as a draft.
+    (narrow-to-region (point-min) (point-min))
+    (should-error (t3-shell-viewport-compose-cancel))
+    (should (derived-mode-p 't3-shell-viewport-compose-mode))
+    (let (sent)
+      (cl-letf (((symbol-function 't3-shell-viewport--dispatch) (lambda (_shell string &rest _) (setq sent string))))
+        (t3-shell-viewport-compose-send))
+      (should (equal "first line\nsecond line" (substring-no-properties sent))))))
+
+(ert-deftest t3-shell-viewport-compose-header-follows-commands-that-change-no-text ()
+  (t3-parity-unit--with
+    (t3-shell-viewport-reply)
+    (let ((t3-shell-stash-directory (make-temp-file "t3-parity-stash-" t)) drawn)
+      (unwind-protect
+          (cl-letf (((symbol-function 'force-mode-line-update) (lambda (&rest _) (push (current-buffer) drawn))))
+            (cl-flet ((redraws (function) (setq drawn nil) (funcall function) (should (memq viewport drawn))))
+              (redraws (lambda () (t3-shell-compose-run-builtin "clear")))
+              (redraws #'t3-shell-viewport-compose-cancel)
+              (insert "later")
+              (redraws #'t3-shell-stash-prompt)
+              (redraws (lambda () (t3-shell-stash-restore (car (t3-shell-stash-entries)))))))
+        (delete-directory t3-shell-stash-directory t)))))
+
+(ert-deftest t3-shell-stash-delete-on-a-compose-page-drops-the-shells-notice ()
+  (t3-parity-unit--with
+    (t3-shell-viewport-reply)
+    (let ((t3-shell-stash-directory (make-temp-file "t3-parity-stash-" t)))
+      (unwind-protect
+          (progn
+            (insert "later")
+            (t3-shell-stash-prompt)
+            (let ((entry (car (t3-shell-stash-entries))))
+              (with-current-buffer shell (setq t3-shell-compose--stashed (plist-get entry :id)))
+              (t3-shell-stash-delete entry))
+            (should-not (buffer-local-value 't3-shell-compose--stashed shell)))
+        (delete-directory t3-shell-stash-directory t)))))
+
+(ert-deftest t3-shell-viewport-names-steer-and-queue-whatever-the-shell-holds ()
+  (t3-parity-unit--with
+    (setf (t3-shell-session-status session) 'working)
+    (t3-shell-viewport-reply)
+    (with-current-buffer shell (t3-shell--set-input "set aside while the page's prompt goes"))
+    (let ((hints (mapconcat #'identity (t3-shell-viewport--submit-hints nil) " ")))
+      (should (string-search "steer" hints))
+      (should (string-search "queue" hints)))))
+
+(ert-deftest t3-shell-queue-edit-that-opens-out-of-sight-says-so ()
+  (t3-parity-unit--with
+    (let (said)
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (when format (push (apply #'format format args) said)))))
+        (switch-to-buffer (get-buffer-create "*parity other*"))
+        (with-current-buffer shell (t3-shell-queue-edit "r1"))
+        (should (seq-find (lambda (text) (string-search (buffer-name shell) text)) said))
+        (with-current-buffer shell (t3-shell-cancel-edit))
+        (setq said nil)
+        (switch-to-buffer shell)
+        (t3-shell-queue-edit "r1")
+        (should-not said)))))
+
 (provide 't3-shell-viewport-parity-unit)
 ;;; t3-shell-viewport-parity-unit.el ends here

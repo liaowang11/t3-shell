@@ -23,7 +23,7 @@ except in Evil's normal state, where the text stays still as you move."
   :type 'function
   :group 't3-shell-markdown)
 
-(defconst t3-shell-markdown-preview--limit 10000
+(defconst t3-shell-markdown-preview--limit 4000
   "Characters above which the preview waits for a pause in typing.")
 (defconst t3-shell-markdown-preview--delay 0.3 "Seconds of such a pause.")
 

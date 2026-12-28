@@ -288,6 +288,39 @@
         (should (derived-mode-p 't3-shell-viewport-compose-mode))
         (should (string-search "half a reply" (buffer-string)))))))
 
+(ert-deftest t3-shell-organize-next-leaves-a-hidden-page-as-you-left-it ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (t3-shell-viewport-compose)
+    (let ((page (window-buffer)))
+      (with-current-buffer page (insert "half a reply"))
+      (switch-to-buffer (t3-shell-open-thread env "b"))
+      (t3-shell-viewport-view)
+      (t3-organize-unit--command #'t3-shell-next-thread)
+      (should (eq page (window-buffer)))
+      (with-current-buffer page
+        (should (derived-mode-p 't3-shell-viewport-compose-mode))
+        (should (equal "half a reply" (buffer-string)))))))
+
+(ert-deftest t3-shell-organize-knows-a-settled-thread-t3-does-not-list ()
+  "T3 lists only the newest settled threads; the others say it themselves."
+  (dolist (case '((settledAt "Settled" "Un-settle this thread" t3-shell-settle "unsettle" "un-settle")
+                  (pinnedAt nil "Unpin this thread" t3-shell-pin "unpin" "unpin")))
+    (pcase-let ((`(,field ,notice ,label ,command ,action ,key-label) case))
+      (t3-organize-unit--with nil
+        (push (cons field "2026-10-01T00:00:00Z")
+              (alist-get 'thread (t3-shell-session-projection t3-shell--session)))
+        (when notice (should (string-search notice (t3-shell--shelf-block t3-shell--session))))
+        (should (assoc label (t3-shell-actions--choices)))
+        (should (equal key-label (t3-shell-lifecycle--command-label command)))
+        (call-interactively command)
+        (should (equal (list (cons "a" `((action . ,action)))) t3-organize-unit--calls))))))
+
+(ert-deftest t3-shell-organize-trusts-the-listed-row-over-the-thread ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a")
+    (push '(settledAt . "2026-10-01T00:00:00Z") (alist-get 'thread (t3-shell-session-projection t3-shell--session)))
+    (should-not (t3-shell--shelf-block t3-shell--session))
+    (should (assoc "Settle this thread" (t3-shell-actions--choices)))))
+
 (ert-deftest t3-shell-organize-next-from-a-draft-and-alone ()
   (t3-organize-unit--with (t3-organize-unit--rows "a")
     (should-error (t3-shell-next-thread) :type 'user-error)

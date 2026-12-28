@@ -4,6 +4,7 @@
 (require 't3-shell-actions)
 (require 't3-shell-viewport)
 (require 't3-shell-projects)
+(require 't3-shell-menu)
 
 (defmacro t3-actions-test--with-shell (&rest body)
   "Give BODY an isolated live shell and collect helper requests in CALLS."
@@ -303,7 +304,7 @@
 (defun t3-actions-test--completed-response (session)
   (setf (alist-get 'visibleTurnItems (t3-shell-session-projection session))
         '(((sourceThreadId . "t1") (sourceItemId . "s1")
-           (item . ((id . "a1") (type . "assistant_message") (status . "completed") (runId . "r1")))))))
+           (item . ((id . "a1") (type . "assistant_message") (status . "completed") (runId . "r1") (text . "Done.")))))))
 
 (ert-deftest t3-shell-actions-menu-is-grouped-in-a-fixed-order ()
   (t3-actions-test--with-shell
@@ -424,9 +425,9 @@
         (dolist (label (append t3-actions-test--thread-labels t3-actions-test--model-labels))
           (should (member label labels)))
         (should (member "Copy, quote or open a link at point" labels))
-        ;; The view page is not a prompt or a tool visibility picker.
-        (dolist (label '("Fork from the response at point" "Rewind to before the prompt at point"
-                         "Show or hide tool calls"
+        ;; Its pages follow the shell's tool visibility, but it is not a prompt.
+        (should (member "Show or hide tool calls" labels))
+        (dolist (label '("Rewind to before the prompt at point"
                          "Stash the prompt or restore a stashed one"))
           (should-not (member label labels))))
       (should-not calls)
@@ -490,6 +491,39 @@
     (t3-actions-test--select "Settle the 2 marked threads")
     (should (equal '(("b" . "settle") ("c" . "settle")) (sort calls (lambda (x y) (string< (car x) (car y))))))
     (should-not t3-shell-sidebar--marks)))
+
+(ert-deftest t3-shell-menu-tells-the-row-from-the-marks ()
+  "The menu bar and the context menu act on what their headings say."
+  (t3-actions-test--with-sidebar
+    (setq t3-shell-sidebar--marks (mapcar (lambda (id) (cons (t3-shell-env-url env) id)) '("b" "c")))
+    (dolist (position (list nil (point)))
+      (cl-flet ((choose (label)
+                  (eval (aref (seq-find (lambda (item) (equal label (aref item 0)))
+                                        (mapcan (lambda (group) (copy-sequence (cdr group)))
+                                                (t3-shell-menu--items position)))
+                              1)
+                        t)))
+        (setq calls nil)
+        (choose "Settle this thread")
+        (should (equal '(("a" . "settle")) calls))
+        (should (= 2 (length t3-shell-sidebar--marks)))))
+    (setq calls nil)
+    (let ((marked (seq-find (lambda (item) (equal "Settle the 2 marked threads" (aref item 0)))
+                            (mapcan (lambda (group) (copy-sequence (cdr group))) (t3-shell-menu--items)))))
+      (eval (aref marked 1) t))
+    (should (equal '("b" "c") (sort (mapcar #'car calls) #'string<)))))
+
+(ert-deftest t3-shell-actions-viewport-offers-what-acts-on-the-message-at-point ()
+  (t3-actions-test--with-shell
+    (t3-actions-test--completed-response session)
+    (with-current-buffer (t3-shell-viewport-view)
+      (goto-char (point-min))
+      (search-forward "Done")
+      (should (member "Fork from the response at point" (t3-actions-test--labels)))
+      (let (row)
+        (cl-letf (((symbol-function 't3-shell-lifecycle--fork) (lambda (_session r) (setq row r))))
+          (t3-actions-test--select "Fork from the response at point"))
+        (should (equal "assistant_message" (t3-shell-get row 'item 'type)))))))
 
 (ert-deftest t3-shell-actions-sidebar-group-heading-offers-the-group ()
   (t3-actions-test--with-sidebar

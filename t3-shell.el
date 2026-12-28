@@ -612,11 +612,11 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
 
 (defun t3-shell--shelf-block (session)
   "One line saying SESSION's thread is put away, with the button to bring it back."
-  (let* ((row (t3-shell-session-row session))
+  (let* ((row (t3-shell-session-row session)) (shelf (t3-shell-session-shelf session))
          (notice (cond ((t3-shell-lifecycle-archived-p session) '("Archived" "Unarchive" t3-shell-unarchive))
-                       ((equal "settled" (alist-get 'shelf row)) '("Settled" "Un-settle" t3-shell-settle))
+                       ((equal "settled" shelf) '("Settled" "Un-settle" t3-shell-settle))
                        ;; Only a snooze tied to an actionable limit has its own Wake.
-                       ((and (equal "snoozed" (alist-get 'shelf row))
+                       ((and (equal "snoozed" shelf)
                              (not (let ((limit (t3-shell-limit--state session)))
                                     (and (plist-get limit :schedule) (plist-get limit :snoozed)))))
                         (list (if (t3-shell-time (alist-get 'snoozedUntil row))
@@ -1228,7 +1228,7 @@ It names the thread on another server that delegated SESSION's."
   "SESSION's status icon.
 A launched thread that never ran shows its shelf, as stock does."
   (let ((status (t3-shell-session-status session))
-        (shelf (alist-get 'shelf (t3-shell-session-row session))))
+        (shelf (t3-shell-session-shelf session)))
     (cond
      ;; Stock's banner: "ENV is reconnecting" while the server is cut off.
      ((and (t3-shell-session-thread-id session)

@@ -359,8 +359,7 @@ page carries the queue.  Live notices are added at draw time, not cached."
       (save-excursion (call-interactively command)))))
 
 (defconst t3-shell-viewport--row-commands
-  '(t3-shell-fork-at-point t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-export-plan
-    t3-shell-open-row-thread)
+  '(t3-shell-fork-at-point t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread)
   "Thread commands that act on the message at point.")
 
 (defun t3-shell-viewport--thread-map ()
@@ -1166,8 +1165,7 @@ While the agent works, name what each submit key does: steer or queue."
   (let* ((actions (and (not request) (buffer-live-p t3-shell-viewport--shell)
                        (not (t3-shell--slash-input-p))
                        (with-current-buffer t3-shell-viewport--shell
-                         (and (= t3-shell--input-start (point-max)) (not t3-shell-compose--files)
-                              (t3-shell--busy-key-actions)))))
+                         (t3-shell--busy-key-actions))))
          (specs (if actions
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
@@ -1402,7 +1400,7 @@ MODE `queue' queues it behind the running turn."
   (t3-shell-viewport--ensure-compose)
   (let ((shell (t3-shell-viewport--live-shell))
         (viewport (current-buffer))
-        (string (buffer-string))
+        (string (t3-shell-prompt-text))
         (files t3-shell-compose--files)
         (steered (and (not mode) (eq (t3-shell-session-status t3-shell-viewport--session) 'working)
                       (t3-shell-viewport--newest-prompt (t3-shell-viewport-pages t3-shell-viewport--session))))
@@ -1439,12 +1437,13 @@ After /clear, first keep the current session and the draft."
   (interactive nil t3-shell-viewport-compose-mode)
   (t3-shell-viewport--ensure-compose)
   (if (t3-shell-viewport--fresh-p)
-      (with-current-buffer t3-shell-viewport--shell (t3-shell-cancel-edit))
+      (progn (with-current-buffer t3-shell-viewport--shell (t3-shell-cancel-edit))
+             (force-mode-line-update))
     (t3-shell-viewport--discard-draft)))
 
 (defun t3-shell-viewport--discard-draft ()
   "Ask, then drop the compose page's draft and return to reading."
-  (when (and (or t3-shell-compose--files (not (string-blank-p (buffer-string)))
+  (when (and (or t3-shell-compose--files (not (string-blank-p (t3-shell-prompt-text)))
                  (not (string-blank-p (or (plist-get t3-shell-compose--history :draft) ""))))
              (not (y-or-n-p "Discard this draft? ")))
     (user-error "Kept the draft"))

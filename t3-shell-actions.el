@@ -112,7 +112,8 @@
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
     t3-shell-summarize-to-parent t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive
-    t3-shell-delete t3-shell-move-thread t3-shell-new-on-branch t3-shell-set-checkout)
+    t3-shell-delete t3-shell-move-thread t3-shell-new-on-branch t3-shell-set-checkout
+    t3-shell-set-tool-visibility)
   "Thread commands that read the shell's session; a viewport runs them there.")
 
 (defun t3-shell-actions--settings-choices (s)
@@ -131,9 +132,9 @@ Effort and options are checked only against launch options already cached."
             '(("Change permissions" t3-shell-set-runtime-mode)
               ("Switch interaction mode: default or plan" t3-shell-set-interaction-mode)))))
 
-(defun t3-shell-actions--organize-choices (row)
-  "How to put away, keep or group the thread of ROW, as T3's thread menu offers."
-  (let ((shelf (alist-get 'shelf row)))
+(defun t3-shell-actions--organize-choices (session)
+  "How to put away, keep or group SESSION's thread, as T3's thread menu offers."
+  (let ((row (t3-shell-session-row session)) (shelf (t3-shell-session-shelf session)))
     `((,(if (equal shelf "settled") "Un-settle this thread" "Settle this thread") t3-shell-settle)
       ,@(cond ((equal shelf "snoozed") '(("Wake this thread" t3-shell-snooze)))
               ((t3-shell-truthy (alist-get 'canSnooze row)) '(("Snooze this thread" t3-shell-snooze))))
@@ -161,12 +162,12 @@ Effort and options are checked only against launch options already cached."
 
 (defun t3-shell-actions--thread-choices (s)
   "Thread commands of `t3-shell-thread-map' whose own guards S passes here.
-Commands at point are offered only in the shell, where point is on a row."
-  (let* ((shell-p (derived-mode-p 't3-shell-mode))
+Commands at point are offered in the shell and on a view page."
+  (let* ((rows-p (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode))
          (thread (t3-shell-session-thread s))
          (lineage (alist-get 'lineage thread))
          (rows (append (alist-get 'visibleTurnItems (t3-shell-session-projection s)) nil))
-         (row (and shell-p (t3-shell-row-at-point)))
+         (row (and rows-p (t3-shell-row-at-point)))
          (item (alist-get 'item row))
          (draft (t3-shell-session-draft s)))
     (if (t3-shell-session-thread-id s)
@@ -187,7 +188,7 @@ Commands at point are offered only in the shell, where point is on a row."
            ("Regenerate this thread's title" t3-shell-regenerate-title))
          (if (t3-shell-string (alist-get 'archivedAt thread))
              '(("Unarchive this thread" t3-shell-unarchive t3-shell-undo))
-           (t3-shell-actions--organize-choices (t3-shell-session-row s)))
+           (t3-shell-actions--organize-choices s))
          (when (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
            '(("Move this thread to another machine" t3-shell-move-thread)))
          '(("Delete this thread" t3-shell-delete))
@@ -274,6 +275,12 @@ Commands at point are offered only in the shell, where point is on a row."
            (memq command t3-shell-actions--shell-commands))
       (t3-shell-viewport--in-shell command (t3-shell-viewport--live-shell))
     command))
+
+(defun t3-shell-actions--run (command about)
+  "Run COMMAND of a choice whose ABOUT says which threads it is for."
+  ;; Only the entries for the marked threads act on the marks.
+  (let ((t3-shell-sidebar--menu-entry (and (eq 'row about) (t3-shell-sidebar--entry-at-point))))
+    (call-interactively (t3-shell-actions--command command))))
 
 (defun t3-shell-actions--table (choices annotate)
   "Complete CHOICES' labels in order, under their headings, annotated by ANNOTATE."
@@ -394,7 +401,8 @@ identifies the targets.
     ((and s (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
      (append (when (derived-mode-p 't3-shell-viewport-view-mode)
                '(("Compose a reply to this thread" t3-shell-viewport-reply)
-                 ("Follow up from the minibuffer" t3-shell-viewport-follow-up)))
+                 ("Follow up from the minibuffer" t3-shell-viewport-follow-up)
+                 ("Show or hide tool calls" t3-shell-set-tool-visibility)))
              '(("Return to this thread's shell" t3-shell-viewport-toggle)
                ("Show available keys" t3-shell-viewport-help))))
     ((t3-shell-actions--project-row-p)
@@ -473,9 +481,7 @@ A prefix argument is passed on to the chosen command; for example,
                        (and (equal-including-properties (car draft) (t3-shell-prompt-text))
                             (equal (cdr draft) t3-shell-compose--files))))
         (user-error "T3 context changed; reopen Actions before continuing"))
-      ;; Only the entries for the marked threads act on the marks.
-      (let ((t3-shell-sidebar--menu-entry (and (eq 'row (nth 3 selected)) (t3-shell-sidebar--entry-at-point))))
-        (call-interactively (t3-shell-actions--command (cadr selected)))))))
+      (t3-shell-actions--run (cadr selected) (nth 3 selected)))))
 
 (provide 't3-shell-actions)
 ;;; t3-shell-actions.el ends here

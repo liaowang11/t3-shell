@@ -717,6 +717,15 @@ A thread whose subagents or awaited threads do the work is not in a long step."
   "SESSION's current row."
   (t3-shell-row (t3-shell-session-env session) (t3-shell-session-thread-id session)))
 
+(defun t3-shell-session-shelf (session)
+  "Where SESSION's thread is kept, such as \"settled\" or \"pinned\", or nil.
+T3 lists only the newest settled threads; ask any other thread itself."
+  (if-let* ((row (t3-shell-session-row session))) (alist-get 'shelf row)
+    (let ((thread (t3-shell-session-thread session)))
+      (cond ((t3-shell-string (alist-get 'archivedAt thread)) "archive")
+            ((t3-shell-string (alist-get 'pinnedAt thread)) "pinned")
+            ((t3-shell-string (alist-get 'settledAt thread)) "settled")))))
+
 (defun t3-shell--set-status (session status kind)
   (let ((before (t3-shell-session-status session))
         (before-kind (t3-shell-session-blocked-kind session)))

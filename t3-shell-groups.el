@@ -98,7 +98,9 @@ same way they are done."
            (name (alist-get 'name group))
            (choice (t3-shell-read-choice "Group action: " choices))
            (rename (and (equal choice "Rename group") (t3-shell-sidebar--group-name name)))
-           (until (and (equal choice "Snooze group") (t3-shell-sidebar--read-wake (caar targets))))
+           (until (when (equal choice "Snooze group")
+                    (mapc #'t3-shell-sidebar--check-server targets)
+                    (t3-shell-sidebar--read-wake (caar targets))))
            (affected (pcase choice
                        ("Pin group" loose) ("Wake group" sleeping)
                        ("Settle group" (seq-difference targets settled #'eq))

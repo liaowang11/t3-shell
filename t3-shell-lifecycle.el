@@ -373,7 +373,8 @@ The sidebar and the shell ask with the same words."
   (let ((t3-shell-sidebar--menu-entry
          (cons env (or (t3-shell-row env id)
                        (let ((session (t3-shell-find-session env id)))
-                         `((id . ,id) (title . ,(and session (t3-shell-session-title session)))
+                         `((id . ,id) (shelf . ,(and session (t3-shell-session-shelf session)))
+                           (title . ,(and session (t3-shell-session-title session)))
                            (projectId . ,(and session (t3-shell-session-project-id session)))))))))
     (apply command args)))
 
@@ -1175,7 +1176,7 @@ A viewport reaches `t3-shell-thread-map' through a command, not a keymap."
 (defun t3-shell-lifecycle--command-label (command)
   "What thread COMMAND does to this buffer's thread now, in a word or two."
   (let* ((session (ignore-errors (t3-shell-lifecycle--session)))
-         (shelf (and session (alist-get 'shelf (t3-shell-session-row session)))))
+         (shelf (and session (t3-shell-session-shelf session))))
     (cond ((and (eq command 't3-shell-settle) (equal shelf "settled")) "un-settle")
           ((and (eq command 't3-shell-snooze) (equal shelf "snoozed")) "wake")
           ((and (eq command 't3-shell-pin) (equal shelf "pinned")) "unpin")
