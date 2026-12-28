@@ -513,6 +513,20 @@ for (const [what, projection, change, reason] of [
   });
 }
 
+await uploading("A later answer does not overtake one whose file is on its way.", { projection: asked("live") }, async ({ helper, updates, held }) => {
+  const answering = answer(helper, { files: { one: files } });
+  await until("the upload", () => held.length === 1);
+  assert.match((await answer(helper, { answers: { one: "B" } })).error, /still on its way/);
+  assert.match((await helper.request("dismiss-question", { threadId: "a", requestId: "q" })).error, /still on its way/);
+  held[0]();
+  assert.equal((await answering).error, undefined);
+  assert.deepEqual(updates().map(({ answers }) => answers), [{ one: "A" }]);
+  // One that failed can be sent again.
+  const { error } = await answer(helper, { files: { one: [{ path: "/no/such/file", mimeType: "text/plain" }] } });
+  assert.ok(error);
+  assert.equal((await answer(helper)).error, undefined);
+});
+
 {
   const { held, rpc } = hold("vcs.switchRef");
   await scenario("An answer starts no turn in a checkout while its branch changes.", { fields: { branch: "topic" }, projection: asked("message"), rpc }, async ({ helper, updates }) => {
