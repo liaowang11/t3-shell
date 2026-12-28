@@ -10,6 +10,7 @@
 (require 't3-shell-tools)
 (require 't3-shell-browser-watch)
 (require 't3-shell-connections)
+(require 't3-shell-mcp)
 (require 't3-shell-pull-request)
 (require 't3-shell-scheduled)
 (require 't3-shell-settings)
@@ -29,7 +30,8 @@
     t3-shell-forge-switch-server t3-shell-thread-pull-requests t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers t3-shell-pull-request-set-labels
     t3-shell-pull-diff-comment t3-shell-pull-diff-remove-comment t3-shell-pull-diff-goto-source t3-shell-pull-diff-browse
     t3-shell-scheduled-copy-url t3-shell-scheduled-renew-url t3-shell-scheduled-deliveries t3-shell-delivery-show
-    t3-shell-settings-update-provider t3-shell-settings-remove-provider t3-shell-settings-toggle-provider)
+    t3-shell-settings-update-provider t3-shell-settings-remove-provider t3-shell-settings-toggle-provider
+    t3-shell-mcp-act t3-shell-mcp-add t3-shell-mcp-toggle t3-shell-mcp-remove t3-shell-mcp-sign-in t3-shell-mcp-sign-out)
   "Commands that only work in particular buffers.")
 
 ;; M-x offers them only where they work, and elsewhere they refuse before prompting.

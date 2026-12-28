@@ -179,3 +179,66 @@ const providers = [catalog("codex", behind(true)), catalog("grok", behind(false)
     }, { permissions: ["environment:maintain"], descriptor: { ...descriptor, capabilities: { ...environment.capabilities, npmReleaseLookup: true, ...fields } } });
   }
 }
+
+{
+  const variable = (name, fields) => ({ name, value: "", sensitive: true, valueRedacted: true, ...fields });
+  const mcpServers = {
+    files: { enabled: true, transport: { type: "stdio", command: "npx", args: ["-y", "files server"], env: [variable("TOKEN"),
+      { name: "LEVEL", value: "debug", sensitive: false }] } },
+    linear: { enabled: true, transport: { type: "http", url: "https://linear.invalid/mcp", headers: [] } },
+    notion: { enabled: false, transport: { type: "http", url: "https://notion.invalid/mcp", headers: [] } } };
+  const found = { name: "My Browser", transport: { type: "stdio", command: "browser-mcp", args: [], env: [{ name: "KEY", value: "", sensitive: true }] },
+    valuesToEnter: ["KEY"], dropped: ["timeout"], sources: [{ agent: "Claude", driver: "claudeAgent", file: "~/.claude.json" }] };
+  const settings = { mcpServers };
+  await scenario("MCP servers are listed without secrets, added, changed, imported, signed in and out, and removed.", {
+    "mcpGateway.servers": (_, { reply }) => reply({ enabled: true, servers: [
+      { name: "files", summary: "npx", unavailable: "runs-locally", signIn: "no-sign-in" },
+      { name: "linear", summary: "https://linear.invalid/mcp", signIn: "signed-out" },
+      { name: "notion", summary: "https://notion.invalid/mcp", unavailable: "turned-off", signIn: "signed-in" }] }),
+    "tools.agentMcpServers": (_, { reply }) => reply({ servers: [found, { name: "old", unsupported: "sse", valuesToEnter: [], dropped: [], sources: found.sources }] }),
+    "server.updateSettings": (_, { reply }) => reply({ projectSettingsOverrides: {} }),
+    "mcpGateway.signIn.start": (_, { reply }) => reply({ authorizationUrl: "https://linear.invalid/authorize" }),
+    "mcpGateway.signIn.complete": (_, { fail }) => fail({ _tag: "ProviderMcpSignInError", server: "linear", detail: "The address has no code." }),
+    "mcpGateway.signOut": (_, { reply }) => reply(null),
+  }, async ({ ask, helper, calls }) => {
+    const saved = () => calls.findLast(([tag]) => tag === "server.updateSettings")[1].patch;
+    const { servers, agents } = await ask("mcp-servers");
+    assert.deepEqual(servers.map(({ name, group, note, signIn, enabled }) => [name, group, note, signIn, enabled]), [
+      ["notion", "Signed in", "Turned off", "in", false], ["linear", "Needs sign-in", null, "offered", true], ["files", "Other servers", "Local", null, true]]);
+    const files = servers[2];
+    assert.deepEqual(files.command, ["npx", "-y", "files server"]);
+    assert.deepEqual(files.variables, [{ name: "TOKEN", secret: true }, { name: "LEVEL", secret: false, value: "debug" }]);
+    assert.deepEqual(agents.map(({ name, as, added, supported, from, enter }) => [name, as, added, supported, from, enter]),
+      [["My Browser", "my-browser", false, true, "Claude (~/.claude.json)", ["KEY"]], ["old", "old", false, false, "Claude (~/.claude.json)", []]]);
+
+    await ask("mcp-server-save", { name: "web", add: true, changes: { url: "https://web.invalid/mcp", variables: [{ name: "Authorization", value: "Bearer x", secret: true }] } });
+    assert.deepEqual(saved(), { mcpServers: { web: { enabled: true, transport: { type: "http", url: "https://web.invalid/mcp",
+      headers: [{ name: "Authorization", value: "Bearer x", sensitive: true }] } } } });
+    assert.match((await helper.request("mcp-server-save", { name: "files", add: true, changes: { command: ["x"] } })).error, /already has a server with this name/);
+    assert.match((await helper.request("mcp-server-save", { name: "other", add: true, changes: { url: "ftp://x" } })).error, /http:\/\/ or https/);
+
+    await ask("mcp-server-save", { name: "files", changes: { command: ["uvx", "files"], variables: [{ name: "LEVEL", value: "info", secret: false }] } });
+    assert.deepEqual(saved().mcpServers.files, { enabled: true, transport: { type: "stdio", command: "uvx", args: ["files"],
+      env: [variable("TOKEN"), { name: "LEVEL", value: "info", sensitive: false }] } }, "a saved secret stays");
+    await ask("mcp-server-save", { name: "files", changes: { remove: "TOKEN", eager: true } });
+    assert.deepEqual(saved().mcpServers.files.transport.env, [{ name: "LEVEL", value: "debug", sensitive: false }]);
+    assert.deepEqual(saved().setMcpServerEager, { name: "files", eager: true });
+    await ask("mcp-server-save", { name: "linear", changes: { oauth: { clientId: "me", clientSecret: "hush", issuer: "", tokenEndpoint: "" } } });
+    assert.deepEqual(saved().mcpServers.linear.transport.oauth, { clientId: "me", clientSecret: { value: "hush", sensitive: true } });
+    await ask("mcp-server-save", { name: "linear", changes: { url: "https://new.invalid/mcp" } });
+    assert.deepEqual(calls.slice(-2).map(([tag]) => tag), ["mcpGateway.signOut", "server.updateSettings"],
+      "a new address first signs out of the old one");
+
+    await ask("mcp-server-save", { name: "browser", import: agents[0].key, changes: { variables: [{ name: "KEY", value: "k", secret: true }] } });
+    assert.deepEqual(saved().mcpServers.browser, { enabled: true, transport: { type: "stdio", command: "browser-mcp", args: [],
+      env: [{ name: "KEY", value: "k", sensitive: true }] } });
+    await ask("mcp-server-enable", { name: "notion", enabled: true });
+    assert.deepEqual(saved(), { mcpServers: { notion: { ...mcpServers.notion, enabled: true } } });
+
+    assert.deepEqual(await ask("mcp-server-sign-in", { name: "linear" }), { url: "https://linear.invalid/authorize" });
+    assert.match((await helper.request("mcp-server-sign-in-complete", { name: "linear", callbackUrl: "http://localhost/" })).error, /no code/);
+    await ask("mcp-server-remove", { name: "linear" });
+    assert.deepEqual(calls.slice(-2), [["mcpGateway.signOut", { server: "linear", removingFrom: null }],
+      ["server.updateSettings", { patch: { mcpServers: { linear: null } } }]]);
+  }, { settings });
+}

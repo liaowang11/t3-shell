@@ -15,6 +15,7 @@ import { mSource } from "gt-i18n";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { crossesReleaseTrack, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import type { Client } from "./helper.ts";
+import { MCP_METHODS } from "./mcp-servers.ts";
 
 export interface AdminAccess {
   readonly client: Client;
@@ -122,7 +123,10 @@ async function updateWay({ server: { capabilities }, auth }: AdminAccess, versio
   return { how: self === "desktop-managed" ? "desktop" : "update" };
 }
 
-const METHODS: Readonly<Record<string, (access: AdminAccess, params: Params) => Promise<unknown>>> = {
+export type AdminMethods = Readonly<Record<string, (access: AdminAccess, params: Params) => Promise<unknown>>>;
+
+const METHODS: AdminMethods = {
+  ...MCP_METHODS,
   async "provider-update"(access, params) {
     const instanceId = Schema.decodeUnknownSync(ProviderInstanceId)(params.instanceId);
     const provider = (await access.config()).providers.find((item) => item.instanceId === instanceId);

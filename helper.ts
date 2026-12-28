@@ -3363,7 +3363,8 @@ function scheduledView(task: ScheduledTask) {
 }
 
 // T3 writes these for the user; they hold no code, address or token.
-const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError"]);
+const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError",
+  "ProviderMcpSignInError"]);
 
 function adminAccess(session: ConnectedSession): AdminAccess {
   return { client: session.client, origin: session.origin,
