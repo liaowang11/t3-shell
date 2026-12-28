@@ -273,9 +273,9 @@ so several comments can go to the agent as one message."
   "Show the diff KEY in the buffer already used for it, or in a new one.
 NAME names a new buffer.  SESSION owns the comments made in it, and SOURCE is
 the thread whose files it changes.  READ is called with a function that
-takes the diff text, a header, an error message and the checkout's folder in
-its repository.  When CALLBACK is given, call it with the buffer and an error
-message instead of showing the buffer.  Start at PATH's changes, if given.
+takes the diff text, a header, an error message, the checkout's folder in
+its repository and what to keep as :result.  When CALLBACK is given, call it
+with the buffer and an error message instead of showing the buffer.  Start at PATH's changes, if given.
 MORE is added to `t3-shell-diff--context'."
   (let ((buffer (or (seq-find (lambda (b) (equal key (plist-get (buffer-local-value 't3-shell-diff--context b) :key)))
                               (buffer-list))
@@ -313,7 +313,7 @@ MORE is added to `t3-shell-diff--context'."
     (setq mode-line-process " Loading…")
     (force-mode-line-update)
     (funcall (plist-get t3-shell-diff--context :read)
-             (lambda (text header failure &optional folder)
+             (lambda (text header failure &optional folder result)
                (when (and (buffer-live-p buffer)
                           (= generation (plist-get (buffer-local-value 't3-shell-diff--context buffer) :generation)))
                  (with-current-buffer buffer
@@ -322,6 +322,7 @@ MORE is added to `t3-shell-diff--context'."
                               (when (equal header-line-format " Loading…") (setq header-line-format " Not loaded"))
                               (unless (and done (= (point-min) (point-max))) (message "T3: %s" failure)))
                      (setf (plist-get t3-shell-diff--context :folder) folder)
+                     (when result (setf (plist-get t3-shell-diff--context :result) result))
                      (t3-shell-diff--show text header))
                    (when done (funcall done failure))))))))
 

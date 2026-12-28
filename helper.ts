@@ -3354,7 +3354,8 @@ function pullRequestAccess(session: ConnectedSession) {
   return { client: session.client,
     run: <A, E>(request: Effect.Effect<A, E>, timeout?: number) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
     // A large diff takes longer than a request that is only acknowledged.
-    fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }), error: (text: string) => new HelperError(text) };
+    fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }),
+    folder: (cwd: string) => folderInRepository(session, cwd), error: (text: string) => new HelperError(text) };
 }
 
 async function handle(method: unknown, params: Params) {

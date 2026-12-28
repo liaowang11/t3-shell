@@ -127,6 +127,7 @@ problems of every page: T3 reports each only with the page it met it on."
 
 (defun t3-shell-forge--query ()
   "Read the first page of a changed query; the old rows do not answer it."
+  (t3-shell-dashboard-host)
   (setq t3-shell-forge--cursors nil t3-shell-forge--rows nil t3-shell-forge--pages 1)
   (let ((inhibit-read-only t)) (erase-buffer))
   (t3-shell-forge--fetch))
@@ -171,6 +172,7 @@ problems of every page: T3 reports each only with the page it met it on."
 (defun t3-shell-forge--read-filter-option (key)
   "Fetch and offer the values the filter KEY, `author' or `labels', can have."
   (let ((list (current-buffer)))
+    (message "Loading the choices…")
     (t3-shell-request
      (t3-shell-dashboard-host) "pr-filter-options" `((kind . ,(if (eq key 'author) "authors" "labels")))
      (lambda (names failure)
@@ -302,12 +304,15 @@ label, draft, review and checks."
     (put-text-property start (point) 't3-shell-forge-thread thread)))
 
 (defun t3-shell-forge-visit ()
-  "Go to the line of the review thread at point in the files changed."
+  "Go to the line of the review thread at point in the files changed.
+On a button or link, follow that."
   (interactive nil t3-shell-forge-detail-mode)
   (t3-shell-forge--ensure-page)
-  (unless (t3-shell-string (alist-get 'path (t3-shell-forge--thread-at-point)))
-    (user-error "This thread is about the whole change"))
-  (t3-shell-pull-request-files))
+  ;; In Evil's states this command comes before the button's own key.
+  (if-let* ((button (button-at (point)))) (button-activate button)
+    (unless (t3-shell-string (alist-get 'path (t3-shell-forge--thread-at-point)))
+      (user-error "This thread is about the whole change"))
+    (t3-shell-pull-request-files)))
 
 (defun t3-shell-forge--more-replies (thread cursor)
   "Add the page of THREAD's comments at CURSOR to those shown."
@@ -597,7 +602,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
 \\{t3-shell-forge-detail-mode-map}"
   (setq-local t3-shell-dashboard-row-property 't3-shell-forge-comment)
   (t3-shell-wrap-lines))
-(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "RET" "c" "s" "b" "]" "r" "x" "d")
+(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "RET" "c" "s" "b" "]" "r" "x" "d" "e")
 
 ;;;###autoload
 (defun t3-shell-pull-requests (env)

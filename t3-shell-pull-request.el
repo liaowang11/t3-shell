@@ -44,11 +44,13 @@ line.  :head is the commit the comment was written on.")
   (when (eq 'unread t3-shell-pull-request--reviews) (t3-shell-pull-request--read-reviews))
   (alist-get (t3-shell-pull-request--key env ref) t3-shell-pull-request--reviews nil nil #'equal))
 
-(defun t3-shell-pull-request--keep (env ref comments)
-  "Make COMMENTS the ones not yet submitted on the pull request REF of ENV."
+(defun t3-shell-pull-request--keep (env ref change)
+  "Pass the comments not yet submitted on REF of ENV to CHANGE; keep its value."
   ;; Another Emacs may have saved comments of its own.
   (t3-shell-pull-request--read-reviews)
-  (setf (alist-get (t3-shell-pull-request--key env ref) t3-shell-pull-request--reviews nil t #'equal) comments)
+  (let ((key (t3-shell-pull-request--key env ref)))
+    (setf (alist-get key t3-shell-pull-request--reviews nil t #'equal)
+          (funcall change (alist-get key t3-shell-pull-request--reviews nil nil #'equal))))
   (make-directory (file-name-directory t3-shell-pull-request-file) t)
   (let ((print-length nil) (print-level nil) (print-circle nil) (coding-system-for-write 'utf-8-emacs-unix))
     (with-temp-file t3-shell-pull-request-file (prin1 t3-shell-pull-request--reviews (current-buffer))))
@@ -77,13 +79,21 @@ line.  :head is the commit the comment was written on.")
 
 ;;;; What this buffer is about
 
+(defun t3-shell-pull-request--same-server-p (env id)
+  "Non-nil when ENV is connected and still the server that had ID."
+  (and (t3-shell-env-ready-p env) (equal id (t3-shell-env-id env))))
+
+(defun t3-shell-pull-request--check-server (env id)
+  "Signal a user error unless ENV is still the connected server that had ID."
+  (unless (t3-shell-pull-request--same-server-p env id)
+    (user-error "Reconnect %s or reopen this view" (t3-shell-env-display-label env t))))
+
 (defun t3-shell-pull-request--here ()
   "The pull request this buffer is about: (ENV REF DETAIL).
 DETAIL is the page's, or in a diff what T3 said when it was read."
   (cond ((derived-mode-p 't3-shell-pull-diff-mode)
          (pcase-let ((`(,env . ,ref) (plist-get t3-shell-diff--context :pull)))
-           (unless (and (t3-shell-env-ready-p env) (equal (t3-shell-env-id env) (plist-get t3-shell-diff--context :id)))
-             (user-error "Reconnect %s or reopen this view" (t3-shell-env-display-label env t)))
+           (t3-shell-pull-request--check-server env (plist-get t3-shell-diff--context :id))
            (list env ref (or (plist-get t3-shell-diff--context :result) (user-error "These changes are still loading")))))
         ((and (derived-mode-p 't3-shell-forge-detail-mode) (eq t3-shell-forge--kind 'pr))
          (t3-shell-forge--ensure-page)
@@ -106,13 +116,12 @@ On a review thread, or at mouse EVENT on one, go to its line."
      (list 'pull (t3-shell-env-url env) (t3-shell-env-id env) ref)
      (format "*T3 Changes · %s*" (t3-shell-forge--label ref)) nil nil
      (lambda (show)
-       (let ((buffer (current-buffer)))
+       (if (not (t3-shell-pull-request--same-server-p env (plist-get t3-shell-diff--context :id)))
+           (funcall show nil nil "Reconnect to this pull request's server, or reopen it")
          (t3-shell-request env "pr-diff" ref
                            (lambda (result failure)
-                             (when (and result (buffer-live-p buffer))
-                               (with-current-buffer buffer (setf (plist-get t3-shell-diff--context :result) result)))
                              (funcall show (or (t3-shell-string (alist-get 'patch result)) "No changes in text files.\n")
-                                      "" failure))
+                                      "" failure (alist-get 'folder result) result))
                            300)))
      nil path
      :mode #'t3-shell-pull-diff-mode :shown #'t3-shell-pull-diff--shown
@@ -126,8 +135,8 @@ On a review thread, or at mouse EVENT on one, go to its line."
   (let ((files (t3-shell-diff-count (or (alist-get 'patch result) ""))) (missing (length (alist-get 'omitted result))))
     (concat (t3-shell-forge--label ref) " · " (or (alist-get 'title result) "")
             (format " · %d file%s" files (if (= files 1) "" "s"))
-            (cond ((> missing 0) (format " · %d file%s not shown" missing (if (= missing 1) "" "s")))
-                  ((t3-shell-truthy (alist-get 'truncated result)) " · cut short") (t "")))))
+            (if (> missing 0) (format " · %d file%s not shown" missing (if (= missing 1) "" "s")) "")
+            (if (t3-shell-truthy (alist-get 'truncated result)) " · cut short" ""))))
 
 (defun t3-shell-pull-diff--shown ()
   "Finish showing the changes just read."
@@ -157,20 +166,34 @@ On a review thread, or at mouse EVENT on one, go to its line."
       (t3-shell-diff-find-line (plist-get comment :path) 'new new))))
 
 (defun t3-shell-pull-diff--show-comments ()
-  "Show the comments not yet submitted below their lines."
+  "Show the comments not yet submitted below their lines.
+Those whose lines are no longer in this diff come before all of it."
   (remove-overlays (point-min) (point-max) 't3-shell-pull-comment t)
-  (pcase-let ((`(,env . ,ref) (plist-get t3-shell-diff--context :pull)))
+  (pcase-let ((`(,env . ,ref) (plist-get t3-shell-diff--context :pull)) (lost nil)
+              (text (lambda (title comment)
+                      (propertize (replace-regexp-in-string "^" "  ┃ " (concat title "\n" (plist-get comment :body)))
+                                  'face 'font-lock-doc-face))))
     (dolist (comment (t3-shell-pull-request--pending env ref))
-      (when-let* ((end (t3-shell-pull-diff--find comment (plist-get comment :end))))
-        (let* ((start (or (and (plist-get comment :start) (t3-shell-pull-diff--find comment (plist-get comment :start))) end))
-               (overlay (make-overlay start (save-excursion (goto-char end) (pos-eol)))))
-          (overlay-put overlay 't3-shell-pull-comment t)
-          (overlay-put overlay 't3-shell-comment comment)
-          (overlay-put overlay 'after-string
-                       (propertize (concat "\n" (replace-regexp-in-string
-                                                 "^" "  ┃ " (concat "Not submitted\n" (plist-get comment :body))))
-                                   'face 'font-lock-doc-face))))))
+      (if-let* ((end (t3-shell-pull-diff--find comment (plist-get comment :end))))
+          (let* ((start (or (and (plist-get comment :start) (t3-shell-pull-diff--find comment (plist-get comment :start))) end))
+                 (overlay (make-overlay start (save-excursion (goto-char end) (pos-eol)))))
+            (overlay-put overlay 't3-shell-pull-comment t)
+            (overlay-put overlay 't3-shell-comment comment)
+            (overlay-put overlay 'after-string (concat "\n" (funcall text "Not submitted" comment))))
+        (push (concat (funcall text (concat "Not submitted; its line is no longer here: " (t3-shell-pull-request--comment-place comment))
+                               comment)
+                      "\n")
+              lost)))
+    (when lost
+      (let ((overlay (make-overlay (point-min) (point-min))))
+        (overlay-put overlay 't3-shell-pull-comment t)
+        (overlay-put overlay 'before-string (string-join (nreverse lost))))))
   (force-mode-line-update))
+
+(defun t3-shell-pull-request--comment-place (comment)
+  "The file and line that COMMENT is on."
+  (pcase-let ((`(,kind ,old ,new) (plist-get comment :end)))
+    (format "%s:%d%s" (plist-get comment :path) (if (eq kind ?-) old new) (if (eq kind ?-) " (removed)" ""))))
 
 (defun t3-shell-pull-diff--comment-at-point ()
   "The comment not yet submitted on the line at point, or nil."
@@ -209,8 +232,11 @@ RANGE says whether the host takes one on several lines."
       (unless (and (equal path (t3-shell-diff--path last))
                    (not (save-excursion (goto-char first) (re-search-forward "^@@" last t))))
         (user-error "Select lines of one part of a file")))
-    (list :path path :old-path (save-excursion (goto-char first) (t3-shell-pull-diff--old-path))
-          :start (unless (= first last) (t3-shell-pull-diff--place first)) :end (t3-shell-pull-diff--place last))))
+    (let ((start (unless (= first last) (t3-shell-pull-diff--place first))) (end (t3-shell-pull-diff--place last)))
+      ;; A host refuses the whole review for a range from the new file to the old one.
+      (when (and start (eq ?+ (car start)) (eq ?- (car end)))
+        (user-error "Lines from an added to a removed one cannot take one comment; comment on fewer lines"))
+      (list :path path :old-path (save-excursion (goto-char first) (t3-shell-pull-diff--old-path)) :start start :end end))))
 
 (defun t3-shell-pull-diff-comment (beg end)
   "Write a comment on the lines from BEG to END, for your review.
@@ -222,30 +248,42 @@ of your comments, edit that.  \\<t3-shell-pull-diff-mode-map>\
   (pcase-let* ((`(,env ,ref ,result) (t3-shell-pull-request--here))
                (old (unless (use-region-p) (t3-shell-pull-diff--comment-at-point)))
                (_ (unless (t3-shell-truthy (t3-shell-get result 'can 'comment)) (user-error "This host takes no comments on lines")))
-               (comment (or old (t3-shell-pull-diff--new-comment beg end (t3-shell-truthy (t3-shell-get result 'can 'range)))))
-               (`(,kind ,before ,after) (plist-get comment :end)))
+               (comment (or old (t3-shell-pull-diff--new-comment beg end (t3-shell-truthy (t3-shell-get result 'can 'range))))))
     (deactivate-mark)
     (t3-shell-dashboard-compose
-     env (format "Comment · %s · %s:%d%s" (t3-shell-forge--label ref) (plist-get comment :path)
-                 (if (eq kind ?-) before after) (if (eq kind ?-) " (removed)" ""))
+     env (format "Comment · %s · %s" (t3-shell-forge--label ref) (t3-shell-pull-request--comment-place comment))
      "keep for the review"
      (lambda (body done)
-       (let ((kept (append comment nil)) (all (t3-shell-pull-request--pending env ref)))
+       (let ((kept (append comment nil)))
          (setf (plist-get kept :body) body)
          (unless old (setf (plist-get kept :head) (alist-get 'headSha result)))
-         (t3-shell-pull-request--keep env ref (if (and old (member old all)) (seq-map (lambda (one) (if (equal one old) kept one)) all)
-                                                (append all (list kept)))))
+         (t3-shell-pull-request--keep
+          env ref (lambda (all) (if (and old (member old all)) (mapcar (lambda (one) (if (equal one old) kept one)) all)
+                                  (append all (list kept))))))
        (funcall done nil))
      (plist-get old :body))))
 
 (defun t3-shell-pull-diff-remove-comment ()
-  "Take away your comment on the line at point; its text can be yanked back."
-  (interactive nil t3-shell-pull-diff-mode)
-  (pcase-let ((`(,env ,ref ,_) (t3-shell-pull-request--here))
-              (comment (or (t3-shell-pull-diff--comment-at-point) (user-error "None of your comments is on this line"))))
+  "Take away your comment on the line at point, or choose one that is elsewhere.
+Its text can be yanked back."
+  (interactive nil t3-shell-pull-diff-mode t3-shell-forge-detail-mode)
+  (pcase-let* ((`(,env ,ref ,_) (t3-shell-pull-request--here))
+               (comment (or (and (derived-mode-p 't3-shell-pull-diff-mode) (t3-shell-pull-diff--comment-at-point))
+                            (t3-shell-pull-request--choose-comment env ref))))
     (kill-new (plist-get comment :body))
-    (t3-shell-pull-request--keep env ref (remove comment (t3-shell-pull-request--pending env ref)))
+    (t3-shell-pull-request--keep env ref (lambda (all) (remove comment all)))
     (message "Comment removed; its text is in the kill ring")))
+
+(defun t3-shell-pull-request--choose-comment (env ref)
+  "Ask for one of the comments not yet submitted on the pull request REF of ENV."
+  (let ((choices (seq-map-indexed
+                  (lambda (comment nth)
+                    ;; Two comments can be on one line and begin alike.
+                    (cons (format "%d. %s  %s" (1+ nth) (t3-shell-pull-request--comment-place comment)
+                                  (truncate-string-to-width (t3-shell--one-line (plist-get comment :body)) 60 nil nil t))
+                          comment))
+                  (or (t3-shell-pull-request--pending env ref) (user-error "No comment waits to be submitted")))))
+    (cdr (assoc (t3-shell-read-choice "Remove the comment: " choices) choices))))
 
 ;;;; Submitting
 
@@ -253,33 +291,35 @@ of your comments, edit that.  \\<t3-shell-pull-diff-mode-map>\
   '(("Comment" . "comment") ("Approve" . "approve") ("Request changes" . "request-changes"))
   "What a review can say, as T3 names it.")
 
-(defun t3-shell-pull-request--position (place)
-  "PLACE of a comment, as T3 takes it."
+(defun t3-shell-pull-request--position (place &optional side)
+  "PLACE of a comment, as T3 takes it; an unchanged line is on SIDE."
   (pcase-let ((`(,kind ,old ,new) place))
     (pcase kind
       (?+ `((kind . "added") (newLine . ,new)))
       (?- `((kind . "deleted") (oldLine . ,old)))
-      (_ `((kind . "context") (oldLine . ,old) (newLine . ,new) (side . "right"))))))
+      (_ `((kind . "context") (oldLine . ,old) (newLine . ,new) (side . ,(or side "right")))))))
 
 (defun t3-shell-pull-request--draft (comment)
   "COMMENT, as T3 takes it."
   `((path . ,(plist-get comment :path))
     ,@(when-let* ((old (plist-get comment :old-path))) `((oldPath . ,old)))
-    ,@(when-let* ((start (plist-get comment :start))) `((startPosition . ,(t3-shell-pull-request--position start))))
+    ,@(when-let* ((start (plist-get comment :start)))
+        ;; To end on the old file, a range must begin there too.
+        `((startPosition . ,(t3-shell-pull-request--position start (when (eq ?- (car (plist-get comment :end))) "left")))))
     (position . ,(t3-shell-pull-request--position (plist-get comment :end)))
     (body . ,(plist-get comment :body))))
 
 (defun t3-shell-pull-request-review ()
   "Submit your review: comment, approve or request changes.
 It has the comments written on lines and a summary, written in a buffer.
-When T3 refuses it, everything stays as it was."
+When T3 refuses it, everything stays as it was; if someone pushed meanwhile,
+refresh the page or the changes you started from and submit it again."
   (interactive nil t3-shell-forge-detail-mode t3-shell-pull-diff-mode)
   (pcase-let* ((`(,env ,ref ,detail) (t3-shell-pull-request--here))
-               (page (and (derived-mode-p 't3-shell-forge-detail-mode) (current-buffer)))
-               (page (or page (t3-shell-pull-request--page env ref)))
+               (origin (current-buffer))
+               (page (if (derived-mode-p 't3-shell-forge-detail-mode) origin (t3-shell-pull-request--page env ref)))
                (allowed (t3-shell-get detail 'can 'verdicts))
                (offered (seq-filter (lambda (verdict) (member (cdr verdict) allowed)) t3-shell-pull-request--verdicts))
-               (head (alist-get 'headSha detail))
                (_ (unless offered (user-error "This account cannot review this pull request")))
                (verdict (assoc (t3-shell-read-choice "Review: " offered) offered)))
     (t3-shell-dashboard-compose
@@ -287,9 +327,13 @@ When T3 refuses it, everything stays as it was."
      (concat (downcase (car verdict)) " with " (t3-shell-pull-request--count (t3-shell-pull-request--pending env ref)))
      (lambda (body done)
        (let* ((comments (t3-shell-pull-request--pending env ref))
+              ;; What was read there since: a refusal for new commits asks for that.
+              (head (alist-get 'headSha (or (t3-shell-pull-request--detail-in origin ref) detail)))
               (moved (seq-count (lambda (comment) (not (equal head (plist-get comment :head)))) comments)))
-         (when (and (equal "comment" (cdr verdict)) (null comments) (string-blank-p body))
-           (user-error "Write a summary, or comment on a line first"))
+         (when (string-blank-p body)
+           (when (member (cdr verdict) (t3-shell-get detail 'can 'summaryRequired)) (user-error "This host needs a summary; write one"))
+           (when (and (not (equal "approve" (cdr verdict))) (null comments))
+             (user-error "Write a summary, or comment on a line first")))
          (unless (t3-shell-forge--confirm
                   (concat (car verdict) " with " (t3-shell-pull-request--count comments)
                           (if (> moved 0) (format ", %d written on an older version whose lines may have moved" moved) ""))
@@ -302,9 +346,17 @@ When T3 refuses it, everything stays as it was."
           (lambda (failure)
             ;; A comment written or changed meanwhile was not in it.
             (unless failure
-              (t3-shell-pull-request--keep env ref (seq-difference (t3-shell-pull-request--pending env ref) comments)))
+              (t3-shell-pull-request--keep env ref (lambda (all) (seq-difference all comments))))
             (funcall done failure)))))
      nil t)))
+
+(defun t3-shell-pull-request--detail-in (buffer ref)
+  "What BUFFER last read of the pull request REF, or nil if it shows another."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (cond ((derived-mode-p 't3-shell-pull-diff-mode)
+             (and (equal ref (cdr (plist-get t3-shell-diff--context :pull))) (plist-get t3-shell-diff--context :result)))
+            ((equal ref t3-shell-forge--ref) t3-shell-forge--detail)))))
 
 (defun t3-shell-pull-request--page (env ref)
   "The open page of the pull request REF of ENV, or nil."
@@ -340,12 +392,16 @@ It must be in a checkout on this machine or one that
   (when (mouse-event-p event) (mouse-set-point event))
   (pcase-let* ((`(,env ,ref ,result) (t3-shell-pull-request--here))
                (path (t3-shell-diff--path)) (line (nth 2 (t3-shell-diff--line (point))))
+               ;; The project can be a folder of the repository that names these files.
+               (paths (delete-dups (list (t3-shell-diff--checkout-path path) path)))
                (file (seq-some (lambda (root)
-                                 (when-let* ((file (if (t3-shell-env-local-p env) (expand-file-name path root)
-                                                     (and t3-shell-remote-file-name-function
-                                                          (funcall t3-shell-remote-file-name-function env root path))))
-                                             ((file-exists-p file)))
-                                   file))
+                                 (seq-some (lambda (path)
+                                             (when-let* ((file (if (t3-shell-env-local-p env) (expand-file-name path root)
+                                                                 (and t3-shell-remote-file-name-function
+                                                                      (funcall t3-shell-remote-file-name-function env root path))))
+                                                         ((file-exists-p file)))
+                                               file))
+                                           paths))
                                (t3-shell-pull-request--checkouts env ref (alist-get 'workspaceRoot result)))))
     (unless file (user-error "No checkout on this machine has %s" path))
     (find-file-other-window file)
@@ -458,22 +514,26 @@ without, or the row of a thread already linked to it."
 (defun t3-shell-pull-request--work (task)
   "Prepare a draft for TASK on the pull request here.
 TASK is \"checkout\", \"ask\", \"fix\" or \"conflicts\".  Nothing is sent."
-  (pcase-let* ((`(,env ,ref ,detail) (t3-shell-pull-request--target))
-               (place (t3-shell-pull-request--place env ref detail task))
+  (pcase-let* ((`(,env ,ref ,detail) (t3-shell-pull-request--target)) (id (t3-shell-env-id env))
+               (place (prog1 (t3-shell-pull-request--place env ref detail task)
+                        ;; Another server can take its place during the questions.
+                        (t3-shell-pull-request--check-server env id)))
                (window (selected-window)) (origin (current-buffer)))
     (message "Preparing %s…" (t3-shell-forge--label ref))
     (t3-shell-request
      env "pr-work" `(,@ref (task . ,task) ,@(when (symbolp place) (and place `((checkout . ,(symbol-name place))))))
      (lambda (result failure)
        (if failure (message "T3: %s" failure)
-         (t3-shell--continue-later #'t3-shell-pull-request--deliver env ref place result
+         (t3-shell--continue-later #'t3-shell-pull-request--deliver env id ref place result
                                    ;; By then the user may be elsewhere.
                                    (and (window-live-p window) (eq origin (window-buffer window))))))
      150)))
 
-(defun t3-shell-pull-request--deliver (env ref place result show)
+(defun t3-shell-pull-request--deliver (env id ref place result show)
   "Put the prompt of RESULT in a draft for the pull request REF of ENV.
-PLACE is as `t3-shell-pull-request--place' returns it.  Display it if SHOW."
+ENV must still be the server with ID.  PLACE is as
+`t3-shell-pull-request--place' returns it.  Display the draft if SHOW."
+  (t3-shell-pull-request--check-server env id)
   (let* ((prompt (alist-get 'prompt result))
          (shell (if (consp place) (t3-shell-open-thread env (alist-get 'id place))
                   (t3-shell-new env (alist-get 'projectId ref)
@@ -555,8 +615,9 @@ someone comments or it conflicts with its base branch."
       (let* ((key (mapcar (lambda (name) (assq name link)) '(host repository number)))
              (watch (lambda (on done) (t3-shell-pull-request--change-link session "thread-pr-watch" `(,@key (watching . ,on)) done)))
              (actions
-              `(("Read it here" . ,(lambda () (t3-shell-forge-open-pull-request (t3-shell-session-env session)
-                                                                              (t3-shell-session-project-id session) link)))
+              `(,@(when-let* ((project (t3-shell-session-project-id session)))
+                    ;; Its server can go, or another take its place, during the questions.
+                    `(("Read it here" . ,(lambda () (t3-shell-forge-open-pull-request (t3-shell-session-check-server session) project link)))))
                 ("Open it in the browser" . ,(lambda () (browse-url (alist-get 'url link))))
                 ,@(cond ((alist-get 'watch link) `(("Stop watching it" . ,(lambda () (funcall watch :false "No longer watched")))))
                         ((t3-shell-pull-request--watchable-p session link)
@@ -586,6 +647,9 @@ someone comments or it conflicts with its base branch."
         ,@(when (equal "conflicting" (alist-get 'mergeability detail))
             '(("Resolve conflicts with the base branch" t3-shell-pull-request-resolve-conflicts)))
         ("Check out this pull request" t3-shell-pull-request-checkout)
+        ,@(when-let* (((or page diff)) (here (if diff (plist-get t3-shell-diff--context :pull) (cons t3-shell-dashboard--env t3-shell-forge--ref)))
+                      ((t3-shell-pull-request--pending (car here) (cdr here))))
+            '(("Remove a comment not submitted" t3-shell-pull-diff-remove-comment)))
         ,@(when page
             (append (when-let* ((actions (t3-shell-forge-pr-actions detail)))
                       `((,(concat "Change state: " (downcase (string-join (mapcar #'cdr actions) ", "))) t3-shell-forge-change-state)))
