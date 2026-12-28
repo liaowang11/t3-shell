@@ -89,6 +89,7 @@ await scenario("The page says what this account may do, thread by thread and com
   assert.deepEqual(page.can.updateMethods, ["merge"]);
   assert.deepEqual(page.can.mergeMethods, ["squash"]);
   assert.deepEqual(page.can.verdicts, ["comment", "approve"]);
+  assert.deepEqual(page.can.summaryRequired, []);
   assert.equal(page.can.edit, true);
   assert.equal(page.can.labels, true);
   assert.equal(page.can.reviewers, true);
@@ -124,8 +125,9 @@ async ({ ok, refused, calls }) => {
   assert.deepEqual(calls.at(-1), ["pullRequests.setThreadResolution", { ...ref, threadId: "t1", resolved: true }]);
   assert.match(await refused("pr-resolve", { ...ref, threadId: "t1" }), /pull request/);
   const more = await ok("pr-thread-comments", { ...ref, threadId: "t1", cursor: "more" });
-  assert.deepEqual(calls.at(-1), ["pullRequests.threadComments", { ...ref, threadId: "t1", cursor: "more" }]);
+  assert.deepEqual(calls.findLast(([name]) => name === "pullRequests.threadComments"), ["pullRequests.threadComments", { ...ref, threadId: "t1", cursor: "more" }]);
   assert.equal(more.comments[0].body, "Later");
+  assert.deepEqual([more.comments[0].canEdit, more.comments[0].kind], [true, "review-comment"], "as the first page's");
 });
 
 /** Answer the diff route page by page with PAGES (BODY => [STATUS, JSON]), keeping the requests in SEEN. */
@@ -143,7 +145,13 @@ const filePatch = (name) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ 
 
 {
   const seen = [];
-  await scenario("Every page of the diff arrives as one, with the head it belongs to.", reading, async ({ ok, calls }) => {
+  // The project is a folder of its repository.
+  const root = project.workspaceRoot;
+  const inFolder = { ...reading, "pullRequests.detail": () => ({ ...detail, workspaceRoot: `${root}/packages/app` }),
+    "vcs.refreshStatus": ({ cwd }) => ({ isRepo: true, sourceControlProvider: null, hasPrimaryRemote: true, isDefaultRef: false, refName: "main",
+      hasWorkingTreeChanges: false, workingTree: { rootPath: cwd === root ? undefined : root, files: [], insertions: 0, deletions: 0 },
+      hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null }) };
+  await scenario("Every page of the diff arrives as one, with the head it belongs to.", inFolder, async ({ ok, calls }) => {
     const diff = await ok("pr-diff", ref);
     assert.equal(diff.patch, `${filePatch("one")}\n${filePatch("two")}\n`);
     assert.equal(diff.headSha, "abc123");
@@ -152,13 +160,40 @@ const filePatch = (name) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ 
     assert.deepEqual(diff.can.verdicts, ["comment", "approve"]);
     assert.equal(diff.can.comment, true);
     assert.equal(diff.can.range, true);
-    assert.deepEqual(calls.map(([name]) => name), ["pullRequests.detail"], "the head is read before the diff");
+    assert.deepEqual([diff.state, diff.mergeability, diff.headBranch, diff.folder], ["open", "mergeable", "pr-head", "packages/app"]);
+    assert.equal(calls[0][0], "pullRequests.detail", "the head is read before the diff");
     assert.deepEqual(seen.map(({ method, authorization, body }) => [method, authorization, body.cursor]),
       [["POST", `Bearer ${TOKEN}`, undefined], ["POST", `Bearer ${TOKEN}`, "p2"]]);
     assert.equal(seen[0].body.number, 7);
   }, { http: diffRoute(seen, ({ cursor }) => [200, cursor
     ? { patch: filePatch("two"), truncated: true, nextCursor: null, omittedFileStats: [{ path: "big.json", additions: 9000, deletions: 1 }] }
     : { patch: filePatch("one"), truncated: false, nextCursor: "p2" }]) });
+}
+
+{
+  const patch = [
+    `diff --git "a/tests/\\346\\226\\260 a.md" "b/tests/\\346\\226\\260 a.md"\n--- "a/tests/\\346\\226\\260 a.md"\n+++ "b/tests/\\346\\226\\260 a.md"\n@@ -1 +1 @@\n-1\n+2\n`,
+    "diff --git a/src/plain.ts b/src/plain.ts\n--- a/src/plain.ts\n+++ b/src/plain.ts\n@@ -1 +1 @@\n-1\n+++ b/tests/not-a-header.test.ts\n",
+    "diff --git a/old.ts b/src/new.test.ts\nsimilarity index 100%\nrename from old.ts\nrename to src/new.test.ts\n",
+    "diff --git a/src/gone.test.ts b/src/gone.test.ts\ndeleted file mode 100644\n--- a/src/gone.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-1\n",
+    "diff --git a/tests/fixtures/x.png b/tests/fixtures/x.png\nBinary files a/tests/fixtures/x.png and b/tests/fixtures/x.png differ\n"].join("");
+  await scenario("A diff names its test files, however Git writes them.", reading, async ({ ok }) => {
+    assert.deepEqual((await ok("pr-diff", ref)).tests, ["tests/新 a.md", "src/new.test.ts", "src/gone.test.ts", "tests/fixtures/x.png"]);
+  }, { http: diffRoute([], () => [200, { patch, truncated: false, nextCursor: null }]) });
+  const seen = [];
+  await scenario("A diff whose pages go round ends, and says it was cut short.", reading, async ({ ok }) => {
+    const diff = await ok("pr-diff", ref);
+    assert.equal(diff.patch, `${filePatch("one")}\n${filePatch("two")}\n`);
+    assert.equal(diff.truncated, true);
+    assert.equal(seen.length, 2);
+  }, { http: diffRoute(seen, ({ cursor }) => [200, { patch: filePatch(cursor ? "two" : "one"), truncated: false, nextCursor: "again" }]) });
+
+  const large = (name) => `${filePatch(name)}\n${`+${"x".repeat(99)}\n`.repeat(12_000)}`;
+  await scenario("A diff too large for Emacs ends after a whole file.", reading, async ({ ok }) => {
+    const diff = await ok("pr-diff", ref);
+    assert.equal(diff.patch, large("one"));
+    assert.equal(diff.truncated, true);
+  }, { http: diffRoute([], () => [200, { patch: large("one") + large("two"), truncated: false, nextCursor: null }]) });
 }
 
 await scenario("A diff T3 cannot read says why.", reading, async ({ refused }) => {
@@ -175,7 +210,9 @@ async ({ ok, refused, calls }) => {
   await ok("pr-review", review);
   assert.deepEqual(calls.at(-1), ["pullRequests.submitReview", review]);
   assert.equal(await refused("pr-review", { ...review, body: "stale" }), "The pull request has new commits.");
-  assert.match(await refused("pr-review", { ...review, verdict: "comment", comments: [] }), /summary or a line comment/);
+  for (const verdict of ["comment", "request-changes"]) {
+    assert.match(await refused("pr-review", { ...review, verdict, comments: [] }), /summary or a line comment/);
+  }
 });
 
 {

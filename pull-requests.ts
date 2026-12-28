@@ -11,12 +11,15 @@ import {
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { withTestFiles } from "./diff-files.ts";
 import type { Client } from "./helper.ts";
 
 export interface PullRequestAccess {
   readonly client: Client;
   readonly run: <A, E>(request: Effect.Effect<A, E>, timeout?: number) => Promise<A>;
   readonly fetch: (path: string, init: RequestInit) => Promise<Response>;
+  /** The folder of a checkout in its repository, where it is not the repository's root. */
+  readonly folder: (cwd: string) => Promise<string | undefined>;
   /** Makes the kind of error whose message reaches the user. */
   readonly error: (message: string) => Error;
 }
@@ -25,9 +28,11 @@ const tagOf = (error: unknown) =>
   error !== null && typeof error === "object" && "_tag" in error ? error._tag : undefined;
 
 const OPERATION_PREFIX = /^(?:Pull request|Issue) operation \w+ failed:\s*/iu;
-const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu];
+const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu,
+  /^the source control operation could not be completed\.?$/iu];
 const MAX_DETAIL = 320;
-const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError"];
+const TRACKER_FAILURES = ["PullRequestOperationError", "PullRequestUnavailableError", "IssueOperationError", "IssueUnavailableError"];
+const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError", "SourceControlRepositoryError"];
 
 /** What T3 says went wrong, as its own pages show it; HINT when it says nothing useful. */
 export function pullRequestFailure(error: unknown, hint: string): string {
@@ -36,7 +41,7 @@ export function pullRequestFailure(error: unknown, hint: string): string {
     return `This T3 session lacks the ${(error as { requiredScope?: string }).requiredScope ?? "source-control:write"} permission.`;
   }
   const git = GIT_FAILURES.some((name) => name === tag);
-  if (!git && tag !== "PullRequestOperationError" && tag !== "PullRequestUnavailableError") return hint;
+  if (!git && !TRACKER_FAILURES.some((name) => name === tag)) return hint;
   const text = git ? (error as { detail: string }).detail : (error as Error).message;
   const detail = text.replace(OPERATION_PREFIX, "").trim();
   if (!detail || TOOL_NOISE.some((pattern) => pattern.test(detail))) return hint;
@@ -45,6 +50,12 @@ export function pullRequestFailure(error: unknown, hint: string): string {
 
 const verdicts = ({ capabilities, viewerPermissions }: PullRequestDetail) =>
   capabilities.review.verdicts.filter((verdict) => viewerPermissions.verdicts.includes(verdict));
+
+const reviewComment = <T extends object>(comment: T) => ({ ...comment, kind: "review-comment" as const });
+
+/** The kinds of review, besides an approval, that say nothing without a summary, even with line comments. */
+const summaryRequired = (detail: PullRequestDetail) =>
+  verdicts(detail).filter((verdict) => sourceControlClients.get(detail.provider).reviewSummaryRequired(verdict));
 
 function conversation(detail: PullRequestDetail, activity: PullRequestActivity) {
   const { review } = detail.capabilities;
@@ -59,7 +70,7 @@ function conversation(detail: PullRequestDetail, activity: PullRequestActivity) 
       ...thread,
       canReply: review.reply,
       canResolve: review.resolve && canResolvePullRequestThread(detail, thread),
-      comments: comments(thread.comments.map((comment) => ({ ...comment, kind: "review-comment" as const }))),
+      comments: comments(thread.comments.map(reviewComment)),
     })),
   };
 }
@@ -74,6 +85,7 @@ export function pullRequestPage(detail: PullRequestDetail, activity: PullRequest
       mergeMethods: allowedPullRequestMergeMethods(detail),
       updateMethods: allowedPullRequestUpdateMethods(detail),
       verdicts: verdicts(detail),
+      summaryRequired: summaryRequired(detail),
       edit: canEditPullRequestChangeRequest(detail),
       labels: capabilities.labels === true && viewerPermissions.labels !== false,
       reviewers: capabilities.reviewers.request && capabilities.reviewers.listCandidates && viewerPermissions.requestReviewers,
@@ -84,15 +96,25 @@ export function pullRequestPage(detail: PullRequestDetail, activity: PullRequest
 
 // The whole patch usually comes as one page; a host without that sends its files in several.
 const MAX_DIFF_PAGES = 50;
-const MAX_DIFF_CHARS = 20_000_000;
+// Emacs takes the patch as one line of JSON and then colours it, so more would block it for seconds.
+const MAX_DIFF_CHARS = 2_000_000;
+
+/** PATCH without the files that begin after MAX_DIFF_CHARS, or cut at a line when its first is longer. */
+function wholeFiles(patch: string) {
+  if (patch.length <= MAX_DIFF_CHARS) return patch;
+  const file = patch.lastIndexOf("\ndiff --git ", MAX_DIFF_CHARS);
+  return patch.slice(0, (file > 0 ? file : patch.lastIndexOf("\n", MAX_DIFF_CHARS)) + 1);
+}
 
 /** The changes of the pull request REF, every page of them. */
 async function readDiff(access: PullRequestAccess, ref: PullRequestRef) {
   const hint = "Could not read the changes of this pull request.";
   let patch = "", truncated = false, cursor: string | undefined;
-  const omitted: string[] = [];
+  const omitted: string[] = [], seen = new Set<string>();
   for (let page = 0; page === 0 || cursor; page += 1) {
-    if (page === MAX_DIFF_PAGES || patch.length > MAX_DIFF_CHARS) return { patch, omitted, truncated: true };
+    // A host that names a page twice would go round for ever.
+    if (page === MAX_DIFF_PAGES || patch.length > MAX_DIFF_CHARS || (cursor && seen.has(cursor))) { truncated = true; break; }
+    if (cursor) seen.add(cursor);
     const response = await access.fetch("/api/pull-requests/diff", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...ref, ...(cursor ? { cursor } : {}) }) }).catch(() => { throw access.error(hint); });
     const body: unknown = await response.json().catch(() => null);
@@ -113,7 +135,7 @@ async function readDiff(access: PullRequestAccess, ref: PullRequestRef) {
     omitted.push(...(result.omittedFileStats ?? []).map(({ path }) => path));
     cursor = result.nextCursor ?? undefined;
   }
-  return { patch, omitted, truncated };
+  return { patch: wholeFiles(patch), omitted, truncated: truncated || patch.length > MAX_DIFF_CHARS };
 }
 
 /** What names the pull request at URL in a thread's links, or null when it is not one. */
@@ -132,8 +154,8 @@ export function resolvePullRequestLink(reference: string, identity: Parameters<t
 const FINDING_LIMIT = 20;
 const FINDING_LENGTH = 1_000;
 const bounded = (text: string) => text.length <= FINDING_LENGTH ? text : `${text.slice(0, FINDING_LENGTH - 3).trimEnd()}...`;
-/** TEXT of the pull request on one line, for use inside a sentence. */
-const field = (text: string) => bounded(text.replace(/\s+/g, " ").trim());
+/** TEXT of a pull request or issue on one line, for use inside a sentence. */
+export const field = (text: string) => bounded(text.replace(/\s+/g, " ").trim());
 /** BODY without the notes that bots keep in HTML comments. */
 const readable = (body: string) => bounded(body.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trim());
 const quoted = (text: string) => text.replace(/^/gm, "> ");
@@ -221,13 +243,14 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       const detail = await run(client[WS_METHODS.pullRequestsDetail](ref), "Could not read this pull request.");
       if (!detail.capabilities.diff) throw access.error("This host does not give T3 the changes of a pull request.");
       const { review } = detail.capabilities;
-      return { ...await readDiff(access, ref), headSha: detail.headSha, title: detail.title, url: detail.url, viewer: detail.viewer,
-        workspaceRoot: detail.workspaceRoot,
-        can: { verdicts: verdicts(detail), comment: review.inlineComment, range: review.rangeComment === true } };
+      const [diff, folder] = await Promise.all([readDiff(access, ref), access.folder(detail.workspaceRoot)]);
+      const { headSha, title, url, viewer, workspaceRoot, state, mergeability, headBranch } = detail;
+      return { ...diff, ...withTestFiles(diff.patch), headSha, title, url, viewer, workspaceRoot, state, mergeability, headBranch, folder,
+        can: { verdicts: verdicts(detail), summaryRequired: summaryRequired(detail), comment: review.inlineComment, range: review.rangeComment === true } };
     }
     case "pr-review": {
       const input = read(PullRequestSubmitReviewInput);
-      if (input.verdict === "comment" && !input.body.trim() && input.comments.length === 0) {
+      if (input.verdict !== "approve" && !input.body.trim() && input.comments.length === 0) {
         throw access.error("Write a summary or a line comment first.");
       }
       await run(client[WS_METHODS.pullRequestsSubmitReview](input), "Review not acknowledged. Refresh before trying again.");
@@ -239,8 +262,13 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
     case "pr-resolve":
       await run(client[WS_METHODS.pullRequestsSetThreadResolution](read(PullRequestThreadResolutionInput)), unsure("Change"));
       return null;
-    case "pr-thread-comments":
-      return run(client[WS_METHODS.pullRequestsThreadComments](read(PullRequestThreadCommentsInput)), "Could not load more of this thread.");
+    case "pr-thread-comments": {
+      const hint = "Could not load more of this thread.";
+      const [detail, page] = await Promise.all([run(client[WS_METHODS.pullRequestsDetail](read(PullRequestRef)), hint),
+        run(client[WS_METHODS.pullRequestsThreadComments](read(PullRequestThreadCommentsInput)), hint)]);
+      return { ...page, comments: page.comments.map(reviewComment).map((comment) =>
+        ({ ...comment, canEdit: canEditPullRequestComment(detail, comment) })) };
+    }
     case "pr-action": {
       const input = read(PullRequestActionInput);
       if ((input.action === "merge" || input.action === "enable-auto-merge") && !input.expectedHeadSha) {

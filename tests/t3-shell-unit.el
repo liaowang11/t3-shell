@@ -226,7 +226,7 @@
     (unwind-protect
         (cl-letf (((symbol-function 't3-shell--link-context) (lambda (&rest _) (list dir dir)))
                   ((symbol-function 't3-shell-diff-open)
-                   (lambda (_key _name _session _source _read &optional _callback path) (setq shown path))))
+                   (lambda (_key _name _session _source _read &optional _callback path &rest _) (setq shown path))))
           (with-temp-file (expand-file-name name dir) (insert "1\n2\n3\n4\n"))
           (setf (t3-shell-session-projection session)
                 `((thread . ((id . "t1")))

@@ -762,10 +762,11 @@ T3 lists only the newest settled threads; ask any other thread itself."
 ;;;; Sessions
 
 (defun t3-shell-find-session (env thread-id)
-  "The live session for THREAD-ID on ENV."
-  (seq-find (lambda (session) (and (eq (t3-shell-session-env session) env)
-                                   (equal (t3-shell-session-thread-id session) thread-id)))
-            t3-shell--sessions))
+  "The live session for THREAD-ID on ENV; nil when THREAD-ID is, as a draft's."
+  (and thread-id
+       (seq-find (lambda (session) (and (eq (t3-shell-session-env session) env)
+                                        (equal (t3-shell-session-thread-id session) thread-id)))
+                 t3-shell--sessions)))
 
 (defun t3-shell-session-title (session)
   "SESSION's title."

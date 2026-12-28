@@ -6,8 +6,10 @@ on:
     paths:
       - "helper.ts"
       - "browser-watch.ts"
+      - "diff-files.ts"
       - "dpop-auth.ts"
       - "protocol-state.ts"
+      - "publish.ts"
       - "pull-requests.ts"
       - "server-admin.ts"
       - "mcp-servers.ts"
@@ -20,6 +22,7 @@ on:
       - "thread-workspace.ts"
       - "thread-notices.ts"
       - "inbox-order.ts"
+      - "issues.ts"
       - "model-preferences.ts"
       - "prompt-links.ts"
       - "source-aliases.mjs"

@@ -19,28 +19,92 @@
                  (> (or (alist-get 'appRunOrdinal cp) 0) (or (alist-get 'appRunOrdinal best) 0)))
         (setq best cp)))))
 
-(defun t3-shell-review--checkout-diff (session title cwd &optional path base)
+(defvar-local t3-shell-review--chosen-base nil
+  "The base branch chosen in this shell, as (CHECKOUT . REF), or nil.")
+
+(defun t3-shell-review--base (session cwd)
+  "The base branch chosen for the changes of SESSION in CWD, or nil."
+  (when-let* ((shell (t3-shell-session-buffer session)) ((buffer-live-p shell))
+              (chosen (buffer-local-value 't3-shell-review--chosen-base shell)) ((equal cwd (car chosen))))
+    (cdr chosen)))
+
+(defun t3-shell-review--checkout-diff (session title cwd &optional path base commit)
   "Show the uncommitted changes of SESSION's checkout CWD, labeled TITLE.
 Start at the changes of PATH, if given.  With BASE, show all changes since the
-branch left its base."
+branch left its base, and with COMMIT, as T3 lists it, those of that commit."
   (t3-shell-diff-open
-   (list (if base 'branch 'checkout) (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session) cwd)
-   (format (if base "*T3 Branch Diff · %s*" "*T3 Checkout Diff · %s*") (t3-shell-session-title session))
+   (list (cond (commit 'commit) (base 'branch) (t 'checkout))
+         (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session) cwd)
+   (format (cond (commit "*T3 Commit · %s*") (base "*T3 Branch Diff · %s*") (t "*T3 Checkout Diff · %s*")) (t3-shell-session-title session))
    session (t3-shell-session-thread-id session)
    (lambda (show)
      (t3-shell-session-call
-      session "review-checkout-diff" `((checkout . ,cwd) ,@(and base '((base . t))))
+      session "review-checkout-diff"
+      `((checkout . ,cwd)
+        ,@(cond (commit `((commit . ,(alist-get 'sha commit))))
+                (base `((base . t) ,@(when-let* ((ref (t3-shell-review--base session cwd))) `((baseRef . ,ref))))))
+        ,@(and (t3-shell-diff-ignore-whitespace-p) '((ignoreWhitespace . t))))
       (lambda (result failure)
         (let ((partial (t3-shell-truthy (alist-get 'partial result))))
           (funcall show
                    (or (t3-shell-string (alist-get 'diff result))
-                       (cond (partial "No patch text in this preview.") (base "No changes since the base branch.")
-                             (t "No uncommitted changes reported.")))
+                       (cond (partial "No patch text in this preview.") (commit "No changes in this commit.")
+                             (base "No changes since the base branch.") (t "No uncommitted changes reported.")))
                    (concat (if partial "Partial preview · " "")
-                           (if base (format "Since %s" (or (alist-get 'base result) "the base branch")) "Working tree")
+                           (cond (commit (concat "Commit " (t3-shell-review--commit-name commit)))
+                                 (base (format "Since %s" (or (alist-get 'base result) "the base branch"))) (t "Working tree"))
                            " · " title)
-                   failure (alist-get 'folder result))))))
-   nil path))
+                   failure (alist-get 'folder result) (alist-get 'tests result))))))
+   nil path :whitespace t
+   :base (when (and base (not commit)) (lambda () (t3-shell-review--choose-base session title cwd)))))
+
+(defun t3-shell-review--ask (session method params callback)
+  "Call METHOD of SESSION with PARAMS, then CALLBACK, which may prompt.
+It gets the result, unless the user has left this buffer by then."
+  (let ((origin (current-buffer)))
+    (t3-shell-session-call
+     session method params
+     (lambda (result failure)
+       (if failure (message "T3 review: %s" failure)
+         (t3-shell--continue-later
+          (lambda () (when (eq origin (window-buffer)) (funcall callback result)))))))))
+
+(defun t3-shell-review--choose-base (session title cwd)
+  "Ask what the changes of SESSION in CWD, labeled TITLE, are against; show them."
+  (t3-shell-review--ask
+   session "thread-list-refs" `((checkout . ,cwd))
+   (lambda (refs)
+     (let* ((others (seq-remove (lambda (ref) (t3-shell-truthy (alist-get 'current ref))) refs))
+            (choices `(("Automatic") ,@(mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) (alist-get 'name ref))) others)))
+            (chosen (car (rassoc (t3-shell-review--base session cwd) choices)))
+            (ref (cdr (assoc (t3-shell-read-choice (format-prompt "Base branch" chosen) (t3-shell-table-in-order choices) nil chosen) choices)))
+            (shell (t3-shell-session-buffer session)))
+       (when (buffer-live-p shell)
+         (with-current-buffer shell (setq t3-shell-review--chosen-base (cons cwd ref))))
+       (t3-shell-review--checkout-diff session title cwd nil t)))))
+
+(defun t3-shell-review--commit-name (commit)
+  "COMMIT by its short id and subject."
+  (format "%s %s" (substring (alist-get 'sha commit) 0 7) (t3-shell--one-line (alist-get 'subject commit))))
+
+(defun t3-shell-review--commits (session title cwd)
+  "Ask for a commit of the branch of SESSION in CWD, labeled TITLE; show it."
+  (t3-shell-review--ask
+   session "review-commits" `((checkout . ,cwd) ,@(when-let* ((ref (t3-shell-review--base session cwd))) `((baseRef . ,ref))))
+   (lambda (result)
+     (let* ((commits (alist-get 'commits result))
+            (choices (mapcar (lambda (commit)
+                               (cons (concat (t3-shell-review--commit-name commit)
+                                             (when-let* ((age (t3-shell-age (alist-get 'committedAt commit)))) (concat " · " age)))
+                                     commit))
+                             commits)))
+       (if (null choices) (message "No commits since the base branch")
+         (t3-shell-review--checkout-diff
+          session title cwd nil nil
+          (cdr (assoc (t3-shell-read-choice (if (t3-shell-truthy (alist-get 'truncated result))
+                                                (format "Commit (newest %d): " (length commits)) "Commit: ")
+                                            (t3-shell-table-in-order choices))
+                      choices))))))))
 
 (defun t3-shell-review--cleanup (session title cwd)
   "Ask SESSION whether its worktree CWD, labeled TITLE, is safe to remove."
@@ -79,6 +143,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
                         (if branch (format "  [%s]" branch) "")))
          (choices `(("Close without changes" . close)
                     ,@(when cwd '(("View uncommitted checkout diff" . diff) ("View all changes since the base branch" . base)
+                                  ("View all changes since another branch…" . choose-base) ("View the changes of one commit…" . commit)
                                   ("Git status and actions" . git)))
                     ,@(when cp `((,(format "View recorded checkpoint (turn %s)" (alist-get 'appRunOrdinal cp)) . checkpoint)))
                     ,@(when (and url (string-match-p "\\`https?://" url))
@@ -104,6 +169,8 @@ Nothing is changed when the menu opens. Return on the default closes it."
           ('git (t3-shell-git))
           ('diff (t3-shell-review--checkout-diff session title cwd))
           ('base (t3-shell-review--checkout-diff session title cwd nil t))
+          ('choose-base (t3-shell-review--choose-base session title cwd))
+          ('commit (t3-shell-review--commits session title cwd))
           ('cleanup (t3-shell-review--cleanup session title cwd))
           ('checkpoint (t3-shell-lifecycle--checkpoint-diff session id (alist-get 'runId cp)))
           ('pr (browse-url url))
