@@ -54,6 +54,12 @@ export function jpegSize(data: Uint8Array): { width: number; height: number } | 
   return null;
 }
 
+/** HANDLERS that do nothing once CURRENT says no: a stopped stream may still call back. */
+function whileCurrent<T extends Record<string, (...args: never[]) => void>>(handlers: T, current: () => boolean): T {
+  return Object.fromEntries(Object.entries(handlers).map(([name, handler]) =>
+    [name, (...args: never[]) => { if (current()) handler(...args); }])) as T;
+}
+
 export function watchBrowserTab(options: BrowserWatchOptions): BrowserWatch {
   const { directory, emit } = options;
   let { paused, maxWidth, maxHeight } = options;
@@ -167,7 +173,7 @@ export function watchBrowserTab(options: BrowserWatchOptions): BrowserWatch {
         fail(`${previewStreamHostSetupMessage(setup)} ${setup.command}`),
       onUnavailable: (reason: string) => fail(reason || "T3's headless browser is not available."),
     };
-    client = createPreviewStreamClient(target, events);
+    client = createPreviewStreamClient(target, whileCurrent(events, () => !ended && mine === attempt));
   };
   void start();
 

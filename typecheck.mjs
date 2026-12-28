@@ -81,6 +81,7 @@ const tsconfig = {
     allowImportingTsExtensions: true,
     noEmit: true,
     strict: true,
+    noUncheckedIndexedAccess: true, // As T3 itself, whose sources are checked too.
     skipLibCheck: true,
     paths,
     types: ['node'],

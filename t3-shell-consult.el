@@ -113,7 +113,8 @@ and :kind (`prompt', `response', `activity' or nil)."
     (while (< pos end)
       (let* ((eol (or (string-search "\n" text pos) end))
              (line (substring-no-properties text pos eol)))
-        (unless (string-blank-p line)
+        ;; The row that folds a long text is not part of it.
+        (unless (or (string-blank-p line) (get-text-property pos 't3-shell-fold-row text))
           (let* ((indent (- (length line) (length (string-trim-left line))))
                  (header (get-text-property (+ pos indent) 't3-shell-fold text))
                  ;; Fold bodies are indented by `line-prefix', not by spaces.
@@ -125,8 +126,8 @@ and :kind (`prompt', `response', `activity' or nil)."
                    (count (puthash (cons anchor line) (1+ (gethash (cons anchor line) counts 0)) counts)))
               (push (list :line line :block key :page page :anchor anchor :occurrence count
                           :open (append (mapcar #'cdr stack)
-                                        (when-let* ((parent (get-text-property (+ pos indent) 't3-shell-work-parent text)))
-                                          (list parent)))
+                                        (delq nil (list (get-text-property (+ pos indent) 't3-shell-work-parent text)
+                                                        (get-text-property (+ pos indent) 't3-shell-fold-text text))))
                           :header header
                           :kind (cond (header 'activity)
                                       ((and first (equal type "user_message")) 'prompt)

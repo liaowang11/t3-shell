@@ -147,4 +147,16 @@
     (t3-shell--update-busy-hint)
     (should-not (t3-shell-busy-test--hint))))
 
+(ert-deftest t3-shell-busy-keys-says-that-a-send-compacts-first ()
+  (t3-shell-busy-test--with-shell
+    (let (messages)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env _method _params &optional callback _timeout)
+                   (when callback (funcall callback '((sequence . 1) (compacted . 293611)) nil))))
+                ((symbol-function 'message)
+                 (lambda (format &rest args) (when format (push (apply #'format-message format args) messages)))))
+        (t3-shell--set-input "Now the tests")
+        (t3-shell-busy-test--key "RET")
+        (should (seq-some (lambda (text) (string-search "compacts the old context first (294k tokens)" text)) messages))))))
+
 ;;; t3-shell-busy-keys-unit.el ends here

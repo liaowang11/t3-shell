@@ -121,7 +121,7 @@ await scenario("Runs are listed without the right to read the definitions.", {
 });
 
 await scenario("A server older than workflows is asked for nothing.", { version: "0.1.11", settings: {} }, async ({ helper, sent }) => {
-  assert.match((await helper.request("workflow-resume", { runId: "x" })).error, /0\.1\.14 or later/);
+  assert.match((await helper.request("workflow-resume", { runId: "x" })).error, /0\.1\.12 or later/);
   assert.deepEqual(sent("workflows.counts"), []);
 });
 console.log("Workflow runs suite passed.");

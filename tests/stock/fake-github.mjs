@@ -7,15 +7,17 @@
 //   GET  /repos/OWNER/NAME           → config.repos["OWNER/NAME"] (full_name, html_url, ssh_url, …)
 //   POST /graphql PullRequestByNumber, PullRequestSummary, PullRequestsByHead (single or aliased)
 //                                    → config.pulls
-//   POST /graphql IssueViewer, IssueSearch, IssueDetail, IssueComments, IssueNodeId, IssueStatuses
+//   POST /graphql IssueViewer, IssueSearch, IssueCandidates, IssueDetail, IssueComments, IssueNodeId, IssueStatuses
 //   POST /repos/OWNER/NAME/issues/N/comments, PATCH /repos/OWNER/NAME/issues/N
 //                                    → config.issues (three comments a page); writes go to FIXTURE.json
+//   POST /user/repos, /orgs/OWNER/repos → a new bare repository in config.newRepositories, a folder
 //   the pages, lists, reviews and changes of pull requests → fake-github-pulls.mjs
 // Anything else gets 404 with a GitHub-shaped error. Each request is logged as one JSON line
 // (method, host, path, GraphQL operation and variables, whether the token matched); the token
 // itself is never logged. A request without the expected token gets 401.
 // FIXTURE.json: { "login": "...", "repos": { "o/n": {...} }, "pulls": { "o/n": [ {PullRequestNode}... ] },
-//   "issues": { "o/n": [ { number, title, body, state, comments: [text...] }... ] } }
+//   "issues": { "o/n": [ { number, title, body, state, comments: [text...], labels: [name...], assignees: [login...], closedBy: [pull number...] }... ] } }
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { answerPullRest, answerPulls } from "./fake-github-pulls.mjs";
@@ -84,13 +86,16 @@ function answer(query, variables) {
 // Issues.  Comments page backwards from the newest, three at a time; a cursor is the index before it.
 const actor = (login) => ({ __typename: "User", login, avatarUrl: "http://127.0.0.1:9/avatar.png", name: null });
 const none = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+const label = (name) => ({ name, color: "ededed", description: null });
 function issueNode(issue, repo, before) {
   const url = `https://github.com/${repo}/issues/${issue.number}`, comments = issue.comments ?? [];
   const end = before === undefined ? comments.length : Number(before), start = Math.max(0, end - 3);
   return { __typename: "Issue", id: `I_${issue.number}`, number: issue.number, title: issue.title, url, body: issue.body ?? "",
     state: issue.state ?? "OPEN", stateReason: issue.stateReason ?? null, createdAt: "2026-11-20T10:00:00Z",
     updatedAt: "2026-11-20T10:00:00Z", closedAt: null, author: actor("contributor"), status: null,
-    assignees: none, labels: none, closedByPullRequestsReferences: none, timelineItems: { nodes: [] },
+    assignees: { ...none, nodes: (issue.assignees ?? []).map(actor) }, labels: { ...none, nodes: (issue.labels ?? []).map(label) },
+    closedByPullRequestsReferences: { ...none, nodes: (issue.closedBy ?? []).map((number) => pullsOf(...repo.split("/"))?.find((pr) => pr.number === number))
+      .filter(Boolean).map((pr) => ({ ...node(pr), repository: { nameWithOwner: repo } })) }, timelineItems: { nodes: [] },
     viewerCanUpdate: true, viewerCanClose: true, viewerCanReopen: true, viewerCanSetStatus: false, reactionGroups: [],
     comments: { totalCount: comments.length, pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
       nodes: comments.slice(start, end).map((body, i) => ({ id: `C_${start + i}`, author: actor("contributor"), body,
@@ -100,10 +105,15 @@ function answerIssues(operation, variables) {
   const { login, issues = {} } = config(), viewer = { login };
   if (operation === "IssueViewer") return { viewer };
   if (/^IssueSearch/.test(operation)) {
+    const wanted = (name) => [...variables.q.matchAll(new RegExp(`(?:^|\\s)${name}:"([^"]*)"`, "g"))].map(([, value]) => value);
+    const has = (values, all) => all.every((value) => (values ?? []).includes(value));
     const nodes = Object.entries(issues).flatMap(([repo, list]) => list
-      .filter((i) => !/state:open|is:open/.test(variables.q) || (i.state ?? "OPEN") === "OPEN").map((i) => issueNode(i, repo)));
+      .filter((i) => !/state:open|is:open/.test(variables.q) || (i.state ?? "OPEN") === "OPEN")
+      .filter((i) => has(i.labels, wanted("label")) && has(i.assignees, wanted("assignee"))).map((i) => issueNode(i, repo)));
     return { search: { ...none, nodes } };
   }
+  if (operation === "IssueCandidates") return { repository: { labels: { ...none, nodes: ["bug", "docs"].map(label) },
+    assignableUsers: { ...none, nodes: [login, "helper"].map(actor) } } };
   if (!/^Issue(Detail|Comments|NodeId|Statuses)/.test(operation)) return null;
   const repo = `${variables.owner}/${variables.name}`.toLowerCase(), found = issues[repo]?.find((i) => i.number === variables.number);
   return { viewer, repository: { viewerPermission: "WRITE", planningStatuses: { nodes: [] },
@@ -114,9 +124,25 @@ function writeIssue(method, path, body) {
   const c = config(), issue = c.issues?.[repo?.toLowerCase()]?.find((i) => i.number === Number(number));
   if (!issue || method !== (comments ? "POST" : "PATCH")) return null;
   if (comments) (issue.comments ??= []).push(body.body);
-  else if (body.state) { issue.state = body.state.toUpperCase(); issue.stateReason = body.state_reason?.toUpperCase() ?? null; }
+  else if (!body.state) for (const key of ["title", "body", "labels", "assignees"]) { if (key in body) issue[key] = body[key]; }
+  else { issue.state = body.state.toUpperCase(); issue.stateReason = body.state_reason?.toUpperCase() ?? null; }
   writeFileSync(args.config, JSON.stringify(c));
-  return { number: issue.number, id: 1, html_url: `https://github.com/${repo}/issues/${number}`, state: body.state ?? "open", labels: [], assignees: [] };
+  return { number: issue.number, id: 1, html_url: `https://github.com/${repo}/issues/${number}`, state: body.state ?? "open",
+    labels: (issue.labels ?? []).map(label), assignees: (issue.assignees ?? []).map(actor) };
+}
+
+/** Create the repository BODY for the account or the organization of PATH; one name is taken once. */
+function createRepository(path, body) {
+  const c = config();
+  const owner = path === "/user/repos" ? c.login : /^\/orgs\/([^/]+)\/repos$/.exec(path)?.[1];
+  if (!owner || !c.newRepositories || !body?.name) return null;
+  const name = `${owner}/${body.name}`, key = name.toLowerCase();
+  if (c.repos[key]) return [422, { message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] }];
+  const folder = `${c.newRepositories}/${owner}-${body.name}.git`;
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", folder]);
+  c.repos[key] = { full_name: name, html_url: `file://${folder}`, ssh_url: `file://${folder}`, default_branch: "main", private: body.private };
+  save(c);
+  return [201, { name: body.name, ...c.repos[key] }];
 }
 
 const server = createServer((req, res) => {
@@ -155,6 +181,8 @@ const server = createServer((req, res) => {
     const pull = answerPullRest({ method: req.method, path, accept: req.headers.accept, body: input }, c, save);
     if (pull && typeof pull[1] === "string") return res.writeHead(pull[0], { "content-type": "text/plain; charset=utf-8" }).end(pull[1]);
     if (pull) return send(res, ...pull);
+    const created = req.method === "POST" && createRepository(path, input);
+    if (created) return send(res, ...created);
     const written = input && writeIssue(req.method, path, input);
     if (written) return send(res, req.method === "POST" ? 201 : 200, written);
     return send(res, 404, notFound);

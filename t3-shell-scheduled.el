@@ -2,8 +2,12 @@
 
 ;;; Code:
 (require 't3-shell-dashboard)
+(require 't3-shell-ui)
 
 (defvar-local t3-shell-scheduled--busy nil)
+(defvar-local t3-shell-scheduled--wanted nil "Id of the task to go to once the view has loaded.")
+
+(defvar-local t3-shell-scheduled--delivery-task nil "The task whose requests this view lists.")
 
 (defun t3-shell-scheduled--time (iso zone)
   "Show the time ISO in ZONE, or as it is when the server reports no zone."
@@ -29,7 +33,10 @@
 
 (defun t3-shell-scheduled--render (result)
   (t3-shell-dashboard-redraw 't3-shell-task (lambda (task) (alist-get 'id task))
-                             (lambda () (t3-shell-scheduled--insert result))))
+                             (lambda () (t3-shell-scheduled--insert result)))
+  (when-let* ((wanted t3-shell-scheduled--wanted))
+    (setq t3-shell-scheduled--wanted nil)
+    (t3-shell-dashboard-show-at 't3-shell-task (lambda (task) (equal wanted (alist-get 'id task))))))
 
 (defun t3-shell-scheduled--insert (result)
   "Insert the tasks of RESULT with times in the server's zone."
@@ -53,6 +60,10 @@
         (insert "\n")
         (when-let* ((problem (or (alist-get 'blockedByPolicy task) (alist-get 'lastRunError task))))
           (insert "     " (propertize (t3-shell--one-line problem) 'face 'warning) "\n"))
+        (when (t3-shell-truthy (alist-get 'webhook task))
+          (insert "     Webhook URL  " (t3-shell-ui-button "Copy" #'t3-shell-scheduled-copy-url "Copy the URL; it is a password, so it is not shown")
+                  " " (t3-shell-ui-button "Renew" #'t3-shell-scheduled-renew-url "Replace the URL; the current one stops working")
+                  " " (t3-shell-ui-button "Deliveries" #'t3-shell-scheduled-deliveries "Recent requests to this URL") "\n"))
         (put-text-property start (point) 't3-shell-task task)))
     (unless (alist-get 'tasks result)
       (insert (substitute-command-keys
@@ -66,7 +77,15 @@
     (t3-shell-dashboard-edit
      (t3-shell-dashboard-host) (or (alist-get 'title task) "New scheduled task") text "scheduled-save"
      (when task `((id . ,(alist-get 'id task)) (revision . ,(alist-get 'updatedAt task))))
-     (lambda (_) (when (buffer-live-p source) (with-current-buffer source (t3-shell-scheduled--refresh)))))))
+     (lambda (saved)
+       (when (buffer-live-p source)
+         (with-current-buffer source
+           (setq t3-shell-scheduled--wanted (alist-get 'id saved))
+           (t3-shell-scheduled--refresh)))
+       (when (t3-shell-truthy (alist-get 'webhook saved))
+         (message "T3: Saved %s.  %s" (alist-get 'title saved)
+                  (substitute-command-keys
+                   "\\<t3-shell-scheduled-mode-map>\\[t3-shell-scheduled-copy-url] on the task copies its webhook URL")))))))
 
 (defun t3-shell-scheduled-edit ()
   "Edit the selected task. The server checks the original revision on save."
@@ -143,19 +162,143 @@ A REVERSIBLE change asks with `y-or-n-p', any other with `yes-or-no-p'."
   (t3-shell-open-thread (t3-shell-dashboard-host)
                         (or (alist-get 'threadId (t3-shell-scheduled--task)) (user-error "No bound thread")) t))
 
+;;;; Webhooks
+
+(defun t3-shell-scheduled--webhook ()
+  "The task at point, which must run on a webhook."
+  (t3-shell-dashboard-ensure "a T3 scheduled tasks view" 't3-shell-scheduled-mode)
+  (let ((task (t3-shell-scheduled--task)))
+    (unless (t3-shell-truthy (alist-get 'webhook task)) (user-error "This task has no webhook URL"))
+    task))
+
+(defun t3-shell-scheduled--url-copied (result)
+  "Put the webhook URL of RESULT in the kill ring and say who can call it."
+  ;; Whoever has the URL can start the task: never show it.
+  (kill-new (alist-get 'url result))
+  (message "Copied the webhook URL.%s" (if-let* ((note (t3-shell-string (alist-get 'note result)))) (concat "  " note) "")))
+
+(defun t3-shell-scheduled-copy-url ()
+  "Copy the webhook URL of the task at point to the kill ring.
+Anyone who has it can start the task, so it is not shown."
+  (interactive nil t3-shell-scheduled-mode)
+  (t3-shell-dashboard-call "webhook-url" `((id . ,(alist-get 'id (t3-shell-scheduled--webhook)))) #'t3-shell-scheduled--url-copied))
+
+(defun t3-shell-scheduled-renew-url ()
+  "Replace the webhook URL of the task at point and copy the new one."
+  (interactive nil t3-shell-scheduled-mode)
+  (let ((task (t3-shell-scheduled--webhook)))
+    (unless (yes-or-no-p (format "Replace the webhook URL of “%s”?  The current URL stops working. " (alist-get 'title task)))
+      (user-error "Cancelled"))
+    (t3-shell-dashboard-call "webhook-renew" `((id . ,(alist-get 'id task)))
+                             (lambda (result)
+                               (t3-shell-scheduled--url-copied result)
+                               (t3-shell-scheduled--refresh)))))
+
+(defun t3-shell-scheduled--deliveries (task)
+  "Show the recent requests to the webhook of TASK in this view."
+  (t3-shell-dashboard-read
+   "webhook-deliveries" `((id . ,(alist-get 'id task)))
+   (lambda (deliveries)
+     (t3-shell-dashboard-redraw
+      't3-shell-delivery (lambda (row) (alist-get 'id row))
+      (lambda ()
+        (seq-doseq (row deliveries)
+          (let ((start (point)) (missing (length (alist-get 'missingFields row))))
+            (insert (format "%-16s %-6s %4s" (alist-get 'label row) (alist-get 'method row)
+                            (or (t3-shell-age (alist-get 'receivedAt row)) ""))
+                    (if-let* ((problem (t3-shell-string (alist-get 'error row))))
+                        (concat "  " (propertize (t3-shell--one-line problem) 'face 'warning)) "")
+                    (if (> missing 0) (format "  %d empty placeholder%s" missing (if (= missing 1) "" "s")) "")
+                    "\n")
+            (put-text-property start (point) 't3-shell-delivery row)))
+        (when (seq-empty-p deliveries) (insert "No requests yet.\n")))))))
+
+(defun t3-shell-scheduled-deliveries ()
+  "List the recent requests to the webhook of the task at point."
+  (interactive nil t3-shell-scheduled-mode)
+  (let* ((task (t3-shell-scheduled--webhook)) (refresh (lambda () (t3-shell-scheduled--deliveries task))))
+    (t3-shell-dashboard-open (t3-shell-dashboard-host) (concat "Deliveries · " (alist-get 'title task)) #'t3-shell-deliveries-mode refresh)
+    (setq t3-shell-scheduled--delivery-task task)
+    (funcall refresh)))
+
+(defun t3-shell-delivery-show ()
+  "Show the request at point: what it held and the prompt it became."
+  (interactive nil t3-shell-deliveries-mode)
+  (t3-shell-dashboard-ensure "a list of webhook requests" 't3-shell-deliveries-mode)
+  (let* ((row (or (get-text-property (point) 't3-shell-delivery) (user-error "Select a request")))
+         (task t3-shell-scheduled--delivery-task)
+         (params `((id . ,(alist-get 'id task)) (deliveryId . ,(alist-get 'id row))))
+         (refresh (lambda () (t3-shell-dashboard-read "webhook-delivery" params #'t3-shell-scheduled--render-delivery))))
+    (t3-shell-dashboard-open (t3-shell-dashboard-host) (concat "Request · " (alist-get 'title task)) #'t3-shell-delivery-mode refresh)
+    (funcall refresh)))
+
+(defun t3-shell-scheduled--render-delivery (delivery)
+  "Show the webhook request DELIVERY."
+  (let ((inhibit-read-only t)
+        (part (lambda (title text) (insert "\n" (propertize title 'face 'bold) "\n" text "\n"))))
+    (erase-buffer)
+    (insert (propertize (alist-get 'label delivery) 'face 'bold)
+            (format "  %s  ·  %s" (alist-get 'method delivery) (if-let* ((time (t3-shell-time (alist-get 'receivedAt delivery)))) (format-time-string "%a %Y-%m-%d %H:%M:%S" time) ""))
+            (if (t3-shell-truthy (alist-get 'signatureVerified delivery)) "  ·  Signature verified" "") "\n")
+    (when-let* ((problem (t3-shell-string (alist-get 'error delivery)))) (insert (propertize problem 'face 'warning) "\n"))
+    (let ((pending (t3-shell-truthy (alist-get 'pendingWindow delivery))))
+      (funcall part (if pending "Scheduled run" "Prompt sent to the agent")
+               (or (t3-shell-string (alist-get 'renderedPrompt delivery))
+                   (if pending "Run scheduled when the window closes; no run started yet." "No run was started for this request."))))
+    (when-let* ((missing (append (alist-get 'missingFields delivery) nil)))
+      (funcall part "Empty placeholders" (string-join missing ", ")))
+    (funcall part "Headers" (mapconcat (lambda (header) (format "%s: %s" (car header) (cdr header))) (alist-get 'headers delivery) "\n"))
+    (when-let* ((query (t3-shell-string (alist-get 'query delivery)))) (funcall part "Query" query))
+    (funcall part (if (t3-shell-truthy (alist-get 'bodyTruncated delivery)) "Body (truncated)" "Body")
+             (or (t3-shell-string (alist-get 'body delivery)) "(empty)"))
+    (goto-char (point-min))))
+
+(defvar-keymap t3-shell-deliveries-mode-map
+  :parent special-mode-map
+  "C-c ." #'t3-shell-actions
+  "RET" #'t3-shell-delivery-show
+  "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
+(define-derived-mode t3-shell-deliveries-mode special-mode "T3 Deliveries"
+  "Recent requests to the webhook of one scheduled task.
+
+\\{t3-shell-deliveries-mode-map}"
+  (setq-local t3-shell-dashboard-row-property 't3-shell-delivery))
+(t3-shell--evil-panel-keys t3-shell-deliveries-mode-map "RET")
+
+(defvar-keymap t3-shell-delivery-mode-map
+  :parent special-mode-map
+  "C-c ." #'t3-shell-actions)
+(define-derived-mode t3-shell-delivery-mode special-mode "T3 Request"
+  "One request to the webhook of a scheduled task."
+  (t3-shell-wrap-lines))
+(t3-shell--evil-panel-keys t3-shell-delivery-mode-map)
+
+(defun t3-shell-scheduled--choices ()
+  "What `t3-shell-actions' offers for the task at point."
+  (when-let* ((task (get-text-property (point) 't3-shell-task)))
+    `(("Edit this task" t3-shell-scheduled-edit)
+      (,(if (t3-shell-truthy (alist-get 'enabled task)) "Disable this task" "Enable this task") t3-shell-scheduled-toggle)
+      ("Run this task now" t3-shell-scheduled-run)
+      ,@(when (t3-shell-truthy (alist-get 'webhook task))
+          '(("Copy webhook URL" t3-shell-scheduled-copy-url)
+            ("Renew webhook URL" t3-shell-scheduled-renew-url)
+            ("Recent webhook deliveries" t3-shell-scheduled-deliveries)))
+      ("Delete this task" t3-shell-scheduled-delete))))
+
 (defvar-keymap t3-shell-scheduled-mode-map
   :parent special-mode-map
   "C-c ." #'t3-shell-actions
   "c" #'t3-shell-scheduled-new "RET" #'t3-shell-scheduled-edit
   "o" #'t3-shell-scheduled-open "r" #'t3-shell-scheduled-run "e" #'t3-shell-scheduled-toggle
-  "D" #'t3-shell-scheduled-delete
+  "D" #'t3-shell-scheduled-delete "w" #'t3-shell-scheduled-copy-url
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
 (define-derived-mode t3-shell-scheduled-mode special-mode "T3 Tasks"
   "Manage scheduled tasks for one T3 server.
 
 \\{t3-shell-scheduled-mode-map}"
-  (setq-local t3-shell-dashboard-row-property 't3-shell-task))
-(t3-shell--evil-panel-keys t3-shell-scheduled-mode-map "RET" "c" "e" "r" "D" "o")
+  (setq-local t3-shell-dashboard-row-property 't3-shell-task
+              t3-shell-dashboard-choices-function #'t3-shell-scheduled--choices))
+(t3-shell--evil-panel-keys t3-shell-scheduled-mode-map "RET" "c" "e" "r" "D" "o" "w")
 
 ;;;###autoload
 (defun t3-shell-scheduled-tasks (env)

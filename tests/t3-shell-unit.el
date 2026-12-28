@@ -226,7 +226,7 @@
     (unwind-protect
         (cl-letf (((symbol-function 't3-shell--link-context) (lambda (&rest _) (list dir dir)))
                   ((symbol-function 't3-shell-diff-open)
-                   (lambda (_key _name _session _source _read &optional _callback path) (setq shown path))))
+                   (lambda (_key _name _session _source _read &optional _callback path &rest _) (setq shown path))))
           (with-temp-file (expand-file-name name dir) (insert "1\n2\n3\n4\n"))
           (setf (t3-shell-session-projection session)
                 `((thread . ((id . "t1")))
@@ -632,9 +632,9 @@
                                      session (save-excursion (skip-chars-backward "^ ") (point))))))
             ;; At the start: built-ins first, provider /clear hidden, /model once, /compact allowed alone.
             (let ((all (names "/")))
-              (should (equal '("model" "clear" "side" "btw" "compact" "init" "review") all)))
-            ;; Mid-prompt: only /model and skills.
-            (should (equal '("model" "review") (names "explain this /")))
+              (should (equal '("model" "clear" "secret" "side" "btw" "compact" "init" "review") all)))
+            ;; Mid-prompt: only /model, /secret and skills.
+            (should (equal '("model" "secret" "review") (names "explain this /")))
             ;; /compact needs an otherwise empty prompt.
             (t3-shell--set-input "/ more text")
             (goto-char (+ t3-shell--input-start 1))
