@@ -189,6 +189,12 @@
     (widen)
     (t3-shell--set-input "")
     (should (t3-shell-agent-empty-prompt-resumes-p session))
+    ;; Just after a stop the row still says that it works.
+    (setf (t3-shell-session-status session) 'working)
+    (should (t3-shell-agent-empty-prompt-resumes-p session))
+    (push '(runs ((id . "r2") (status . "running"))) (t3-shell-session-projection session))
+    (should-not (t3-shell-agent-empty-prompt-resumes-p session))
+    (pop (t3-shell-session-projection session))
     (let ((viewport (t3-agent-test--viewport shell)))
       (with-current-buffer viewport
         (t3-shell-viewport-reply)
