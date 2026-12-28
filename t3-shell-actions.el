@@ -203,6 +203,8 @@ Commands at point are offered in the shell and on a view page."
                      ((member (alist-get 'type full) '("fork" "thread_created")))
                      ((t3-shell-lifecycle-row-target full (t3-shell-session-thread-id s))))
            '(("Open the thread this row names" t3-shell-open-row-thread)))
+         (unless (t3-shell-string (alist-get 'archivedAt thread))
+           '(("Change this thread's branch or checkout" t3-shell-set-checkout)))
          (when (t3-shell-lifecycle-thread-strategy thread)
            '(("New draft on this thread's branch" t3-shell-new-on-branch)))
          '(("Copy…" t3-shell-links-copy)))

@@ -33,6 +33,9 @@
 (declare-function t3-shell--json-selection "t3-shell")
 (declare-function t3-shell--rename "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell-workspace-choose-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace-create-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace--check-still "t3-shell-workspace")
 (declare-function t3-shell-retarget-draft "t3-shell")
 (declare-function t3-shell-read-checkout "t3-shell")
 (declare-function t3-shell-checkouts "t3-shell")
@@ -925,12 +928,18 @@ DONE receives (NAME FAILURE)."
          (funcall done name nil))))))
 
 (defun t3-shell-set-checkout (&optional callback)
-  "Choose where this unsent draft runs, from one list; nothing is sent.
+  "Choose where this draft or thread runs, from one list; nothing is sent.
 The list holds the project checkout on its current branch, a new worktree,
 which asks for its base branch, a new branch, which asks for its name, and
 every branch: that one is checked out, or used from the worktree that has
-it.  CALLBACK, when given, receives (BRANCH FAILURE)."
+it.  A started thread has only the branches: it changes worktrees between
+turns.  CALLBACK, when given, receives (BRANCH FAILURE)."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (if (t3-shell-session-thread-id (t3-shell-current-session)) (t3-shell-workspace-choose-branch callback)
+    (t3-shell-lifecycle--set-draft-checkout callback)))
+
+(defun t3-shell-lifecycle--set-draft-checkout (callback)
+  "Choose where this unsent draft runs; CALLBACK as in `t3-shell-set-checkout'."
   (let* ((session (t3-shell-lifecycle--draft-session))
          (env (t3-shell-session-env session))
          (project (plist-get (t3-shell-session-draft session) :project-id))
@@ -985,16 +994,23 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
     session))
 
 (defun t3-shell-lifecycle--read-branch ()
-  "Read a new branch name for this draft, refusing once the draft has moved."
-  (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
-    (prog1 (read-string "New branch: ")
-      (t3-shell-lifecycle--draft-session before))))
+  "Read a new branch name, refusing once a draft has moved."
+  (if (t3-shell-session-thread-id (t3-shell-current-session))
+      (progn (t3-shell-workspace--check-still (t3-shell-current-session)) (read-string "New branch: "))
+    (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
+      (prog1 (read-string "New branch: ")
+        (t3-shell-lifecycle--draft-session before)))))
 
 (defun t3-shell-create-branch (name &optional callback)
-  "Create branch NAME in the draft's checkout and switch to it; nothing is sent.
+  "Create branch NAME in this checkout and switch to it; nothing is sent.
 CALLBACK, when given, receives (REF FAILURE)."
   (interactive (list (t3-shell-lifecycle--read-branch))
                t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (if (t3-shell-session-thread-id (t3-shell-current-session)) (t3-shell-workspace-create-branch name callback)
+    (t3-shell-lifecycle--create-draft-branch name callback)))
+
+(defun t3-shell-lifecycle--create-draft-branch (name callback)
+  "Give this draft branch NAME; CALLBACK as in `t3-shell-create-branch'."
   (let* ((session (t3-shell-lifecycle--branchable-draft))
          (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
          (path (alist-get 'worktreePath strategy)))

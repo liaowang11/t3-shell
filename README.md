@@ -392,7 +392,7 @@ the text under it.
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. Above the prompt, `r` replies to the response at point or quotes the region. |
 | `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its server, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), draft project (`t`), draft checkout (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), draft project (`t`), checkout or branch (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
 
 Settling, snoozing or archiving a thread shows the next one that is neither
 settled nor snoozed, in the sidebar's order and in the same kind of view;
@@ -418,6 +418,11 @@ offers the project checkout, a new worktree or an existing branch. Choose
 is a worktree. You can also create a branch unless T3 will name it for a
 new worktree. A new worktree uses the base you pick and the project's
 setting for starting from origin.
+
+`C-c C-x b` also works in a started thread. It lists the branches of the
+thread's checkout and a new branch. A branch that a worktree already holds
+takes the thread there; the thread changes worktrees only between turns.
+T3 Shell asks first when a thread is working in the checkout.
 
 The prompt, its `@` mentions and staged attachments stay in place. Moving
 to another project loads its checkout default and models. The draft keeps

@@ -6,7 +6,6 @@ import { environment, project, startHelper, startServer, thread, threadProjectio
 const ROOT = project.workspaceRoot;
 const TREE = "/tmp/t3-trees/topic";
 const PERMISSIONS = ["orchestration:read", "orchestration:operate", "source-control:write"];
-const refused = (code, message) => ({ _tag: code, message });
 
 /** Start a server whose thread "a" has FIELDS and whose checkouts GIT describes; connect, open "a" and call RUN. */
 async function scenario(name, { fields = {}, git = {}, permissions = PERMISSIONS, rows = [], rpc, server: more = {} }, run) {
@@ -117,4 +116,64 @@ await scenario("A prompt sent on another branch records that branch first.", { f
   assert.equal(updates()[1].type, "message.dispatch");
   await helper.request("send", { threadId: "a", text: "and on" });
   assert.equal(updates().length, 3);
+});
+
+// A started thread changes branch or checkout.
+const refs = [{ name: "main", isDefault: true }, { name: "topic" }, { name: "in-tree", worktreePath: TREE }];
+const pick = (helper, refName, more = {}) => helper.request("thread-switch-ref", { threadId: "a", checkout: ROOT, refName, ...more });
+const trees = { [ROOT]: "main", [TREE]: "in-tree" };
+
+await scenario("A started thread switches branches where it runs.", { fields: { branch: "main" }, git: { refs } }, async ({ helper, sent, updates }) => {
+  const listed = (await helper.request("thread-list-refs", { threadId: "a", checkout: ROOT })).result;
+  assert.deepEqual(listed.map(({ name, current }) => [name, current]), [["main", true], ["topic", false], ["in-tree", false]]);
+  assert.deepEqual((await pick(helper, "topic")).result, { refName: "topic", worktreePath: null });
+  assert.deepEqual(sent("vcs.switchRef"), [{ cwd: ROOT, refName: "topic" }]);
+  assert.deepEqual(updates(), [update({ branch: "topic", worktreePath: null })]);
+});
+
+await scenario("A branch that a worktree holds takes the thread there.", { fields: { branch: "main" }, git: { refs, heads: { ...trees } } },
+  async ({ helper, sent, updates }) => {
+    assert.match((await pick(helper, "in-tree", { keepCheckout: true })).error, /file mentions/);
+    assert.deepEqual((await pick(helper, "in-tree")).result, { refName: "in-tree", worktreePath: TREE });
+    assert.deepEqual(sent("vcs.switchRef"), []);
+    assert.deepEqual(updates(), [update({ branch: "in-tree", worktreePath: TREE })]);
+  });
+
+const inTree = { branch: "in-tree", worktreePath: TREE };
+await scenario("The default branch takes a thread from its worktree back to the project folder.", { fields: inTree,
+  git: { refs, heads: { [ROOT]: "topic", [TREE]: "in-tree" } } }, async ({ helper, server, updates }) => {
+  assert.deepEqual((await pick(helper, "main", { checkout: TREE })).result, { refName: "main", worktreePath: null });
+  assert.deepEqual(updates(), [update({ branch: "main", worktreePath: null })]);
+  // T3 can refuse the move, so it comes before Git changes a folder that others share.
+  const order = server.calls.map((call) => call.tag).filter((tag) => tag === "vcs.switchRef" || tag === "orchestration.dispatchCommand");
+  assert.deepEqual(order, ["orchestration.dispatchCommand", "vcs.switchRef"]);
+});
+
+await scenario("A failed switch puts the thread back in its worktree.", { fields: inTree,
+  git: { refs, heads: { [ROOT]: "topic", [TREE]: "in-tree" }, switchTo: () => ({ _tag: "Conflict" }) } },
+async ({ helper, updates }) => {
+  assert.match((await pick(helper, "main", { checkout: TREE })).error, /could not switch to that branch/);
+  assert.deepEqual(updates()[1], update({ branch: "in-tree", worktreePath: TREE, expectedBranch: "main", expectedWorktreePath: null }));
+});
+
+await scenario("A working thread cannot change worktrees, but can change branches.", { fields: { branch: "main" }, git: { refs, heads: { ...trees } },
+  server: { threads: [running("a", { branch: "main" })] } }, async ({ helper, sent, updates }) => {
+  assert.match((await pick(helper, "in-tree")).error, /[Ss]top the current turn/);
+  // Someone works here: say so before Git changes the files under them.
+  assert.deepEqual((await pick(helper, "topic")).result, { working: "Thread a" });
+  assert.deepEqual([sent("vcs.switchRef"), updates()], [[], []]);
+  assert.equal((await pick(helper, "topic", { busy: true })).result.refName, "topic");
+});
+
+await scenario("A started thread gets a new branch in its own checkout.", { fields: inTree, git: { refs, heads: { ...trees } } },
+  async ({ helper, sent, updates }) => {
+    const reply = await helper.request("thread-create-ref", { threadId: "a", checkout: TREE, refName: "next step" });
+    assert.deepEqual(reply.result, { refName: "next-step", worktreePath: TREE });
+    assert.deepEqual(sent("vcs.createRef"), [{ cwd: TREE, refName: "next-step", switchRef: true }]);
+    assert.deepEqual(updates(), [update({ branch: "next-step", worktreePath: TREE })]);
+  });
+
+await scenario("An archived thread keeps its branch.", { fields: { branch: "main", archivedAt: "2026-12-08T00:00:00.000Z" }, git: { refs } }, async ({ helper, sent }) => {
+  assert.match((await pick(helper, "topic")).error, /Unarchive/);
+  assert.deepEqual(sent("vcs.switchRef"), []);
 });

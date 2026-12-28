@@ -137,5 +137,81 @@
     (t3-shell--dispatch-input session shell '(:text "go" :string "go") nil)
     (should-not (assq 'branch (cdar sent)))))
 
+;;;; Another branch or checkout
+
+(defmacro t3-workspace-test--choosing (choice &rest body)
+  "Run BODY while every list answers with the choice that starts with CHOICE.
+`offered' holds the labels of the last list."
+  (declare (indent 1))
+  `(let (offered)
+     (ignore offered)
+     (cl-letf (((symbol-function 'completing-read)
+                (lambda (_prompt choices &rest _)
+                  (setq offered (all-completions "" choices))
+                  (or (seq-find (lambda (label) (string-prefix-p ,choice label)) offered)
+                      (error "No %s in %S" ,choice offered)))))
+       ,@body)))
+
+(defconst t3-workspace-test--refs
+  '("thread-list-refs" (((name . "main") (current . t)) ((name . "topic")) ((name . "in-tree") (worktreePath . "/trees/x"))) nil))
+
+(ert-deftest t3-shell-workspace-started-thread-changes-branch ()
+  (t3-workspace-test--with '((branch . "main"))
+    (setq t3-shell--branch "main"
+          replies `(,t3-workspace-test--refs ("thread-switch-ref" ((refName . "topic") (worktreePath . :null)) nil)))
+    (should (t3-workspace-test--labels session 't3-shell-set-checkout))
+    (t3-workspace-test--choosing "topic"
+      (t3-shell-set-checkout)
+      ;; T3 makes a new worktree only when a thread starts.
+      (should (equal '("New branch…" "main (current)" "topic" "in-tree · /trees/x") offered)))
+    (should (equal '("thread-switch-ref" (threadId . "t1") (checkout . "/srv/alpha") (refName . "topic")) (car sent)))
+    (should (equal "This thread now runs on topic" (car messages)))
+    ;; The header names the thread's branch until the checkout is asked again.
+    (should-not t3-shell--branch)
+    (should-not t3-shell-lifecycle--changing-ref)))
+
+(ert-deftest t3-shell-workspace-a-prompt-waits-while-the-checkout-changes ()
+  (t3-workspace-test--with '((branch . "main"))
+    (setq replies (list t3-workspace-test--refs))
+    (t3-workspace-test--choosing "in-tree" (t3-shell-set-checkout))
+    (should t3-shell-lifecycle--changing-ref)
+    (t3-shell--set-input "Keep me")
+    (should-error (t3-shell-send-input) :type 'user-error)
+    (should (equal "Keep me" (t3-shell--input)))
+    (should-error (t3-shell-set-checkout) :type 'user-error)))
+
+(ert-deftest t3-shell-workspace-asks-before-switching-under-a-working-thread ()
+  (t3-workspace-test--with '((branch . "main"))
+    (setq replies `(,t3-workspace-test--refs ("thread-switch-ref" ((working . "Other thread")) nil)))
+    (let (asked answer)
+      (cl-letf (((symbol-function 'yes-or-no-p)
+                 (lambda (q) (push q asked)
+                   (setq replies '(("thread-switch-ref" ((refName . "topic")) nil)))
+                   answer)))
+        (t3-workspace-test--choosing "topic" (t3-shell-set-checkout))
+        (should (string-search "\"Other thread\" is working" (car asked)))
+        (should (= 1 (seq-count (lambda (call) (equal "thread-switch-ref" (car call))) sent)))
+        (setq answer t replies `(,t3-workspace-test--refs ("thread-switch-ref" ((working . "Other thread")) nil)))
+        (t3-workspace-test--choosing "topic" (t3-shell-set-checkout))
+        (should (equal '(busy . t) (car (last (car sent)))))))))
+
+(ert-deftest t3-shell-workspace-started-thread-gets-a-new-branch ()
+  (t3-workspace-test--with '((branch . "in-tree") (worktreePath . "/trees/x"))
+    (setq replies `(,t3-workspace-test--refs ("thread-create-ref" ((refName . "next") (worktreePath . "/trees/x")) nil)))
+    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "next")))
+      (t3-workspace-test--choosing "New branch" (t3-shell-set-checkout))
+      (should (equal '("thread-create-ref" (threadId . "t1") (checkout . "/trees/x") (refName . "next")) (car sent)))
+      (call-interactively #'t3-shell-create-branch))
+    (should (= 2 (seq-count (lambda (call) (equal "thread-create-ref" (car call))) sent)))))
+
+(ert-deftest t3-shell-workspace-mentions-keep-a-thread-in-its-checkout ()
+  (t3-workspace-test--with '((branch . "main"))
+    (setq replies `(,t3-workspace-test--refs ("thread-switch-ref" nil "Remove workspace file mentions before changing checkouts.")))
+    (cl-letf (((symbol-function 't3-shell-lifecycle--mention-count) (lambda (_) 1)))
+      (t3-workspace-test--choosing "in-tree" (t3-shell-set-checkout)))
+    (should (equal '(keepCheckout . t) (car (last (car sent)))))
+    (should (string-search "Remove workspace file mentions" (car messages)))
+    (should-not t3-shell-lifecycle--changing-ref)))
+
 (provide 't3-shell-workspace-unit)
 ;;; t3-shell-workspace-unit.el ends here
