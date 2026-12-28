@@ -4,7 +4,7 @@ import { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPer
 import { canEditPullRequestChangeRequest, canEditPullRequestComment, canResolvePullRequestThread } from "@t3tools/client-runtime/pull-request-editing";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
-  PullRequestAction, PullRequestActionInput, PullRequestCommentUpdateInput, PULL_REQUEST_CHANGE_BATCH_LIMIT, PullRequestOperationError, type PullRequestActivity, type PullRequestConversationThread, type PullRequestDetail,
+  PullRequestAction, PullRequestActionInput, PullRequestCommentUpdateInput, PULL_REQUEST_CHANGE_BATCH_LIMIT, PullRequestFilterOptionsInput, PullRequestOperationError, type PullRequestActivity, type PullRequestConversationThread, type PullRequestDetail,
   pullRequestConversationThreads, PullRequestDiffResult, PullRequestRef, PullRequestSubmitReviewInput, PullRequestThreadCommentsInput, PullRequestThreadReplyInput,
   PullRequestThreadResolutionInput, PullRequestUpdateInput, WS_METHODS,
 } from "@t3tools/contracts";
@@ -189,7 +189,7 @@ const batches = <T>(values: readonly T[]) => Array.from({ length: Math.ceil(valu
 
 const PREPARE_TIMEOUT_MS = 110_000;
 const METHODS = ["pr-diff", "pr-review", "pr-reply", "pr-resolve", "pr-thread-comments", "pr-work", "pr-action", "pr-update", "pr-update-comment",
-  "pr-reviewers", "pr-set-reviewers", "pr-labels", "pr-set-labels"] as const;
+  "pr-reviewers", "pr-set-reviewers", "pr-labels", "pr-set-labels", "pr-filter-options"] as const;
 export type PullRequestMethod = typeof METHODS[number];
 export const isPullRequestMethod = (method: unknown): method is PullRequestMethod => METHODS.some((name) => name === method);
 
@@ -282,6 +282,10 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
         for (const labels of batches(all)) await run(client[WS_METHODS.pullRequestsSetLabels]({ ...ref, labels, applied }), unsure("Change"));
       }
       return null;
+    }
+    case "pr-filter-options": {
+      const { labels, authors } = await run(client[WS_METHODS.pullRequestsFilterOptions](read(PullRequestFilterOptionsInput)), "Could not list the choices.");
+      return [...labels.map(({ name }) => name), ...authors.map(({ login }) => login)];
     }
     case "pr-work": {
       const { task, checkout, ...ref } = read(Work);

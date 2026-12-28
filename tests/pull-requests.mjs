@@ -228,6 +228,9 @@ async ({ ok, refused, calls }) => {
     "pullRequests.reviewerCandidates": ({ query }) => query === "far" ? { candidates: [candidate("far"), candidate("farther")], truncated: false }
       : query ? { candidates: [], truncated: false } : { candidates: [candidate("ann"), candidate("cy", { isRequested: true })], truncated: true },
     "pullRequests.requestReviewers": () => null,
+    "pullRequests.filterOptions": ({ kind }) => ({ labels: kind === "labels" ? [{ name: "bug", color: null }] : [],
+      authors: kind === "authors" ? [person("ann"), person("cy")] : [], references: [], truncated: false }),
+    "pullRequests.list": () => ({ entries: [], providers: [], errors: [], viewers: {}, truncated: false, nextCursors: {} }),
     "pullRequests.labelCandidates": () => ({ candidates: [label("bug", true), label("docs", false)], truncated: false }),
     "pullRequests.setLabels": () => null },
   async ({ ok, refused, calls }) => {
@@ -256,6 +259,10 @@ async ({ ok, refused, calls }) => {
     calls.length = 0;
     assert.equal(await refused("pr-set-reviewers", { ...ref, add: ["ann", "nobody"], remove: [] }), "nobody cannot review this pull request.");
     assert.ok(!calls.some(([name]) => name === "pullRequests.requestReviewers"), "all or nothing");
+    assert.deepEqual(await ok("pr-filter-options", { kind: "authors" }), ["ann", "cy"]);
+    assert.deepEqual(await ok("pr-filter-options", { kind: "labels" }), ["bug"]);
+    await ok("pr-list", { state: "open", filters: { author: "ann", labels: [["bug"], ["docs"]], draft: "hide" } });
+    assert.deepEqual(last(), ["pullRequests.list", { state: "open", filters: { author: "ann", labels: [["bug"], ["docs"]], draft: "hide" } }]);
     assert.deepEqual(await ok("pr-labels", ref), { names: ["bug", "docs"], current: ["bug"] });
     calls.length = 0;
     await ok("pr-set-labels", { ...ref, add: ["docs"], remove: ["bug"] });
