@@ -27,7 +27,8 @@
     t3-shell-pull-request-ask t3-shell-pull-request-checkout t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts
     t3-shell-forge-switch-server t3-shell-thread-pull-requests t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers t3-shell-pull-request-set-labels
     t3-shell-thread-issues t3-shell-issue-link t3-shell-issue-work t3-shell-issue-set-assignees
-    t3-shell-pull-diff-comment t3-shell-pull-diff-remove-comment t3-shell-pull-diff-goto-source t3-shell-pull-diff-browse)
+    t3-shell-pull-diff-comment t3-shell-pull-diff-remove-comment t3-shell-pull-diff-goto-source t3-shell-pull-diff-browse
+    t3-shell-diff-toggle-whitespace t3-shell-diff-toggle-tests t3-shell-diff-set-base)
   "Commands that only work in particular buffers.")
 
 ;; M-x offers them only where they work, and elsewhere they refuse before prompting.
