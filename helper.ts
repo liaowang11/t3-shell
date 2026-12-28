@@ -5,6 +5,7 @@ import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
+import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
@@ -5145,6 +5146,21 @@ async function handle(method: unknown, params: Params) {
         dispatchMode: { type: "start_immediately" } });
       return queueHeld(projection)
         ? dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id }) : result;
+    }
+    case "restart-agent": {
+      // As the web client's Restart agent session: the next message starts a new process for the same conversation.
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      for (const { id: providerSessionId } of projection.providerSessions) {
+        await dispatch(session, { type: "provider-session.detach", commandId: CommandId.make(randomUUID()), threadId: id,
+          providerSessionId, reason: "client-requested" });
+      }
+      const instanceId = deriveThreadStructureRuntime(projection)?.providerInstanceId ?? projection.thread.modelSelection.instanceId;
+      // The agent restarts even when its skills cannot be listed again now.
+      const refreshed = await runRpc(session, session.client[WS_METHODS.serverRefreshProviders]({
+        instanceId, cwd: selectedThreadWorkspace(session, id), fresh: true }), "").then(() => true, () => false);
+      return { refreshed };
     }
     case "queued-prompt-edit":
     case "save-queued-prompt": {

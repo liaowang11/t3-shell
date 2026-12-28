@@ -5,7 +5,8 @@
 ;; What T3 lets you do with a thread's agent besides sending it prompts.  Its
 ;; goal, which /goal sets in the providers that have one, shows as a notice with
 ;; the changes the provider takes.  A turn that was stopped shows one too, and the
-;; empty prompt then resumes it, as the web client's composer does.
+;; empty prompt then resumes it, as the web client's composer does.  Restarting
+;; the agent makes it read new skills, plugins and MCP servers.
 
 ;;; Code:
 
@@ -15,6 +16,7 @@
 
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell-rerender "t3-shell" (&optional interactive))
+(declare-function t3-shell-compose-forget-commands "t3-shell-compose" (session))
 (declare-function t3-shell-lifecycle-check-rewind "t3-shell-lifecycle")
 (declare-function t3-shell-limit--state "t3-shell-limit" (session))
 (defvar t3-shell--input-start)
@@ -127,6 +129,29 @@ Prompts held in the queue behind it follow."
              (t3-shell--emit "notices-changed" session))))
       ((error quit) (remhash session t3-shell-agent--resuming) (signal (car err) (cdr err))))
     (t3-shell--emit "notices-changed" session)))
+
+;;;; Restarting the agent
+
+;;;###autoload
+(defun t3-shell-restart-agent ()
+  "Restart this thread's agent with your next prompt; the conversation stays.
+A new agent session reads new skills, plugins and MCP servers.  Ask first
+when the agent is at work: that would stop."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (let ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread"))))
+    (t3-shell--require-thread-id session)
+    (when (and (memq (t3-shell-session-status session) '(working blocked background))
+               (not (y-or-n-p "The agent is at work; restarting stops that.  Restart it? ")))
+      (user-error "Cancelled"))
+    (t3-shell-session-call
+     session "restart-agent" nil
+     (lambda (result failure)
+       (if failure (message "T3: %s" failure)
+         (t3-shell-compose-forget-commands session)
+         (message (if (t3-shell-truthy (alist-get 'refreshed result))
+                      "The agent restarts with your next prompt; this conversation stays"
+                    "The agent restarts with your next prompt, but T3 could not read its skills again")))))))
 
 (provide 't3-shell-agent)
 ;;; t3-shell-agent.el ends here

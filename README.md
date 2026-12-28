@@ -449,6 +449,8 @@ At a usage limit the thread shows a card with the reset time: **Resume at reset*
 
 After you stop a turn, **Resume turn** below the transcript lets the agent go on where it stopped, and the queued prompts behind it follow. At an empty prompt `RET` (`C-c C-c` on the compose page) does the same while that notice shows. **Actions** has it too, also during a usage limit.
 
+After you install a skill, plugin or MCP server, `M-x t3-shell-restart-agent` makes the thread's agent read it with your next prompt. The conversation stays.
+
 A goal set with `/goal` shows its state, objective, tokens and time below the transcript. **Resume goal** and **Clear goal** appear where the provider takes them.
 A delegated approval names the child thread and server that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 

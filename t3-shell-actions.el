@@ -187,7 +187,8 @@ Commands at point are offered in the shell and on a view page."
            '(("Merge this fork back into its source" t3-shell-merge-back)
              ("Put a summary of this fork in its source's draft" t3-shell-summarize-to-parent)))
          '(("Rename this thread" t3-shell-rename)
-           ("Regenerate this thread's title" t3-shell-regenerate-title))
+           ("Regenerate this thread's title" t3-shell-regenerate-title)
+           ("Restart the agent session" t3-shell-restart-agent))
          (if (t3-shell-string (alist-get 'archivedAt thread))
              '(("Unarchive this thread" t3-shell-unarchive t3-shell-undo))
            (t3-shell-actions--organize-choices s))
@@ -238,7 +239,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-undo-last t3-shell-settle t3-shell-snooze t3-shell-pin
      t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
-     t3-shell-move-thread t3-shell-delete
+     t3-shell-restart-agent t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")

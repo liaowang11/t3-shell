@@ -1,6 +1,6 @@
 // What the helper says of a thread beside its transcript, and the commands behind it.
 import assert from "node:assert/strict";
-import { TOKEN, serverConfig, startHelper, startServer, thread, threadProjection } from "./fixture-server.mjs";
+import { TOKEN, WORKSPACE_ROOT, serverConfig, startHelper, startServer, thread, threadProjection } from "./fixture-server.mjs";
 
 const AT = "2026-12-08T01:00:00.000Z";
 const provider = (fields = {}) => ({ id: "p1", driver: "codex", providerInstanceId: "codex", providerSessionId: "s1", appThreadId: "a",
@@ -11,14 +11,33 @@ const run = (id, ordinal, status, fields = {}) => ({ id, threadId: "a", ordinal,
   startedAt: status === "queued" ? null : AT, completedAt: status === "running" || status === "queued" ? null : AT, checkpointId: null,
   contextHandoffId: null, ...fields });
 
+const flags = (value, names) => Object.fromEntries(names.split(" ").map((name) => [name, value]));
+const CAPABILITIES = {
+  sessions: flags(true, "supportsMultipleProviderThreadsPerSession supportsModelSwitchInSession supportsProviderSwitchingViaHandoff supportsRuntimeModeSwitchInSession pendingRequestsSurviveRestart"),
+  threads: flags(true, "canCreateEmptyThread canReadThreadSnapshot canRollbackThread canForkThread canForkFromTurn canForkFromSubagentThread exposesNativeThreadId"),
+  turns: { ...flags(true, "exposesNativeTurnId emitsTurnStarted emitsTurnCompleted supportsInterrupt supportsActiveSteering supportsSteeringByInterruptRestart supportsQueuedMessages"),
+    terminalStatusQuality: "strong" },
+  streaming: flags(true, "streamsAssistantText streamsReasoning streamsToolOutput streamsPlanText emitsMessageCompleted"),
+  tools: flags(true, "exposesToolItemIds emitsToolStarted emitsToolCompleted emitsToolOutput supportsMcpTools supportsDynamicToolCallbacks"),
+  approvals: flags(true, "supportsCommandApproval supportsFileReadApproval supportsFileChangeApproval supportsApplyPatchApproval approvalsHaveNativeRequestIds approvalCallbacksAreLiveOnly approvalsCanOriginateFromSubagents"),
+  planning: flags(true, "emitsPlanUpdated emitsTodoList emitsProposedPlan supportsStructuredQuestions planDeltasHaveItemIds"),
+  subagents: flags(true, "supportsSubagents exposesSubagentThreadIds emitsSubagentLifecycle canWaitForSubagents canCloseSubagents canForkSubagentThread"),
+  context: { ...flags(true, "acceptsSystemContext acceptsDeveloperContext acceptsSyntheticUserContext canGenerateSummaries canConsumeHandoffSummaries supportsDeltaHandoff supportsFullThreadHandoff"),
+    maxRecommendedHandoffChars: null },
+  checkpointing: flags(true, "appCanCheckpointFilesystem supportsNestedCheckpointScopes providerCanRollbackConversation providerRollbackReturnsSnapshot providerCanReadConversationSnapshot"),
+  identity: flags("strong", "nativeThreadIds nativeTurnIds nativeItemIds nativeRequestIds"),
+};
+
 // Open thread "a" with PROJECTION on a server that takes every command; RUN gets the parts and SEND, which streams.
-async function scenario(name, projection, body) {
+// OTHER (FRAME, REPLY, FAIL), when given, may answer the remaining requests and return true.
+async function scenario(name, projection, body, other) {
   const base = threadProjection("a", 2);
   const commands = [];
   let live;
   let sequence = 1;
   const server = await startServer({
-    rpc(frame, send, reply) {
+    rpc(frame, send, reply, fail) {
+      if (other?.(frame, reply, fail)) return true;
       if (frame.tag === "orchestration.dispatchCommand") { commands.push(frame.payload); reply({ sequence }); return true; }
       if (frame.tag !== "orchestration.subscribeThread") return false;
       live = send;
@@ -151,5 +170,22 @@ await scenario("A queued prompt moves before another or to the end.", {
   } finally {
     helper.stop();
     await server.stop();
+  }
+}
+
+{
+  const session = (id) => ({ id, driver: "codex", providerInstanceId: "codex", status: "ready", cwd: "/tmp", model: null,
+    capabilities: CAPABILITIES, createdAt: AT, updatedAt: AT, lastError: null });
+  for (const fails of [false, true]) {
+    await scenario(fails ? "A restart that cannot read the skills again says so." : "Restarting the agent ends its sessions and reads its skills again.",
+      { providerSessions: [session("s1"), session("s2")], providerThreads: [provider()] }, async ({ helper, commands, server }) => {
+        const reply = await helper.request("restart-agent", { threadId: "a" });
+        assert.equal(reply.error, undefined);
+        assert.equal(reply.result.refreshed, !fails);
+        assert.deepEqual(commands.map(({ type, providerSessionId, reason }) => [type, providerSessionId, reason]),
+          ["s1", "s2"].map((id) => ["provider-session.detach", id, "client-requested"]));
+        assert.deepEqual(server.calls.filter(({ tag }) => tag === "server.refreshProviders").map(({ payload }) => payload),
+          [{ instanceId: "codex", cwd: WORKSPACE_ROOT, fresh: true }]);
+      }, (frame, reply, fail) => frame.tag === "server.refreshProviders" && (fails ? fail({ _tag: "none" }) : reply({ providers: [] }), true));
   }
 }

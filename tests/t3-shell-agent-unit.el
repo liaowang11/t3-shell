@@ -148,6 +148,32 @@
       (t3-shell-resume-turn)
       (should (equal "resume-turn" (caar calls))))))
 
+;;;; Restarting the agent
+
+(ert-deftest t3-shell-agent-restart-confirms-only-while-the-agent-works ()
+  (t3-agent-test--with nil
+    (let (asked (answer t) (said ""))
+      (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) answer))
+                ((symbol-function 'message) (lambda (format &rest args) (when format (setq said (apply #'format format args))))))
+        (setq t3-shell-compose--commands '("codex" . old) reply '(((refreshed . t)) nil))
+        (t3-shell-restart-agent)
+        (should-not asked)
+        (should (equal '("restart-agent" (threadId . "t1")) (car calls)))
+        (should (equal "The agent restarts with your next prompt; this conversation stays" said))
+        ;; `$' completion reads the new skills.
+        (should-not t3-shell-compose--commands)
+        (dolist (status '(working blocked background))
+          (setf (t3-shell-session-status session) status)
+          (setq calls nil asked nil answer nil)
+          (should-error (t3-shell-restart-agent) :type 'user-error)
+          (should (string-search "stop" asked))
+          (should-not calls))
+        (setq answer t reply '(((refreshed . :false)) nil))
+        (t3-shell-restart-agent)
+        (should calls)
+        (should (string-search "could not read its skills" said)))
+      (should (member "Restart the agent session" (t3-agent-test--labels))))))
+
 ;;;; Order of the queue
 
 (defun t3-agent-test--queue (&rest texts)

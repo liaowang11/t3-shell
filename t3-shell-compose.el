@@ -40,6 +40,7 @@
 (declare-function t3-shell--shell-read "t3-shell")
 (declare-function t3-shell--selected-viewport "t3-shell")
 (declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
+(declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-fork "t3-shell-lifecycle")
@@ -212,6 +213,12 @@ They are cached per provider and checkout."
           (unless (t3-shell-truthy (alist-get 'pending result))
             (setq t3-shell-compose--commands (cons instance result)))
           result)))))
+
+(defun t3-shell-compose-forget-commands (session)
+  "Read SESSION's slash commands and skills again at the next completion."
+  (when-let* ((shell (t3-shell-session-buffer session)) ((buffer-live-p shell)))
+    (dolist (buffer (list shell (and (fboundp 't3-shell-viewport-buffer) (t3-shell-viewport-buffer shell t))))
+      (when buffer (with-current-buffer buffer (setq t3-shell-compose--commands nil))))))
 
 ;;;; Completion style: T3 already filtered, so show its matches as they are
 
