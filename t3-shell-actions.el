@@ -262,7 +262,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
-     t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
+     t3-shell-diff-set-base t3-shell-diff-toggle-whitespace t3-shell-diff-toggle-tests t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-undo-last t3-shell-settle t3-shell-snooze t3-shell-pin
      t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
@@ -448,6 +448,7 @@ identifies the targets.
      '(("Change this draft's project" t3-shell-set-destination)))
    (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
+   (when (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff-choices))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
    (when (and s (t3-shell-actions--waiting-p s))

@@ -53,6 +53,8 @@
             ((status . "pending") (appRunOrdinal . 4) (runId . "run-4"))))
     (dolist (entry '(("View uncommitted checkout diff" "review-checkout-diff" checkout "/host-only/checkout")
                      ("View all changes since the base branch" "review-checkout-diff" base t)
+                     ("View all changes since another branch…" "thread-list-refs" checkout "/host-only/checkout")
+                     ("View the changes of one commit…" "review-commits" checkout "/host-only/checkout")
                      ("Check worktree cleanup (read-only)" "review-worktree-cleanup" checkout "/host-only/checkout")
                      ("View recorded checkpoint (turn 3)" "checkpoint-diff" runId "run-3")))
       (let (sent)

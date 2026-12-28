@@ -25,6 +25,16 @@
 (define-obsolete-function-alias 't3-shell-checkpoint-mode #'t3-shell-diff-mode "0.4.0")
 (define-obsolete-function-alias 't3-shell-checkpoint-goto-file #'t3-shell-diff-goto-file "0.4.0")
 
+(defcustom t3-shell-diff-hide-whitespace nil
+  "Non-nil hides changes of whitespace alone in the diffs of a thread.
+\\<t3-shell-diff-mode-map>\\[t3-shell-diff-toggle-whitespace] in a diff changes this until Emacs quits."
+  :type 'boolean :group 't3-shell)
+
+(defcustom t3-shell-diff-hide-tests nil
+  "Non-nil hides test files, mocks and fixtures in diffs.
+\\<t3-shell-diff-mode-map>\\[t3-shell-diff-toggle-tests] in a diff changes this until Emacs quits."
+  :type 'boolean :group 't3-shell)
+
 (defvar-local t3-shell-diff-files nil
   "Alist of server paths and the positions of their sections in this diff.")
 
@@ -33,7 +43,11 @@
 :folder is the checkout's own folder when it is not its repository's root.
 :generation counts its reads.  :mode is the buffer's mode, if not
 `t3-shell-diff-mode', :shown a function to call after each read, and
-:start one that returns where to begin, or nil.")
+:start one that returns where to begin, or nil.  :whitespace is non-nil
+when the server can hide whitespace changes here, and :ignore-whitespace
+when it was asked to for this diff alone.  :base is a command to choose what
+the diff is against.  :text, :header, :tests and :whitespace-hidden are what
+was read last, and :path the file that was asked for.")
 (put 't3-shell-diff--context 'permanent-local t)
 
 ;;;; Files and lines
@@ -225,6 +239,63 @@ so several comments can go to the agent as one message."
   (user-error (substitute-command-keys
                "This diff is for reading. \\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] asks the agent to change something")))
 
+;;;; What is hidden
+
+(defun t3-shell-diff-ignore-whitespace-p ()
+  "Non-nil when this diff is to be read without whitespace changes."
+  (and (plist-get t3-shell-diff--context :whitespace)
+       (or (plist-get t3-shell-diff--context :ignore-whitespace) t3-shell-diff-hide-whitespace)))
+
+(defun t3-shell-diff-toggle-whitespace ()
+  "Hide changes of whitespace alone in diffs, or show them again."
+  (interactive nil t3-shell-diff-mode)
+  (unless (derived-mode-p 't3-shell-diff-mode) (user-error "Not in a T3 diff"))
+  (unless (plist-get t3-shell-diff--context :whitespace) (user-error "T3 cannot hide whitespace changes here"))
+  (setq t3-shell-diff-hide-whitespace (not (plist-get t3-shell-diff--context :whitespace-hidden)))
+  (setf (plist-get t3-shell-diff--context :ignore-whitespace) nil)
+  (t3-shell-diff--read))
+
+(defun t3-shell-diff-toggle-tests ()
+  "Hide test files, mocks and fixtures in diffs, or show them again."
+  (interactive nil t3-shell-diff-mode)
+  (unless (derived-mode-p 't3-shell-diff-mode) (user-error "Not in a T3 diff"))
+  (unless (plist-get t3-shell-diff--context :tests) (user-error "This diff has no test files"))
+  (setq t3-shell-diff-hide-tests (not t3-shell-diff-hide-tests))
+  (t3-shell-diff--show (plist-get t3-shell-diff--context :text) (plist-get t3-shell-diff--context :header)))
+
+(defun t3-shell-diff-set-base ()
+  "Choose the branch these changes are counted from."
+  (interactive nil t3-shell-diff-mode)
+  (funcall (or (plist-get t3-shell-diff--context :base) (user-error "These changes have no base branch to choose"))))
+
+(defun t3-shell-diff--drop-tests ()
+  "Take the test files out of this buffer if they are hidden; return how many.
+The file that was asked for stays."
+  (let ((tests (and t3-shell-diff-hide-tests (remove (plist-get t3-shell-diff--context :path) (plist-get t3-shell-diff--context :tests))))
+        (count 0) (end (point-max)))
+    (when tests
+      (dolist (file (reverse (t3-shell-diff-index)))
+        (when (member (car file) tests)
+          (delete-region (cdr file) end)
+          (cl-incf count))
+        (setq end (cdr file)))
+      (when (= (point-min) (point-max)) (insert "Only test files changed, and they are hidden.\n")))
+    count))
+
+(defun t3-shell-diff-notes ()
+  "What of these changes is hidden, for the header line."
+  (let ((tests (or (plist-get t3-shell-diff--context :tests-hidden) 0)))
+    (concat (if (plist-get t3-shell-diff--context :whitespace-hidden) " · whitespace changes hidden" "")
+            (if (> tests 0) (format " · %d test file%s hidden" tests (if (= tests 1) "" "s")) ""))))
+
+(defun t3-shell-diff-choices ()
+  "What `t3-shell-actions' offers for the diff here."
+  `(,@(when (plist-get t3-shell-diff--context :base) '(("Choose the base branch" t3-shell-diff-set-base)))
+    ,@(when (plist-get t3-shell-diff--context :whitespace)
+        `((,(if (plist-get t3-shell-diff--context :whitespace-hidden) "Show whitespace changes" "Hide whitespace changes") t3-shell-diff-toggle-whitespace)))
+    ,@(when (plist-get t3-shell-diff--context :tests)
+        `((,(if t3-shell-diff-hide-tests "Show test files" "Hide test files") t3-shell-diff-toggle-tests)))))
+
 ;;;; Mode
 
 ;; In a read-only diff, diff-mode's own keys (n, p, N, P, k, RET, ...) outrank this
@@ -238,6 +309,9 @@ so several comments can go to the agent as one message."
   "TAB" #'diff-hunk-next
   "<backtab>" #'diff-hunk-prev
   "M-g f" #'t3-shell-diff-goto-file
+  "i" #'t3-shell-diff-toggle-whitespace
+  "t" #'t3-shell-diff-toggle-tests
+  "B" #'t3-shell-diff-set-base
   "C-c ." #'t3-shell-actions
   "<remap> <diff-goto-source>" #'t3-shell-diff-goto-source
   "<remap> <diff-apply-hunk>" #'t3-shell-diff-refuse
@@ -258,7 +332,7 @@ so several comments can go to the agent as one message."
   (setq-local revert-buffer-function #'t3-shell-diff--revert)
   ;; diff-mode turns its read-only keys on from this command, not from the variable.
   (let ((view-read-only nil)) (read-only-mode 1)))
-(t3-shell--evil-panel-keys t3-shell-diff-mode-map "RET" "c" "TAB" "<backtab>")
+(t3-shell--evil-panel-keys t3-shell-diff-mode-map "RET" "c" "TAB" "<backtab>" "i" "t" "B")
 (with-eval-after-load 'evil
   ;; The lines to comment on are often a visual selection.
   (evil-define-key* 'visual t3-shell-diff-mode-map (kbd "c") #'t3-shell-diff-comment))
@@ -269,9 +343,10 @@ so several comments can go to the agent as one message."
   "Show the diff KEY in the buffer already used for it, or in a new one.
 NAME names a new buffer.  SESSION owns the comments made in it, and SOURCE is
 the thread whose files it changes.  READ is called with a function that
-takes the diff text, a header, an error message and the checkout's folder in
-its repository.  When CALLBACK is given, call it with the buffer and an error
-message instead of showing the buffer.  Start at PATH's changes, if given.
+takes the diff text, a header, an error message, the checkout's folder in
+its repository and the paths of its test files.  When CALLBACK is given, call
+it with the buffer and an error message instead of showing the buffer.  Start
+at PATH's changes, if given.
 MORE is added to `t3-shell-diff--context'."
   (let ((buffer (or (seq-find (lambda (b) (equal key (plist-get (buffer-local-value 't3-shell-diff--context b) :key)))
                               (buffer-list))
@@ -279,7 +354,7 @@ MORE is added to `t3-shell-diff--context'."
     (with-current-buffer buffer
       (setq t3-shell-diff--context
             `(:key ,key :session ,session :source ,source :read ,read
-              :generation ,(or (plist-get t3-shell-diff--context :generation) 0) ,@more))
+              :path ,path :generation ,(or (plist-get t3-shell-diff--context :generation) 0) ,@more))
       (unless (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff--start-mode))
       (unless header-line-format (setq header-line-format " Loading…")))
     ;; Now, not when the reply arrives: by then the user may be elsewhere.
@@ -305,11 +380,12 @@ MORE is added to `t3-shell-diff--context'."
 (defun t3-shell-diff--read (&optional done)
   "Read this diff again, then call DONE with nil or an error message."
   (let ((buffer (current-buffer))
+        (whitespace-hidden (t3-shell-diff-ignore-whitespace-p))
         (generation (cl-incf (plist-get t3-shell-diff--context :generation))))
     (setq mode-line-process " Loading…")
     (force-mode-line-update)
     (funcall (plist-get t3-shell-diff--context :read)
-             (lambda (text header failure &optional folder)
+             (lambda (text header failure &optional folder tests)
                (when (and (buffer-live-p buffer)
                           (= generation (plist-get (buffer-local-value 't3-shell-diff--context buffer) :generation)))
                  (with-current-buffer buffer
@@ -317,21 +393,30 @@ MORE is added to `t3-shell-diff--context'."
                        (progn (setq mode-line-process " Refresh failed")
                               (when (equal header-line-format " Loading…") (setq header-line-format " Not loaded"))
                               (unless (and done (= (point-min) (point-max))) (message "T3: %s" failure)))
-                     (setf (plist-get t3-shell-diff--context :folder) folder)
+                     (setf (plist-get t3-shell-diff--context :folder) folder
+                           (plist-get t3-shell-diff--context :tests) tests
+                           (plist-get t3-shell-diff--context :whitespace-hidden) whitespace-hidden)
                      (t3-shell-diff--show text header))
                    (when done (funcall done failure))))))))
 
 (defun t3-shell-diff--show (text header)
   "Replace this diff with TEXT under HEADER, keeping each window's place."
+  (setf (plist-get t3-shell-diff--context :text) text (plist-get t3-shell-diff--context :header) header)
   (t3-shell-redraw (lambda () (get-text-property (point) 't3-shell-diff-path))
     ;; diff-mode would mend hunk headers on each change; it starts anew below.
-    (let ((inhibit-read-only t) (inhibit-modification-hooks t)) (erase-buffer) (insert text))
+    (let ((inhibit-read-only t) (inhibit-modification-hooks t)) (erase-buffer) (insert text)
+         (setf (plist-get t3-shell-diff--context :tests-hidden) (t3-shell-diff--drop-tests)))
     (t3-shell-diff--start-mode)
     (setq header-line-format
-          (concat " " (string-replace "%" "%%" (string-replace "\n" " · " header)) "   "
+          (concat " " (string-replace "%" "%%" (string-replace "\n" " · " header)) (t3-shell-diff-notes) "   "
                   (substitute-command-keys
                    "\\<t3-shell-diff-mode-map>\\[t3-shell-diff-comment] comment  \\[t3-shell-diff-goto-source] source  \
 \\[t3-shell-diff-goto-file] file  ")
+                  (mapconcat (pcase-lambda (`(,key ,command ,label))
+                               (if (plist-get t3-shell-diff--context key)
+                                   (substitute-command-keys (format "\\<t3-shell-diff-mode-map>\\[%s] %s  " command label)) ""))
+                             '((:base t3-shell-diff-set-base "base") (:whitespace t3-shell-diff-toggle-whitespace "whitespace")
+                               (:tests t3-shell-diff-toggle-tests "tests")))
                   (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")
           buffer-undo-list nil)
     (set-buffer-modified-p nil))

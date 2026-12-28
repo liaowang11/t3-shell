@@ -744,7 +744,7 @@ Use the same base as the helper's launch when the project prefers worktrees."
 
 (defun t3-shell-checkpoint-patch (&optional ignore-whitespace callback path)
   "Show the file changes T3 recorded for the run of the response at point.
-With a prefix argument (IGNORE-WHITESPACE), ask T3 to ignore whitespace.
+With a prefix argument (IGNORE-WHITESPACE), hide whitespace changes in it.
 CALLBACK, when given, receives (BUFFER FAILURE) instead of the buffer being
 shown.  Start at PATH's changes, if given."
   (interactive "P" t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
@@ -764,15 +764,15 @@ shown.  Start at PATH's changes, if given."
       (t3-shell-session-env session) "checkpoint-diff"
       `((threadId . ,source) (runId . ,run)
         (openThreadId . ,(t3-shell-session-thread-id session))
-        ,@(and ignore-whitespace '((ignoreWhitespace . t))))
+        ,@(and (t3-shell-diff-ignore-whitespace-p) '((ignoreWhitespace . t))))
       (lambda (result failure)
         (let ((patch (or (alist-get 'diff result) "")))
           (funcall show patch
                    (format "Recorded changes · turn %s · %s" (alist-get 'toTurnCount result)
                            (pcase (t3-shell-diff-count patch)
                              (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n))))
-                   failure (alist-get 'folder result))))))
-   callback path))
+                   failure (alist-get 'folder result) (alist-get 'tests result))))))
+   callback path :whitespace t :ignore-whitespace ignore-whitespace))
 
 ;;;; Plan export
 

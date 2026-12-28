@@ -112,7 +112,7 @@ On a review thread, or at mouse EVENT on one, go to its line."
                              (when (and result (buffer-live-p buffer))
                                (with-current-buffer buffer (setf (plist-get t3-shell-diff--context :result) result)))
                              (funcall show (or (t3-shell-string (alist-get 'patch result)) "No changes in text files.\n")
-                                      "" failure))
+                                      "" failure nil (alist-get 'tests result)))
                            300)))
      nil path
      :mode #'t3-shell-pull-diff-mode :shown #'t3-shell-pull-diff--shown
@@ -133,11 +133,13 @@ On a review thread, or at mouse EVENT on one, go to its line."
   "Finish showing the changes just read."
   (pcase-let ((`(,_ . ,ref) (plist-get t3-shell-diff--context :pull)))
     (setq header-line-format
-          (list (concat " " (t3-shell-mode-line-escape (t3-shell-pull-diff--title ref (plist-get t3-shell-diff--context :result))))
+          (list (concat " " (t3-shell-mode-line-escape (t3-shell-pull-diff--title ref (plist-get t3-shell-diff--context :result)))
+                        (t3-shell-diff-notes))
                 '(:eval (t3-shell-pull-diff--pending-label))
                 (substitute-command-keys
                  (concat "   \\<t3-shell-pull-diff-mode-map>\\[t3-shell-pull-diff-comment] comment  "
                          "\\[t3-shell-pull-request-review] submit review  \\[t3-shell-pull-diff-goto-source] source  "
+                         (if (plist-get t3-shell-diff--context :tests) "\\[t3-shell-diff-toggle-tests] tests  " "")
                          (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")))))
   (t3-shell-pull-diff--show-comments))
 
@@ -604,7 +606,7 @@ someone comments or it conflicts with its base branch."
   "RET" #'t3-shell-pull-diff-goto-source
   "c" #'t3-shell-pull-diff-comment
   "x" #'t3-shell-pull-diff-remove-comment
-  "b" #'t3-shell-pull-diff-browse
+  "b" #'t3-shell-pull-diff-browse "t" #'t3-shell-diff-toggle-tests
   "C-c C-c" #'t3-shell-pull-request-review "C-c ." #'t3-shell-actions
   "<remap> <t3-shell-diff-comment>" #'t3-shell-pull-diff-comment
   "<remap> <t3-shell-diff-goto-source>" #'t3-shell-pull-diff-goto-source
@@ -615,7 +617,7 @@ someone comments or it conflicts with its base branch."
 
 \\{t3-shell-pull-diff-mode-map}"
   (setq-local t3-shell-context-environment-function (lambda () (car (plist-get t3-shell-diff--context :pull)))))
-(t3-shell--evil-panel-keys t3-shell-pull-diff-mode-map "RET" "c" "x" "b")
+(t3-shell--evil-panel-keys t3-shell-pull-diff-mode-map "RET" "c" "x" "b" "t")
 (with-eval-after-load 'evil
   ;; The lines to comment on are often a visual selection.
   (evil-define-key* 'visual t3-shell-pull-diff-mode-map (kbd "c") #'t3-shell-pull-diff-comment))
