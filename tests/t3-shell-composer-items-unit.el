@@ -109,3 +109,18 @@ ANSWERS maps a method to a function of the parameters.  `calls' collects
       (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq opened url))))
         (t3-shell-links-open-reference (get-text-property 4 't3-shell-links-record sent)))
       (should (equal "https://github.com/o/r/pull/9" opened)))))
+
+;; The default completion UI, not only one that lists every match.
+(ert-deftest t3-shell-composer-items-a-sole-match-completes ()
+  (t3-items-test--with
+      `(("draft-search-files" . ,(lambda (_) '((cwd . "/w") (paths) (truncated . :false))))
+        ("composer-mentions" . ,(lambda (params)
+                                  (when (equal "login" (alist-get 'query params)) `((items ,t3-items-test--thread) (linked)))))
+        ("composer-pull-requests" . ,(lambda (params)
+                                       (when (equal "cach" (alist-get 'query params)) `((items ,t3-items-test--pull))))))
+    (dolist (case '(("See @login" . "See [Fix login](t3-context://v1/thread/thread-b) ")
+                    ("See #cach" . "See [#9](t3-context://v1/review-comment/pr-9) ")))
+      (t3-shell--set-input (car case))
+      (goto-char (point-max))
+      (completion-at-point)
+      (should (equal (cdr case) (t3-shell--input))))))

@@ -361,13 +361,23 @@ They are cached per provider and checkout."
 (defun t3-shell-compose--server-table (matches)
   "A completion table of what MATCHES returns for a string, unfiltered.
 T3 already matched the string, fuzzily, so every match is listed as is."
-  (lambda (string pred action)
-    (if (eq action 'metadata)
+  (let (offered)
+    (lambda (string pred action)
+      (cond
+       ((eq action 'metadata)
         '(metadata (category . t3-shell-file) (display-sort-function . identity)
-                   (cycle-sort-function . identity))
-      (let ((all (funcall matches string)))
-        (if (eq action t) (if pred (seq-filter pred all) (copy-sequence all))
-          (complete-with-action action all string pred))))))
+                   (cycle-sort-function . identity)))
+       ;; Emacs looks up the name it just inserted.  T3 was asked for the word, not
+       ;; for that name, and might not find it.
+       ((and (eq action 'lambda) (member string offered)) t)
+       ((and (null action) (equal (list string) offered)) t)
+       (t (let ((all (funcall matches string)))
+            (setq offered all)
+            (pcase action
+              ('t (if pred (seq-filter pred all) (copy-sequence all)))
+              ;; A match need not start with the word; nil would say there is none.
+              ('nil (or (try-completion string all pred) (and all string)))
+              (_ (complete-with-action action all string pred)))))))))
 
 (defun t3-shell-compose--file-capf (session start)
   "Complete the @ word at START for SESSION: files, and what else T3 can name.
