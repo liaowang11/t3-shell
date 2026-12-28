@@ -97,11 +97,7 @@
                   (options . [((id . "effort") (value . "low")) ((id . "fastMode") (value . t))])))
           (setf (alist-get 'runtimeMode (alist-get 'thread (t3-shell-session-projection session))) "full-access")
           (let ((header (substring-no-properties (t3-shell--header-line))))
-            (should (string-match-p "Opus 5.5 Low · Fast ➤ Default ➤ Full access" header))
-            (should-not (string-search "archived" header)))
-          ;; An archived thread says so.
-          (setf (alist-get 'archivedAt (alist-get 'thread (t3-shell-session-projection session))) "2026-11-24T10:00:00Z")
-          (should (string-search "  archived" (substring-no-properties (t3-shell--header-line))))
+            (should (string-match-p "Opus 5.5 Low · Fast ➤ Default ➤ Full access" header)))
           ;; A cut-off server says it is reconnecting (stock "ENV is reconnecting"), not ready.
           (setf (t3-shell-env-state (t3-shell-session-env session)) 'disconnected)
           (let ((header (substring-no-properties (t3-shell--header-line))))
@@ -805,7 +801,7 @@
                          (t3-shell-requests-secret-card '((label . "Tok") (secretStatus . "pending")) "inherited")))
   (should (string-search "Tok · Saved securely and kept private" (t3-shell-requests-secret-card '((label . "Tok") (secretStatus . "saved")) "local")))
   (should (string-search "[ Choose machine… (y) ]" (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending")) nil)))
-  (should (string-search "Link https://peer.example:8443 to this environment"
+  (should (string-search "Link https://peer.example:8443 to this server"
                          (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending") (url . "https://peer.example:8443/x")) nil)))
   (should (string-search "Linked vps · Supervised"
                          (t3-shell-requests-link-card '((linkStatus . "linked") (linkedLabel . "vps") (linkedAccess . "approval-required")) nil)))
@@ -1350,6 +1346,8 @@
           (goto-char (point-min))
           (should (search-forward "[ Cancel (C-c C-k) ]" nil t))
           (should (search-forward "Queued (1)" nil t))
+          (should (string-search "Start (s)" (buffer-string)))
+          (should-not (string-search "Steer (s)" (buffer-string)))
           (cl-letf (((symbol-function 't3-shell-queue-action)
                      (lambda (action run-id) (push (list action run-id) queue-calls)))
                     ((symbol-function 't3-shell-queue-edit)
@@ -1360,7 +1358,7 @@
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "e")))
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "d")))
             (call-interactively (lookup-key (get-text-property (point) 'keymap) (kbd "r")))
-            (should (equal '(("resume" nil) ("cancel" "run-q") ("edit" "run-q") ("promote" "run-q"))
+            (should (equal '(("resume" nil) ("cancel" "run-q") ("edit" "run-q") ("start" "run-q"))
                            queue-calls))))
       (kill-buffer buffer))))
 

@@ -62,6 +62,12 @@ export function reviewCheckoutFixture(template) {
               insertions: 0, deletions: 0, files: [] }, hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null });
           break;
         case "review.getDiffPreview":
+          if (frame.payload.sourceKind === "branch-range") {
+            assert.deepEqual(frame.payload, { cwd: checkout, sourceKind: "branch-range" });
+            reply({ cwd: checkout, generatedAt: "2026-12-08T00:00:00.000Z", sources: [{ id: "range", title: "Branch",
+              kind: "branch-range", baseRef: "origin/main", headRef: "feature", diff: "since main", diffHash: "test", truncated: false }] });
+            break;
+          }
           assert.deepEqual(frame.payload, { cwd: checkout, sourceKind: "working-tree" });
           reply({ cwd: checkout, generatedAt: "2026-12-08T00:00:00.000Z", sources: [{ id: "work", title: "Uncommitted",
             kind: "working-tree", baseRef: "HEAD", headRef: null, diff: "X".repeat(512 * 1024 - 1) + "🙂" + "Y".repeat(50), diffHash: "test", truncated: false }] });
@@ -86,6 +92,10 @@ export function reviewCheckoutFixture(template) {
         assert.equal(diff.error, undefined, diff.error);
         assert.equal(diff.result.diff.length, 512 * 1024 - 1, "do not cut through a Unicode character");
         assert.equal(diff.result.partial, true);
+        assert.equal(diff.result.base, undefined);
+        const range = await request("review-checkout-diff", { threadId, checkout, base: true });
+        assert.deepEqual(range.result, { diff: "since main", partial: false, base: "origin/main" }, range.error);
+        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature" });
         for (state of ["shared", "dirty", "unknown", "clean"]) {
           reads = [];
           const checked = await call("review-worktree-cleanup");

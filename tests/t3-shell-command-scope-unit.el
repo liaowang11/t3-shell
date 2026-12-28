@@ -16,7 +16,7 @@
     t3-shell-git t3-shell-git-mark t3-shell-git-unmark t3-shell-git-unmark-all t3-shell-git-toggle-marks
     t3-shell-git-diff t3-shell-git-action t3-shell-git-open-pr
     t3-shell-review-work t3-shell-project-scripts t3-shell-terminal t3-shell-browser
-    t3-shell-new-in-project t3-shell-inspect-request-in-shell t3-shell-connections-act-at-point)
+    t3-shell-connections-act-at-point)
   "Commands that only work in particular buffers.")
 
 ;; M-x offers them only where they work, and elsewhere they refuse before prompting.

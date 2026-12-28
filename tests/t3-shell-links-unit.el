@@ -287,7 +287,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
         (t3-shell-links-open "https://app.t3.codes/threads/e2/t2" (lambda (_ f) (setq failure f))))
       (should (t3-shell-links-unit--spin (lambda () failure)))
-      (should (string-match-p "not connected" failure))
+      (should (equal "u2 is not connected.  M-x t3-shell-connections shows why and reconnects" failure))
       (should (= 1 (length (t3-shell-buffers)))))))
 
 (ert-deftest t3-shell-links-prompt-link-opens-an-unsent-draft ()
@@ -350,7 +350,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (setq result nil)
       (t3-shell-links-open "t3-citation://v1/abc" (lambda (pos f) (setq result (or pos f))))
       (should (t3-shell-links-unit--spin (lambda () result)))
-      (should (string-match-p "no longer connected" result)))))
+      (should (equal "u2 is not connected.  M-x t3-shell-connections shows why and reconnects" result)))))
 
 (ert-deftest t3-shell-links-open-at-point-follows-a-sent-reference ()
   (t3-shell-links-unit--with-envs
@@ -365,6 +365,40 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (should (bufferp result))
       (should (eq env2 (t3-shell-session-env (t3-shell-buffer-session result))))
       (should (equal "t2" (t3-shell-session-thread-id (t3-shell-buffer-session result)))))))
+
+(ert-deftest t3-shell-links-viewport-menu-resolves-an-unscoped-link-on-its-own-server ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((t3-shell-links-unit--answers
+            `(("resolve-thread-link" . ,(lambda (e _params)
+                                          (list `((environmentId . ,(t3-shell-env-id e)) (threadId . "other")))))))
+           (shell (t3-shell-links-unit--shell
+                   env2 "t1" (t3-shell-links-unit--projection
+                              '("a1" "assistant_message" (text . "See [related](t3-thread://v1/other)")))))
+           (view (with-current-buffer shell (t3-shell-viewport-view))))
+      (t3-shell-links-unit--goto view "related")
+      (with-current-buffer view
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Open link or reference at point")))
+          (call-interactively (key-binding (kbd "C-c C-w")))))
+      (let ((opened (t3-shell-links-unit--spin (lambda () (or (t3-shell-find-session env "other")
+                                                             (t3-shell-find-session env2 "other"))))))
+        (should opened)
+        (should (eq env2 (t3-shell-session-env opened)))))))
+
+(ert-deftest t3-shell-links-viewport-menu-opens-the-prompts-sent-reference ()
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((shell (t3-shell-links-unit--shell
+                   env "t1" (t3-shell-links-unit--projection
+                             '("u1" "user_message" (text . "See [Source](t3-context://v1/thread/c1)")
+                               (context (records ((kind . "thread") (contextId . "c1") (label . "Source")
+                                                  (environmentId . "e2") (threadId . "t2"))))))))
+           (view (with-current-buffer shell (t3-shell-viewport-view))))
+      (t3-shell-links-unit--goto view "See")
+      (with-current-buffer view
+        (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Open link or reference at point")))
+          (call-interactively (key-binding (kbd "C-c C-w")))))
+      (should (t3-shell-find-session env2 "t2")))))
 
 (ert-deftest t3-shell-links-open-at-point-reads-a-written-link ()
   (with-temp-buffer
@@ -1042,7 +1076,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
     (set-mark (point-min)) (goto-char (point-max)) (activate-mark)
     (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Prompted")))
               ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Prompted"))))
-      (dolist (command '(t3-shell-links-menu t3-shell-links-quote t3-shell-links-reply t3-shell-links-yank
+      (dolist (command '(t3-shell-links-menu t3-shell-links-copy t3-shell-links-quote t3-shell-links-reply t3-shell-links-yank
                          t3-shell-links-copy-message t3-shell-links-copy-thread-link
                          t3-shell-links-copy-transcript t3-shell-links-copy-prompt-link))
         (should (command-modes command))
@@ -1097,5 +1131,64 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
           (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "")))
             (should (equal "Nothing chosen" (cadr (should-error (t3-shell-links-menu) :type 'user-error))))
             (should (equal "Nothing chosen" (cadr (should-error (t3-shell-links-open-at-point) :type 'user-error))))))))))
+
+(ert-deftest t3-shell-links-org-errors-use-the-server-remedy-even-for-unknown-ids ()
+  (t3-shell-links-unit--with-envs
+    (setf (t3-shell-env-state env2) 'disconnected)
+    (with-temp-buffer
+      (use-local-map (make-sparse-keymap))
+      (local-set-key (kbd "C-c @") #'t3-shell-connections)
+      (should (equal (cadr (should-error (t3-shell-not-connected env2) :type 'user-error))
+                     (cadr (should-error (t3-shell-links-org-follow "t?env=e2") :type 'user-error))))
+      (should (equal "e7 is not connected.  C-c @ shows why and reconnects"
+                     (cadr (should-error (t3-shell-links-org-follow "t?env=e7") :type 'user-error)))))
+    (should-not requests)))
+
+(ert-deftest t3-shell-links-copy-uses-the-threads-checkout-in-either-editor ()
+  (require 't3-shell-actions)
+  (require 't3-shell-viewport)
+  (t3-shell-links-unit--with-envs
+    (let* ((projection (copy-tree (t3-shell-links-unit--projection)))
+           (shell (t3-shell-links-unit--shell env "t1" projection))
+           (thread (alist-get 'thread projection))
+           (t3-shell-links-unit--answers '(("thread-link" . (((text . "link") (html . "reference"))))))
+           (choice "Thread ID"))
+      (setf (alist-get 'branch thread) "topic" (alist-get 'worktreePath thread) "/trees/topic"
+            (alist-get 'thread projection) thread)
+      (with-current-buffer shell (setq t3-shell--branch "main"))
+      (save-window-excursion
+        (switch-to-buffer shell)
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt table &rest _)
+                     (if (equal prompt "T3 Actions: ")
+                         (progn (should (member "Copy…" (all-completions "" table))) "Copy…")
+                       (should (equal "Copy: " prompt))
+                       (should (member choice (all-completions "" table))) choice))))
+          (dolist (page (list #'ignore #'t3-shell-viewport-view #'t3-shell-viewport-reply))
+            (funcall page)
+            (dolist (pair '(("Thread ID" . "t1") ("Branch" . "topic") ("Checkout path" . "/trees/topic")))
+              (setq choice (car pair))
+              (t3-shell-actions)
+              (should (equal (cdr pair) (current-kill 0)))))
+          (should-not (t3-shell-links-unit--request requests "thread-link"))
+          (setf (alist-get 'worktreePath thread) nil)
+          (setq choice "Branch")
+          (t3-shell-links-copy)
+          (should (equal "main" (current-kill 0)))
+          (setq choice "Thread link")
+          (t3-shell-links-copy)
+          (should (equal "link" (current-kill 0)))
+          (should (equal "reference" (get-text-property 0 't3-shell-links-html (current-kill 0)))))))))
+
+(ert-deftest t3-shell-links-copy-omits-unknown-values-and-rejects-a-new-server ()
+  (t3-shell-links-unit--with-envs
+    (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt table &rest _)
+                   (should (equal '("Thread link" "Thread ID") (all-completions "" table)))
+                   (setf (t3-shell-env-id env) "other") "Thread link")))
+        (should-error (t3-shell-links-copy) :type 'user-error))
+      (should-not requests)
+      (should-not kill-ring))))
 
 ;;; t3-shell-links-unit.el ends here

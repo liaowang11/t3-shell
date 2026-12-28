@@ -141,6 +141,7 @@ Thread and connection:
   \"session-restored\"     the thread is open, also after a reconnect
   \"title-changed\"        :title
   \"shelf-changed\"        :shelf
+  \"branch-changed\"       :branch in the project checkout
   \"notices-changed\"      the thread moves, or its background work changed
   \"thread-deleted\"       :message
   \"clean-up\"             the session is closed
@@ -716,6 +717,15 @@ A thread whose subagents or awaited threads do the work is not in a long step."
   "SESSION's current row."
   (t3-shell-row (t3-shell-session-env session) (t3-shell-session-thread-id session)))
 
+(defun t3-shell-session-shelf (session)
+  "Where SESSION's thread is kept, such as \"settled\" or \"pinned\", or nil.
+T3 lists only the newest settled threads; ask any other thread itself."
+  (if-let* ((row (t3-shell-session-row session))) (alist-get 'shelf row)
+    (let ((thread (t3-shell-session-thread session)))
+      (cond ((t3-shell-string (alist-get 'archivedAt thread)) "archive")
+            ((t3-shell-string (alist-get 'pinnedAt thread)) "pinned")
+            ((t3-shell-string (alist-get 'settledAt thread)) "settled")))))
+
 (defun t3-shell--set-status (session status kind)
   (let ((before (t3-shell-session-status session))
         (before-kind (t3-shell-session-blocked-kind session)))
@@ -740,7 +750,7 @@ A thread whose subagents or awaited threads do the work is not in a long step."
     (t3-shell--emit "title-changed" session (list :title (alist-get 'title after))))
   (when (and before (not (equal (alist-get 'shelf before) (alist-get 'shelf after))))
     (t3-shell--emit "shelf-changed" session (list :shelf (alist-get 'shelf after))))
-  (unless (seq-every-p (lambda (key) (equal (alist-get key before) (alist-get key after))) '(handoff linkOrigin pendingBackgroundTasks))
+  (unless (seq-every-p (lambda (key) (equal (alist-get key before) (alist-get key after))) '(handoff linkOrigin pendingBackgroundTasks snoozedUntil))
     (t3-shell--emit "notices-changed" session)))
 
 ;;;; Sessions
@@ -830,25 +840,50 @@ A close queued while offline reaches the helper only after replay."
         (cl-pushnew id (gethash env t3-shell--closes-after-reconnect) :test #'equal))))
   (t3-shell--emit "clean-up" session))
 
+(defun t3-shell--require-thread-id (session)
+  "Return SESSION's thread ID or explain how to start its unsent draft."
+  (or (t3-shell-session-thread-id session)
+      (user-error "This draft is not a thread yet.  Send its first prompt first")))
+
+(defun t3-shell--not-connected (&optional server)
+  "Explain how to connect SERVER, an environment, ID or URL, for callbacks."
+  (let ((env (if (stringp server) (t3-shell-env-by-id server) server)))
+    (concat (if server (format "%s is not connected" (if env (t3-shell-env-display-label env) server))
+              "No T3 server is connected")
+            (substitute-command-keys ".  \\[t3-shell-connections] shows why and reconnects"))))
+
+(defun t3-shell-not-connected (&optional server)
+  "Signal that SERVER cannot take a command now, and say what to do."
+  (user-error "%s" (t3-shell--not-connected server)))
+
 (defun t3-shell-thread-call (env thread-id method &optional params callback)
   "Call thread METHOD on ENV for THREAD-ID with PARAMS; no open buffer is needed.
 For row-level actions (thread-organize, thread-link, search) from lists and
 pickers. CALLBACK gets (RESULT FAILURE); without one, a failure is reported as
 a message."
   (unless (t3-shell-env-ready-p env)
-    (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
+    (t3-shell-not-connected env))
   (t3-shell-request env method `((threadId . ,thread-id) ,@params)
                     (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
 
-(defun t3-shell-session-call (session method &optional params callback)
-  "Call thread METHOD for SESSION with PARAMS plus its threadId."
-  (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+(defun t3-shell-session-check-owner (session)
+  "Return SESSION's server unless a different one took over its address."
   (let ((env (t3-shell-session-env session)))
-    (unless (t3-shell-env-ready-p env)
-      (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
     (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
                (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
-      (user-error "This thread belongs to a different T3 environment at %s" (t3-shell-env-url env)))
+      (user-error "A different T3 server now answers at %s.  Connect to this thread's own server" (t3-shell-env-url env)))
+    env))
+
+(defun t3-shell-session-check-server (session)
+  "Return SESSION's server; signal a `user-error' unless it can take a command."
+  (let ((env (t3-shell-session-check-owner session)))
+    (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
+    env))
+
+(defun t3-shell-session-call (session method &optional params callback)
+  "Call thread METHOD for SESSION with PARAMS plus its threadId."
+  (t3-shell--require-thread-id session)
+  (let ((env (t3-shell-session-check-server session)))
     (t3-shell-request env method
                       `((threadId . ,(t3-shell-session-thread-id session)) ,@params)
                       (or callback (lambda (_result failure) (when failure (message "T3: %s" failure)))))))
@@ -986,7 +1021,7 @@ Its thread was deleted."
           ;; Its own server may be back after the next reconnect.
           (setf (t3-shell-session-lost session) (or (t3-shell-session-opened session) (t3-shell-session-lost session))
                 (t3-shell-session-opened session) nil
-                (t3-shell-session-failure session) "A different T3 environment now answers at this URL.")
+                (t3-shell-session-failure session) "A different T3 server now answers at this URL.")
           (t3-shell--emit "error" session (list :message (t3-shell-session-failure session))))
          ;; A restarted helper holds no subscriptions (a reconnected one replays its own), and a
          ;; stream that broke with the socket is gone: reopen once per connect generation.

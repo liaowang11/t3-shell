@@ -355,7 +355,8 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
     (let ((buffer (t3-shell-recall-unit--queue-shell (car envs))))
       (with-current-buffer buffer
         (let ((candidates (t3-shell-queue--candidates (t3-shell-buffer-session buffer))))
-          (should (equal '("1. first queued" "2. second queued" "3. third queued" "[Resume queue]" "[Remove all]")
+          ;; A held flag does not make a queue resumable during a run.
+          (should (equal '("1. first queued" "2. second queued" "3. third queued" "[Remove all]")
                          (mapcar #'substring-no-properties candidates)))
           (setq t3-shell-queue--buffer buffer)
           (should (equal "held · fresh session · 1 file"
@@ -368,7 +369,8 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
   (t3-shell-recall-unit--with-envs '("a")
     (let ((buffer (t3-shell-recall-unit--queue-shell (car envs))))
       (with-current-buffer buffer
-        (cl-letf (((symbol-function 'completing-read)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (question) (should (equal "Remove “second queued”? " question))))
+                  ((symbol-function 'completing-read)
                    (lambda (prompt table &rest _)
                      (if (string-prefix-p "Action" prompt) "remove"
                        (seq-find (lambda (c) (string-prefix-p "2." c)) (all-completions "" table))))))
@@ -390,6 +392,62 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         ;; A run that already left the queue is refused before any request.
         (setq requests nil)
         (should-error (t3-shell-queue-act buffer "r0" 'start) :type 'user-error)
+        (should-not requests)))))
+
+(ert-deftest t3-shell-queue-offers-only-the-current-delivery-action ()
+  (t3-shell-recall-unit--with-envs '("a")
+    (let* ((buffer (t3-shell-recall-unit--queue-shell (car envs)))
+           (session (t3-shell-buffer-session buffer))
+           (projection (t3-shell-session-projection session))
+           (runs (append (alist-get 'runs projection) nil))
+           prompts actions)
+      (with-current-buffer buffer
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (prompt table &rest _)
+                     (if (string-prefix-p "Action" prompt)
+                         (progn (setq actions (all-completions "" table)) (or (car (member "start" actions)) (signal 'quit nil)))
+                       (setq prompts (all-completions "" table)) (cadr prompts)))))
+          ;; The projection, not the thread list, identifies the active turn.
+          (setf (alist-get 'runs projection) (cdr runs) (t3-shell-session-status session) 'working)
+          (t3-shell-queue)
+          (should (member "[Resume queue]" prompts))
+          (should (equal '("edit" "start" "view" "remove") actions))
+          (should (eq #'t3-shell-queue-embark-start (lookup-key t3-shell-queue-embark-map "s")))
+          (should (equal '(("a" "start-queued-prompt" ((threadId . "t1") (runId . "r2")))) requests))
+          (setq requests nil)
+          (setf (alist-get 'runs projection) runs (t3-shell-session-status session) 'done)
+          (should (eq 'quit (condition-case nil (t3-shell-queue) (quit 'quit))))
+          (should-not (member "[Resume queue]" prompts))
+          (should (equal '("edit" "steer" "view" "remove") actions))
+          (should (eq #'t3-shell-queue-embark-steer (lookup-key t3-shell-queue-embark-map "s")))
+          (should-error (t3-shell-queue-act buffer "r2" 'start) :type 'user-error)
+          (setf (alist-get 'runs projection) (cdr runs)
+                (alist-get 'thread projection) '((id . "t1") (archivedAt . "2026-01-02")))
+          (should (eq 'quit (condition-case nil (t3-shell-queue) (quit 'quit))))
+          (should (equal '("edit" "view" "remove") actions))
+          (should-not (lookup-key t3-shell-queue-embark-map "s"))
+          (should-not (member "[Resume queue]" prompts))
+          (should-not requests))))))
+
+(ert-deftest t3-shell-queue-removal-confirms-the-selected-prompt-and-rechecks-it ()
+  (t3-shell-recall-unit--with-envs '("a")
+    (let* ((buffer (t3-shell-recall-unit--queue-shell (car envs)))
+           (session (t3-shell-buffer-session buffer))
+           (candidates (t3-shell-queue--candidates session))
+           (t3-shell-queue--buffer buffer) asked change)
+      (cl-letf (((symbol-function 'y-or-n-p)
+                 (lambda (prompt)
+                   (push prompt asked)
+                   (when change
+                     (setf (alist-get 'messages (t3-shell-session-projection session))
+                           [((id . "m1") (text . "a replacement"))])
+                     t))))
+        (t3-shell-queue-act buffer "r1" 'remove)
+        (t3-shell-queue-embark-remove (car candidates))
+        (should (equal '("Remove “first queued …”? " "Remove “first queued …”? ") asked))
+        (should-not requests)
+        (setq change t)
+        (should-error (t3-shell-queue-act buffer "r1" 'remove) :type 'user-error)
         (should-not requests)))))
 
 ;;;; Program status
@@ -740,19 +798,20 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         (should-error (call-interactively command) :type 'user-error))))
   (with-temp-buffer
     (t3-shell-mode)
-    (setq t3-shell--find-state '(:query "needle" :index 0 :total 2))
+    (setq t3-shell--session (t3-shell-session--make :thread-id "t1" :env (t3-shell-env--make :url "unit"))
+          t3-shell--find-state '(:query "needle" :index 0 :total 2))
     (let (asked)
       (cl-letf (((symbol-function 'read-string)
                  (lambda (prompt _init hist default &rest _) (setq asked (list prompt hist default)) default)))
         ;; The interactive spec alone: the arguments `t3-shell-find' would get.
         (should (equal '("needle") (eval (cadr (interactive-form 't3-shell-find)) t))))
-      (should (equal '("Find in thread (default needle): " t3-shell-find-history "needle") asked)))))
+      (should (equal '("Search (default needle): " t3-shell-find-history "needle") asked)))))
 
 (ert-deftest t3-shell-recall-query-has-a-history ()
-  (let (hist)
-    (cl-letf (((symbol-function 'read-string) (lambda (_prompt _init history &rest _) (setq hist history) "q")))
+  (let (asked)
+    (cl-letf (((symbol-function 'read-string) (lambda (prompt _init history &rest _) (setq asked (list prompt history)) "q")))
       (should (equal '("q" nil) (t3-shell-recall--read-query))))
-    (should (eq 't3-shell-recall-history hist))))
+    (should (equal '("Search all threads: " t3-shell-recall-history) asked))))
 
 (ert-deftest t3-shell-recall-reader-refresh-keeps-the-place ()
   (t3-shell-recall-unit--with-reader

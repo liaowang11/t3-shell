@@ -262,7 +262,9 @@
     commands))
 
 (ert-deftest t3-shell-lifecycle-thread-commands-refuse-other-buffers-before-asking ()
-  (let ((commands (t3-lifecycle-unit--own-thread-commands)))
+  ;; Undo is about what you just did, in whatever buffer that left you; next and previous go to a thread.
+  (let ((commands (seq-difference (t3-lifecycle-unit--own-thread-commands)
+                                  '(t3-shell-undo t3-shell-next-thread t3-shell-previous-thread))))
     (should (memq 't3-shell-create-branch commands))
     (dolist (command commands)
       (dolist (mode '(t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
@@ -298,18 +300,77 @@
       (should-error (t3-shell-lifecycle--read-worktree-strategy env "p") :type 'user-error))))
 
 (ert-deftest t3-shell-lifecycle-archive-messages-name-the-thread ()
-  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit") "t1"))
+  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit" :state 'connected) "t1"))
          (buffer (t3-shell--session-buffer session))
          said)
     (setf (t3-shell-session-projection session) '((thread (id . "t1") (title . "Old work"))))
     (unwind-protect
         (with-current-buffer buffer
           (cl-letf (((symbol-function 't3-shell-session-call) (lambda (_s _m _p callback) (funcall callback nil nil)))
+                    ((symbol-function 't3-shell-thread-call) (lambda (_e _i _m _p callback) (funcall callback nil nil)))
                     ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
             (t3-shell-archive)
             (t3-shell-unarchive)
-            (should (equal '("Archived “Old work”" "Restored “Old work”") (reverse said)))))
+            (should (string-prefix-p "Archived “Old work”" (car (last said))))
+            (should (equal "Unarchived “Old work”" (car said)))))
       (kill-buffer buffer))))
+
+(ert-deftest t3-shell-lifecycle-show-archived-rechecks-the-server-after-completion ()
+  (let ((env (t3-shell-env--make :url "one" :id "first" :state 'connected)) opened)
+    (cl-letf (((symbol-function 't3-shell-lifecycle-archived-rows) (lambda (&rest _) '(((id . "a") (title . "Old")))))
+              ((symbol-function 'completing-read)
+               (lambda (_prompt choices &rest _) (setf (t3-shell-env-id env) "second") (caar choices)))
+              ((symbol-function 't3-shell-open-thread) (lambda (&rest args) (push args opened))))
+      (should-error (t3-shell-show-archived env) :type 'user-error)
+      (should-not opened))))
+
+(ert-deftest t3-shell-lifecycle-plan-export-does-not-follow-a-new-row-or-server ()
+  (dolist (change '(row server))
+    (let* ((t3-shell--sessions nil)
+           (env (t3-shell-env--make :url "one" :id "first" :state 'connected))
+           (session (t3-shell-make-session env "t1"))
+           (shell (t3-shell--session-buffer session))
+           (t3-shell-row-override '((sourceThreadId . "t1") (item (type . "proposed_plan") (id . "old")))) calls)
+      (unwind-protect
+          (with-current-buffer shell
+            (cl-letf (((symbol-function 'completing-read)
+                       (lambda (&rest _)
+                         (if (eq change 'row) (setq t3-shell-row-override '((sourceThreadId . "t1") (item (type . "proposed_plan") (id . "new"))))
+                           (setf (t3-shell-env-id env) "other"))
+                         "Copy to clipboard"))
+                      ((symbol-function 't3-shell-request) (lambda (_env method params &rest _) (push (cons method params) calls))))
+              (should-error (call-interactively #'t3-shell-export-plan) :type 'user-error)
+              (should-not calls)))
+        (kill-buffer shell)))))
+
+(ert-deftest t3-shell-lifecycle-drafts-cannot-inherit-a-replacement-server ()
+  (let* ((t3-shell--sessions nil) (env (t3-shell-env--make :url "unit" :id "first" :state 'connected))
+         (session (t3-shell-make-session env "t1")) (shell (t3-shell--session-buffer session)) opened)
+    (unwind-protect
+        (with-current-buffer shell
+          (setf (t3-shell-session-projection session) '((thread (id . "t1") (projectId . "p1") (branch . "topic")))
+                (t3-shell-env-id env) "second")
+          (cl-letf (((symbol-function 't3-shell-new) (lambda (&rest args) (push args opened))))
+            (should-error (t3-shell-new-on-branch) :type 'user-error)
+            (should-error (t3-shell-side-chat) :type 'user-error)
+            (should-not opened)))
+      (kill-buffer shell))))
+
+(ert-deftest t3-shell-lifecycle-side-chat-picker-rechecks-the-server-after-completion ()
+  (let* ((t3-shell--sessions nil) (env (t3-shell-env--make :url "unit" :id "first" :state 'connected))
+         (session (t3-shell-make-session env "t1")) (shell (t3-shell--session-buffer session)) opened)
+    (unwind-protect
+        (with-current-buffer shell
+          (cl-letf (((symbol-function 't3-shell--continue-later) #'funcall)
+                    ((symbol-function 't3-shell-request)
+                     (lambda (_env method _params reply &rest _)
+                       (should (equal "side-chat-list" method)) (funcall reply '(((threadId . "a") (title . "Side"))) nil)))
+                    ((symbol-function 'completing-read)
+                     (lambda (_prompt choices &rest _) (setf (t3-shell-env-id env) "second") (caar choices)))
+                    ((symbol-function 't3-shell-open-thread) (lambda (&rest args) (push args opened))))
+            (should-error (t3-shell-side-chats) :type 'user-error)
+            (should-not opened)))
+      (kill-buffer shell))))
 
 (ert-deftest t3-shell-lifecycle-show-archived-uses-the-buffer-server ()
   (let* ((one (t3-shell-env--make :url "one" :state 'connected))

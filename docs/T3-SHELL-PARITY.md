@@ -27,6 +27,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | --- | --- | --- |
 | Inbox, named groups and Working | Sidebar ERT, helper fixture | Pinned threads come first. Snoozed and Settled start folded. Jump by key restores a side window it borrowed. Groups sync when enabled on T3. Group actions can span hosts. Ungroup asks first. Switch to separate Needs input and Completed sections with `V`. |
 | Settled and project counts | Sidebar and projects ERT, `shell-projects` | Counts include unloaded history. Settled combines hosts by settlement time and pages by parent, first ten and then 25 at a time. |
+| Put a thread away while reading it | Organize ERT, `shell-sidebar` | Settle, snooze, pin, mark unread, group and auto-settle work in the shell and viewport. As on the web, the next thread that is not put away takes its place, or a draft in the project; archive and delete stay in the project. Undo is offered while T3 can do it. |
 | Child rows and subagents | Sidebar and child attention ERT, `shell-subagent-attention`, `shell-delegated-attention` | Children start hidden. `TAB` toggles one family. The details panel can inspect children on their own hosts and stop an individual running agent. |
 | Thread details and usage | Shell and usage ERT, helper fixture | `C-c C-i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
 | Pull requests and issues | Forge ERT, helper fixture, `shell-issues` | Browse, filter, comment and change state. Merges require the reviewed head. Available actions depend on the tracker and server permissions. |
@@ -35,12 +36,12 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
 | Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. Installing a provider, and a sign-in that needs a terminal, stay in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
-| Usage limit | Limit ERT, `shell-limit` | A card shows the reset time and resumes or snoozes the thread. |
+| Usage limit | Limit and viewport parity ERT, `shell-limit` | The shell and latest reading page show the reset time and offer to resume or snooze the thread. |
 | Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
 | Launch defaults and project list | Destination ERT, `shell-server-config`, `shell-lifecycle-branches` | A draft follows T3's model, access, checkout and origin defaults. An explicit project checkout overrides a worktree default. A branch change finishes before the first send. |
 | Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |
-| Reading in the viewport | Viewport and kept-draft ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. Steers stay with their turn. Switching editors keeps the whole prompt, attachments and hidden draft. A refused follow-up leaves the shell draft intact. |
-| Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Emacs-only. Desktop notifications were not sent in a test. |
+| Reading in the viewport | Viewport and kept-draft ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. Steers stay with their turn. Switching editors keeps the whole prompt, attachments and hidden draft. A failed send or follow-up restores into an empty draft. With other input in either editor, including a parked draft, history or queue edit, `C-c M-s` recovers the failed message separately. |
+| Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Staging editor context brings the whole draft to the shell. Diff comments join an open compose page. Desktop notifications were not sent in a test. |
 
 ## Shell buffer (M2)
 
@@ -55,7 +56,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Paged history, Earlier messages | shell-conversation | 03 | done | pair checked: same thread; the Emacs shot shows the paged-in head, the web shot the tail |
 | Live command output (`C-c C-u`, stock's item-inspector output panel) | shell-output | 01–02 | done-unpaired | a buffer follows the server stream while the command runs ("Command running" → "Command finished"); killing it unsubscribes; stock shows it inside the inspector pane |
 | Results of finished tools, loaded when opened; pictures in them | shell-output, shell-file-approval | output 03–06; file-approval 02 | done-unpaired | T3 streams tools without output or diff (`outputOmitted`); opening the row in the shell or the viewport asks for the item, as stock's inspector does |
-| Reviewing a change before and after it is made | shell-file-approval | 01–03 | done-unpaired | an ACP agent's diff in the request view, "no diff" for Codex, allow and decline; the turn's diff: `RET` to the local, mapped or T3-served file, `c` for a comment in the draft |
+| Reviewing a change before and after it is made | shell-file-approval | 01–03 | done-unpaired | approval shows an ACP agent's diff and, from T3 0.1.18, Codex's diff. Allow or decline. In the turn's diff, `RET` opens the local, mapped or T3-served file and `c` adds a comment to the draft. |
 | Copy code, Copy table (Markdown or CSV; `C-c M-c`) | shell-two-threads, ERT | — | done-unpaired | stock's buttons on code blocks and tables; the web shot shows the same blocks (03-markdown) |
 | Open a sent attachment | shell-compose | — | done-unpaired | RET or a click on the sent file opens T3's minted download link (served file checked); stock also previews inline |
 | Copy path on a thread row (sidebar `w`) | ERT | — | done-unpaired | worktree path, else the project root, as stock's thread menu |
@@ -66,7 +67,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Provider retries, compaction, an unanswered stop (Force stop), MCP sign-in, model changes, background work | shell-provider-errors, shell-mcp-sign-in, ERT, helper fixture | — | done-unpaired | the real `claude` with a scripted API retries, fails, compacts, freezes and signs in to an MCP server; Force stop was tried by hand with a frozen Codex; model changes and background work are rendered from the fields T3 sends |
 | Question rules: options only, optional, a minimum, a suggested answer, previews | ERT, helper fixture | — | done-unpaired | none of several is a choice of its own, so a stray RET does not send it |
 | Option pickers hide Ultrathink and the Plan agent (`C-c C-t`, `C-c C-s`) | ERT | — | done-unpaired | stock selectableProviderOptionChoices and withoutPlanAgentOption; Ultrathink is typed in the prompt |
-| A draft never launches on a replaced environment | ERT | — | done-unpaired | the draft records its environment id; a different server at the same URL is refused and the prompt kept |
+| A draft never launches on a replaced environment | ERT | — | done-unpaired | recheck the server after choosing a project or checkout and after typing a dispatch. Refuse a replacement at the same URL and keep the prompt. |
 | Elapsed-time line, model/mode display names | shell-conversation, shell-approvals, ERT | — | done | "Worked for" (tool turns only), "You stopped after", live "Working for Ns" also while blocked; `Opus 5.5 Medium`, Supervised/Auto-accept edits/Auto/Full access |
 
 ## Composition (M2)
@@ -87,12 +88,12 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Fork (latest, at point), merge back, fork row | shell-lifecycle | 01 | done | fork row shows the item title ("Forked from conversation"), as stock; stock's source thread has no row for the fork; Lineage panel ≈ `C-c C-x p` |
 | Side chat (`/side`, draft, mentions, references, attachment, refusals) | shell-lifecycle | 02, 04 | done | 04 Emacs-only (stock shows a toast); `C-c C-x M` puts a summary in the parent's draft (no stock equivalent) |
 | Worktree and scratch drafts, branch picker (existing, remote, linked worktree, create, remote base) | shell-lifecycle, shell-lifecycle-branches | 03, 07; branches 01–04 | done | draft shots Emacs-only (stock drafts have no route to shoot) |
-| Rename, archive/restore, delete (+ shared and last worktree, declined) | shell-lifecycle, shell-lifecycle-branches | 06 | done | header shows "archived"; 06 pair is weak (the Emacs archived list is a minibuffer prompt, asserted not shot; web side is Settings › Archive) |
+| Rename, archive/restore, delete (+ shared and last worktree, declined) | shell-lifecycle, shell-lifecycle-branches | 06 | done | an archived thread ends with a notice and Unarchive; 06 pair is weak (the Emacs archived list is a minibuffer prompt, asserted not shot; web side is Settings › Archive) |
 | Regenerate title | shell-lifecycle | 05 | done | |
 | Rewind (cancel, keep, restore files, attachments, references, paged) | shell-lifecycle-rewind | 01, 02 | done | recalled prompt lives in the Emacs input, by design |
 | Checkpoint patch, plan export (incl. paged plan) | shell-lifecycle-exports | 01, 02, 03 | done | 03 Emacs-only; plan export from a fork untested |
 | Several servers | shell-environments | 01 | done | each checkout's M-x t3-shell picks its own server; header names the server ("@ second") when several are connected; replies and renames stay on their server. Pair shows the first server only: the harness web client is paired with one server, and web-screens cannot submit stock's Add environment dialog (its text click hits the trigger behind the modal) |
-| Reconnect | shell-reconnect, ERT | 00–02 | done | helper killed and server restarted: the env retries by itself (`t3-shell-reconnect-delays`; `t3-shell-reconnect-now` ≈ Retry now), the open shell's thread reopens and resyncs (a turn and a rename made elsewhere while cut off appear), row data and the sidebar refresh; a prompt typed while disconnected is refused and kept, as stock ("Not connected: message not sent"). The shell says `⚡ ENV is reconnecting: REASON (M-x t3-shell-reconnect-now retries now)` and its header `⟳ reconnecting`, as stock's "ENV is reconnecting" banner with Retry now. Helper-kill phase Emacs-only |
+| Reconnect | shell-reconnect, ERT | 00–02 | done | helper killed and server restarted: the env retries by itself (`t3-shell-reconnect-delays`; `t3-shell-reconnect-now` ≈ Retry now), the open shell's thread reopens and resyncs (a turn and a rename made elsewhere while cut off appear), row data and the sidebar refresh; a prompt typed while disconnected is refused and kept. The refusal names the server and `M-x t3-shell-connections`. The shell says `⚡ ENV is reconnecting: REASON (M-x t3-shell-reconnect-now retries now)` and its header `⟳ reconnecting`, as stock's "ENV is reconnecting" banner with Retry now. Helper-kill phase Emacs-only |
 | Stashed prompts (stock composer stash, Mod+S) | shell-stash, ERT | 01, 02 | done | `C-c M-s` stashes the prompt with its mentions, references and attachment copies (20 entries, kept on disk); on an empty prompt it restores into any shell and takes the entry out, as stock. A T3 Shell draft itself is its buffer |
 | Picker: Show archived | shell-lifecycle, shell-switch-resume | 06 | done | `t3-shell-show-archived`; the `t3-shell` picker lists archived threads through "Show archived threads…" |
 
@@ -100,7 +101,8 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 | Feature | Scenario / test | Shots | Status | Note |
 | --- | --- | --- | --- | --- |
-| View/compose pages, one per interaction | shell-viewport, ERT | 01–05 | done | Emacs-only surface (agent-shell viewport); not ported: minibuffer quick replies, traffic/log views |
+| View/compose pages, one per interaction | shell-viewport, shell-viewport-reading, ERT | 01–05 | done | `F` follows up from the minibuffer. The latest page shows thread notices and elapsed time. The composer names the action on a waiting request. |
+| Shared keys and Actions | Viewport parity, child attention, links and actions ERT | — | done-unpaired | Search and copy use the visible message or thread. `C-c C-c` on a permission uses the card's own choices and server. `C-c C-a` from compose keeps the draft. `C-c M-s` restores the thread's saved entry by default. |
 
 ## Switcher, links, Consult (M5)
 
@@ -145,9 +147,9 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 | Feature | Scenario / test | Shots | Status | Note |
 | --- | --- | --- | --- | --- |
-| Recall across servers, prompt recall, reader view | shell-recall, shell-recall-servers | shell-recall-servers 01, 02 | done | reader: whole server transcript, clean view, n/p N/P ] [, Markdown export on demand; stock steps between matches in a thread, T3 Shell lands on the first |
-| Queue picker | shell-recall, shell-queue-held | shell-queue-held 01, 02 | done | held queue, [Resume queue], [Remove all] on stock |
-| Queue reorder | — | — | out | stock's client never sends `queued-run.reorder` |
+| Recall across servers, prompt recall, reader view | shell-recall, shell-recall-servers | shell-recall-servers 01, 02 | done | reader: whole server transcript, clean view, n/p N/P ] [, Markdown export on demand; `C-c /` finds a message in a shell or view page, with next and previous match commands |
+| Queue picker | shell-recall, shell-queue-held, ERT | shell-queue-held 01, 02 | done | Start when idle, Steer during a turn. Removing one or all asks first. Resume queue starts a held queue in order. |
+| Queue reorder | — | — | gap | The 0.1.18 nightly web client offers moves in `QueuedRunsControl.tsx`. The helper has no reorder action. |
 | Program status (OSC 7501) | shell-recall, shell-recall-status | shell-recall-status 01, 02 | done | blocked (permission) and error on stock; question-blocked untested (fake provider); Rex terminal itself not run |
 | Resume annotations in the `t3-shell` picker | shell-switch-resume, ERT | shell-switch-resume 01 | done | Live/Resumable · provider · model · first message · age; archived threads inline |
 

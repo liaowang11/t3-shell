@@ -38,6 +38,18 @@
 (declare-function t3-shell-checkouts "t3-shell")
 (declare-function t3-shell--session-checkout "t3-shell")
 (declare-function t3-shell--destination-place "t3-shell")
+(declare-function t3-shell-sidebar--forward-plan "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--show-neighbour "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--go-forward "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-settle "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-snooze "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-pin "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-mark-unread "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-auto-settle "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-archive "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--undo "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-group-threads "t3-shell-groups")
+(defvar t3-shell-sidebar--menu-entry)
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
 (defvar t3-shell--launch-options)
@@ -53,11 +65,12 @@
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
            (bound-and-true-p t3-shell-viewport--session))
       t3-shell--session
-      (user-error "Not in a T3 shell or viewport")))
+      (t3-shell--need-shell)))
 
 (defun t3-shell-lifecycle--live-session ()
   (let ((session (t3-shell-lifecycle--session)))
-    (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+    (t3-shell--require-thread-id session)
+    (t3-shell-session-check-owner session)
     session))
 
 (defvar t3-shell-row-override nil
@@ -182,7 +195,7 @@ toast does; nothing is sent and the prompt stays."
                                                                (alist-get 'threadId row)))
                                            rows))
                           (id (cdr (assoc (t3-shell-read-choice "Side chat: " choices) choices))))
-                     (t3-shell-open-thread (t3-shell-session-env session) id t))))))))))
+                     (t3-shell-open-thread (t3-shell-session-check-server session) id t))))))))))
 
 (defun t3-shell-parent ()
   "Open the thread this side chat, subagent or fork came from.
@@ -354,37 +367,126 @@ The sidebar and the shell ask with the same words."
   (t3-shell-session-call (t3-shell-lifecycle--live-session) "thread-organize" '((action . "regenerate-title"))
                          (lambda (_r failure) (if failure (message "T3: %s" failure) (message "T3 is retitling the thread")))))
 
-(defun t3-shell-archive ()
-  "Archive this thread; \\[t3-shell-unarchive] brings it back."
-  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+(defun t3-shell-organize-thread (env id command &rest args)
+  "Call sidebar COMMAND with ARGS on thread ID of ENV, whatever is marked there."
+  (require 't3-shell-sidebar)
+  (let ((t3-shell-sidebar--menu-entry
+         (cons env (or (t3-shell-row env id)
+                       (let ((session (t3-shell-find-session env id)))
+                         `((id . ,id) (shelf . ,(and session (t3-shell-session-shelf session)))
+                           (title . ,(and session (t3-shell-session-title session)))
+                           (projectId . ,(and session (t3-shell-session-project-id session)))))))))
+    (apply command args)))
+
+(defun t3-shell-lifecycle--organize (command)
+  "Call sidebar COMMAND on the thread of this shell or viewport."
   (let ((session (t3-shell-lifecycle--live-session)))
-    (t3-shell-session-call session "thread-organize" '((action . "archive"))
-                           (lambda (_r failure)
-                             (if failure (message "T3: %s" failure)
-                               (message "Archived “%s”" (t3-shell-session-title session)))))))
+    (t3-shell-session-check-server session)
+    (t3-shell-organize-thread (t3-shell-session-env session) (t3-shell-session-thread-id session) command)))
+
+;;;###autoload
+(defun t3-shell-next-thread ()
+  "Show the next open thread in the sidebar's order, in this window.
+Settled and snoozed threads are left out.  After the last one comes the first."
+  (interactive)
+  (require 't3-shell-sidebar)
+  (t3-shell-sidebar--show-neighbour nil))
+
+;;;###autoload
+(defun t3-shell-previous-thread ()
+  "Show the open thread before this one, as `t3-shell-next-thread' does."
+  (interactive)
+  (require 't3-shell-sidebar)
+  (t3-shell-sidebar--show-neighbour t))
+
+(defun t3-shell-settle ()
+  "Settle this thread and show the next one, or un-settle it when it is settled."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-settle))
+
+(defun t3-shell-snooze ()
+  "Snooze this thread and show the next one, or wake it when it is snoozed."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-snooze))
+
+(defun t3-shell-pin ()
+  "Pin this thread, or unpin it when it is pinned."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-pin))
+
+(defun t3-shell-mark-unread ()
+  "Mark this thread unread; it stays so until you leave it and come back."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-mark-unread))
+
+(defun t3-shell-set-thread-group ()
+  "Add this thread to a named group, or move it to another."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-group-threads))
+
+(defun t3-shell-set-auto-settle ()
+  "Choose whether this thread settles by itself."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-auto-settle))
+
+(defun t3-shell-archive ()
+  "Archive this thread and show the next one in its project.
+\\[t3-shell-undo] brings it back for a few seconds, and from the archived thread
+itself at any time."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-archive))
+
+(defun t3-shell-undo ()
+  "Unarchive this thread if it is archived; else undo the last thread action.
+That is the settle, snooze, unpin or archive you did in the last few seconds,
+usually on the thread before this one."
+  (interactive)
+  (require 't3-shell-sidebar)
+  (if (t3-shell-lifecycle-archived-p (ignore-errors (t3-shell-lifecycle--session)))
+      (t3-shell-unarchive)
+    (t3-shell-sidebar--undo)))
+
+;;;###autoload
+(defun t3-shell-undo-last ()
+  "Undo the settle, snooze, unpin or archive of the last few seconds.
+Unlike \\[t3-shell-undo], do so in an archived thread too."
+  (interactive)
+  (require 't3-shell-sidebar)
+  (t3-shell-sidebar--undo))
+
+(defun t3-shell-lifecycle-archived-p (session)
+  "Whether SESSION's thread is archived."
+  (and session (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))))
 
 (defun t3-shell-unarchive ()
-  "Restore this archived thread."
+  "Unarchive this thread."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((session (t3-shell-lifecycle--live-session)))
     (t3-shell-session-call session "thread-organize" '((action . "restore"))
                            (lambda (_r failure)
                              (if failure (message "T3: %s" failure)
-                               (message "Restored “%s”" (t3-shell-session-title session)))))))
+                               (message "Unarchived “%s”" (t3-shell-session-title session)))))))
 
 (defun t3-shell-delete ()
-  "Delete this thread after confirmation; offer to remove a worktree only it used."
+  "Delete this thread after confirmation; offer to remove a worktree only it used.
+Then show the next thread in its project."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
-         (buffer (t3-shell-session-buffer session)))
+         (buffer (t3-shell-session-buffer session))
+         (entry (cons (t3-shell-session-env session)
+                      `((serverId . ,(t3-shell-session-env-id session))
+                        (id . ,(t3-shell-session-thread-id session)) (projectId . ,(t3-shell-session-project-id session))))))
+    (require 't3-shell-sidebar)
     (unless (t3-shell-confirm-delete-threads (list (t3-shell-session-title session)))
       (user-error "Not deleted"))
-    (let ((delete (lambda (path)
+    (let* ((plan (t3-shell-sidebar--forward-plan "delete" (list entry)))
+           (delete (lambda (path)
                     (t3-shell-session-call
                      session "thread-organize" `((action . "delete") ,@(and path `((worktreePath . ,path))))
                      (lambda (result failure)
                        (if failure (message "T3: %s" failure)
                          (when-let* ((warning (alist-get 'warning result))) (message "T3: %s" warning))
+                         (t3-shell-sidebar--go-forward plan (list entry))
                          (when (buffer-live-p buffer)
                            ;; The server already dropped the thread; do not send close for it.
                            (setf (t3-shell-session-thread-id session) nil)
@@ -644,9 +746,13 @@ shown.  Start at PATH's changes, if given."
   "Copy, download or save the proposed plan at point as Markdown, by ACTION.
 ACTION is one of `t3-shell-plan-actions'.  CALLBACK, when given, receives
 \(RESULT FAILURE): the text, the local file or the saved workspace path."
-  (interactive (progn (t3-shell-lifecycle--live-session)
-                      (t3-shell-lifecycle--plan-row)
-                      (list (t3-shell-read-choice "Plan: " t3-shell-plan-actions)))
+  (interactive (let* ((session (t3-shell-lifecycle--live-session))
+                      (row (t3-shell-lifecycle--plan-row))
+                      (action (t3-shell-read-choice "Plan: " t3-shell-plan-actions)))
+                 (unless (and (eq session (t3-shell-lifecycle--live-session))
+                              (equal row (t3-shell-lifecycle--plan-row)))
+                   (user-error "The plan changed.  Choose again"))
+                 (list action))
                t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
          (row (t3-shell-lifecycle--plan-row))
@@ -792,7 +898,7 @@ Report a failure to CALLBACK if the draft moved before the reply."
            (if (and (buffer-live-p shell) (not (t3-shell-session-thread-id session))
                     (equal before (t3-shell-lifecycle--draft-checkout session)))
                (funcall callback result failure)
-             (funcall callback nil "The draft's destination changed while changing checkout"))))
+             (funcall callback nil "The draft's project or checkout changed meanwhile"))))
       ((error quit)
        (when (buffer-live-p shell)
          (with-current-buffer shell (setq t3-shell-lifecycle--changing-ref nil)))
@@ -879,7 +985,7 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
     session))
 
 (defun t3-shell-lifecycle--read-branch ()
-  "Read a new branch name for this draft, refusing a change of destination."
+  "Read a new branch name for this draft, refusing once the draft has moved."
   (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
     (prog1 (read-string "New branch: ")
       (t3-shell-lifecycle--draft-session before))))
@@ -917,24 +1023,24 @@ worktree and a planned new worktree with the worktree glyph."
         ("existing_worktree" (concat "⑂ " (or branch (file-name-nondirectory (directory-file-name (alist-get 'worktreePath strategy))))))
         ("root" branch)))))
 
-;;;; A draft's destination
+;;;; A draft's project and checkout
 
 (defun t3-shell-lifecycle--movable-draft (&optional before)
   "Return the unsent draft here, still at BEFORE if given, or say why not."
   (let* ((session (t3-shell-current-session))
          (shell (t3-shell-session-buffer session)))
     (when (t3-shell-session-thread-id session)
-      (user-error "This thread has started; its destination is fixed.  Start a new thread to send elsewhere"))
+      (user-error "This thread has started and stays in its checkout.  Start a new thread to work elsewhere"))
     (when (plist-get (t3-shell-session-draft session) :side-parent)
       (user-error "A side chat runs in its parent's checkout"))
     (unless (buffer-live-p shell) (user-error "This draft's shell is closed"))
     (when (and before (not (equal before (t3-shell-lifecycle--draft-checkout session))))
-      (user-error "The draft's destination changed while choosing a checkout"))
+      (user-error "The draft's project or checkout changed meanwhile"))
     (with-current-buffer shell
       (when t3-shell-lifecycle--changing-ref (user-error "Wait for the checkout to change"))
       (when t3-shell-compose--editing (user-error "Finish editing the queued prompt first"))
       (when (> t3-shell-compose--sending 0)
-        (user-error "This draft is being sent; its destination can no longer change")))
+        (user-error "This draft is being sent; it stays in its checkout")))
     session))
 
 (defun t3-shell-lifecycle--draft-checkout (session)
@@ -942,6 +1048,15 @@ worktree and a planned new worktree with the worktree glyph."
   (list (t3-shell-session-env session) (t3-shell-env-id (t3-shell-session-env session))
         (plist-get (t3-shell-session-draft session) :project-id)
         (plist-get (t3-shell-session-draft session) :workspace-strategy)))
+
+(defun t3-shell-lifecycle--checkout-directory (checkout)
+  "What of CHECKOUT, a `t3-shell-lifecycle--draft-checkout', names its directory.
+Switching branches in place changes the checkout but not the directory."
+  (pcase-let ((`(,env ,id ,project ,strategy) checkout))
+    (list env id project
+          (pcase (alist-get 'type strategy)
+            ("existing_worktree" (alist-get 'worktreePath strategy))
+            ("worktree" 'new)))))
 
 (defun t3-shell-lifecycle--mention-count (session)
   "How many `@' mentions SESSION's drafts hold.
@@ -963,7 +1078,9 @@ They are in its shell, on its compose page or parked behind its view page."
 
 (defun t3-shell-lifecycle--destination-message (session before)
   "Say where SESSION's draft goes now; BEFORE is its checkout before the change."
-  (let ((mentions (if (equal before (t3-shell-lifecycle--draft-checkout session)) 0
+  (let ((mentions (if (equal (t3-shell-lifecycle--checkout-directory before)
+                             (t3-shell-lifecycle--checkout-directory (t3-shell-lifecycle--draft-checkout session)))
+                      0
                     (t3-shell-lifecycle--mention-count session))))
     (message "Draft goes to %s%s" (string-join (t3-shell--destination-place session) " · ")
              (if (> mentions 0)
@@ -1002,15 +1119,19 @@ Shell rows leave the archive out, so this reads it from T3."
 
 (defun t3-shell-show-archived (env &optional project-id)
   "Pick one of ENV's archived threads (in PROJECT-ID when given) and open it.
-\\[t3-shell-unarchive] in its shell restores it.  Interactively, ENV is the
+\\[t3-shell-unarchive] in its shell unarchives it.  Interactively, ENV is the
 current buffer's server when it has one; with a prefix argument, choose it."
   (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t) nil))
-  (let* ((rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
+  (let* ((server (t3-shell-env-id env))
+         (rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
          (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)
                                                       (propertize (alist-get 'id row) 'face 't3-shell-dim))
                                               (alist-get 'id row)))
-                          rows)))
-    (t3-shell-open-thread env (cdr (assoc (t3-shell-read-choice "Archived thread: " choices) choices)) t)))
+                          rows))
+         (id (cdr (assoc (t3-shell-read-choice "Archived thread: " choices) choices))))
+    (unless (and (t3-shell-env-ready-p env) (equal server (t3-shell-env-id env)))
+      (user-error "The server changed.  Choose the archived thread again"))
+    (t3-shell-open-thread env id t)))
 
 ;;;; Keys
 
@@ -1025,27 +1146,49 @@ current buffer's server when it has one; with a prefix argument, choose it."
   "M" #'t3-shell-summarize-to-parent
   "r" #'t3-shell-rename
   "R" #'t3-shell-regenerate-title
+  "e" #'t3-shell-settle
+  "z" #'t3-shell-snooze
+  "P" #'t3-shell-pin
   "a" #'t3-shell-archive
-  "u" #'t3-shell-unarchive
+  "u" #'t3-shell-undo
   "d" #'t3-shell-delete
   "v" #'t3-shell-review-work
   "w" #'t3-shell-rewind-at-point
   "l" #'t3-shell-links-copy-thread-link
   "c" #'t3-shell-checkpoint-patch
-  "e" #'t3-shell-export-plan
   "o" #'t3-shell-open-row-thread
   "t" #'t3-shell-set-destination
   "b" #'t3-shell-set-checkout
   "B" #'t3-shell-create-branch
-  "n" #'t3-shell-new-on-branch)
+  "n" #'t3-shell-new-on-branch
+  "]" #'t3-shell-next-thread
+  "[" #'t3-shell-previous-thread)
+
+(defun t3-shell-thread-key (command)
+  "The key of thread COMMAND here, or nil.
+A viewport reaches `t3-shell-thread-map' through a command, not a keymap."
+  (or (where-is-internal command nil t)
+      (when-let* (((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
+                  (prefix (where-is-internal 't3-shell-viewport-thread-commands nil t))
+                  (key (where-is-internal command t3-shell-thread-map t)))
+        (vconcat prefix key))))
+
+(defun t3-shell-lifecycle--command-label (command)
+  "What thread COMMAND does to this buffer's thread now, in a word or two."
+  (let* ((session (ignore-errors (t3-shell-lifecycle--session)))
+         (shelf (and session (t3-shell-session-shelf session))))
+    (cond ((and (eq command 't3-shell-settle) (equal shelf "settled")) "un-settle")
+          ((and (eq command 't3-shell-snooze) (equal shelf "snoozed")) "wake")
+          ((and (eq command 't3-shell-pin) (equal shelf "pinned")) "unpin")
+          ((and (eq command 't3-shell-undo) (t3-shell-lifecycle-archived-p session)) "unarchive")
+          (t (string-replace "-" " " (string-remove-prefix "t3-shell-" (symbol-name command)))))))
 
 (defun t3-shell-thread-commands-message ()
   "A one-line list of the keys in `t3-shell-thread-map' and what they do."
   (let (parts)
     (map-keymap (lambda (event command)
                   (when (and (symbolp command) (commandp command))
-                    (push (format "%s %s" (key-description (vector event))
-                                  (string-replace "-" " " (string-remove-prefix "t3-shell-" (symbol-name command))))
+                    (push (format "%s %s" (key-description (vector event)) (t3-shell-lifecycle--command-label command))
                           parts)))
                 t3-shell-thread-map)
     (string-replace "%" "%%" (concat "Thread: " (string-join parts ", ")))))

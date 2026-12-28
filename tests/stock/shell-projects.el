@@ -170,6 +170,22 @@
          (when (t3-projects-test-listed scoped foreign-old) (error "Paging the group listed an unrelated settled thread"))
          (t3-stock-snap "02-group-threads" :path "/")
          (princ "RET listed both servers and loaded only the group's older settled member.\n")
+         ;; T3 does not list that thread, which still says that it is settled and offers the way back.
+         (let* ((entry (with-current-buffer scoped
+                         (goto-char (prop-match-beginning (t3-projects-test-listed scoped old)))
+                         (t3-shell-sidebar--entry-at-point)))
+                (shell (t3-shell-open-thread (car entry) old)))
+           (when (t3-shell-row (car entry) old) (error "T3 lists the older thread"))
+           (t3-shell-test-wait "the settled notice" (lambda () (t3-shell-test-text shell "Un-settle")) 30)
+           (with-current-buffer shell (t3-shell-settle))
+           (t3-shell-test-wait "the thread back in the list"
+                               (lambda () (and (equal "active" (alist-get 'shelf (t3-shell-row (car entry) old)))
+                                               (not (t3-shell-test-text shell "Un-settle"))))
+                               30)
+           (with-current-buffer shell (t3-shell-settle))
+           (t3-shell-test-wait "it settled again"
+                               (lambda () (equal "settled" (alist-get 'shelf (t3-shell-row (car entry) old)))) 30))
+         (princ "The older settled thread said so in its shell, and settling there took it back and put it away again.\n")
          ;; RET on the second server's thread opens it; c starts a draft in a chosen checkout.
          (with-current-buffer scoped
            (goto-char (prop-match-beginning (t3-projects-test-listed scoped member-two)))

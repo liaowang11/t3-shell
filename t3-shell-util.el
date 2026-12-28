@@ -131,10 +131,13 @@ the top of the buffer still does.  Return the value of BODY."
 
 (defun t3-shell-read-choice (prompt collection &optional predicate default history)
   "Read one of COLLECTION with PROMPT, or signal a `user-error' if none is chosen.
-Default completion returns an empty string for a bare RET even when a match is
-required, which callers would take for a real answer.  PREDICATE, DEFAULT and
-HISTORY are as in `completing-read'."
-  (let ((choice (completing-read prompt collection predicate t nil history default)))
+COLLECTION keeps its order.  Default completion returns an empty string for
+a bare RET even when a match is required, which callers would take for a
+real answer.  PREDICATE, DEFAULT and HISTORY are as in `completing-read'."
+  (let* ((completion-extra-properties
+          (append completion-extra-properties
+                  '(:display-sort-function identity :cycle-sort-function identity)))
+         (choice (completing-read prompt collection predicate t nil history default)))
     (if (member choice '(nil "")) (user-error "Nothing chosen") choice)))
 
 (defun t3-shell-table-in-order (collection &optional category)

@@ -715,6 +715,21 @@ Collect (PROMPT DEFAULT . CANDIDATES) in ASKED, last first."
         (should (equal "p1" (t3-shell-session-project-id session)))
         (should (string-search "1 @ mention" said))))))
 
+(ert-deftest t3-shell-destination-branch-switch-in-place-keeps-its-files ()
+  (t3-destination-test--with-draft
+    (t3-destination-test--compose)
+    (let (said)
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq said (apply #'format format args)))))
+        (dolist (case '((((type . "root") (branch . "other")) . nil)
+                        (((type . "existing_worktree") (worktreePath . "/tree") (branch . "x")) . t)
+                        (((type . "existing_worktree") (worktreePath . "/tree") (branch . "y")) . nil)
+                        (((type . "worktree") (baseRef . "main")) . t)))
+          (let ((before (t3-shell-lifecycle--draft-checkout session)))
+            (t3-shell-retarget-draft session env "p1" (car case))
+            (t3-shell-lifecycle--destination-message session before)
+            (should (equal (list (car case) (cdr case))
+                           (list (car case) (and (string-search "previous checkout" said) t))))))))))
+
 (ert-deftest t3-shell-destination-clears-what-named-the-old-checkout ()
   (t3-destination-test--with-draft
     (setf (t3-shell-session-draft session)

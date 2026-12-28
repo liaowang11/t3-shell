@@ -58,18 +58,18 @@
 
 (defun t3-shell-links--session ()
   "This buffer's session, or a user error."
-  (or (t3-shell-links--buffer-session (current-buffer)) (user-error "Not in a T3 Shell buffer")))
+  (or (t3-shell-links--buffer-session (current-buffer)) (t3-shell--need-shell)))
 
 (defun t3-shell-links--ensure (&optional with-compose)
   "Signal a user error unless this is a shell or a viewport's view page.
 WITH-COMPOSE also accepts a viewport's compose page.  Return nil."
   (unless (apply #'derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode
                  (and with-compose '(t3-shell-viewport-compose-mode)))
-    (user-error "Not in a T3 Shell or viewport")))
+    (t3-shell--need-shell)))
 
 (defun t3-shell-links--live-session ()
   (let ((session (t3-shell-links--session)))
-    (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+    (t3-shell--require-thread-id session)
     session))
 
 (defun t3-shell-links--env-by-id (id)
@@ -78,18 +78,18 @@ WITH-COMPOSE also accepts a viewport's compose page.  Return nil."
 
 (defun t3-shell-links--home-env ()
   "The environment to ask first.
-That is this shell's when connected, else the first connected one."
-  (let ((session (t3-shell-buffer-session (current-buffer))))
+That is the shell or viewport's server if connected, else the first one."
+  (let ((session (t3-shell-links--buffer-session)))
     (or (and session (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
              (t3-shell-session-env session))
         (car (t3-shell-connected-environments))
-        (user-error "No T3 environment is connected"))))
+        (t3-shell-not-connected))))
 
 (defun t3-shell-links--prompt-env ()
   "The server to open a prompt link on.
-That is this shell's when connected, else the current buffer's server, else
-one read from the connected servers."
-  (let ((session (t3-shell-buffer-session (current-buffer))))
+Use the shell or viewport's server if connected, else the current buffer's
+server or one read from the connected servers."
+  (let ((session (t3-shell-links--buffer-session)))
     (or (and session (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
              (t3-shell-session-env session))
         (t3-shell-read-context-environment "Open the prompt link on: " nil t))))
@@ -217,7 +217,39 @@ With a prefix argument (ID-ONLY), copy the thread's id instead."
         (let ((id (t3-shell-session-thread-id session)))
           (kill-new id)
           (message "Copied thread id %s" id))
-      (t3-shell-links-copy-thread-link-of (t3-shell-session-env session) (t3-shell-session-thread-id session)))))
+      (t3-shell-links-copy-thread-link-of (t3-shell-session-check-server session) (t3-shell-session-thread-id session)))))
+
+(defun t3-shell-links--copy-choices (session)
+  "The values known for SESSION, with a link when its server is ready."
+  (let ((env (t3-shell-session-env session)))
+    (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
+               (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
+      (user-error "The server changed.  Reopen this thread"))
+    (seq-remove (lambda (choice) (and (eq 'link (cdr choice)) (not (t3-shell-env-ready-p env))))
+                (t3-shell-links-copy-values (t3-shell-session-thread-id session) (t3-shell--checkout-branch session)
+                                            (t3-shell--context-workspace session)))))
+
+(defun t3-shell-links-copy-values (id branch path)
+  "What a thread with ID, BRANCH and PATH offers to copy: (LABEL . VALUE) pairs.
+The link, which the server makes, is the symbol `link'."
+  `(("Thread link" . link) ("Thread ID" . ,id)
+    ,@(and branch `(("Branch" . ,branch))) ,@(and path `(("Checkout path" . ,path)))))
+
+(defun t3-shell-links-copy-value (value)
+  "Copy string VALUE and say so."
+  (kill-new value)
+  (message "Copied %s" value))
+
+(defun t3-shell-links-copy ()
+  "Copy this thread's link, ID, checkout branch or path."
+  (interactive (t3-shell-links--ensure t) t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let* ((session (t3-shell-links--live-session))
+         (choices (t3-shell-links--copy-choices session))
+         (choice (assoc (t3-shell-read-choice "Copy: " choices) choices)))
+    (unless (and (eq session (t3-shell-links--live-session)) (member choice (t3-shell-links--copy-choices session)))
+      (user-error "The thread or checkout changed.  Choose again"))
+    (if (eq (cdr choice) 'link) (t3-shell-links-copy-thread-link)
+      (t3-shell-links-copy-value (cdr choice)))))
 
 (defun t3-shell-links-copy-transcript (&optional callback)
   "Copy this thread's full server transcript as JSON Lines.
@@ -382,7 +414,7 @@ the next send carries; nothing is sent.  CALLBACK receives (TEXT FAILURE)."
                         (unless (t3-shell-links--input-end-p) (goto-char (point-max)))
                         (point-marker)))))
     (unless (eq (t3-shell-env-state env) 'connected)
-      (user-error "T3 environment %s is not connected" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (t3-shell-request env "paste-thread-context"
                       `((text . ,(substring-no-properties kill)) ,@(when html `((html . ,html))))
                       (lambda (result failure)
@@ -513,7 +545,7 @@ in one response and not cross Markdown markup.  CALLBACK receives
 (defun t3-shell-links-goto-message (buffer id &optional callback)
   "Move point in shell BUFFER to message or item ID.
 Page in older history as needed. CALLBACK receives (POSITION FAILURE)."
-  (let* ((session (or (t3-shell-buffer-session buffer) (user-error "Not a T3 Shell buffer")))
+  (let* ((session (or (t3-shell-buffer-session buffer) (t3-shell--need-shell)))
          (fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure))))
          (land (lambda (pos)
                  (if (buffer-live-p buffer)
@@ -631,7 +663,7 @@ kill is the default."
               (when callback (funcall callback buffer nil))))
            ((and (t3-shell-links--env-by-id owner) (not (memq env tried)))
             (t3-shell-links-open-thread-link link callback (t3-shell-links--env-by-id owner) (cons env tried)))
-           (t (funcall fail "This T3 thread link belongs to an environment that is not connected")))))))))
+           (t (funcall fail (t3-shell--not-connected owner))))))))))
 
 (defun t3-shell-links-open-prompt-link (link &optional callback params env)
   "Open T3 new-thread prompt LINK as an unsent draft shell.
@@ -704,7 +736,7 @@ CALLBACK receives (POSITION FAILURE)."
         (let ((env (and citation (t3-shell-links--env-by-id (alist-get 'environmentId citation)))))
           (cond
            (failure (funcall fail failure))
-           ((null env) (funcall fail "The quoted thread's T3 environment is no longer connected"))
+           ((null env) (funcall fail (t3-shell--not-connected (alist-get 'environmentId citation))))
            (t (let ((buffer (t3-shell-open-thread env (alist-get 'threadId citation) t)))
                 (t3-shell-links-goto-message
                  buffer (alist-get 'messageId citation)
@@ -733,13 +765,13 @@ CALLBACK receives (RESULT FAILURE)."
     (pcase (alist-get 'kind record)
       ("thread"
        (let ((env (t3-shell-links--env-by-id (alist-get 'environmentId record))))
-         (if (not env) (funcall fail "The referenced thread's T3 environment is not connected")
+         (if (not env) (funcall fail (t3-shell--not-connected (alist-get 'environmentId record)))
            (let ((buffer (t3-shell-open-thread env (alist-get 'threadId record) t)))
              (when callback (funcall callback buffer nil))))))
       ("response"
        (let* ((citation (alist-get 'citation record))
               (env (t3-shell-links--env-by-id (alist-get 'environmentId citation))))
-         (if (not env) (funcall fail "The referenced response's T3 environment is not connected")
+         (if (not env) (funcall fail (t3-shell--not-connected (alist-get 'environmentId citation)))
            (let ((buffer (t3-shell-open-thread env (alist-get 'threadId citation) t)))
              (t3-shell-links-goto-message buffer (alist-get 'messageId citation) callback)))))
       (kind (funcall fail (format "Cannot open a %s reference" kind))))))
@@ -767,7 +799,7 @@ That is a Markdown link's destination, or one written out on this line."
 
 (defun t3-shell-links--references-at-point ()
   "Thread and response records of the prompt at point."
-  (when-let* ((session (t3-shell-buffer-session (current-buffer)))
+  (when-let* ((session (t3-shell-links--buffer-session))
               (row (t3-shell-row-at-point))
               ((equal "user_message" (alist-get 'type (alist-get 'item row))))
               (projected (t3-shell-links--projected session (alist-get 'id (alist-get 'item row)))))
@@ -1022,9 +1054,9 @@ Return the shell buffer."
     (user-error "Not a T3 Shell link: %s" path))
   (let* ((thread (url-unhex-string (match-string 1 path)))
          (query (t3-shell-links--query (match-string 2 path)))
-         (env-id (or (alist-get 'env query) (user-error "The T3 Shell link names no environment")))
+         (env-id (or (alist-get 'env query) (user-error "The T3 Shell link names no server")))
          (env (or (t3-shell-links--env-by-id env-id)
-                  (user-error "T3 environment %s is not connected" env-id))))
+                  (t3-shell-not-connected env-id))))
     (t3-shell-links--show env thread (alist-get 'message query) t)))
 
 (with-eval-after-load 'ol
@@ -1054,7 +1086,7 @@ Return the shell buffer."
          (env (or (t3-shell-links--env-by-id (bookmark-prop-get bookmark 'environment))
                   (let ((by-url (and url (t3-shell-env-by-url url))))
                     (and by-url (eq 'connected (t3-shell-env-state by-url)) by-url))
-                  (user-error "Connect to the T3 server at %s first" url))))
+                  (t3-shell-not-connected url))))
     (set-buffer (t3-shell-links--show env (bookmark-prop-get bookmark 'thread)
                                       (bookmark-prop-get bookmark 'message) nil))))
 
@@ -1089,7 +1121,7 @@ Return the shell buffer."
 
 (defconst t3-shell-links--menu
   '(("Copy message" . t3-shell-links-copy-message)
-    ("Copy thread link" . t3-shell-links-copy-thread-link)
+    ("Copy…" . t3-shell-links-copy)
     ("Copy full transcript (JSON Lines)" . t3-shell-links-copy-transcript)
     ("Copy prompt link" . t3-shell-links-copy-prompt-link)
     ("Quote region" . t3-shell-links-quote)

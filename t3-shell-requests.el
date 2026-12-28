@@ -236,8 +236,8 @@ It tells when the view is out of date."
       (when (and sent (not (equal sent (substring-no-properties text))))
         (insert "\n" (propertize "As the agent sent it:" 'face 'bold) "\n" sent "\n")))
     (t3-shell-requests--insert-change session item)
-    (insert "\n" (propertize (concat (format "Environment: %s\nOrigin: %s\n" (t3-shell-env-label (t3-shell-session-env session)) origin)
-                                     (if env-id (format "Environment ID: %s\n" env-id) "")
+    (insert "\n" (propertize (concat (format "Server: %s\nOrigin: %s\n" (t3-shell-env-label (t3-shell-session-env session)) origin)
+                                     (if env-id (format "Server ID: %s\n" env-id) "")
                                      (format "Thread: %s\nRequest: %s\n" thread-id request-id))
                              'face 't3-shell-dim))
     (goto-char start)
@@ -376,7 +376,7 @@ Paste the secret, or a provider reference."
        (if (not (member visibility '(nil "local")))
            (t3-shell-requests--outcome "⋯" "Waiting for an answer in the original thread")
          (t3-shell-requests--card
-          (if target (format "Link %s to this environment" target) "Link a machine to this environment")
+          (if target (format "Link %s to this server" target) "Link a machine to this server")
           (list (t3-shell-string (alist-get 'reason item)))
           (list (t3-shell-ui-button (if (or url (alist-get 'environmentId item)) "Review link… (y)" "Choose machine… (y)")
                                     (lambda () (t3-shell-answer-link-request id)))
@@ -392,7 +392,7 @@ Paste the secret, or a provider reference."
                                                  (if access (concat " · " access) "")))))
       ("declined" (t3-shell-requests--outcome "–" (format "Link %s · Declined" (or target "a machine"))))
       ("failed" (t3-shell-requests--outcome "✗" (format "Could not link: %s" (or (t3-shell-string (alist-get 'failure item))
-                                                                                  "the other environment refused"))))
+                                                                                  "the other server refused"))))
       (_ (t3-shell-requests--outcome "–" (format "Link %s · Request ended" (or target "a machine")))))))
 
 (defun t3-shell-decline-link-request (item-id)
@@ -475,7 +475,7 @@ Choose a linked machine, a connected server, or an address."
                                  (t3-shell-requests--link session item-id (alist-get 'url result) access
                                                           (alist-get 'code result) (t3-shell-env-id env))))))))
       (`(:address)
-       (let* ((url (string-trim (read-string "Address of the other T3 environment (verify it yourself): ")))
+       (let* ((url (string-trim (read-string "Address of the other T3 server (verify it yourself): ")))
               (access (and (not (string-empty-p url)) (t3-shell-requests--read-access (alist-get 'requestedAccess item)))))
          (when (and access (yes-or-no-p (format "Link %s with %s access? " (t3-shell-requests--origin url)
                                                 (cdr (assoc access t3-shell-requests-access-levels)))))

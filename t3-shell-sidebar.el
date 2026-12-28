@@ -21,6 +21,10 @@
 (require 't3-shell)
 (require 't3-shell-connections)
 (require 't3-shell-recall)
+(autoload 't3-shell-links-copy-values "t3-shell-links")
+(autoload 't3-shell-links-copy-value "t3-shell-links")
+(autoload 't3-shell-links-copy-thread-link-of "t3-shell-links")
+(declare-function t3-shell-viewport-buffer "t3-shell-viewport")
 
 (defgroup t3-shell-sidebar nil
   "Agent-view sidebar for T3 Shell."
@@ -85,10 +89,11 @@ threads (here Needs input and Completed) and above Snoozed and Settled.")
 
 (defvar-local t3-shell-sidebar--page-generation 0 "Latest older-page request in this buffer.")
 (defvar-local t3-shell-sidebar--marks nil "Marked rows as (URL . THREAD-ID).")
+(defvar-local t3-shell-sidebar--mark-servers nil
+  "Server IDs by URL for the marks, which can outlive a connection.")
 (defvar-local t3-shell-sidebar--filter nil "The filter string rows must match (`t3-shell-sidebar-filter-parse'), or nil.")
 (defvar-local t3-shell-sidebar--project-filter nil
   "Label of the project group this sidebar is filtered to from a row, or nil.")
-(defvar-local t3-shell-sidebar--undo-envs nil "Servers touched by the last undoable action.")
 (defvar-local t3-shell-sidebar--scope nil
   "The checkouts this buffer lists, as ((URL . PROJECT-ID) ...).
 Nil means every thread.")
@@ -189,14 +194,15 @@ on a quiet shelf."
   (t3-shell-age (or (alist-get 'latestUserMessageAt row) (alist-get 'updatedAt row)) now))
 
 (defun t3-shell-sidebar--until (row &optional now)
-  "Compact time until snoozed ROW wakes, such as 1h.
+  "Compact time until snoozed ROW wakes, such as 1h, or ∞.
 It is rounded as stock's shelf shows it."
-  (when-let* ((time (t3-shell-sidebar--time (alist-get 'snoozedUntil row))))
-    (let ((seconds (max 0 (float-time (time-subtract time (or now (current-time)))))))
-      (cond ((< seconds 60) "now")
-            ((< seconds 3570) (format "%dm" (ceiling seconds 60)))
-            ((< seconds (* 23.5 3600)) (format "%dh" (round seconds 3600)))
-            (t (format "%dd" (round seconds 86400)))))))
+  (when-let* ((time (t3-shell-wake-time row)))
+    (if (eq time 'never) "∞"
+      (let ((seconds (max 0 (float-time (time-subtract time (or now (current-time)))))))
+        (cond ((< seconds 60) "now")
+              ((< seconds 3570) (format "%dm" (ceiling seconds 60)))
+              ((< seconds (* 23.5 3600)) (format "%dh" (round seconds 3600)))
+              (t (format "%dd" (round seconds 86400))))))))
 
 (defun t3-shell-sidebar-detail (row &optional env)
   "The detail line for ROW on ENV.
@@ -222,8 +228,8 @@ childThreadInputsTitle does (\"Subagent needs approval\")."
         (if reset (format-time-string "Usage limit; resets %H:%M" reset) "Usage limit reached")))
      ((eq status 'failed) (t3-shell--one-line (or (t3-shell-string (alist-get 'lastError row)) "Failed")))
      ((equal (alist-get 'shelf row) "snoozed")
-      (let ((until (t3-shell-sidebar--time (alist-get 'snoozedUntil row))))
-        (if until (format-time-string "Wakes %a %H:%M" until) "Snoozed")))
+      (let ((until (t3-shell-wake-time row)))
+        (if (and until (not (eq until 'never))) (format-time-string "Wakes %a %H:%M" until) "Snoozed")))
      (t (let ((message (alist-get 'latestVisibleMessage row)))
           (and message (t3-shell--one-line (t3-shell-string (alist-get 'text message)))))))))
 
@@ -456,7 +462,7 @@ instance; `:project' is in the project group's or the checkout's name; each
                               'face 't3-shell-sidebar-detail 'help-echo metadata)
                   lines))))
       ;; One entry object per row: `--row-start-p' tells rows apart by `eq'.
-      (let ((entry (cons env row)))
+      (let ((entry (t3-shell-sidebar--stamp (cons env row))))
         ;; The newline too, so a row's lines form one run of the property.
         (mapcar (lambda (line) (propertize (concat line "\n") 't3-shell-sidebar-row entry
                                            't3-shell-sidebar-children children))
@@ -924,9 +930,17 @@ Other buffers, such as a file or the sidebar itself, change nothing."
          (live (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) entries)))
     ;; Marks on rows that went away (deleted, archived, filtered out) no longer apply.
     ;; The rows of a server that is reconnecting come back.
+    ;; A different server at the same address must not inherit the marks.
     (setq t3-shell-sidebar--marks
-          (seq-filter (lambda (key) (or (member key live) (t3-shell-sidebar--mark-offline-p key)))
-                      t3-shell-sidebar--marks))
+          (seq-filter (lambda (key)
+                        (let ((server (cdr (assoc (car key) t3-shell-sidebar--mark-servers)))
+                              (env (t3-shell-env-by-url (car key))))
+                          (and env (or (null server) (equal server (t3-shell-env-id env)))
+                               (or (member key live) (t3-shell-sidebar--mark-offline-p key)))))
+                      t3-shell-sidebar--marks)
+          t3-shell-sidebar--mark-servers
+          (mapcar (lambda (url) (cons url (t3-shell-env-id (t3-shell-env-by-url url))))
+                  (delete-dups (mapcar #'car t3-shell-sidebar--marks))))
     (erase-buffer)
     (if (null (t3-shell-connected-environments))
         (progn
@@ -956,7 +970,8 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   (let ((next nil))
     (dolist (entry (t3-shell-all-rows))
       (when-let* (((equal (alist-get 'shelf (cdr entry)) "snoozed"))
-                  (until (t3-shell-sidebar--time (alist-get 'snoozedUntil (cdr entry))))
+                  (until (t3-shell-wake-time (cdr entry)))
+                  ((not (eq until 'never)))
                   ;; T3 decides when a past wake takes effect; refreshing again would only loop.
                   ((time-less-p nil until)))
         (when (or (null next) (time-less-p until next)) (setq next until))))
@@ -967,19 +982,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
 
 ;;;; Mode
 
-(autoload 't3-shell-usage "t3-shell-usage" nil t)
-(autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
-(autoload 't3-shell-issues "t3-shell-forge" nil t)
-
 (defvar-keymap t3-shell-sidebar-mode-map
   :doc "Keymap for `t3-shell-sidebar-mode'."
   "@" #'t3-shell-connections
-  "C-c C-u" #'t3-shell-usage
-  "C-c C-r" #'t3-shell-pull-requests
-  "C-c C-e" #'t3-shell-issues
-  ;; The other T3 buffers still open Actions with C-c .; keep it here too.
   "C-c ." #'t3-shell-actions
-  "C-c C-a" #'t3-shell-actions
   "RET" #'t3-shell-sidebar-activate
   "<mouse-1>" #'t3-shell-sidebar-activate
   "O" #'t3-shell-sidebar-open-other-window
@@ -992,7 +998,7 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "F" #'t3-shell-sidebar-filter-by-project
   "E" #'t3-shell-sidebar-auto-settle
   "^" #'t3-shell-sidebar-open-parent
-  "." #'t3-shell-sidebar-menu
+  "." #'t3-shell-actions
   "<mouse-3>" #'t3-shell-sidebar-menu
   "n" #'t3-shell-sidebar-next-row
   "p" #'t3-shell-sidebar-previous-row
@@ -1014,7 +1020,6 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "m" #'t3-shell-sidebar-mark
   "u" #'t3-shell-sidebar-unmark
   "U" #'t3-shell-sidebar-unmark-all
-  "M" #'t3-shell-sidebar-unmark-all
   "t" #'t3-shell-sidebar-toggle-marks
   "P" #'t3-shell-sidebar-pin
   "e" #'t3-shell-sidebar-settle
@@ -1022,13 +1027,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "*" #'t3-shell-sidebar-mark-unread
   "!" #'t3-shell-sidebar-dismiss-wake
   "r" #'t3-shell-sidebar-rename
-  ;; Old key for rename, kept for one release.
-  "C" #'t3-shell-sidebar-rename
   "w" #'t3-shell-sidebar-copy-path
   "R" #'t3-shell-sidebar-regenerate-title
   "A" #'t3-shell-sidebar-archive
   "D" #'t3-shell-sidebar-delete
-  "k" #'t3-shell-sidebar-delete
   "M-<up>" #'t3-shell-sidebar-move-up
   "M-<down>" #'t3-shell-sidebar-move-down
   "<remap> <undo>" #'t3-shell-sidebar-undo
@@ -1038,7 +1040,7 @@ Other buffers, such as a file or the sidebar itself, change nothing."
 ;; commands whose key it shadows under g.
 (t3-shell--evil-panel-keys t3-shell-sidebar-mode-map
                            "RET" "TAB" "<tab>" "<backtab>" "S-TAB" "." "@" "o" "O" "c" "d" "s" "f" "F" "E" "r" "R"
-                           "m" "u" "U" "M" "t" "P" "e" "z" "*" "!" "A" "D" "^" "=" "W" "]")
+                           "m" "u" "U" "t" "P" "e" "z" "*" "!" "A" "D" "^" "=" "W" "]")
 
 (define-derived-mode t3-shell-sidebar-mode special-mode "T3 Sidebar"
   "Every T3 thread in agent-view sections.
@@ -1058,9 +1060,14 @@ Other buffers, such as a file or the sidebar itself, change nothing."
     (when-let* ((url (car (get-text-property (line-beginning-position) 't3-shell-connection-row))))
       (t3-shell-env-by-url url))))
 
+(defvar t3-shell-sidebar--menu-entry nil
+  "The thread a command is about, as (ENV . ROW), whatever point or marks say.
+The sidebar's thread menu binds it, and so do commands of an open thread.")
+
 (defun t3-shell-sidebar--check ()
-  "Signal a `user-error' unless this is a T3 sidebar buffer."
-  (unless (derived-mode-p 't3-shell-sidebar-mode)
+  "Signal a `user-error' unless this is a T3 sidebar buffer.
+A command that already has its thread needs no sidebar."
+  (unless (or t3-shell-sidebar--menu-entry (derived-mode-p 't3-shell-sidebar-mode))
     (user-error "Not in a T3 sidebar buffer")))
 
 (defun t3-shell-sidebar--on-rows-changed ()
@@ -1122,12 +1129,29 @@ Point goes to the thread you came from, if the sidebar lists it."
 (defun t3-shell-sidebar--entry-at-point ()
   (get-text-property (if (eobp) (max (point-min) (1- (point))) (point)) 't3-shell-sidebar-row))
 
-(defvar t3-shell-sidebar--menu-entry nil
-  "The row captured by a single-thread menu command, independent of point.")
+;; Another server can answer at the same address while a question is open.
+(defun t3-shell-sidebar--stamp (entry &optional server)
+  "ENTRY noting the id of the SERVER that listed it, by default its current one."
+  (if (assq 'serverId (cdr entry)) entry
+    `(,(car entry) (serverId . ,(or server (t3-shell-env-id (car entry)))) ,@(cdr entry))))
+
+(defun t3-shell-sidebar--server-changed (entry)
+  "What is wrong when ENTRY is from a server that no longer answers there, or nil."
+  (let ((server (alist-get 'serverId (cdr entry))))
+    (and server (not (equal server (t3-shell-env-id (car entry))))
+         (format-message "A different T3 server now answers at %s.  Choose the thread again"
+                         (t3-shell-env-url (car entry))))))
+
+(defun t3-shell-sidebar--check-server (entry)
+  "Signal a `user-error' unless ENTRY's own server can take a command."
+  (unless (t3-shell-env-ready-p (car entry)) (t3-shell-not-connected (car entry)))
+  (when-let* ((changed (t3-shell-sidebar--server-changed entry))) (user-error "%s" changed)))
 
 (defun t3-shell-sidebar--entry ()
-  (or t3-shell-sidebar--menu-entry (t3-shell-sidebar--entry-at-point)
-      (user-error "No thread on this line")))
+  (let ((entry (or t3-shell-sidebar--menu-entry (t3-shell-sidebar--entry-at-point)
+                   (user-error "No thread on this line"))))
+    (when-let* ((changed (t3-shell-sidebar--server-changed entry))) (user-error "%s" changed))
+    (t3-shell-sidebar--stamp entry)))
 
 (defun t3-shell-sidebar--marked-row (env id)
   "Resolve a marked ID on ENV, including this sidebar's paged-in rows."
@@ -1145,7 +1169,7 @@ Point goes to the thread you came from, if the sidebar lists it."
 (defun t3-shell-sidebar--targets ()
   "The marked entries on connected servers, or the entry at point."
   (cond
-   (t3-shell-sidebar--menu-entry (list t3-shell-sidebar--menu-entry))
+   (t3-shell-sidebar--menu-entry (list (t3-shell-sidebar--entry)))
    (t3-shell-sidebar--marks
     (when (seq-every-p #'t3-shell-sidebar--mark-offline-p t3-shell-sidebar--marks)
       (user-error "No server of the marked threads is connected"))
@@ -1153,7 +1177,7 @@ Point goes to the thread you came from, if the sidebar lists it."
                         (when-let* ((env (t3-shell-env-by-url (car key)))
                                     ((not (t3-shell-sidebar--mark-offline-p key)))
                                     (row (t3-shell-sidebar--marked-row env (cdr key))))
-                          (cons env row)))
+                          (t3-shell-sidebar--stamp (cons env row) (cdr (assoc (car key) t3-shell-sidebar--mark-servers)))))
                       t3-shell-sidebar--marks)))
    (t (list (t3-shell-sidebar--entry)))))
 
@@ -1363,6 +1387,7 @@ That is the last used one that is neither a side window nor dedicated."
   "Show ENTRY's thread in the main window (or OTHER-WINDOW) and select it.
 Opening a woken thread acknowledges the wake, as stock's visit on open does;
 the shell itself sends a visit only for unseen output."
+  (t3-shell-sidebar--check-server entry)
   (pcase-let* ((`(,env . ,row) entry)
                (id (alist-get 'id row))
                (buffer (t3-shell-open-thread env id)))
@@ -1379,6 +1404,7 @@ the shell itself sends a visit only for unseen output."
       (pop-to-buffer buffer t3-shell-display-action)))
     (when (and (t3-shell-sidebar-woke-p (or (t3-shell-row env id) row))
                (not (t3-shell-truthy (alist-get 'unread (t3-shell-row env id)))))
+      (t3-shell-sidebar--check-server entry)
       (t3-shell-thread-call env id "thread-organize" '((action . "visit")) #'ignore))))
 
 (defun t3-shell-sidebar--read-checkout ()
@@ -1399,7 +1425,8 @@ Off a row, use one of a scoped buffer's checkouts, else do as
   (t3-shell-sidebar--check)
   (let ((target (unless choose
                   (if-let* ((entry (t3-shell-sidebar--entry-at-point)))
-                      (t3-shell--checkout (car entry) (alist-get 'projectId (cdr entry)))
+                      (progn (t3-shell-sidebar--check-server entry)
+                             (t3-shell--checkout (car entry) (alist-get 'projectId (cdr entry))))
                     (and t3-shell-sidebar--scope (t3-shell-sidebar--read-checkout))))))
     (select-window (t3-shell-sidebar--main-window))
     (if target (t3-shell-new (car target) (cdr target) nil t)
@@ -1562,6 +1589,7 @@ Marks on threads not drawn here, such as in a folded section, stay."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (let ((listed (mapcar (lambda (pos) (let ((entry (get-text-property pos 't3-shell-sidebar-row)))
+                                        (t3-shell-sidebar--check-server entry)
                                         (t3-shell-sidebar--key (car entry) (cdr entry))))
                         (t3-shell-sidebar--row-starts))))
     (setq t3-shell-sidebar--marks
@@ -1577,29 +1605,208 @@ Marks on threads not drawn here, such as in a folded section, stay."
         (seq-difference t3-shell-sidebar--marks
                         (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) entries))))
 
+;; T3 undoes only for a few seconds, and only what this Emacs did last on that server.
+
+(defconst t3-shell-sidebar--undo-seconds 5 "How long T3 keeps an action undoable.")
+
+(defconst t3-shell-sidebar--undoable
+  '(("settle" . "settling") ("snooze" . "snoozing") ("unpin" . "unpinning") ("archive" . "archiving"))
+  "The actions T3 can undo, and what undoing calls them.")
+
+(defvar t3-shell-sidebar--undos nil
+  "What T3 may still undo, newest first: (TIME ACTION GENERATION ENV . ROW).
+GENERATION counts the connections to the server, which forgets this with each.")
+
+(defun t3-shell-sidebar--undo-problem (undo)
+  "Why T3 cannot take back the recent UNDO, or nil when it can."
+  (pcase-let* ((`(,_ ,_ ,generation . ,entry) undo) (env (car entry)))
+    (cond ((not (t3-shell-env-ready-p env)) (t3-shell--not-connected env))
+          ((t3-shell-sidebar--server-changed entry))
+          ((not (eql generation (t3-shell-env-connect-generation env)))
+           (format "%s reconnected, so T3 can no longer undo it" (t3-shell-env-display-label env))))))
+
+(defun t3-shell-sidebar--undo-latest ()
+  "The entries of `t3-shell-sidebar--undos' that undoing is about now.
+T3 undoes a server's latest actions of one kind together."
+  (let ((oldest (- (float-time) t3-shell-sidebar--undo-seconds)))
+    (setq t3-shell-sidebar--undos (seq-filter (lambda (undo) (> (car undo) oldest)) t3-shell-sidebar--undos)))
+  (when-let* ((action (cadr (car t3-shell-sidebar--undos))))
+    (let ((same (lambda (undo) (equal action (cadr undo)))))
+      (cl-loop for env in (delete-dups (mapcar #'cadddr (seq-take-while same t3-shell-sidebar--undos)))
+               append (seq-take-while same (seq-filter (lambda (undo) (eq env (cadddr undo)))
+                                                       t3-shell-sidebar--undos))))))
+
+(defun t3-shell-sidebar--undo-run ()
+  "What undoing now restores: (ACTION . ENTRIES), or nil if T3 cannot."
+  (when-let* ((latest (t3-shell-sidebar--undo-latest))
+              ((not (seq-some #'t3-shell-sidebar--undo-problem latest))))
+    (cons (cadr (car latest)) (mapcar #'cdddr latest))))
+
+(defun t3-shell-sidebar--undo-push (action generation entry)
+  "Note that ACTION on ENTRY, sent on connection GENERATION, can be undone.
+What T3 forgot before then no longer matters."
+  (setq t3-shell-sidebar--undos
+        (cons `(,(float-time) ,action ,generation . ,entry)
+              (seq-remove #'t3-shell-sidebar--undo-problem t3-shell-sidebar--undos))))
+
+(defun t3-shell-sidebar--undo-key ()
+  "The key that undoes in the buffer the selected window shows."
+  (with-current-buffer (window-buffer (selected-window))
+    (cond ((derived-mode-p 't3-shell-sidebar-mode) (substitute-command-keys "\\[t3-shell-sidebar-undo]"))
+          ;; In an archived thread the key unarchives that one.
+          ((when-let* (((not (t3-shell-lifecycle-archived-p (ignore-errors (t3-shell-lifecycle--session)))))
+                       (key (t3-shell-thread-key 't3-shell-undo)))
+             (key-description key)))
+          (t "M-x t3-shell-undo-last"))))
+
+(defun t3-shell-sidebar--name-entries (entries)
+  "ENTRIES in a message: the title of one, the number of several."
+  (if (cdr entries) (format "%d threads" (length entries)) (format "“%s”" (t3-shell-sidebar--title (cdar entries)))))
+
+(defun t3-shell-sidebar--report (verb done)
+  "Say that DONE ended as VERB tells, and how to undo it when T3 can."
+  (let* ((last (t3-shell-sidebar--undo-run)) (run (cdr last))
+         (undo (and (seq-some (lambda (entry) (memq entry done)) run)
+                    (format " · %s undoes%s" (t3-shell-sidebar--undo-key)
+                            (cond ((seq-difference done run #'eq)
+                                   ;; Part of a slow batch can already have expired.
+                                   (format " %s %s" (cdr (assoc (car last) t3-shell-sidebar--undoable))
+                                           (t3-shell-sidebar--name-entries run)))
+                                  ((= (length run) (length done)) "")
+                                  ((= 2 (length run)) " both")
+                                  (t (format " all %d" (length run))))))))
+    (message "%s %s%s" verb (t3-shell-sidebar--name-entries done) (or undo ""))))
+
+;; As in T3's web client, putting away the thread you read shows the next one.
+
+(defun t3-shell-sidebar--shows-p (window entry)
+  "Whether live WINDOW shows ENTRY's thread, in its shell or viewport."
+  (when-let* (((window-live-p window))
+              (session (with-current-buffer (window-buffer window)
+                         (and (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
+                              (t3-shell-lifecycle--session)))))
+    (and (eq (car entry) (t3-shell-session-env session))
+         (equal (alist-get 'id (cdr entry)) (t3-shell-session-thread-id session)))))
+
+(defun t3-shell-sidebar--same-p (a b)
+  "Whether entries A and B are the same thread."
+  (and (eq (car a) (car b)) (equal (alist-get 'id (cdr a)) (alist-get 'id (cdr b)))))
+
+(defun t3-shell-sidebar--around (entry)
+  "The threads after ENTRY in the sidebar's order, then those before it.
+With ENTRY nil or not listed, all of them.  A child listed with its parent is
+left out: it is read with its parent, not on its own turn.  So is what a folded
+section or group hides."
+  (let* ((order (t3-shell-sidebar--display-order
+                 nil (lambda (place)
+                       (and (t3-shell-sidebar--place-folded-p place)
+                            (not (and entry (t3-shell-sidebar--same-p entry (car place))))))))
+         (index (or (and entry (seq-position order entry #'t3-shell-sidebar--same-p)) -1))
+         (listed (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) order)))
+    (seq-remove (lambda (e) (member (t3-shell-sidebar--parent e) listed))
+                (append (nthcdr (1+ index) order) (take (max 0 index) order)))))
+
+(defun t3-shell-sidebar--forward-plan (action targets)
+  "Where to go after ACTION on TARGETS, as (WINDOW ENTRY . CANDIDATES), or nil.
+WINDOW shows ENTRY, one of TARGETS.  CANDIDATES are the threads after it in the
+sidebar's order, then those before it.  A thread archived or deleted leads only
+to threads of its own project."
+  (when-let* (((member action '("settle" "snooze" "archive" "delete")))
+              (window (seq-find (lambda (w) (seq-some (lambda (e) (t3-shell-sidebar--shows-p w e)) targets))
+                                (list (selected-window) (t3-shell-sidebar--main-window))))
+              (entry (seq-find (lambda (e) (t3-shell-sidebar--shows-p window e)) targets)))
+    (cons window
+          (cons entry
+                (seq-remove
+                 (lambda (e)
+                   (or (seq-contains-p targets e #'t3-shell-sidebar--same-p)
+                       (and (member action '("archive" "delete"))
+                            (not (and (eq (car e) (car entry))
+                                      (equal (alist-get 'projectId (cdr e)) (alist-get 'projectId (cdr entry))))))))
+                 (t3-shell-sidebar--around entry))))))
+
+(defun t3-shell-sidebar--open-p (entry)
+  "Whether ENTRY's thread is still listed and not put away."
+  (when-let* (((t3-shell-env-ready-p (car entry)))
+              ((not (t3-shell-sidebar--server-changed entry)))
+              (row (t3-shell-row (car entry) (alist-get 'id (cdr entry)))))
+    (not (t3-shell-sidebar--quiet-p row))))
+
+(defun t3-shell-sidebar--show-in (window buffer &optional draft)
+  "Show shell BUFFER in WINDOW, as a viewport when WINDOW shows one.
+With DRAFT, that is the viewport's compose page.  Any other viewport stays on
+the page you left it on."
+  (let* ((viewport (with-current-buffer (window-buffer window)
+                     (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)))
+         (page (and viewport (t3-shell-viewport-buffer buffer t))))
+    (with-selected-window window
+      (when (functionp t3-shell-before-display-function) (funcall t3-shell-before-display-function buffer))
+      (if (and page (not draft)) (switch-to-buffer page)
+        (switch-to-buffer buffer)
+        (when viewport (if draft (t3-shell-viewport-compose) (t3-shell-viewport-view)))))))
+
+(defun t3-shell-sidebar--show-neighbour (backward)
+  "Show the open thread after the one in this window, or with BACKWARD before it.
+The order is the sidebar's, and wraps.  From the sidebar, move the window
+beside it.  A window that shows no thread goes to the first one, or the last."
+  (let* ((window (if (window-parameter nil 'window-side) (t3-shell-sidebar--main-window) (selected-window)))
+         (session (with-current-buffer (window-buffer window) (ignore-errors (t3-shell-lifecycle--session))))
+         (id (and session (t3-shell-session-thread-id session)))
+         (around (t3-shell-sidebar--around (and id (cons (t3-shell-session-env session) `((id . ,id))))))
+         (next (or (seq-find #'t3-shell-sidebar--open-p (if backward (reverse around) around))
+                   (user-error "No other open thread"))))
+    (t3-shell-sidebar--show-in window (t3-shell-open-thread (car next) (alist-get 'id (cdr next))))))
+
+(defun t3-shell-sidebar--go-forward (plan done)
+  "Follow PLAN of `t3-shell-sidebar--forward-plan' now that DONE are put away.
+Do nothing when its window has moved on.  Without a next thread, show a new
+draft in the same project.  A viewport shows the next thread's viewport."
+  (pcase-let ((`(,window ,entry . ,candidates) plan))
+    (when (and entry (memq entry done) (not (t3-shell-sidebar--server-changed entry))
+               (t3-shell-sidebar--shows-p window entry))
+      (let* ((next (seq-find #'t3-shell-sidebar--open-p candidates))
+             (env (car (or next entry)))
+             (project (alist-get 'projectId (cdr entry))))
+        ;; The caller still has to report, and clean up after, what it did.
+        (condition-case err
+            (t3-shell-sidebar--show-in
+             window (if next (t3-shell-open-thread env (alist-get 'id (cdr next)))
+                      (t3-shell-new env (unless (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project)))
+                                          project)))
+             (null next))
+          (error (message "T3: %s" (error-message-string err))))))))
+
 (defun t3-shell-sidebar--apply (verb action targets &optional params-fn already)
-  "Send thread-organize ACTION for each of TARGETS and report VERB with the count.
+  "Send thread-organize ACTION for each of TARGETS and report VERB about them.
 PARAMS-FN maps an entry to extra params.  ALREADY lists chosen entries that need
-no change.  Marks go from the entries that end as asked; the others keep theirs."
+no change.  Marks go from the entries that end as asked; the others keep theirs.
+A window that shows a thread put away goes on to the next one."
+  (mapc #'t3-shell-sidebar--check-server targets)
   (let* ((buffer (current-buffer))
+         (plan (t3-shell-sidebar--forward-plan action targets))
          (row-menu t3-shell-sidebar--menu-entry)
-         (left (length targets)) (done already) (failures nil))
+         (left (length targets)) (done nil) (failures nil))
     (dolist (entry targets)
-      (t3-shell-thread-call
-       (car entry) (alist-get 'id (cdr entry)) "thread-organize"
-       `((action . ,action) ,@(and params-fn (funcall params-fn entry)))
-       (lambda (_result failure)
-         (if failure (push failure failures) (push entry done))
-         (when (zerop (cl-decf left))
-           (if failures
-               (message "T3: %s (%d of %d failed)" (car failures) (length failures) (length targets))
-             (message "T3: %s %d thread%s" verb (length targets) (if (cdr targets) "s" "")))
-           (when (buffer-live-p buffer)
-             (with-current-buffer buffer
-               (when (member action '("settle" "snooze" "unpin" "archive"))
-                 (setq t3-shell-sidebar--undo-envs (cl-delete-duplicates (mapcar #'car targets) :test #'eq)))
-               (unless row-menu (t3-shell-sidebar--drop-marks done))
-               (t3-shell-sidebar--changed)))))))))
+      (let* ((env (car entry)) (id (alist-get 'id (cdr entry)))
+             (generation (t3-shell-env-connect-generation env))
+             ;; The row can turn unread before the answer comes.
+             (kept (and (equal action "unread") (t3-shell-keep-unread env id))))
+        (t3-shell-thread-call
+         env id "thread-organize"
+         `((action . ,action) ,@(and params-fn (funcall params-fn entry)))
+         (lambda (_result failure)
+           (if failure (progn (push failure failures) (t3-shell-release-unread kept))
+             (push entry done)
+             (when (assoc action t3-shell-sidebar--undoable)
+               (t3-shell-sidebar--undo-push action generation entry)))
+           (when (zerop (cl-decf left))
+             (when (and (buffer-live-p buffer) (not row-menu))
+               (with-current-buffer buffer (t3-shell-sidebar--drop-marks (append done already))))
+             (t3-shell-sidebar--changed)
+             (t3-shell-sidebar--go-forward plan done)
+             (if failures
+                 (message "T3: %s (%d of %d failed)" (car failures) (length failures) (length targets))
+               (t3-shell-sidebar--report verb done)))))))))
 
 (defun t3-shell-sidebar--pinned-p (entry)
   "Whether (ENV . ROW) ENTRY is pinned."
@@ -1615,12 +1822,12 @@ no change.  Marks go from the entries that end as asked; the others keep theirs.
       (t3-shell-sidebar--apply "Unpinned" "unpin" targets))))
 
 (defun t3-shell-sidebar-settle ()
-  "Settle the targets, or unsettle them when they are all settled."
+  "Settle the targets, or un-settle them when they are all settled."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (let* ((targets (t3-shell-sidebar--targets))
          (settled (seq-every-p (lambda (e) (equal (alist-get 'shelf (cdr e)) "settled")) targets)))
-    (t3-shell-sidebar--apply (if settled "Unsettled" "Settled") (if settled "unsettle" "settle") targets)))
+    (t3-shell-sidebar--apply (if settled "Un-settled" "Settled") (if settled "unsettle" "settle") targets)))
 
 (defun t3-shell-sidebar-mark-unread ()
   "Mark the targets unread."
@@ -1631,7 +1838,9 @@ no change.  Marks go from the entries that end as asked; the others keep theirs.
 (defun t3-shell-sidebar--read-wake (env)
   "Read a wake time from ENV's snooze presets; return an ISO time string."
   (let* ((presets (append (or (t3-shell-request-sync env "thread-snooze-presets" nil 10) nil) nil))
-         (choices (mapcar (lambda (p) (cons (format "%s — %s" (alist-get 'label p) (or (alist-get 'whenLabel p) "")) p))
+         (choices (mapcar (lambda (p) (cons (string-join (delq nil (list (alist-get 'label p) (t3-shell-string (alist-get 'whenLabel p))))
+                                                  " — ")
+                                     p))
                           presets))
          (choice (t3-shell-read-choice "Snooze until: " (append (mapcar #'car choices) '("Custom…"))))
          (preset (cdr (assoc choice choices)))
@@ -1654,6 +1863,8 @@ Wake them when they are all snoozed."
         (t3-shell-sidebar--apply "Woke" "wake" targets)
       (unless (seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
         (user-error "A thread that is working or waits for you cannot be snoozed"))
+      ;; The presets come from the server too.
+      (mapc #'t3-shell-sidebar--check-server targets)
       (let ((until (t3-shell-sidebar--read-wake (car (car targets)))))
         (t3-shell-sidebar--apply "Snoozed" "snooze" targets (lambda (_) `((snoozedUntil . ,until))))))))
 
@@ -1664,6 +1875,7 @@ This is stock's Dismiss Woke."
   (t3-shell-sidebar--check)
   (let ((targets (seq-filter (lambda (e) (t3-shell-sidebar-woke-p (cdr e))) (t3-shell-sidebar--targets))))
     (unless targets (user-error "No woken thread here"))
+    (mapc #'t3-shell-sidebar--check-server targets)
     (dolist (entry targets)
       (t3-shell-thread-call (car entry) (alist-get 'id (cdr entry)) "thread-organize"
                             `((action . "dismiss-wake") (wokeAt . ,(alist-get 'wokeAt (cdr entry))))
@@ -1683,6 +1895,23 @@ That is its worktree, else its project's root."
                          (user-error "This thread has no path to copy"))))
     (kill-new path)
     (message "Copied %s" path)))
+
+(defun t3-shell-sidebar-copy ()
+  "Copy the link, ID, branch or checkout path of the thread at point."
+  (interactive nil t3-shell-sidebar-mode)
+  (t3-shell-sidebar--check)
+  (pcase-let* ((entry (t3-shell-sidebar--entry)) (`(,env . ,row) entry)
+               (id (alist-get 'id row)) (session (t3-shell-find-session env id)))
+    ;; Only the live shell knows if the project checkout changed branch.
+    (if (and session (t3-shell-session-live-p session))
+        (with-current-buffer (t3-shell-session-buffer session) (t3-shell-links-copy))
+      (let* ((path (or (t3-shell-string (alist-get 'worktreePath row))
+                       (t3-shell-string (alist-get 'workspaceRoot (t3-shell-project env (alist-get 'projectId row))))))
+             (choices (t3-shell-links-copy-values id (t3-shell-string (alist-get 'branch row)) path))
+             (value (cdr (assoc (t3-shell-read-choice "Copy: " choices) choices))))
+        (t3-shell-sidebar--check-server entry)
+        (if (eq value 'link) (t3-shell-links-copy-thread-link-of env id)
+          (t3-shell-links-copy-value value))))))
 
 (defun t3-shell-sidebar-rename (title &optional entry)
   "Rename the thread at point, or ENTRY, to TITLE."
@@ -1716,14 +1945,16 @@ deletes nothing.  A lone thread open in a shell is deleted from the shell, which
 then closes."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (let* ((targets (t3-shell-sidebar--targets))
+  (let* ((targets (or (t3-shell-sidebar--targets) (user-error "No marked thread is still listed")))
+         (_ (mapc #'t3-shell-sidebar--check-server targets))
          (session (and (null (cdr targets))
                        (t3-shell-find-session (car (car targets)) (alist-get 'id (cdr (car targets)))))))
     (if (and session (t3-shell-session-live-p session))
         (with-current-buffer (t3-shell-session-buffer session) (t3-shell-delete))
       (unless (t3-shell-confirm-delete-threads (mapcar (lambda (e) (t3-shell-sidebar--title (cdr e))) targets))
         (user-error "Not deleted"))
-      (t3-shell-sidebar--delete-next (current-buffer) targets (t3-shell-sidebar--delete-worktrees targets) nil nil))))
+      (t3-shell-sidebar--delete-next (current-buffer) targets (t3-shell-sidebar--delete-worktrees targets) nil nil
+                                     (t3-shell-sidebar--forward-plan "delete" targets)))))
 
 (defun t3-shell-sidebar--delete-worktrees (targets)
   "Ask which worktrees go with TARGETS; return ((ENTRY . PATH) ...) for those.
@@ -1741,6 +1972,7 @@ when it deletes, and keeps a worktree another thread uses."
            for offered = (and path (= sharers 1)
                               ;; Without an answer the worktree is kept, as T3 does.
                               (ignore-errors
+                                (t3-shell-sidebar--check-server entry)
                                 (t3-shell-request-sync env "thread-delete-worktree"
                                                        `((threadId . ,(alist-get 'id row))) 10)))
            when (cond ((null path) nil)
@@ -1752,13 +1984,15 @@ when it deletes, and keeps a worktree another thread uses."
                                             sharers path))))
            collect (cons entry (or offered path))))
 
-(defun t3-shell-sidebar--delete-next (buffer targets worktrees done failures)
+(defun t3-shell-sidebar--delete-next (buffer targets worktrees done failures plan)
   "Delete the first of TARGETS, then the rest, unmarking each in sidebar BUFFER.
 WORKTREES are the paths to delete with them.  DONE and FAILURES are the entries
-deleted and the errors so far."
+deleted and the errors so far.  Then follow PLAN, of the forward plan."
   (if (null targets)
-      (if failures (message "T3: %s (%d failed, %d deleted)" (car failures) (length failures) (length done))
-        (message "T3: Deleted %d thread%s" (length done) (if (cdr done) "s" "")))
+      (progn
+        (t3-shell-sidebar--go-forward plan done)
+        (if failures (message "T3: %s (%d failed, %d deleted)" (car failures) (length failures) (length done))
+          (message "Deleted %s" (t3-shell-sidebar--name-entries done))))
     (pcase-let* ((entry (car targets))
                  (path (alist-get entry worktrees nil nil #'eq))
                  (next (lambda (result failure)
@@ -1768,15 +2002,17 @@ deleted and the errors so far."
                            (with-current-buffer buffer (t3-shell-sidebar--drop-marks (list entry))))
                          (t3-shell-sidebar--delete-next buffer (cdr targets) worktrees
                                                         (if failure done (cons entry done))
-                                                        (if failure (cons failure failures) failures)))))
+                                                        (if failure (cons failure failures) failures) plan))))
       ;; The server can go away between two deletions: count the rest as failed.
-      (if (not (t3-shell-env-ready-p (car entry)))
-          (funcall next nil (format "%s is not connected" (t3-shell-env-label (car entry))))
+      (if-let* ((problem (if (t3-shell-env-ready-p (car entry)) (t3-shell-sidebar--server-changed entry)
+                           (format "%s is not connected" (t3-shell-env-label (car entry))))))
+          (funcall next nil problem)
         (t3-shell-thread-call (car entry) (alist-get 'id (cdr entry)) "thread-organize"
                               `((action . "delete") ,@(and path `((worktreePath . ,path)))) next)))))
 
 (defun t3-shell-sidebar--move (action)
   (let ((entry (t3-shell-sidebar--entry)))
+    (t3-shell-sidebar--check-server entry)
     (t3-shell-thread-call (car entry) (alist-get 'id (cdr entry)) "thread-organize"
                           `((action . ,action) (workingShelf . ,(if t3-shell-working-shelf t :false)))
                           (lambda (_r failure) (when failure (message "T3: %s" failure))))))
@@ -1794,28 +2030,46 @@ deleted and the errors so far."
   (t3-shell-sidebar--move "move-down"))
 
 (defun t3-shell-sidebar-undo ()
-  "Undo the last settle, snooze, unpin or archive.
-Also undo the same kind done just before it. T3 keeps an action undoable for
+  "Undo the last settle, snooze, unpin or archive, from the sidebar or a thread.
+Also undo the same kind done just before it.  T3 keeps an action undoable for
 five seconds."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (let ((envs (or t3-shell-sidebar--undo-envs
-                  (when-let* ((env (or (car (t3-shell-sidebar--entry-at-point))
-                                       (car (t3-shell-connected-environments)))))
-                    (list env)))))
-    (unless envs (user-error "Not connected"))
-    (let ((left (length envs)) (undone 0) (action nil) (failures nil))
-      (dolist (env envs)
-        (t3-shell-request
-         env "thread-undo" nil
-         (lambda (result failure)
-           (if failure (push failure failures)
-             (setq undone (+ undone (or (alist-get 'undone result) 0))
-                   action (or action (alist-get 'action result))))
-           (when (zerop (cl-decf left))
-             (if failures
-                 (message "T3: %s (%d failed, %d undone)" (car failures) (length failures) undone)
-               (message "T3: undid %s on %d thread%s" (or action "action") undone (if (eql 1 undone) "" "s"))))))))))
+  (t3-shell-sidebar--undo))
+
+(defun t3-shell-sidebar--undo ()
+  "Undo the latest thread action, in any buffer.
+When that is no longer possible say why, and leave the action before alone."
+  (let* ((latest (or (t3-shell-sidebar--undo-latest)
+                     (user-error "Nothing to undo; T3 undoes for %d seconds" t3-shell-sidebar--undo-seconds)))
+         (action (cadr (car latest))) (entries (mapcar #'cdddr latest))
+         (_ (when-let* ((problem (seq-some #'t3-shell-sidebar--undo-problem latest)))
+              (user-error "Cannot undo %s %s: %s" (cdr (assoc action t3-shell-sidebar--undoable))
+                          (t3-shell-sidebar--name-entries entries) problem)))
+         (envs (delete-dups (mapcar #'car entries)))
+         (left (length envs)) (count 0) (undone 0) (actions nil) (failures nil))
+    ;; Claim them, as T3 does, so a second undo reaches the action before.
+    (setq t3-shell-sidebar--undos
+          (seq-remove (lambda (undo) (memq (cdddr undo) entries)) t3-shell-sidebar--undos))
+    (dolist (env envs)
+      (t3-shell-request
+       env "thread-undo" nil
+       (lambda (result failure)
+         ;; T3 answers with what it undid, which can be more, less or older.
+         (if failure
+             (progn (push failure failures)
+                    (cl-incf count (seq-count (lambda (entry) (eq env (car entry))) entries)))
+           (cl-incf undone (alist-get 'undone result))
+           (cl-incf count (alist-get 'count result))
+           (cl-pushnew (alist-get 'action result) actions :test #'equal)
+           (setq failures (append (alist-get 'failures result) failures)))
+         (when (zerop (cl-decf left))
+           (let ((what (if (cdr actions) "changes to" (cdr (assoc (car actions) t3-shell-sidebar--undoable)))))
+             (cond ((zerop undone) (message "T3: %s" (car failures)))
+                   (failures (message "T3: undid %s %d of %d threads; %s" what undone count (car failures)))
+                   ((and (equal actions (list action)) (= undone (length entries)))
+                    (message "Undid %s %s" what (t3-shell-sidebar--name-entries entries)))
+                   (t (message "Undid %s %d thread%s" what undone (if (= undone 1) "" "s")))))))))))
 
 ;;;; Row actions from stock's thread menu
 
@@ -1866,19 +2120,22 @@ This is stock's Filter by PROJECT; again shows all."
         (message "Filtered by %s" label)))))
 
 (defun t3-shell-sidebar-find (query &optional entry)
-  "Find QUERY in the messages of the thread at point, or of ENTRY.
+  "Search the messages of the thread at point, or of ENTRY, for QUERY.
 Open the thread at the first match. History pages in as needed (stock's Find in
 thread)."
   (interactive (progn (t3-shell-sidebar--check)
                       (let ((entry (t3-shell-sidebar--entry)))
-                        (list (read-string "Find in thread: ") entry)))
+                        (list (read-string "Search this thread: ") entry)))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
-  (pcase-let* ((`(,env . ,row) (or entry (t3-shell-sidebar--entry)))
+  (pcase-let* ((entry (or entry (t3-shell-sidebar--entry)))
+               (`(,env . ,row) entry)
                (id (alist-get 'id row))
+               (_ (t3-shell-sidebar--check-server entry))
                (result (t3-shell-request-sync env "search" `((query . ,query) (projectId . ,(alist-get 'projectId row))) 10))
                (match (seq-find (lambda (m) (equal (alist-get 'threadId m) id)) (alist-get 'matches result))))
+    (t3-shell-sidebar--check-server entry)
     (unless match (user-error "No message in %s matches %S" (t3-shell-sidebar--title row) query))
     (select-window (t3-shell-sidebar--main-window))
     (t3-shell-recall-open env id (alist-get 'messageId match) query)))
@@ -1908,31 +2165,53 @@ another server that delegated it (stock's Delegated from row)."
   (let* ((row (cdr entry))
          (shelf (alist-get 'shelf row)))
     (delq nil
-          (list (cons "Find in thread" #'t3-shell-sidebar-find)
+          (list (cons "Search this thread" #'t3-shell-sidebar-find)
                 (cons (if t3-shell-sidebar--project-filter "Show all projects"
                         (format "Filter by %s" (t3-shell-sidebar-group-label (car entry) (alist-get 'projectId row))))
                       #'t3-shell-sidebar-filter-by-project)
-                (cons (if (equal shelf "pinned") "Unpin thread" "Pin thread") #'t3-shell-sidebar-pin)
-                (cons (if (equal shelf "settled") "Un-settle thread" "Settle thread") #'t3-shell-sidebar-settle)
-                (cond ((equal shelf "snoozed") (cons "Wake thread" #'t3-shell-sidebar-snooze))
-                      ((t3-shell-truthy (alist-get 'canSnooze row)) (cons "Snooze" #'t3-shell-sidebar-snooze)))
-                (and (t3-shell-sidebar-woke-p row) (cons "Dismiss Woke" #'t3-shell-sidebar-dismiss-wake))
+                (cons (if (equal shelf "pinned") "Unpin this thread" "Pin this thread") #'t3-shell-sidebar-pin)
+                (cons (if (equal shelf "settled") "Un-settle this thread" "Settle this thread") #'t3-shell-sidebar-settle)
+                (cond ((equal shelf "snoozed") (cons "Wake this thread" #'t3-shell-sidebar-snooze))
+                      ((t3-shell-truthy (alist-get 'canSnooze row)) (cons "Snooze this thread" #'t3-shell-sidebar-snooze)))
+                (and (t3-shell-sidebar-woke-p row) (cons "Dismiss this thread's Woke label" #'t3-shell-sidebar-dismiss-wake))
                 (and (t3-shell-truthy (alist-get 'canGroup row))
-                     (cons (if (alist-get 'group row) "Move to group…" "Add to group…")
+                     (cons (if (alist-get 'group row) "Move this thread to another group" "Add this thread to a group")
                            #'t3-shell-sidebar-group-threads))
-                (cons "Rename thread" #'t3-shell-sidebar-rename)
-                (cons "Regenerate title" #'t3-shell-sidebar-regenerate-title)
-                (cons "Mark unread" #'t3-shell-sidebar-mark-unread)
-                (and (t3-shell-truthy (alist-get 'canSetAutoSettle row)) (cons "Auto-settle behavior" #'t3-shell-sidebar-auto-settle))
+                (cons "Copy…" #'t3-shell-sidebar-copy)
+                (cons "Rename this thread" #'t3-shell-sidebar-rename)
+                (cons "Regenerate this thread's title" #'t3-shell-sidebar-regenerate-title)
+                (cons "Mark this thread unread" #'t3-shell-sidebar-mark-unread)
+                (and (t3-shell-truthy (alist-get 'canSetAutoSettle row))
+                     (cons "Choose whether this thread settles by itself" #'t3-shell-sidebar-auto-settle))
                 (and (or (alist-get 'forkedFrom row) (t3-shell-string (alist-get 'parentThreadId (alist-get 'lineage row)))
                          (t3-shell-row-delegator (car entry) row))
-                     (cons "Open source thread" #'t3-shell-sidebar-open-parent))
-                (cons "Archive thread" #'t3-shell-sidebar-archive)
-                (cons "Delete" #'t3-shell-sidebar-delete)))))
+                     (cons "Open the parent thread" #'t3-shell-sidebar-open-parent))
+                (cons "Archive this thread" #'t3-shell-sidebar-archive)
+                (cons "Delete this thread" #'t3-shell-sidebar-delete)))))
+
+(defun t3-shell-sidebar--marked-items ()
+  "What the sidebar's bulk commands do to the marked threads: (LABEL . COMMAND)."
+  (when-let* ((targets (and t3-shell-sidebar--marks
+                            (let (t3-shell-sidebar--menu-entry) (ignore-errors (t3-shell-sidebar--targets))))))
+    (let* ((count (length targets))
+           (what (if (= count 1) "the marked thread" (format "the %d marked threads" count)))
+           (all (lambda (shelf) (seq-every-p (lambda (e) (equal shelf (alist-get 'shelf (cdr e)))) targets)))
+           (can (lambda (field) (seq-every-p (lambda (e) (t3-shell-truthy (alist-get field (cdr e)))) targets))))
+      (mapcar (pcase-lambda (`(,format . ,command)) (cons (format format what) command))
+              (delq nil
+                    (list (cons (if (seq-every-p #'t3-shell-sidebar--pinned-p targets) "Unpin %s" "Pin %s") #'t3-shell-sidebar-pin)
+                          (cons (if (funcall all "settled") "Un-settle %s" "Settle %s") #'t3-shell-sidebar-settle)
+                          (cond ((funcall all "snoozed") (cons "Wake %s" #'t3-shell-sidebar-snooze))
+                                ((funcall can 'canSnooze) (cons "Snooze %s" #'t3-shell-sidebar-snooze)))
+                          (and (funcall can 'canGroup) (cons "Group %s" #'t3-shell-sidebar-group-threads))
+                          (cons "Mark %s unread" #'t3-shell-sidebar-mark-unread)
+                          (cons "Archive %s" #'t3-shell-sidebar-archive)
+                          (cons "Delete %s" #'t3-shell-sidebar-delete)
+                          (cons "Unmark %s" #'t3-shell-sidebar-unmark-all)))))))
 
 (defun t3-shell-sidebar-menu (&optional event)
   "Choose an action for the thread at point from stock's thread menu.
-With a click EVENT, the thread at the click."
+With a click EVENT, the thread at the click.  \\[t3-shell-actions] has these too."
   (interactive (list last-nonmenu-event) t3-shell-sidebar-mode)
   (when (mouse-event-p event) (mouse-set-point event))
   (t3-shell-sidebar--check)
@@ -2188,7 +2467,7 @@ thread, so it is not marked read.  Point stays in the sidebar."
 
 (defun t3-shell-sidebar--peek-call (method params)
   (let ((session (t3-shell-sidebar--peek-session)))
-    (t3-shell-thread-call (t3-shell-session-env session) (t3-shell-session-thread-id session) method params
+    (t3-shell-thread-call (t3-shell-session-check-server session) (t3-shell-session-thread-id session) method params
                           (lambda (_r failure)
                             (cond ((not failure) (message "T3: sent"))
                                   ((alist-get 'text params)
@@ -2221,8 +2500,16 @@ thread, so it is not marked read.  Point stays in the sidebar."
 
 (defun t3-shell-sidebar-peek-answer (n)
   "Answer the peeked thread's single-choice question with option N."
-  (interactive (progn (t3-shell-sidebar--check-peek) (list (read-number "Option: ")))
-               t3-shell-sidebar-peek-mode)
+  (interactive
+   (progn
+     (t3-shell-sidebar--check-peek)
+     (let* ((session (t3-shell-sidebar--peek-session))
+            (pending (t3-shell-sidebar--peek-request session))
+            (number (read-number "Option: ")))
+       (unless (and (eq session (t3-shell-sidebar--peek-session)) (equal pending (t3-shell-sidebar--peek-request session)))
+         (user-error "The question changed.  Choose again"))
+       (list number)))
+   t3-shell-sidebar-peek-mode)
   (t3-shell-sidebar--check-peek)
   (let* ((pending (t3-shell-sidebar--peek-request (t3-shell-sidebar--peek-session)))
          (questions (append (alist-get 'questions (cdr pending)) nil))
@@ -2255,10 +2542,14 @@ While it works or waits, the prompt steers it."
   (let* ((session (t3-shell-sidebar--peek-session))
          (text (string-trim (read-string "Reply: "))))
     (when (string-empty-p text) (user-error "Nothing to send"))
-    (t3-shell-sidebar--peek-call "send" `((text . ,text)
-                                          ,@(and (memq (car (t3-shell-row-status (t3-shell-session-row session)))
-                                                       '(working blocked))
-                                                 '((mode . "steer")))))))
+    (condition-case err
+        (progn
+          (unless (eq session (t3-shell-sidebar--peek-session)) (user-error "The preview changed"))
+          (t3-shell-sidebar--peek-call
+           "send" `((text . ,text)
+                    ,@(and (memq (car (t3-shell-row-status (t3-shell-session-row session))) '(working blocked))
+                           '((mode . "steer"))))))
+      (user-error (t3-shell-sidebar--not-sent (error-message-string err) text)))))
 
 ;;;; Jumps
 
@@ -2288,15 +2579,21 @@ included."
                           (t3-shell-sidebar--nest (nth 2 group))
                           (and (eq (car group) 'settled) t3-shell-sidebar--settled-limit))))
               (mapcan (lambda (block)
-                        (mapcar (lambda (item) (cons (car item) (cons (car group) (alist-get 'id (car block)))))
+                        (mapcar (lambda (item) (cons (t3-shell-sidebar--stamp (car item))
+                                                     (cons (car group) (alist-get 'id (car block)))))
                                 (cdr block)))
                       (t3-shell-sidebar--blocks items (car group)))))
           (t3-shell-sidebar--groups (t3-shell-sidebar--entries))))
 
-(defun t3-shell-sidebar--display-order (&optional all)
+(defun t3-shell-sidebar--place-folded-p (place)
+  "Whether PLACE of `t3-shell-sidebar--display-places' is folded away."
+  (pcase-let ((`(,_ ,section . ,group) place))
+    (or (t3-shell-sidebar--folded-p section) (t3-shell-sidebar--group-closed-p (cons section group)))))
+
+(defun t3-shell-sidebar--display-order (&optional all hide)
   "Every listed entry in the order the sidebar draws them.
 Folded sections are included.  With ALL, so are the threads a filter or scope
-hides."
+hides.  HIDE is a predicate on `t3-shell-sidebar--display-places' to leave out."
   (let ((buffer (or (and (derived-mode-p 't3-shell-sidebar-mode) (current-buffer))
                     (get-buffer t3-shell-sidebar--buffer-name))))
     (with-current-buffer (or buffer (current-buffer))
@@ -2304,7 +2601,8 @@ hides."
             (t3-shell-sidebar--filter (and (not all) t3-shell-sidebar--filter))
             (t3-shell-sidebar--scope (and (not all) t3-shell-sidebar--scope))
             (t3-shell-sidebar--older (and (not all) t3-shell-sidebar--older)))
-        (mapcar #'car (t3-shell-sidebar--display-places))))))
+        (mapcar #'car (if hide (seq-remove hide (t3-shell-sidebar--display-places))
+                        (t3-shell-sidebar--display-places)))))))
 
 ;;;###autoload
 (defun t3-shell-sidebar-jump-to-index (index &optional other-window)
@@ -2437,6 +2735,7 @@ for the read and goes again after it."
   "Project of this row or shell, or nil.  PRESET allows a new choice."
   (if (derived-mode-p 't3-shell-sidebar-mode)
       (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
+        (t3-shell-sidebar--check-server entry)
         (cons (car entry) (alist-get 'projectId (cdr entry))))
     (when-let* ((session (t3-shell--project-session preset))
                 (project (t3-shell-session-project-id session)))

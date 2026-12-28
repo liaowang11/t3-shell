@@ -86,7 +86,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
   (or (seq-find (lambda (buffer) (eq (buffer-local-value 't3-shell-viewport--shell buffer) shell))
                 (buffer-list))
       (unless existing-only
-        (let ((session (or (t3-shell-buffer-session shell) (user-error "Not a T3 Shell buffer")))
+        (let ((session (or (t3-shell-buffer-session shell) (t3-shell--need-shell)))
               (buffer (generate-new-buffer (concat (buffer-name shell) t3-shell-viewport--suffix))))
           (with-current-buffer buffer
             (setq t3-shell-viewport--shell shell
@@ -125,7 +125,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
   "The shell buffer of the current shell or viewport buffer."
   (cond ((derived-mode-p 't3-shell-mode) (current-buffer))
         (t3-shell-viewport--shell (t3-shell-viewport--live-shell))
-        (t (user-error "Not in a T3 Shell or viewport buffer"))))
+        (t (t3-shell--need-shell))))
 
 (defun t3-shell-viewport--discard-clipboard ()
   "Release unsent clipboard files in this viewport, not the shell's directory."
@@ -157,7 +157,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
     ("projection"
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
     ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked"
-         "item-detail")
+         "item-detail" "provider-banners" "notices-changed" "shelf-changed")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
      (force-mode-line-update))))
@@ -290,18 +290,14 @@ when following the newest page, or when the shown page cannot be found."
        (t (push block leading))))
     (cond (id (push (cons id (nreverse current)) pages))
           (leading (push (cons "" (nreverse leading)) pages)))
-    (setq pages (nreverse pages))
-    (when (and pages working)
-      (let ((last (car (last pages))))
-        (setcdr last (append (cdr last) (list (cons "working" (propertize "  ◔ Working…\n" 'face 't3-shell-running)))))))
-    pages))
+    (nreverse pages)))
 
 (defun t3-shell-viewport-pages (session)
   "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
 ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt, its
 response and any steers that joined its turn, rendered with the current buffer's
 folds.  Rows before the first loaded prompt join the first page.  The newest
-page also carries the prompt queue and, while the agent works, a working line."
+page carries the queue.  Live notices are added at draw time, not cached."
   (if (and (derived-mode-p 't3-shell-viewport-view-mode)
            (eq session t3-shell-viewport--session)
            (not t3-shell-ui-all-open))
@@ -363,8 +359,7 @@ page also carries the prompt queue and, while the agent works, a working line."
       (save-excursion (call-interactively command)))))
 
 (defconst t3-shell-viewport--row-commands
-  '(t3-shell-fork-at-point t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-export-plan
-    t3-shell-open-row-thread)
+  '(t3-shell-fork-at-point t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread)
   "Thread commands that act on the message at point.")
 
 (defun t3-shell-viewport--thread-map ()
@@ -393,7 +388,7 @@ The command runs in the thread's shell, as \\`C-c C-x' does there."
   (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   ;; Hand a prefix argument on to the command, as a prefix keymap does.
   (setq prefix-arg current-prefix-arg)
-  (set-transient-map (t3-shell-viewport--thread-map)))
+  (set-transient-map (t3-shell-viewport--thread-map) nil nil (t3-shell-thread-commands-message)))
 
 (defun t3-shell-viewport--shell-map (map shell)
   "A copy of MAP whose commands run in SHELL.
@@ -562,16 +557,18 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
               ((not (equal newest t3-shell-viewport--steered))
                (setq t3-shell-viewport--steered nil goto (cons newest 0))))))
     (let* ((index (t3-shell-viewport--index pages))
-           (page (nth index pages)))
+           (page (nth index pages))
+           (newest (= index (max 0 (1- (length pages))))))
       (setq t3-shell-viewport--position (and pages (cons (1+ index) (length pages))))
-      (when (= index (max 0 (1- (length pages))))
-        (setq t3-shell-viewport--tail-id (car page)))
+      (when newest (setq t3-shell-viewport--tail-id (car page)))
       (t3-shell-ui-update
-       (if page
-           (mapcar (lambda (block)
-                     (cons (car block) (t3-shell-viewport--inset (t3-shell-viewport--adapt (cdr block) shell))))
-                   (cdr page))
-         (list (cons "empty" (propertize "  No interactions yet.  Press r to write a prompt.\n" 'face 't3-shell-dim)))))
+       (append
+        (cond (page (mapcar (lambda (block)
+                              (cons (car block) (t3-shell-viewport--inset (t3-shell-viewport--adapt (cdr block) shell))))
+                            (cdr page)))
+              ((not (t3-shell-session-failure session))
+               (list (cons "empty" (propertize "  No interactions yet.  Press r to write a prompt.\n" 'face 't3-shell-dim)))))
+        (when newest (t3-shell--status-blocks session t))))
       (pcase goto
         ('top (goto-char (point-min)))
         ('remembered
@@ -631,6 +628,11 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "q" #'quit-window
   "C-c C-c" #'t3-shell-viewport-interrupt
   "C-c C-a" #'t3-shell-jump-to-request
+  "C-c /" #'t3-shell-find
+  "C-c C-w" #'t3-shell-links-menu
+  "C-c M-w" #'t3-shell-links-copy-message
+  "C-c M-c" #'t3-shell-copy-block
+  "C-c ?" #'t3-shell-viewport-help
   "C-c M-f" #'t3-shell-figures-toggle
   "C-c C-o" #'t3-shell-viewport-toggle
   "C-c C-v" #'t3-shell-set-model
@@ -665,6 +667,8 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   (setq-local t3-shell-context-environment-function #'t3-shell-viewport--context-env)
   (setq-local imenu-create-index-function #'t3-shell-imenu-create-index)
   (setq-local t3-shell-ui-item-boundary-function #'t3-shell-viewport--item-boundary)
+  (add-hook 'window-selection-change-functions #'t3-shell--visit-shown nil t)
+  (add-hook 'window-buffer-change-functions #'t3-shell--visit-shown nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 ;;;; Header
@@ -795,6 +799,7 @@ context when `t3-shell-viewport-key-hints' is set."
            (sep (propertize " ➤ " 'face 't3-shell-dim))
            (context (and t3-shell-viewport-key-hints (t3-shell-viewport--hint-context)))
            (pos t3-shell-viewport--position)
+           (request (and compose (t3-shell-viewport--request-label session)))
            (base (t3-shell--header-parts session))
            (parts
             (append
@@ -807,7 +812,7 @@ context when `t3-shell-viewport-key-hints' is set."
                                              ('provider t)
                                              ('interaction (not (plist-get base :plan)))))
                                          (plist-get base :settings))
-                   :hints (append (and compose (t3-shell-viewport--submit-hints))
+                   :hints (append (and compose (t3-shell-viewport--submit-hints request))
                                   (and context
                                        (mapcar #'t3-shell-viewport--hint-string
                                                (t3-shell-viewport--resolve-hints
@@ -826,7 +831,12 @@ context when `t3-shell-viewport-key-hints' is set."
            (inputs (list width compose parts)))
       (if (equal inputs (car t3-shell-viewport--header-cache))
           (cdr t3-shell-viewport--header-cache)
-        (let ((header (t3-shell--header-layout width parts (and (not compose) t3-shell-viewport--view-steps))))
+        (let* ((steps (cond ((not compose) t3-shell-viewport--view-steps)
+                            ;; A submission that answers or declines is not an ordinary send.
+                            ;; Give up the other hints first and the primary action last.
+                            (request (append (make-list (max 0 (1- (length (plist-get parts :hints)))) 'hint)
+                                             (remq 'hints t3-shell--header-steps) '(hint)))))
+               (header (t3-shell--header-layout width parts steps)))
           (setq t3-shell-viewport--header-cache (cons inputs header))
           header)))))
 
@@ -940,7 +950,12 @@ history when it has one."
     (when index
       ;; A history reply should not take us away from the request.
       (setq t3-shell-viewport--pending-earlier nil)
-      (unless (= index (t3-shell-viewport--index pages))
+      (when (or (derived-mode-p 't3-shell-viewport-compose-mode)
+                (/= index (t3-shell-viewport--index pages)))
+        ;; Do not leave the composer unless there really is a card to visit.
+        (when (derived-mode-p 't3-shell-viewport-compose-mode)
+          (t3-shell-viewport--park-draft)
+          (t3-shell-viewport-view-mode))
         (t3-shell-viewport--go index pages)))))
 
 (defun t3-shell-viewport--item-boundary (direction)
@@ -1016,10 +1031,13 @@ With mouse EVENT, run the button at the click."
         (t (user-error "Nothing to act on here"))))
 
 (defun t3-shell-viewport-interrupt ()
-  "Stop the running turn of this viewport's shell."
+  "Reject the permission at point, or stop this thread's running turn."
   (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (save-excursion (goto-char (point-max)) (call-interactively #'t3-shell-interrupt))))
+  (let ((shell (t3-shell-viewport--live-shell)))
+    ;; The permission's actions know the owner; the shell's point does not.
+    (if (t3-shell--permission-at-point-p) (t3-shell-request-decline)
+      (with-current-buffer shell
+        (save-excursion (goto-char (point-max)) (call-interactively #'t3-shell-interrupt))))))
 
 (defconst t3-shell-viewport--help-commands
   '((view
@@ -1034,17 +1052,21 @@ With mouse EVENT, run the button at the click."
      (t3-shell-viewport-quote-reply . "Compose a reply quoting the region or response")
      (t3-shell-viewport-follow-up . "Follow up from the minibuffer")
      (t3-shell-jump-to-request . "Go to the pending request")
+     (t3-shell-find . "Search this thread")
+     (t3-shell-links-menu . "Copy, quote or open a link at point")
+     (t3-shell-links-copy-message . "Copy the message at point")
+     (t3-shell-copy-block . "Copy the code block or table at point")
      (t3-shell-figures-toggle . "Toggle the image or diagram at point")
      (t3-shell-request-accept . "Accept the request at point")
      (t3-shell-request-decline . "Decline the request at point")
-     (t3-shell-viewport-interrupt . "Stop the running turn")
+     (t3-shell-viewport-interrupt . "Reject the permission at point or stop the turn")
      (t3-shell-viewport-refresh . "Redraw the page")
      (t3-shell-set-model . "Model")
      (t3-shell-set-effort . "Reasoning effort")
      (t3-shell-set-option . "Another model option")
-     (t3-shell-set-runtime-mode . "Access (runtime mode)")
+     (t3-shell-set-runtime-mode . "Permissions")
      (t3-shell-set-interaction-mode . "Interaction mode: default or plan")
-     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, branches, destination…")
+     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, project, checkout…")
      (t3-shell-viewport-toggle . "Switch to the shell")
      (t3-shell-actions . "Actions")
      (t3-shell-details . "Thread details"))
@@ -1053,6 +1075,8 @@ With mouse EVENT, run the button at the click."
      (t3-shell-viewport-compose-alternate-submit . "Submit with the alternate action")
      (t3-shell-viewport-compose-queue . "Queue behind the running turn")
      (t3-shell-viewport-compose-cancel . "Discard the draft")
+     (t3-shell-jump-to-request . "Go to the pending request; the draft is kept")
+     (t3-shell-stash . "Stash the draft or restore a stashed one")
      (t3-shell-viewport-compose-previous-input . "Previous prompt; the draft is kept")
      (t3-shell-viewport-compose-next-input . "Next prompt, back to the draft")
      (t3-shell-viewport-compose-recall . "Search earlier prompts")
@@ -1065,9 +1089,9 @@ With mouse EVENT, run the button at the click."
      (t3-shell-set-model . "Model")
      (t3-shell-set-effort . "Reasoning effort")
      (t3-shell-set-option . "Another model option")
-     (t3-shell-set-runtime-mode . "Access (runtime mode)")
+     (t3-shell-set-runtime-mode . "Permissions")
      (t3-shell-set-interaction-mode . "Interaction mode: default or plan")
-     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, branches, destination…")
+     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, project, checkout…")
      (t3-shell-viewport-toggle . "Switch to the shell")
      (t3-shell-actions . "Actions")
      (t3-shell-details . "Thread details")))
@@ -1112,18 +1136,41 @@ See `t3-shell-markdown-preview-mode'."
   :type 'boolean
   :group 't3-shell)
 
-(defun t3-shell-viewport--submit-hints ()
-  "Hints for this compose page's submit and cancel keys, as shown.
+(defun t3-shell-viewport--fresh-p ()
+  "Non-nil when /clear made this thread's next message start a fresh session."
+  (and (buffer-live-p t3-shell-viewport--shell)
+       (buffer-local-value 't3-shell-compose--fresh t3-shell-viewport--shell)))
+
+(defun t3-shell-viewport--request-label (session)
+  "What submitting the compose draft will do to SESSION's pending requests."
+  (when (and (t3-shell-session-thread-id session)
+             (seq-some (lambda (r) (equal (alist-get 'status r) "pending"))
+                       (alist-get 'runtimeRequests (t3-shell-session-projection session)))
+             (not (and (t3-shell--slash-input-p)
+                       (let ((text (t3-shell--input)))
+                         (or (t3-shell-compose-builtin-at-submit text session) (t3-shell-compose-side-question text))))))
+    ;; Match `t3-shell-send-input': files cannot be a text answer or feedback.
+    (if-let* (((not t3-shell-compose--files)) (item (t3-shell--pending-question session)))
+        (if (t3-shell-ui-question-closed-p (car (alist-get 'questions item))) "options only" "answer")
+      (when-let* ((approvals (t3-shell--pending-approvals session)))
+        (cond ((and (not t3-shell-compose--files)
+                    (t3-shell-truthy (t3-shell-get (car approvals) 'responseCapability 'supportsFeedback)))
+               "decline with feedback")
+              ((cdr approvals) "decline all and send")
+              (t "decline and send"))))))
+
+(defun t3-shell-viewport--submit-hints (request)
+  "Name the submit and cancel keys, including the action on a pending REQUEST.
 While the agent works, name what each submit key does: steer or queue."
-  (let* ((actions (and (buffer-live-p t3-shell-viewport--shell)
+  (let* ((actions (and (not request) (buffer-live-p t3-shell-viewport--shell)
                        (not (t3-shell--slash-input-p))
                        (with-current-buffer t3-shell-viewport--shell
-                         (and (= t3-shell--input-start (point-max)) (not t3-shell-compose--files)
-                              (t3-shell--busy-key-actions)))))
+                         (t3-shell--busy-key-actions))))
          (specs (if actions
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
-                  '((t3-shell-viewport-compose-submit . "submit")))))
+                  `((t3-shell-viewport-compose-submit
+                     . ,(or request (if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit")))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
                                               (append specs '((t3-shell-viewport-compose-cancel . "cancel")))))))
@@ -1134,6 +1181,8 @@ While the agent works, name what each submit key does: steer or queue."
     (define-key map (kbd "M-RET") #'t3-shell-viewport-compose-alternate-submit)
     (define-key map (kbd "M-<return>") #'t3-shell-viewport-compose-alternate-submit)
     (define-key map (kbd "C-c C-q") #'t3-shell-viewport-compose-queue)
+    (define-key map (kbd "C-c C-a") #'t3-shell-jump-to-request)
+    (define-key map (kbd "C-c M-s") #'t3-shell-stash)
     (define-key map (kbd "C-c C-k") #'t3-shell-viewport-compose-cancel)
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
     (define-key map (kbd "M-p") #'t3-shell-viewport-compose-previous-input)
@@ -1170,8 +1219,11 @@ While the agent works, name what each submit key does: steer or queue."
   (t3-shell-compose-setup-attachments)
   (t3-shell-compose-continue-lists)
   (when t3-shell-viewport-markdown-preview (t3-shell-markdown-preview-mode 1))
+  (add-hook 'post-self-insert-hook #'t3-shell--check-branch-shown nil t)
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
+  (add-hook 'window-selection-change-functions #'t3-shell--visit-shown nil t)
+  (add-hook 'window-buffer-change-functions #'t3-shell--visit-shown nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
 
 (defun t3-shell-viewport--completion-at-point ()
@@ -1197,20 +1249,20 @@ While the agent works, name what each submit key does: steer or queue."
               :point (or (plist-get t3-shell-viewport--compose-snapshot :point) 1))
         t3-shell-compose--files nil))
 
+(defun t3-shell-viewport--park-text (text &optional files)
+  "Keep TEXT and FILES for the next compose page if no draft is parked."
+  (unless t3-shell-viewport--compose-snapshot
+    (setq t3-shell-viewport--compose-snapshot (list :string text :files files :point (1+ (length text))))))
+
 (defun t3-shell-viewport-take-back (viewport composition)
-  "Make COMPOSITION, sent from VIEWPORT and refused, its draft again.
+  "Restore the refused COMPOSITION in VIEWPORT.
 Return nil when VIEWPORT is gone or already has another draft."
   (when (buffer-live-p viewport)
     (with-current-buffer viewport
       (let ((string (plist-get composition :string)) (files (plist-get composition :files)))
         (cond
-         ;; Refused at once: the page still shows it, and `t3-shell-viewport-compose-send' keeps it.
-         ((eq viewport t3-shell-compose-origin) (setq t3-shell-compose-origin 'refused))
-         ((derived-mode-p 't3-shell-viewport-view-mode)
-          (unless t3-shell-viewport--compose-snapshot
-            (setq t3-shell-viewport--compose-snapshot
-                  (list :string string :files files :point (1+ (length string))))))
-         ((and (= (point-min) (point-max)) (null t3-shell-compose--files))
+         ((derived-mode-p 't3-shell-viewport-view-mode) (t3-shell-viewport--park-text string files))
+         ((and (zerop (buffer-size)) (null t3-shell-compose--files))
           (insert string)
           (setq t3-shell-compose--files files)
           (force-mode-line-update)
@@ -1322,9 +1374,9 @@ A draft in SHELL is there again afterwards.  Refuse while SHELL edits a queued
 prompt.  When the send is refused later, take STRING out of SHELL and signal."
   (t3-shell-viewport--check-no-edit shell)
   (with-current-buffer shell
-    (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
-      (user-error "Start the thread first"))
-    (let ((aside (t3-shell-viewport--take-shell-draft shell)))
+    (when (equal mode "queue") (t3-shell--require-thread-id t3-shell--session))
+    (let ((aside (t3-shell-viewport--take-shell-draft shell))
+          (t3-shell-compose--dispatch (list shell)))
       (unwind-protect
           (progn
             (t3-shell--set-input string)
@@ -1348,7 +1400,7 @@ MODE `queue' queues it behind the running turn."
   (t3-shell-viewport--ensure-compose)
   (let ((shell (t3-shell-viewport--live-shell))
         (viewport (current-buffer))
-        (string (buffer-string))
+        (string (t3-shell-prompt-text))
         (files t3-shell-compose--files)
         (steered (and (not mode) (eq (t3-shell-session-status t3-shell-viewport--session) 'working)
                       (t3-shell-viewport--newest-prompt (t3-shell-viewport-pages t3-shell-viewport--session))))
@@ -1380,10 +1432,18 @@ MODE `queue' queues it behind the running turn."
   (t3-shell-viewport-compose-send "queue"))
 
 (defun t3-shell-viewport-compose-cancel ()
-  "Discard the compose page's draft and return to reading."
+  "Discard the compose page's draft and return to reading.
+After /clear, first keep the current session and the draft."
   (interactive nil t3-shell-viewport-compose-mode)
   (t3-shell-viewport--ensure-compose)
-  (when (and (or t3-shell-compose--files (not (string-blank-p (buffer-string)))
+  (if (t3-shell-viewport--fresh-p)
+      (progn (with-current-buffer t3-shell-viewport--shell (t3-shell-cancel-edit))
+             (force-mode-line-update))
+    (t3-shell-viewport--discard-draft)))
+
+(defun t3-shell-viewport--discard-draft ()
+  "Ask, then drop the compose page's draft and return to reading."
+  (when (and (or t3-shell-compose--files (not (string-blank-p (t3-shell-prompt-text)))
                  (not (string-blank-p (or (plist-get t3-shell-compose--history :draft) ""))))
              (not (y-or-n-p "Discard this draft? ")))
     (user-error "Kept the draft"))
@@ -1462,7 +1522,7 @@ The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
                       '(metadata (category . t3-shell-prompt)
                                  (display-sort-function . identity) (cycle-sort-function . identity))
                     (complete-with-action action candidates string predicate))))
-         (index (cdr (assoc (completing-read "Recall prompt: " table nil t) candidates))))
+         (index (cdr (assoc (completing-read "Search prompts: " table nil t) candidates))))
     (unless index (user-error "No prompt chosen"))
     (let ((history (t3-shell-compose--history-start t3-shell-viewport--session)))
       (t3-shell-compose--history-show (plist-put history :items items) index))))
@@ -1471,14 +1531,6 @@ The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
 
 (defvar t3-shell-viewport--follow-up-history nil
   "Minibuffer history while reading a follow-up: this thread's prompts.")
-
-(defun t3-shell-viewport--park-text (text)
-  "Keep TEXT as the compose draft, after any draft already parked."
-  (let ((old (plist-get t3-shell-viewport--compose-snapshot :string)))
-    (setq t3-shell-viewport--compose-snapshot
-          (list :string (if (t3-shell-string old) (concat old "\n\n" text) text)
-                :files (plist-get t3-shell-viewport--compose-snapshot :files)
-                :point (1+ (+ (length text) (if (t3-shell-string old) (+ 2 (length old)) 0)))))))
 
 (defun t3-shell-viewport--follow-up-target (shell)
   "Return SHELL's follow-up action, thread ID and targeted request IDs."
@@ -1506,7 +1558,7 @@ The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
 It goes through the shell like the compose page's submit key: while the
 agent works it steers or queues as the busy-key profile says, and with a
 pending question or approval it answers it.  The thread's draft stays as it
-is; a send that is refused adds TEXT to the compose draft."
+is.  A refusal restores TEXT to an empty draft or saves it separately."
   (interactive nil t3-shell-viewport-view-mode)
   (t3-shell-viewport--ensure-view)
   (let* ((shell (t3-shell-viewport--live-shell))
@@ -1518,40 +1570,25 @@ is; a send that is refused adds TEXT to the compose draft."
         (setq text (read-string (t3-shell-viewport--follow-up-prompt (car target)) nil
                                 't3-shell-viewport--follow-up-history))))
     (when (string-blank-p text) (user-error "Type a follow-up first"))
-    (condition-case err
-        (progn
-          (t3-shell-viewport--ensure-view)
-          (unless (and (eq shell (t3-shell-viewport--live-shell))
-                       (equal target (t3-shell-viewport--follow-up-target shell)))
-            (user-error "The follow-up action or destination changed while you were typing"))
-          ;; A refusal belongs here, even while the shell prompt is set aside.
-          (let ((t3-shell-compose-origin viewport))
-            (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue"))
-            (when (eq t3-shell-compose-origin 'refused)
-              (t3-shell-viewport--park-text text))))
-      (quit (with-current-buffer viewport (t3-shell-viewport--park-text text))
-            (signal (car err) (cdr err)))
-      (error
-       (when (buffer-live-p viewport)
-         (with-current-buffer viewport
-           (t3-shell-viewport--park-text text)
-           (force-mode-line-update)))
-       (user-error "%s; the follow-up is kept on the compose page" (error-message-string err))))))
+    (let* ((draft (list :string text :origin viewport :thread (cadr target)))
+           (recover (lambda () (t3-shell-compose-recover shell draft))))
+      (condition-case err
+          (progn
+            (t3-shell-viewport--ensure-view)
+            (unless (and (eq shell (t3-shell-viewport--live-shell))
+                         (equal target (t3-shell-viewport--follow-up-target shell)))
+              (user-error "The thread or follow-up action changed while you were typing"))
+            (let ((t3-shell-compose-origin viewport))
+              (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue"))
+              (when (eq t3-shell-compose-origin 'refused) (funcall recover))))
+        (quit (funcall recover) (signal (car err) (cdr err)))
+        (error (user-error "%s; %s" (error-message-string err)
+                           (or (funcall recover) "the follow-up is kept on the compose page")))))))
 
 ;;;; Shell commands, run from the viewport
 
-(defun t3-shell-viewport-queue ()
-  "Pick one of this viewport's shell's queued prompts and act on it.
-Editing one opens it in the shell's prompt, as the queue's Edit button does."
-  (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (call-interactively #'t3-shell-queue)))
-
-(defun t3-shell-viewport-review-work ()
-  "Review the work of this viewport's thread; see `t3-shell-review-work'."
-  (interactive (t3-shell-viewport--ensure) t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (with-current-buffer (t3-shell-viewport--live-shell)
-    (call-interactively #'t3-shell-review-work)))
+(define-obsolete-function-alias 't3-shell-viewport-queue #'t3-shell-queue "0.4.0")
+(define-obsolete-function-alias 't3-shell-viewport-review-work #'t3-shell-review-work "0.4.0")
 
 ;;;; Entry points and the shell <-> viewport toggle
 
@@ -1672,7 +1709,7 @@ compose page, to its prompt.  The unsent draft goes where you can write it."
       (let ((pos (with-current-buffer shell (if (t3-shell--in-input-p) (point) (point-max)))))
         (switch-to-buffer shell)
         (goto-char pos))))
-   (t (user-error "Not in a T3 Shell or viewport buffer"))))
+   (t (t3-shell--need-shell))))
 
 (provide 't3-shell-viewport)
 ;;; t3-shell-viewport.el ends here

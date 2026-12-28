@@ -161,7 +161,7 @@
                       (setq offered (all-completions "" collection))
                       (signal 'quit nil))))
            (condition-case nil (t3-reading-test-key "C-c .") (quit nil)))
-         (dolist (want '("Find" "Review" "Follow up"))
+         (dolist (want '("Search this thread" "Review" "Follow up"))
            (unless (seq-find (lambda (label) (string-match-p want label)) offered) (error "C-c . lacks %s: %S" want offered)))
          (princ (format "C-c . offered %d actions, including find, review work and follow up.\n" (length offered))))
 

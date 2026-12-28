@@ -305,7 +305,7 @@
           ;; Another server answers for a while, then this one is back.
           (setf (t3-shell-env-id env) "e2")
           (should-not (funcall reopens nil))
-          (should (string-search "different T3 environment" (t3-shell-session-failure session)))
+          (should (string-search "different T3 server" (t3-shell-session-failure session)))
           (setf (t3-shell-env-id env) "e1")
           (should (funcall reopens nil))
           (should-not (t3-shell-session-failure session)))
@@ -344,7 +344,7 @@
           (setf (t3-shell-env-id env) "e2")
           (t3-shell--set-input "not for the replacement")
           (t3-shell-reconnect-unit--recording calls
-            (should (string-match-p "different T3 environment"
+            (should (string-match-p "different T3 server"
                                     (cadr (should-error (t3-shell-send-input) :type 'user-error)))))
           (should (equal "not for the replacement" (string-trim (t3-shell--input))))
           (should-not (assoc "launch" calls)))
@@ -434,9 +434,23 @@
           (should-not (gethash "old-t" (t3-shell-rows env)))
           (should-not (assoc "open" calls))
           (should-not (t3-shell-session-opened session))
-          (should (string-match-p "different T3 environment" (t3-shell-session-failure session)))
+          (should (string-match-p "different T3 server" (t3-shell-session-failure session)))
           (should-error (t3-shell-session-call session "send" '((text . "hi"))) :type 'user-error))
       (let ((kill-buffer-query-functions nil)) (kill-buffer buffer)))))
+
+(ert-deftest t3-shell-reconnect-opening-a-reused-id-cannot-rebind-a-live-shell ()
+  (let* ((t3-shell--sessions nil)
+         (buffer (t3-shell-reconnect-unit--shell 'connected))
+         (session (t3-shell-buffer-session buffer)) (env (t3-shell-session-env session)) calls)
+    (unwind-protect
+        (t3-shell-reconnect-unit--recording calls
+          (setf (t3-shell-env-id env) "replacement")
+          (t3-shell--on-state env)
+          (should-not (t3-shell-session-opened session))
+          (should-error (t3-shell-open-thread env "t1") :type 'user-error)
+          (should-not (assoc "open" calls))
+          (should (equal "e1" (t3-shell-session-env-id session))))
+      (kill-buffer buffer))))
 
 (ert-deftest t3-shell-reconnect-stops-retrying-on-auth-failure ()
   (let ((t3-shell-client-state-functions nil)

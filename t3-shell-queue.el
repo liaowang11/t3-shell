@@ -17,7 +17,7 @@
 ;; refuses one that has already left it.
 ;;
 ;; Embark: candidates have category `t3-shell-queued-prompt'; with Embark
-;; loaded, `t3-shell-queue-embark-map' binds e (edit), s (steer), x (start),
+;; loaded, `t3-shell-queue-embark-map' binds e (edit), s (start or steer), x (start),
 ;; v (view) and d (remove).  T3 has a reorder command (`queued-run.reorder'),
 ;; but the helper does not expose it yet, so there is no reorder action.
 
@@ -92,7 +92,8 @@
                                   collect (cons (substring-no-properties cand)
                                                 (alist-get 'id (car entry))))))
     (append numbered
-            (and (seq-some (lambda (e) (t3-shell-truthy (alist-get 'queueHeld (car e)))) entries)
+            (and (eq (t3-shell-ui-queue-delivery (t3-shell-session-projection session)) 'start)
+                 (seq-some (lambda (e) (t3-shell-truthy (alist-get 'queueHeld (car e)))) entries)
                  (list (propertize "[Resume queue]" 'face 'bold)))
             (and entries (list (propertize "[Remove all]" 'face 'bold))))))
 
@@ -100,9 +101,9 @@
   (t3-shell--completion-table candidates 't3-shell-queued-prompt #'t3-shell-queue--annotate))
 
 (defun t3-shell-queue--shell ()
-  "The shell to act on: the current one, or one with a queue picked by the user."
-  (if (t3-shell-buffer-session (current-buffer))
-      (current-buffer)
+  "The shell to act on: this buffer's, or one with a queue picked by the user."
+  (if (ignore-errors (t3-shell-current-session))
+      (t3-shell--in-session-shell (current-buffer))
     (let ((queued (seq-filter (lambda (b) (t3-shell-queue--runs (t3-shell-buffer-session b))) (t3-shell-buffers))))
       (pcase (length queued)
         (0 (user-error "No T3 Shell has queued prompts"))
@@ -110,17 +111,16 @@
         (_ (get-buffer (t3-shell-read-choice "Shell: " (mapcar #'buffer-name queued))))))))
 
 (defun t3-shell-queue--live-run (buffer run-id)
-  "RUN-ID when it is still queued in BUFFER's shell; signal otherwise."
-  (unless (and (buffer-live-p buffer)
-               (assoc run-id (mapcar (lambda (e) (list (alist-get 'id (car e))))
-                                     (t3-shell-queue--runs (t3-shell-buffer-session buffer)))))
-    (user-error "That prompt is no longer queued"))
-  run-id)
+  "Queued entry for RUN-ID in BUFFER's shell, or an error if it has gone."
+  (or (and (buffer-live-p buffer)
+           (seq-find (lambda (entry) (equal run-id (alist-get 'id (car entry))))
+                     (t3-shell-queue--runs (t3-shell-buffer-session buffer))))
+      (user-error "That prompt is no longer queued")))
 
 (defun t3-shell-queue-act (buffer run-id action)
   "Apply ACTION to queued RUN-ID of BUFFER's shell.
 ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
-`remove-all' for the whole queue.  Removing all asks first."
+`remove-all' for the whole queue.  Removal always asks first."
   (with-current-buffer buffer
     (pcase run-id
       ('resume (t3-shell-queue-action "resume" nil))
@@ -132,14 +132,24 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
            (dolist (entry entries)
              (t3-shell-queue-action "cancel" (alist-get 'id (car entry)))))))
       (_
-       (t3-shell-queue--live-run buffer run-id)
-       (pcase action
-         ('edit (pop-to-buffer buffer t3-shell-display-action) (t3-shell-queue-edit run-id))
-         ('steer (t3-shell-queue-action "promote" run-id))
-         ('start (t3-shell-queue-action "start" run-id))
-         ('remove (t3-shell-queue-action "cancel" run-id))
-         ('view (t3-shell-queue--view buffer run-id))
-         (_ (error "Unknown queue action %S" action)))))))
+       (let ((entry (t3-shell-queue--live-run buffer run-id)))
+         (pcase action
+           ('edit
+            ;; A visible viewport hands over its draft when the edit arrives.
+            (unless (eq buffer (t3-shell--shell-read)) (pop-to-buffer buffer t3-shell-display-action))
+            (t3-shell-queue-edit run-id))
+           ((or 'steer 'start)
+            (unless (eq action (t3-shell-ui-queue-delivery (t3-shell-session-projection t3-shell--session)))
+              (user-error "The turn changed; check the queue again"))
+            (t3-shell-queue-action (if (eq action 'start) "start" "promote") run-id))
+           ('remove
+            (let ((text (t3-shell-ui--first-line (alist-get 'text (cdr entry)) 40)))
+              (when (y-or-n-p (format "Remove “%s”? " text))
+                (unless (equal (cdr entry) (cdr (t3-shell-queue--live-run buffer run-id)))
+                  (user-error "The queued prompt changed; check it again"))
+                (t3-shell-queue-action "cancel" run-id))))
+           ('view (t3-shell-queue--view buffer run-id))
+           (_ (error "Unknown queue action %S" action))))))))
 
 (defun t3-shell-queue--view (buffer run-id)
   "Show queued RUN-ID of BUFFER in full."
@@ -156,8 +166,10 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
         (special-mode))
       (display-buffer (current-buffer)))))
 
-(defconst t3-shell-queue--actions
-  '(("edit" . edit) ("steer" . steer) ("start" . start) ("view" . view) ("remove" . remove)))
+(defun t3-shell-queue--actions (session)
+  "Actions on a queued prompt in SESSION."
+  (let ((delivery (t3-shell-ui-queue-delivery (t3-shell-session-projection session))))
+    `(("edit" . edit) ,@(and delivery (list (cons (symbol-name delivery) delivery))) ("view" . view) ("remove" . remove))))
 
 ;;;###autoload
 (defun t3-shell-queue ()
@@ -165,6 +177,7 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
   (interactive)
   (let* ((buffer (t3-shell-queue--shell))
          (session (t3-shell-buffer-session buffer))
+         (_ (t3-shell--require-thread-id session))
          (candidates (t3-shell-queue--candidates session)))
     (unless candidates (user-error "No queued prompts"))
     (setq t3-shell-queue--buffer buffer)
@@ -172,9 +185,9 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
            (run-id (t3-shell-queue--run-id (or (car (member choice candidates)) choice))))
       (unless run-id (user-error "No queued prompt chosen"))
       (t3-shell-queue-act buffer run-id
-                          (and (stringp run-id)
-                               (cdr (assoc (t3-shell-read-choice "Action: " t3-shell-queue--actions)
-                                           t3-shell-queue--actions)))))))
+                          (when (stringp run-id)
+                            (let ((actions (t3-shell-queue--actions session)))
+                              (cdr (assoc (t3-shell-read-choice "Action: " actions) actions))))))))
 
 ;;;; Embark
 
@@ -201,7 +214,12 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
 (defvar-keymap t3-shell-queue-embark-map
   :doc "Embark actions on a `t3-shell-queued-prompt' candidate."
   "e" #'t3-shell-queue-embark-edit
-  "s" #'t3-shell-queue-embark-steer
+  "s" '(menu-item "" ignore :filter
+         (lambda (_)
+           (when-let* ((session (t3-shell-buffer-session t3-shell-queue--buffer)))
+             (pcase (t3-shell-ui-queue-delivery (t3-shell-session-projection session))
+               ('start #'t3-shell-queue-embark-start)
+               ('steer #'t3-shell-queue-embark-steer)))))
   "x" #'t3-shell-queue-embark-start
   "v" #'t3-shell-queue-embark-view
   "d" #'t3-shell-queue-embark-remove)

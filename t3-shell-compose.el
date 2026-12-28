@@ -32,11 +32,22 @@
 (declare-function t3-shell--input "t3-shell")
 (declare-function t3-shell--set-input "t3-shell")
 (declare-function t3-shell--in-input-p "t3-shell")
+(declare-function t3-shell--context-viewport-draft-p "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
 (declare-function t3-shell--require-shell "t3-shell")
+(autoload 't3-shell--need-shell "t3-shell")
+(declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell--shell-read "t3-shell")
+(declare-function t3-shell--selected-viewport "t3-shell")
+(declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
+(declare-function t3-shell-fork "t3-shell-lifecycle")
+(declare-function t3-shell-lifecycle--completed-response-p "t3-shell-lifecycle")
+(autoload 't3-shell-usage "t3-shell-usage" nil t)
+(defvar t3-shell--launch-options)
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
+(declare-function t3-shell-stash-entries "t3-shell-stash")
 (autoload 't3-shell-stash-entry-for-thread "t3-shell-stash")
 (declare-function t3-shell-ui-strip-bootstrap "t3-shell-ui")
 (defvar t3-shell--session)
@@ -227,6 +238,7 @@ They are cached per provider and checkout."
 
 (defconst t3-shell-compose-builtin-commands
   '(("model" . "Choose the model") ("clear" . "Start a fresh session with the next message")
+    ("fork" . "Fork from the latest response") ("usage-limits" . "Show usage and account limits")
     ("side" . "Ask a side question in a new side chat") ("btw" . "Ask a side question in a new side chat"))
   "Slash commands T3 Shell handles itself, as the stock composer does.")
 
@@ -290,28 +302,46 @@ may wait for an answer."
        (> (length (alist-get 'messages (t3-shell-session-projection session))) 0)
        (not (memq (t3-shell-session-status session) '(blocked)))))
 
+(defun t3-shell-compose--local-command-p (session name)
+  "Whether SESSION can run NAME, either fork or usage-limits, locally."
+  (let ((shell (t3-shell-session-buffer session)) (env (t3-shell-session-env session)))
+    (and (buffer-live-p shell) (not (buffer-local-value 't3-shell-compose--editing shell))
+         (not t3-shell-compose--files) (t3-shell-env-ready-p env)
+         (or (not (t3-shell-session-env-id session)) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
+         (pcase name
+           ("fork" (and (t3-shell-session-thread-id session)
+                        (not (eq 'blocked (t3-shell-session-status session)))
+                        (not (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
+                                       (alist-get 'runtimeRequests (t3-shell-session-projection session))))
+                        (seq-some #'t3-shell-lifecycle--completed-response-p
+                                  (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
+           ("usage-limits" (seq-contains-p (alist-get 'usageLimitInstances (buffer-local-value 't3-shell--launch-options shell))
+                                           (t3-shell-compose--instance session) #'equal))))))
+
 (defun t3-shell-compose-available-builtins (session)
-  "Built-in commands SESSION offers now.
-/side and /btw need a launched thread; /clear needs
-`t3-shell-compose-fresh-available'."
+  "Built-in commands SESSION offers now, without making a server request."
   (seq-remove (lambda (c)
                 (pcase (car c)
                   ((or "side" "btw") (not (t3-shell-session-thread-id session)))
+                  ((or "fork" "usage-limits") (not (t3-shell-compose--local-command-p session (car c))))
                   ("clear" (not (t3-shell-compose-fresh-available session)))))
               t3-shell-compose-builtin-commands))
 
 (defun t3-shell-compose--slash-entries (session start)
   "Slash menu entries (NAME DESCRIPTION KIND) for a `/' token at START.
-They follow stock's rules. Provider commands, /side, /btw and /clear work only
-at the prompt start; T3's /clear replaces the provider's; the provider's
-/compact needs an otherwise empty prompt."
+Provider commands, /side, /btw and /clear work only at the prompt start;
+T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
+/compact need an otherwise empty prompt."
   (let* ((provider (t3-shell-compose--provider-commands session))
          (at-start (string-blank-p (buffer-substring-no-properties t3-shell--input-start start)))
          (alone (and at-start (null t3-shell-compose--files)
                      (string-blank-p (buffer-substring-no-properties
                                       (save-excursion (goto-char start) (skip-chars-forward "^ \t\n") (point))
                                       (point-max)))))
-         (builtins (seq-filter (lambda (c) (or at-start (not (member (car c) '("side" "btw" "clear")))))
+         (builtins (seq-filter (lambda (c) (pcase (car c)
+                                            ((or "side" "btw" "clear") at-start)
+                                            ((or "fork" "usage-limits") alone)
+                                            (_ t)))
                                (t3-shell-compose-available-builtins session)))
          (entries (append
                    (mapcar (lambda (c) (list (car c) (cdr c) 'builtin)) builtins)
@@ -319,7 +349,8 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                      (delq nil
                            (mapcar (lambda (c)
                                      (let ((name (alist-get 'name c)))
-                                       (unless (or (and (equal name "clear") (assoc "clear" builtins))
+                                       (unless (or (member name '("fork" "usage-limits"))
+                                                   (and (equal name "clear") (assoc "clear" builtins))
                                                    (and (equal name "compact") (not alone)))
                                          (list name (t3-shell-string (or (alist-get 'description c) (alist-get 'hint c)))
                                                'provider))))
@@ -384,11 +415,18 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (when (and (string-suffix-p " " replacement) (eq (char-after) ?\s)) (delete-char 1))))
 
 (defun t3-shell-compose-run-builtin (name)
-  "Run built-in slash command NAME (model or clear)."
+  "Run built-in slash command NAME on the current thread or draft."
   (pcase name
     ("model" (call-interactively #'t3-shell-set-model))
-    ("clear" (setq t3-shell-compose--fresh t)
-     (t3-shell-rerender))))
+    ((or "fork" "usage-limits")
+     (let ((session (t3-shell-current-session)))
+       (unless (t3-shell-compose--local-command-p session name) (user-error "/%s is no longer available" name))
+       (if (equal name "fork") (t3-shell-fork) (t3-shell-usage (t3-shell-session-env session)))))
+    ;; A compose page completes these too; the session is the shell's.
+    ("clear" (with-current-buffer (t3-shell-session-buffer (t3-shell-current-session))
+               (setq t3-shell-compose--fresh t)
+               (t3-shell-rerender))
+     (force-mode-line-update))))
 
 (defun t3-shell-compose-side-question (text)
   "The question in TEXT when it is `/side QUESTION' or `/btw QUESTION', else nil."
@@ -398,9 +436,10 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 (defun t3-shell-compose-builtin-at-submit (text &optional session)
   "The built-in command name when TEXT is exactly one SESSION offers, else nil."
   (let ((text (string-trim text)))
-    (when (string-match "\\`/\\([a-z]+\\)\\'" text)
-      (car (assoc (match-string 1 text)
-                  (if session (t3-shell-compose-available-builtins session) t3-shell-compose-builtin-commands))))))
+    (when (string-match "\\`/\\([a-z-]+\\)\\'" text)
+      (let ((name (match-string 1 text)))
+        (when (member (downcase name) '("fork" "usage-limits")) (setq name (downcase name)))
+        (car (assoc name (if session (t3-shell-compose-available-builtins session) t3-shell-compose-builtin-commands)))))))
 
 ;;;; Mentions in the prompt
 
@@ -482,7 +521,7 @@ After an empty item, end the list instead.  Pasted text is left alone."
 (defun t3-shell-compose--require-composer ()
   "Signal a `user-error' unless this buffer is a T3 shell or viewport composer."
   (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
-    (user-error "Open a T3 shell or viewport composer first")))
+    (t3-shell--need-shell)))
 
 (defun t3-shell-attach-file (file)
   "Attach local FILE to the next prompt."
@@ -755,18 +794,23 @@ A negative N moves to later prompts and, past the newest, back to the draft."
   "The viewport whose compose page the shell is sending from, or nil.
 It is `refused' once T3 Shell could not even start that send.")
 
+(defvar t3-shell-compose--dispatch nil
+  "Unique (SHELL) token while a viewport borrows the shell prompt for a send.
+An older callback arriving inside that send must not refuse it instead.")
+
 (declare-function t3-shell-viewport-take-back "t3-shell-viewport" (viewport composition))
 (declare-function t3-shell-viewport-park-files "t3-shell-viewport" ())
 
 (defun t3-shell-compose-take ()
   "Empty the prompt and return what it held.
-The value is a plist (:text :string :mentions :files :origin :buffer-temp-dir)."
+The plist keeps the text, files, mentions and origin for delivery and recovery."
   (let* ((string (t3-shell-prompt-text))
          (composition (list :text (string-trim-right (substring-no-properties string))
                             :string string
                             :mentions (t3-shell-compose-mentions)
                             :files t3-shell-compose--files
-                            :origin t3-shell-compose-origin
+                            :origin t3-shell-compose-origin :dispatch t3-shell-compose--dispatch
+                            :thread (and t3-shell--session (t3-shell-session-thread-id t3-shell--session))
                             :buffer-temp-dir t3-shell-compose--temp-dir)))
     (setq t3-shell-compose--files nil t3-shell-compose--stashed nil)
     (cl-incf t3-shell-compose--sending)
@@ -802,17 +846,24 @@ The additions come from `t3-shell-compose-params-functions'."
         (unless (t3-shell-compose--retained-dir-p dir)
           (ignore-errors (delete-directory dir t)))))))
 
-(defun t3-shell-compose--stash-or-retain (buffer composition saved)
-  "Stash BUFFER's COMPOSITION and say SAVED.
-Failing that, retain it, including its files, for an explicit retry."
+(defun t3-shell-compose--stash-or-retain (buffer composition saved &optional offer)
+  "Stash BUFFER's COMPOSITION and say SAVED.  Return the recovery notice.
+With OFFER, make this entry the default when restoring from BUFFER.
+If writing fails, retain the prompt and its files for an explicit retry."
   (condition-case err
       (progn (require 't3-shell-stash)
-             (t3-shell-stash-save-composition composition)
-             (message "T3: %s" saved))
+             (t3-shell-stash-save-composition composition))
     (error
      (push (cons buffer composition) t3-shell-compose--unsaved)
-     (message "T3: stash failed (%s); draft retained in Emacs, use M-x t3-shell-retry-unsent-stash"
-              (error-message-string err)))))
+     (setq offer nil
+           saved (format "stash failed (%s); draft retained in Emacs, use M-x t3-shell-retry-unsent-stash"
+                         (error-message-string err)))))
+  (when (and offer (buffer-live-p buffer))
+    (with-current-buffer buffer
+      (setq t3-shell-compose--stashed (plist-get (car (t3-shell-stash-entries)) :id))
+      (t3-shell-rerender)))
+  (message "T3: %s" saved)
+  saved)
 
 ;;;###autoload
 (defun t3-shell-retry-unsent-stash ()
@@ -842,37 +893,58 @@ After a write error, the recovery entries live in this Emacs session."
                               (mapconcat (lambda (file) (file-name-nondirectory (plist-get file :path))) gone ", "))
                ""))))
 
-(defun t3-shell-compose-settle (buffer composition failure)
-  "After a send from BUFFER, restore or stash COMPOSITION on FAILURE."
-  (let ((files (plist-get composition :files))
-        (dead-dir (plist-get composition :buffer-temp-dir)))
-    (if (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))
-          (if failure
-              (cond
-               ((when-let* ((viewport (plist-get composition :origin)))
-                  (t3-shell-viewport-take-back viewport composition)))
-               ((and (string-empty-p (t3-shell--input)) (null t3-shell-compose--files))
-                (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
-                  (save-excursion
-                    (save-restriction
-                      (widen)
-                      (goto-char (point-max))
-                      (insert (plist-get composition :string))))
-                  (unless reading (goto-char (point-max))))
-                (setq t3-shell-compose--files (append files t3-shell-compose--files))
-                (t3-shell-rerender))
-               (t
-                (t3-shell-compose--stash-or-retain buffer composition
-                                                   "send failed; saved the unsent prompt to stash")
-                (dolist (file files)
-                  (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
-            (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
-      (when failure
-        (t3-shell-compose--stash-or-retain buffer composition "send failed; saved the unsent prompt to stash"))
-      (dolist (file files) (t3-shell-compose--cleanup-temp-file file))
-      (t3-shell-compose--release-dead-temp-dir dead-dir))))
+(defun t3-shell-compose--restore (composition saving)
+  "Restore COMPOSITION only if both editors are free.  Return non-nil if so.
+SAVING is the queued edit whose own save failed, not a new edit."
+  (cond
+   ;; A synchronous refusal leaves the original compose text in place.  A
+   ;; minibuffer follow-up is recovered after the borrowed prompt is back.
+   ((and (eq (current-buffer) (car t3-shell-compose--dispatch))
+         (eq t3-shell-compose--dispatch (plist-get composition :dispatch))
+         (buffer-live-p (plist-get composition :origin)))
+    (setq t3-shell-compose-origin 'refused))
+   ((or (eq (current-buffer) (car t3-shell-compose--dispatch))
+        t3-shell-compose--opening-edit (and t3-shell-compose--editing (not (eq t3-shell-compose--editing saving)))
+        t3-shell-compose--history t3-shell-compose--files (not (string-empty-p (t3-shell--input)))
+        (t3-shell--context-viewport-draft-p (current-buffer))) nil)
+   ;; Follow an editor switch.  Otherwise restore where the draft came from.
+   ((and (not saving) (not (eq (window-buffer (selected-window)) (current-buffer)))
+         (when-let* ((viewport (or (t3-shell--selected-viewport) (plist-get composition :origin))))
+           (t3-shell-viewport-take-back viewport composition))))
+   (t
+    (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char (point-max))
+          (insert (plist-get composition :string))))
+      (unless reading (goto-char (point-max))))
+    (setq t3-shell-compose--files (plist-get composition :files))
+    (t3-shell-rerender)
+    t)))
+
+(defun t3-shell-compose-recover (buffer composition &optional saving)
+  "Restore BUFFER's failed COMPOSITION, or return a separate recovery notice.
+SAVING is the queued edit being saved, if any.  Never retry the send."
+  (unless (and (buffer-live-p buffer)
+               (with-current-buffer buffer (t3-shell-compose--restore composition saving)))
+    (t3-shell-compose--stash-or-retain
+     buffer composition
+     (substitute-command-keys "unsent prompt saved separately; \\<t3-shell-mode-map>\\[t3-shell-stash] in an empty draft restores it")
+     t)))
+
+(defun t3-shell-compose-settle (buffer composition failure &optional saving)
+  "Finish a send or queued edit SAVING from BUFFER.  Recover on FAILURE.
+Only release COMPOSITION's files after delivery or a separate recovery."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))
+  (when (or (not failure) (t3-shell-compose-recover buffer composition saving))
+    (dolist (file (plist-get composition :files))
+      (t3-shell-compose--cleanup-temp-file file (and (buffer-live-p buffer)
+                                                    (buffer-local-value 't3-shell-compose--files buffer)))))
+  (unless (buffer-live-p buffer)
+    (t3-shell-compose--release-dead-temp-dir (plist-get composition :buffer-temp-dir))))
 
 ;;;; Drafts whose composer dies
 
@@ -931,6 +1003,15 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
 
 ;;;; Editing a queued prompt
 
+(defun t3-shell-compose--show-prompt ()
+  "Show this shell where its viewport is selected, and take the draft from it."
+  (let ((shell (current-buffer))
+        (shown (window-buffer (selected-window))))
+    (when (and (not (eq shell shown)) (eq shell (t3-shell--shell-read)))
+      (with-current-buffer shown (t3-shell-viewport--give-draft shell))
+      (switch-to-buffer shell)
+      (set-buffer shell))))
+
 (defun t3-shell-queue-edit (run-id)
   "Edit queued prompt RUN-ID in the prompt; RET saves it, \\[t3-shell-cancel-edit] cancels."
   (let ((session t3-shell--session) (buffer (current-buffer)))
@@ -948,6 +1029,7 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
                    (setq t3-shell-compose--opening-edit nil)
                    (cond (failure (message "T3: %s" failure))
                          ((eq session t3-shell--session)
+                          (t3-shell-compose--show-prompt)
                           (setq t3-shell-compose--editing
                                 (list :run-id run-id :saving nil :updated-at (alist-get 'updatedAt result)
                                       :text (or (alist-get 'text result) "")
@@ -959,6 +1041,8 @@ PARKED is one more, a composition or nil.  Its buffer is about to die."
                           (t3-shell--set-input (or (alist-get 'text result) ""))
                           (t3-shell-rerender)
                           (force-mode-line-update)
+                          (unless (eq buffer (window-buffer))
+                            (message "The queued prompt is ready to edit in %s" (buffer-name)))
                           (t3-shell-compose-check-edit))))))))
         (error (setq t3-shell-compose--opening-edit nil)
                (signal (car err) (cdr err)))))))
@@ -1052,7 +1136,7 @@ Otherwise drop a fresh session armed by /clear and keep the current one."
                     editing (append t3-shell-compose--files (plist-get composition :files)))
                    (or (plist-get editing :stash-files) (not (string-blank-p (plist-get editing :stash)))))
           (message "T3: %s; previous draft saved to stash" failure))
-        (t3-shell-compose-settle buffer composition failure))
+        (t3-shell-compose-settle buffer composition failure editing))
        (t
         (t3-shell-compose-settle buffer composition nil)
         (message "Saved the queued prompt")

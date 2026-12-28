@@ -90,12 +90,20 @@ function choose(body) {
       }
       captured.set(index, vars);
       return { rule: index, phase: "toolUse", captured: vars, content: [
-        ...(rule.text ? [{ type: "text", text: rule.text }] : []), ...toolBlocks(index, 0, rule.toolUse, vars)] };
+        ...(rule.text ? [{ type: "text", text: rule.text }] : []), ...toolBlocks(index, 0, completed(rule.toolUse, body.tools), vars)] };
     }
     if (rule.error) return { rule: index, phase: "error", error: rule.error };
     return { rule: index, phase: "text", content: [{ type: "text", text: rule.text ?? "" }] };
   }
   return { rule: null, phase: "default", content: [{ type: "text", text: script.default ?? "Fake reply." }] };
+}
+
+// T3 versions ask for different flags in a scripted StructuredOutput; a missing required one is false.
+function completed(toolUse, tools = []) {
+  if (toolUse.name !== "StructuredOutput") return toolUse;
+  const schema = tools.find((tool) => tool.name === toolUse.name)?.input_schema ?? {};
+  const missing = (schema.required ?? []).filter((key) => !(key in toolUse.input) && schema.properties?.[key]?.type === "boolean");
+  return { ...toolUse, input: { ...toolUse.input, ...Object.fromEntries(missing.map((key) => [key, false])) } };
 }
 
 const usage = (output) => ({ input_tokens: 10, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 });

@@ -1,6 +1,6 @@
 ;;; shell-recall.el --- T3 Shell recall, queue picker and program status against stock T3 -*- lexical-binding: t; -*-
 ;; Drives `t3-shell-recall', `t3-shell-recall-input', `t3-shell-queue' and
-;; `t3-shell-program-status-mode' for real; only `completing-read' answers are stubbed.
+;; `t3-shell-program-status-mode' for real; only picker answers and removal confirmation are stubbed.
 ;; Program status goes to a terminal frame opened on a pty this scenario holds, so the OSC
 ;; 7501 reports are the bytes Emacs wrote to that terminal.
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
@@ -117,8 +117,11 @@
                (unless (eq 'working (t3-shell-test-status beta)) (error "The slow turn ended before the queue test"))
                (setq t3-recall-test-reads nil)
                (with-current-buffer beta
-                 (cl-letf (((symbol-function 'completing-read) (t3-recall-test-answer "2." "remove")))
-                   (t3-shell-queue)))
+                 (let (asked)
+                   (cl-letf (((symbol-function 'completing-read) (t3-recall-test-answer "2." "remove"))
+                             ((symbol-function 'y-or-n-p) (lambda (prompt) (setq asked prompt) t)))
+                     (t3-shell-queue))
+                   (unless (and asked (string-search "QUEUE two" asked)) (error "Remove confirmation: %S" asked))))
                (t3-shell-test-wait "the removal" (lambda () (= 1 (length (t3-recall-test-queued beta)))) 30)
                (let* ((left (car (t3-recall-test-queued beta)))
                       (message (seq-find (lambda (m) (equal (alist-get 'id m) (alist-get 'userMessageId left)))

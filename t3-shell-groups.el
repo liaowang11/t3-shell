@@ -17,7 +17,7 @@
 (defun t3-shell-sidebar--set-thread-group (targets group)
   "Change TARGETS to GROUP, or remove them from their groups if nil."
   (unless (seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canGroup (cdr e)))) targets)
-    (user-error "Thread groups must be enabled on every target host. Select top-level threads"))
+    (user-error "Thread groups must be enabled on every target server. Select top-level threads"))
   (let ((changed (seq-remove (lambda (e) (equal (alist-get 'group (cdr e)) group)) targets)))
     (unless changed (user-error "No membership changes"))
     (t3-shell-sidebar--apply
@@ -29,6 +29,7 @@
 (defun t3-shell-sidebar--group-rows ()
   "Read all non-archived group members, even outside this sidebar's page."
   (cl-loop for env in (t3-shell-connected-environments)
+           for server = (t3-shell-env-id env)
            for rows = (if (alist-get 'counts (gethash env t3-shell--older-settled))
                           (t3-shell-request-sync env "threads" `((archived . :false)
                                                                 (workingShelf . ,(if t3-shell-working-shelf t :false))) 30)
@@ -36,7 +37,7 @@
            nconc (cl-loop for row in rows
                           when (and (alist-get 'group row) (not (equal "archive" (alist-get 'shelf row)))
                                     (t3-shell-truthy (alist-get 'canGroup row)))
-                          collect (cons env row))))
+                          collect (t3-shell-sidebar--stamp (cons env row) server))))
 
 (defun t3-shell-sidebar--choose-group (targets)
   (let ((groups (make-hash-table :test #'equal)) choices)
@@ -57,17 +58,13 @@
 
 (defun t3-shell-sidebar-group-threads ()
   "Assign the marked threads or this thread to a new or existing T3 group.
-On a named group heading, choose an operation for the group instead."
+On a named group heading with no marks, choose an operation for the group."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (if (get-text-property (point) 't3-shell-sidebar-thread-group)
+  (if (and (not t3-shell-sidebar--marks) (get-text-property (point) 't3-shell-sidebar-thread-group))
       (t3-shell-sidebar-group-menu)
-    (let* ((targets (t3-shell-sidebar--targets))
-           (hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-           (group (t3-shell-sidebar--choose-group targets)))
-      (unless (equal hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-        (user-error "A target server changed. Select the threads again"))
-      (t3-shell-sidebar--set-thread-group targets group))))
+    (let ((targets (t3-shell-sidebar--targets)))
+      (t3-shell-sidebar--set-thread-group targets (t3-shell-sidebar--choose-group targets)))))
 
 (defun t3-shell-sidebar--new-in-group (targets group)
   (let* ((t3-shell-sidebar--scope
@@ -77,7 +74,7 @@ On a named group heading, choose an operation for the group instead."
     (t3-shell-new (car checkout) (cdr checkout) (list :group group) t)))
 
 (defun t3-shell-sidebar-group-menu ()
-  "Choose an operation for the named group under point, across connected hosts.
+  "Choose an operation for the named group under point, across connected servers.
 Only ungrouping asks for confirmation; the other operations are undone the
 same way they are done."
   (interactive nil t3-shell-sidebar-mode)
@@ -88,21 +85,22 @@ same way they are done."
          (targets (seq-filter (lambda (e) (equal id (t3-shell-get (cdr e) 'group 'id)))
                               (t3-shell-sidebar--group-rows)))
          (group (alist-get 'group (cdar targets)))
-         (hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
          (loose (seq-remove #'t3-shell-sidebar--pinned-p targets))
          (sleeping (seq-filter (lambda (e) (equal "snoozed" (alist-get 'shelf (cdr e)))) targets))
          (settled (seq-filter (lambda (e) (equal "settled" (alist-get 'shelf (cdr e)))) targets)))
     (unless group (user-error "Group disappeared. Refresh the sidebar"))
     (let* ((choices (delq nil (list "New thread in group" "Rename group" "Ungroup threads"
                                     (if loose "Pin group" "Unpin group")
-                                    (if (equal targets settled) "Reopen group" "Settle group")
+                                    (if (equal targets settled) "Un-settle group" "Settle group")
                                     (cond (sleeping "Wake group")
                                           ((seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
                                            "Snooze group")))))
            (name (alist-get 'name group))
            (choice (t3-shell-read-choice "Group action: " choices))
            (rename (and (equal choice "Rename group") (t3-shell-sidebar--group-name name)))
-           (until (and (equal choice "Snooze group") (t3-shell-sidebar--read-wake (caar targets))))
+           (until (when (equal choice "Snooze group")
+                    (mapc #'t3-shell-sidebar--check-server targets)
+                    (t3-shell-sidebar--read-wake (caar targets))))
            (affected (pcase choice
                        ("Pin group" loose) ("Wake group" sleeping)
                        ("Settle group" (seq-difference targets settled #'eq))
@@ -112,15 +110,14 @@ same way they are done."
       (when (and (equal choice "Ungroup threads")
                  (not (y-or-n-p (format "Ungroup the %d threads of “%s”? " (length affected) name))))
         (user-error "Group unchanged"))
-      (unless (equal hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
-        (user-error "A target server changed. Reopen the group"))
+      (mapc #'t3-shell-sidebar--check-server targets)
       (pcase choice
         ("New thread in group" (t3-shell-sidebar--new-in-group targets group))
         ("Rename group" (t3-shell-sidebar--set-thread-group targets `((id . ,id) (name . ,rename))))
         ("Ungroup threads" (t3-shell-sidebar--set-thread-group targets nil))
         ("Pin group" (t3-shell-sidebar--apply "Pinned" "pin" affected))
         ("Unpin group" (t3-shell-sidebar--apply "Unpinned" "unpin" affected))
-        ("Reopen group" (t3-shell-sidebar--apply "Reopened" "unsettle" affected))
+        ("Un-settle group" (t3-shell-sidebar--apply "Un-settled" "unsettle" affected))
         ("Settle group" (t3-shell-sidebar--apply "Settled" "settle" affected))
         ("Wake group" (t3-shell-sidebar--apply "Woke" "wake" affected))
         ("Snooze group" (t3-shell-sidebar--apply "Snoozed" "snooze" affected

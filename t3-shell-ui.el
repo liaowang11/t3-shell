@@ -24,6 +24,7 @@
 (require 't3-shell-markdown)
 (require 't3-shell-figures)
 
+(autoload 't3-shell--need-shell "t3-shell")
 (declare-function t3-shell-checkpoint-patch "t3-shell-lifecycle")
 (declare-function t3-shell-export-plan "t3-shell-lifecycle")
 
@@ -208,6 +209,13 @@ thread.  `unlisted' is the switcher's status for a draft."
   (when-let* (((stringp value)) (decoded (ignore-errors (iso8601-parse value t))))
     ;; Never feed malformed input to the permissive, timezone-dependent fallback.
     (or (ignore-errors (encode-time decoded)) (ignore-errors (date-to-time value)))))
+
+(defun t3-shell-wake-time (row)
+  "When snoozed ROW wakes, as a Lisp time.
+It is nil without a time, `never' when only a hand wakes it: stock stores that
+as the last second of the year 9999."
+  (when-let* ((time (t3-shell-time (alist-get 'snoozedUntil row))))
+    (if (time-less-p time (t3-shell-time "9999-12-31T23:59:59.000Z")) time 'never)))
 
 (defun t3-shell-age (timestamp &optional now)
   "Compact age of ISO 8601 TIMESTAMP at NOW, such as now, 5m, 3h or 2d, or nil."
@@ -1074,7 +1082,7 @@ detail arrives."
          (owner-id (t3-shell-env-id env))
          (check-owner (lambda ()
                         (unless (and (equal owner-id (t3-shell-env-id env)) (t3-shell-env-ready-p env))
-                          (user-error "Child environment changed or is offline; reopen its request"))))
+                          (user-error "The child thread's server changed or is offline; reopen its request"))))
          (respond (lambda (decision)
                     (funcall check-owner)
                     (let* ((child (t3-shell-find-session env id))
@@ -1668,14 +1676,24 @@ When an MCP server needs a sign-in, offer it."
          "")
        "\n"))))
 
-(defun t3-shell-ui--remove-queued (run-id text)
-  "Remove queued RUN-ID, whose prompt is TEXT, after confirmation."
-  (when (y-or-n-p (format "Remove “%s”? " (t3-shell-ui--first-line text 40)))
-    (t3-shell-queue-action "cancel" run-id)))
+(autoload 't3-shell-queue-act "t3-shell-queue")
+
+(defun t3-shell-ui-queue-delivery (projection)
+  "How to send a queued prompt now: `start', `steer' or nil.
+Use the active run in PROJECTION, as T3 does.  The helper checks whether
+that run and its provider can accept the particular prompt."
+  (let ((thread (alist-get 'thread projection)))
+    (unless (or (t3-shell-string (alist-get 'archivedAt thread)) (t3-shell-string (alist-get 'deletedAt thread)))
+      (let ((active (cl-find-if (lambda (run) (member (alist-get 'status run) '("preparing" "starting" "running" "waiting")))
+                                (alist-get 'runs projection) :from-end t)))
+        (cond ((not active) 'start)
+              ((not (equal (alist-get 'status active) "waiting")) 'steer))))))
 
 (defun t3-shell-ui--queue-block (projection)
   (let* ((queued (t3-shell--queued-entries projection))
-         (held (seq-some (lambda (entry) (t3-shell-truthy (alist-get 'queueHeld (car entry)))) queued)))
+         (delivery (and queued (t3-shell-ui-queue-delivery projection)))
+         (held (and (eq delivery 'start)
+                    (seq-some (lambda (entry) (t3-shell-truthy (alist-get 'queueHeld (car entry)))) queued))))
     (when queued
       (let* ((header-map (when held
                            (let ((m (make-sparse-keymap)))
@@ -1688,19 +1706,19 @@ When an MCP server needs a sign-in, offer it."
                        collect
                        (let* ((run-id (alist-get 'id run))
                               (map (make-sparse-keymap))
+                              (send (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id delivery)))
+                              (remove (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id 'remove)))
                               (line (concat "    "
                                             (propertize (format "%d. " n) 'face 't3-shell-markdown-bullet)
                                             (t3-shell-ui--first-line (alist-get 'text message) 70) "  "
-                                            (t3-shell-ui-button "Steer (s)" (lambda () (t3-shell-queue-action "promote" run-id))) " "
+                                            (when delivery
+                                              (concat (t3-shell-ui-button (if (eq delivery 'start) "Start (s)" "Steer (s)") send) " "))
                                             (t3-shell-ui-button "Edit (e)" (lambda () (t3-shell-queue-edit run-id))) " "
-                                            (t3-shell-ui-button "Remove (d)" (lambda () (t3-shell-ui--remove-queued
-                                                                                          run-id (alist-get 'text message))))
-                                            "\n")))
+                                            (t3-shell-ui-button "Remove (d)" remove) "\n")))
                          (set-keymap-parent map t3-shell-ui-button-map)
-                         (define-key map (kbd "s") (lambda () (interactive) (t3-shell-queue-action "promote" run-id)))
+                         (when delivery (define-key map (kbd "s") send))
                          (define-key map (kbd "e") (lambda () (interactive) (t3-shell-queue-edit run-id)))
-                         (define-key map (kbd "d") (lambda () (interactive)
-                                                     (t3-shell-ui--remove-queued run-id (alist-get 'text message))))
+                         (define-key map (kbd "d") remove)
                          (when held
                            (define-key map (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil))))
                          (add-text-properties 0 (length line) (list 't3-shell-queue run-id 'keymap map) line)
@@ -1826,7 +1844,10 @@ Claude Code gives an API error as its answer and as the turn's failure."
         (when (and (t3-shell-string message)
                    (equal (alist-get 'type before) "assistant_message")
                    (equal (alist-get 'runId before) (alist-get 'runId item))
-                   (equal (string-trim (or (t3-shell-string (alist-get 'text before)) "")) (string-trim message))
+                   ;; T3 0.1.19 prefixes this failure with the provider name.
+                   (let ((answer (string-trim (or (t3-shell-string (alist-get 'text before)) "")))
+                         (failure (string-trim message)))
+                     (or (equal failure answer) (equal failure (concat "Claude Code: " answer))))
                    ;; Someone jumped to it from a search.
                    (not (and t3-shell-ui-revealed-message
                              (member t3-shell-ui-revealed-message (list (alist-get 'id before) (alist-get 'messageId before))))))
@@ -2670,7 +2691,7 @@ stay on the text they are on; one after the last line stays there."
 
 (defun t3-shell-ui-toggle (&optional event)
   "Expand or collapse the fragment at point (or at mouse EVENT)."
-  (interactive (progn (unless (derived-mode-p 't3-shell-mode) (user-error "Not in a T3 Shell"))
+  (interactive (progn (unless (derived-mode-p 't3-shell-mode) (t3-shell--need-shell))
                       (list last-nonmenu-event))
                t3-shell-mode)
   (when (mouse-event-p event) (mouse-set-point event))
@@ -2743,7 +2764,7 @@ requests.  A request card is one item: nothing inside it stops."
 (defun t3-shell-ui--ensure-transcript ()
   "Signal a user error unless this is a shell or a viewport's view page."
   (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
-    (user-error "Not in a T3 Shell or viewport")))
+    (t3-shell--need-shell)))
 
 (defun t3-shell-ui-next-item (&optional n)
   "Move to the next item: a prompt, response, fragment, link, button or request.

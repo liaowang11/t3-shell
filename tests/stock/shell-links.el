@@ -405,7 +405,8 @@
            (with-current-buffer other
              (let ((link-failure (t3-links-test-failure #'t3-shell-links-open source-link))
                    (quote-failure (t3-links-test-failure #'t3-shell-links-open citation)))
-               (unless (and (string-match-p "not connected" link-failure) (string-match-p "no longer connected" quote-failure))
+               (unless (and (equal link-failure quote-failure)
+                            (string-match-p "not connected.*M-x t3-shell-connections" link-failure))
                  (error "Unexpected failures: %S %S" link-failure quote-failure))
                (unless (eq (window-buffer) other) (error "A failed link changed the shown buffer"))
                (princ (format "With the first server disconnected: %S / %S.\n" link-failure quote-failure)))))))

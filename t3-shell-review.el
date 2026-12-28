@@ -7,6 +7,7 @@
 ;;; Code:
 
 (require 't3-shell)
+(autoload 't3-shell-forge-open-pull-request "t3-shell-forge")
 (require 't3-shell-lifecycle)
 (autoload 't3-shell-git "t3-shell-git" nil t)
 
@@ -18,22 +19,26 @@
                  (> (or (alist-get 'appRunOrdinal cp) 0) (or (alist-get 'appRunOrdinal best) 0)))
         (setq best cp)))))
 
-(defun t3-shell-review--checkout-diff (session title cwd &optional path)
+(defun t3-shell-review--checkout-diff (session title cwd &optional path base)
   "Show the uncommitted changes of SESSION's checkout CWD, labeled TITLE.
-Start at the changes of PATH, if given."
+Start at the changes of PATH, if given.  With BASE, show all changes since the
+branch left its base."
   (t3-shell-diff-open
-   (list 'checkout (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session) cwd)
-   (format "*T3 Checkout Diff · %s*" (t3-shell-session-title session))
+   (list (if base 'branch 'checkout) (t3-shell-env-url (t3-shell-session-env session)) (t3-shell-session-thread-id session) cwd)
+   (format (if base "*T3 Branch Diff · %s*" "*T3 Checkout Diff · %s*") (t3-shell-session-title session))
    session (t3-shell-session-thread-id session)
    (lambda (show)
      (t3-shell-session-call
-      session "review-checkout-diff" `((checkout . ,cwd))
+      session "review-checkout-diff" `((checkout . ,cwd) ,@(and base '((base . t))))
       (lambda (result failure)
         (let ((partial (t3-shell-truthy (alist-get 'partial result))))
           (funcall show
                    (or (t3-shell-string (alist-get 'diff result))
-                       (if partial "No patch text in this preview." "No uncommitted changes reported."))
-                   (concat (if partial "Partial preview" "Working tree") " · " title)
+                       (cond (partial "No patch text in this preview.") (base "No changes since the base branch.")
+                             (t "No uncommitted changes reported.")))
+                   (concat (if partial "Partial preview · " "")
+                           (if base (format "Since %s" (or (alist-get 'base result) "the base branch")) "Working tree")
+                           " · " title)
                    failure)))))
    nil path))
 
@@ -57,33 +62,30 @@ Start at the changes of PATH, if given."
 (defun t3-shell-review-work ()
   "Review a thread's changes and choose one separate finishing action.
 Nothing is changed when the menu opens. Return on the default closes it."
-  (interactive nil t3-shell-mode)
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
          (thread (t3-shell-session-thread session))
          (env (t3-shell-session-env session))
          (id (t3-shell-session-thread-id session))
          (host (t3-shell-env-id env))
          (cwd (t3-shell--context-workspace session))
-         (branch (t3-shell-string (alist-get 'branch thread)))
+         (branch (t3-shell--branch-label session))
          (cp (t3-shell-review--latest-checkpoint session))
          (pr (t3-shell--pull-request session))
          (url (t3-shell-string (alist-get 'url pr)))
          (fork (equal "fork" (t3-shell-get thread 'lineage 'relationshipToParent)))
-         (archived (t3-shell-string (alist-get 'archivedAt thread)))
-         (settled (or (equal "settled" (alist-get 'settledOverride thread))
-                      (equal "settled" (alist-get 'shelf (t3-shell-session-row session)))))
          (title (format "%s · %s\nCheckout: %s%s"
                         (t3-shell-env-display-label env) (t3-shell-session-title session) (or cwd "unknown")
                         (if branch (format "  [%s]" branch) "")))
          (choices `(("Close without changes" . close)
-                    ,@(when cwd '(("View uncommitted checkout diff" . diff) ("Git status and actions" . git)))
+                    ,@(when cwd '(("View uncommitted checkout diff" . diff) ("View all changes since the base branch" . base)
+                                  ("Git status and actions" . git)))
                     ,@(when cp `((,(format "View recorded checkpoint (turn %s)" (alist-get 'appRunOrdinal cp)) . checkpoint)))
                     ,@(when (and url (string-match-p "\\`https?://" url))
-                        `((,(format "Open pull request %s" (t3-shell-pull-request-label pr)) . pr)))
+                        `((,(format "Open pull request in the browser: %s" (t3-shell-pull-request-label pr)) . pr)))
+                    ,@(when (and (t3-shell-string (alist-get 'host pr)) (t3-shell-string (alist-get 'repository pr)))
+                        `((,(format "Read pull request here: %s" (t3-shell-pull-request-label pr)) . pr-here)))
                     ,@(when fork '(("Send fork context to source conversation (not a Git merge)" . merge-back)))
-                    ,@(unless archived
-                        `((,(if settled "Move thread back to active" "Settle thread (mark done)") . ,(if settled "unsettle" "settle"))))
-                    (,(if archived "Restore archived thread" "Archive thread (hide from active list)") . ,(if archived "restore" "archive"))
                     ,@(when (and cwd (t3-shell-string (alist-get 'worktreePath thread)))
                         '(("Check worktree cleanup (read-only)" . cleanup))))))
     (unless (and (eq (t3-shell-env-state env) 'connected) (not (t3-shell-env-handshake-in-flight env))
@@ -95,20 +97,18 @@ Nothing is changed when the menu opens. Return on the default closes it."
                               choices))))
       (unless (or (eq choice 'close) (null choice))
         (unless (and (eq (t3-shell-env-state env) 'connected) (not (t3-shell-env-handshake-in-flight env))
-                     (eq session t3-shell--session) (equal id (t3-shell-session-thread-id session))
+                     (eq session (t3-shell-lifecycle--session)) (equal id (t3-shell-session-thread-id session))
                      (equal host (t3-shell-env-id env)) (equal cwd (t3-shell--context-workspace session)))
           (user-error "The thread or checkout changed. Reopen Review work"))
         (pcase choice
           ('git (t3-shell-git))
           ('diff (t3-shell-review--checkout-diff session title cwd))
+          ('base (t3-shell-review--checkout-diff session title cwd nil t))
           ('cleanup (t3-shell-review--cleanup session title cwd))
           ('checkpoint (t3-shell-lifecycle--checkpoint-diff session id (alist-get 'runId cp)))
           ('pr (browse-url url))
-          ('merge-back (t3-shell-merge-back))
-          ((pred stringp)
-           (t3-shell-session-call session "thread-organize" `((action . ,choice))
-                                  (lambda (_result failure)
-                                    (message "%s" (or failure (format "T3: %s (%s)" (t3-shell-session-title session) choice)))))))))))
+          ('pr-here (t3-shell-forge-open-pull-request env (alist-get 'projectId thread) pr))
+          ('merge-back (t3-shell-merge-back)))))))
 
 (provide 't3-shell-review)
 ;;; t3-shell-review.el ends here

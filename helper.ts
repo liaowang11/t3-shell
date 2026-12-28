@@ -142,7 +142,7 @@ import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threa
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { normalizeProjectPathForComparison, workspaceRelativeFilePath } from "@t3tools/shared/path";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { hasProviderUsageLimits, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { foldSearchQuery, PALETTE_THREAD_LIMIT, rankMessageMatches, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
@@ -1693,6 +1693,9 @@ async function launchOptions(
   }).selection;
   return {
     ...refs, models,
+    // The Usage dashboard reads provider limits, not external limit sources.
+    usageLimitInstances: catalog.filter(({ driver }) =>
+      hasProviderUsageLimits(driver, config.providers as readonly ServerProvider[], [])).map(({ instanceId }) => instanceId),
     ...(modelHint === undefined || linkedModel?.exact ? {} : { promptLinkNotice: linkedModel === null
       ? "The linked provider is unavailable; using the configured model."
       : "The linked model is unavailable; using the provider’s default model." }),
@@ -2436,25 +2439,8 @@ async function deleteThread(session: ConnectedSession, threadId: ThreadId, comma
   confirmedPath: unknown) {
   const worktree = typeof confirmedPath === "string" ? threadWorktree(session, threadId) : undefined;
   const selected = session.details.get(threadId);
-  const projectId = selected?.projection?.thread.projectId;
   const result = await dispatch(session, { type: "thread.delete", threadId, commandId });
   if (selected !== undefined && session.details.get(threadId) === selected) await Effect.runPromise(deleteDetail(session, selected));
-  const now = Date.now();
-  let nextThreadId: ThreadId | undefined;
-  let latest = Number.NEGATIVE_INFINITY;
-  if (projectId !== undefined) {
-    for (const { row, location } of session.rows.values()) {
-      if (location !== "active" || row.id === threadId || row.projectId !== projectId ||
-          row.settledOverride === "settled" || !isListedThreadLineage(row.lineage) ||
-          (row.snoozedUntil != null && DateTime.toEpochMillis(row.snoozedUntil) > now)) continue;
-      const timestamp = DateTime.toEpochMillis(row.latestUserAuthoredMessageAt === undefined
-        ? row.latestUserMessageAt ?? row.updatedAt : row.latestUserAuthoredMessageAt ?? row.createdAt);
-      if (nextThreadId === undefined || timestamp > latest || (timestamp === latest && row.id > nextThreadId)) {
-        nextThreadId = row.id;
-        latest = timestamp;
-      }
-    }
-  }
   let warning: string | undefined;
   if (typeof confirmedPath === "string") {
     if (worktree?.path !== confirmedPath) {
@@ -2473,7 +2459,7 @@ async function deleteThread(session: ConnectedSession, threadId: ThreadId, comma
       }
     }
   }
-  return { ...result, nextThreadId, warning };
+  return { ...result, warning };
 }
 
 // Plans come from the row as it was before the action, as stock's useThreadActions does.
@@ -4337,6 +4323,7 @@ async function handle(method: unknown, params: Params) {
     case "git-status":
     case "git-action":
     case "review-checkout-diff":
+    case "checkout-branch":
     case "review-worktree-cleanup": {
       // Resolve this on the owning server. The path from the review menu is an
       // assertion against a stale selection, never the cwd of an arbitrary query.
@@ -4359,17 +4346,24 @@ async function handle(method: unknown, params: Params) {
         try { return await runGitAction(session, threadId, cwd, params); }
         finally { writes.delete(key); }
       }
+      if (method === "checkout-branch") {
+        const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }));
+        return { refName: "isRepo" in status && status.isRepo ? status.refName : null };
+      }
       if (method === "review-checkout-diff") {
-        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind: "working-tree" }),
+        // The server picks the base, as for stock's branch changes.
+        const sourceKind = params.base === true ? "branch-range" : "working-tree";
+        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
           "Could not read the current checkout diff on this server.");
-        const source = preview.sources.find((s) => s.kind === "working-tree");
-        if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return this checkout's working-tree preview.");
+        const source = preview.sources.find((s) => s.kind === sourceKind);
+        if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return these changes of this checkout.");
         // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
         const limit = 512 * 1024;
         const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
         return { diff: source.diff.slice(0, end),
           partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
-            (!source.diff && !!source.files?.length) || source.diff.length > limit };
+            (!source.diff && !!source.files?.length) || source.diff.length > limit,
+          ...(params.base === true ? { base: source.baseRef } : {}) };
       }
       // Assessment only. This thread remains open, so unlike cascade deletion even
       // its own side chats count as other users. Unknown is never reported as clean.

@@ -108,7 +108,7 @@ Title matches first, then message matches in T3's rank, then any other thread."
                               threads)))))
 
 (defun t3-shell-recall--query (query scope)
-  "Search QUERY on ready hosts.  Return (HITS . PARTIAL-COVERAGE-SUMMARY).
+  "Search QUERY on ready servers.  Return (HITS . PARTIAL-COVERAGE-SUMMARY).
 SCOPE lists (URL . PROJECT-ID) pairs; nil searches across known servers.
 Never treat an unsearched or failed target as an empty result."
   (let ((keys (or scope
@@ -133,9 +133,9 @@ Never treat an unsearched or failed target as an empty result."
                   (push label searched)
                   (push (t3-shell-recall--hits-of env result) hits)))
     (unless searched
-      (user-error "Search unavailable; no T3 target could be searched%s"
-                  (if omitted (concat ": " (string-join (nreverse omitted) ", "))
-                    "; connect a server first")))
+      (if omitted
+          (user-error "Search unavailable; no T3 target could be searched: %s" (string-join (nreverse omitted) ", "))
+        (t3-shell-not-connected)))
     (let ((coverage (and omitted (format "partial search: searched %s; unavailable: %s"
                                          (string-join (nreverse searched) ", ")
                                          (string-join (nreverse omitted) ", "))))
@@ -321,8 +321,8 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
 (defun t3-shell-recall--read-query ()
   "Interactive arguments of the recall commands: (QUERY SCOPE)."
   (let ((scope (and current-prefix-arg (or (t3-shell-recall--current-project)
-                                           (user-error "Not in a T3 Shell with a project")))))
-    (list (read-string (if scope "Recall in this project: " "Recall: ") nil 't3-shell-recall-history) scope)))
+                                           (user-error "Open a project thread with M-x t3-shell")))))
+    (list (read-string (if scope "Search this project: " "Search all threads: ") nil 't3-shell-recall-history) scope)))
 
 (defun t3-shell-recall--choose (query scope)
   "Search for QUERY (in SCOPE, a (ENV . PROJECT-ID), or everywhere) and read a hit."
@@ -330,7 +330,7 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   (pcase-let* ((`(,hits . ,coverage)
                 (t3-shell-recall--query query (and scope (list (cons (t3-shell-env-url (car scope)) (cdr scope))))))
                (candidates (cl-loop for hit in hits for i from 0 collect (t3-shell-recall--candidate hit i)))
-               (prompt (if coverage (format "Recall %s (%s): " query coverage) (format "Recall %s: " query))))
+               (prompt (if coverage (format "Matches for %s (%s): " query coverage) (format "Matches for %s: " query))))
     (setq t3-shell-recall--hits (vconcat hits))
     (or (t3-shell-recall--hit (completing-read prompt (t3-shell-recall--table candidates) nil t))
         (user-error "No hit chosen"))))
@@ -356,7 +356,7 @@ hit, not in a shell.  THIS-PROJECT as for `t3-shell-recall'."
   "(ENV THREAD-ID TITLE ROWS) of this reader.")
 
 (defvar-local t3-shell-recall-reader--owner-id nil
-  "Environment identity that supplied the displayed transcript.")
+  "Identity of the server that supplied the displayed transcript.")
 
 (defun t3-shell-recall-reader--follow-link (dest)
   "Follow DEST from the source of the reader block at point."
@@ -502,7 +502,7 @@ and QUERY (or its first word) is highlighted in it."
      (lambda (result failure)
        (cond
         ((not (and (buffer-live-p buffer) (eq target (buffer-local-value 't3-shell-recall-reader--target buffer)))))
-        ((not (equal owner-id (t3-shell-env-id env))) (message "The source environment changed; reopen the reader"))
+        ((not (equal owner-id (t3-shell-env-id env))) (message "The server changed; reopen the reader"))
         (failure (message "T3: %s" failure))
         (t
          (pcase-let ((`(,heading . ,rows) (t3-shell-recall-reader--parse result)))
@@ -637,7 +637,7 @@ thought and other activity as a quoted line."
 Point goes to the message at point."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-current-session))
-         (thread (or (t3-shell-session-thread-id session) (user-error "This shell has no thread yet")))
+         (thread (t3-shell--require-thread-id session))
          (item (alist-get 'item (get-text-property (point) 't3-shell-row))))
     (t3-shell-recall-read-thread (t3-shell-session-env session) thread
                                  (and item (or (alist-get 'messageId item) (alist-get 'id item))))))
@@ -678,7 +678,7 @@ This shell's come first, with no repeats."
   "Insert an earlier prompt from this or another open shell at point.
 A draft in the prompt stays; with point above the prompt, insert at its end."
   (interactive nil t3-shell-mode)
-  (unless (t3-shell-buffer-session (current-buffer)) (user-error "Not in a T3 Shell"))
+  (unless (t3-shell-buffer-session (current-buffer)) (t3-shell--need-shell))
   (let* ((prompts (t3-shell-recall--prompts (current-buffer)))
          (_ (unless prompts (user-error "No earlier prompts")))
          (candidates (cl-loop for (text . title) in prompts
@@ -695,7 +695,7 @@ A draft in the prompt stays; with point above the prompt, insert at its end."
                                                                     prompts))))
                                          (propertize (concat "  " title) 'face 't3-shell-dim)))))
                     (complete-with-action action candidates string predicate))))
-         (choice (completing-read "Recall prompt: " table nil t))
+         (choice (completing-read "Search prompts: " table nil t))
          (index (and (> (length choice) 0) (- (aref choice (1- (length choice))) t3-shell-recall--key-char))))
     (unless (and index (<= 0 index) (< index (length prompts))) (user-error "No prompt chosen"))
     (unless (t3-shell--in-input-p) (goto-char (point-max)))
@@ -710,9 +710,10 @@ A draft in the prompt stays; with point above the prompt, insert at its end."
   "Minibuffer history of `t3-shell-find' queries.")
 
 (defun t3-shell-find--ensure ()
-  "Signal a user error unless this is a shell or a viewport's view page."
-  (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
-    (user-error "Not in a T3 Shell or viewport")))
+  "Check for a launched thread before asking, returning no interactive args."
+  (t3-shell-ui--ensure-transcript)
+  (t3-shell--require-thread-id (t3-shell-current-session))
+  nil)
 
 ;;;###autoload
 (defun t3-shell-find (query &optional index)
@@ -721,7 +722,7 @@ From a viewport's view page, search its shell's thread and show the match's
 page.  The last query is the default."
   (interactive (progn (t3-shell-find--ensure)
                       (let ((last (plist-get t3-shell--find-state :query)))
-                        (list (read-string (format-prompt "Find in thread" last) nil 't3-shell-find-history last))))
+                        (list (read-string (format-prompt "Search" last) nil 't3-shell-find-history last))))
                t3-shell-mode t3-shell-viewport-view-mode)
   (when (string-blank-p query) (user-error "Enter text to search"))
   (let* ((buffer (current-buffer))
@@ -729,7 +730,7 @@ page.  The last query is the default."
                          (derived-mode-p 't3-shell-viewport-view-mode))
                     (t3-shell-viewport--live-shell)
                   buffer))
-         (session (or (t3-shell-buffer-session shell) (user-error "Not in a T3 Shell"))))
+         (session (or (t3-shell-buffer-session shell) (t3-shell--need-shell))))
     (t3-shell-session-call
      session "find" `((query . ,query) ,@(and index `((index . ,index))))
      (lambda (result failure)

@@ -597,9 +597,20 @@
       (should (= 2 (length (split-string (t3-shell-items-test--text) "API Error: 400 No"))))
       (t3-shell-items-test--has "✗ Error"))
     ;; An answer that says more stays.
+    ;; From T3 0.1.19 the failure also names the provider.
+    (t3-shell-items-test--with ((cl-subst "Claude Code: API Error: 400 No" "API Error: 400 No" (funcall items "API Error: 400 No\n") :test #'equal))
+      (should (= 2 (length (split-string (t3-shell-items-test--text) "API Error: 400 No")))))
     (t3-shell-items-test--with ((funcall items "I tried. API Error: 400 No"))
       (t3-shell-items-test--has "I tried. API Error: 400 No")
       (t3-shell-items-test--has "✗ Error"))))
+
+(ert-deftest t3-shell-items-keep-an-answer-that-only-matches-the-end-of-an-error ()
+  (dolist (failure '("Unexpected state: Done" "Claude Code: DONE" "DONE"))
+    (t3-shell-items-test--with (`(((id . "a") (type . "assistant_message") (runId . "r") (status . "completed") (text . "Done"))
+                                 ((id . "x") (type . "error") (runId . "r") (status . "failed") (failure . ((message . ,failure))))))
+      (let ((case-fold-search nil))
+        (should (equal (if (string-search "Done" failure) 3 2)
+                       (length (split-string (t3-shell-items-test--text) "Done"))))))))
 
 (ert-deftest t3-shell-items-compaction-keeps-its-summary-folded ()
   (t3-shell-items-test--with ('(((id . "c") (type . "compaction") (status . "completed") (summary . "We fixed the parser.\nNext: tests."))))

@@ -72,19 +72,21 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   form (digits pick options for the question at point and move to the next one, `y` submits, `d` declines); secret and link cards in the same box style.
 - **Input:** `RET` submits; by default while busy `RET` steers and `M-RET` queues (T3
   `message.dispatch` delivery modes). The optional `agent-shell` busy-key profile swaps these
-  two actions in the shell and viewport composers; queued runs show as a fragment with `[Edit (e)] [Steer (s)]
-  [Remove (d)]`, and a paused queue with one `[Resume queue (r)]`. `C-c C-c` stops (confirm), `M-p`/`M-n` history, `@` completes workspace files
+  two actions in the shell and viewport composers. A queued row offers Start (`s`) when idle
+  or Steer (`s`) during a turn, Edit (`e`) and Remove (`d`, with confirmation). Resume queue
+  (`r`) starts a held queue in order. At the shell prompt `C-c C-c` stops the run (confirm),
+  `M-p`/`M-n` navigate history and `@` completes workspace files
   (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
   `yank` pastes images, drag-and-drop attaches files.
 - **Pickers:** `C-c C-m` interaction mode, `C-<tab>` cycle it, `C-c C-v` model, `C-c C-t`
-  thought/effort, `C-c C-s` other provider options, `C-c C-r` runtime (permission) mode. All
+  thought/effort, `C-c C-s` other provider options, `C-c C-r` permissions. All
   `completing-read`; also clickable in a text header line:
   `Claude ➤ Opus 5.5 · high ➤ Default ➤ full-access ➤ project ➤ title ◔`.
 - **Other keys (shell map):** `TAB`/`n` and `S-TAB`/`p` next/previous item and
   `r` reply or quote region, above the prompt only (in it they type, and `TAB` completes at
   `@`, `/` and `$`),
   `C-c C-o` other buffer (shell ↔ viewport), `C-c C-w` copy, quote and link menu (`C-c C-k` cancels a queued-prompt edit or keeps the session after `/clear`), `C-c ?` help
-  transient (`?` in the viewport).
+  (also `?` on a viewport reading page).
 
 ## Sessions and threads
 
@@ -98,7 +100,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   project on any server or a scratch workspace. `C-c C-x b` selects a checkout, a
   branch or a new worktree.
 - **Commands:** fork (`t3-shell-fork`, `-fork-at-point` at a completed response), side chat,
-  merge back, rename, regenerate title, archive/unarchive, delete (with orphaned-worktree prompt),
+  merge back, rename, regenerate title, settle, snooze, pin, archive, undo, delete (with orphaned-worktree prompt),
   rewind, export plan, open checkpoint patch, copy thread link / reference.
 - **Environments:** several T3 servers at once; each session belongs to one; every mutation
   routes to the owning environment.
@@ -117,7 +119,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 | `t3-shell-tools` and `t3-shell-voice` | Checkout shells, project scripts, browser previews and dictation into a draft | workspace mapping, project configuration and local tools |
 | `t3-shell-resume` | Thread picker annotations: Live/Resumable, provider, model, first message; narrowing | `threads`, search |
 | `t3-shell-recall` | Transcript recall without local Markdown files: browse/search all projects' threads through T3 `searchThreads`, open at the hit (pages in), reader view with clean mode (hide tools/thoughts) and `n/p N/P ] [` keys; optional Markdown export | T3 search, history pages |
-| `t3-shell-queue` | Completion over queued runs with edit/steer/remove/resume, `[Resume queue]`, `[Remove all]` | T3 queued runs |
+| `t3-shell-queue` | Pick a prompt to edit, start or steer, view or remove. `[Resume queue]` and `[Remove all]` act on the queue. | T3 queued runs |
 | `t3-shell-program-status` | Rex OSC 7501 reports (working/blocked/done/error, subagent records, 0.5 s detail merge) | session events |
 
 Evil bindings follow agent-shell-vertico (g-prefixed where Evil owns the key). Doom: optional

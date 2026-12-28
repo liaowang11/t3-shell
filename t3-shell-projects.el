@@ -277,7 +277,7 @@ server.  A project has no `:output' or `:agent'."
               when (or empty (not (equal status "Ready")))
               collect (list (list 'connection url)
                             (vector (t3-shell-connections--name url) "" status ""
-                                    (if error (replace-regexp-in-string "[[:cntrl:]]+" " " error) "RET: host actions"))))
+                                    (if error (replace-regexp-in-string "[[:cntrl:]]+" " " error) "RET: server actions"))))
      (when empty (list (list '(connection nil) ["Connect or pair…" "" "" "" "RET: choose server"]))))))
 
 (defun t3-shell-projects--render ()
@@ -304,9 +304,7 @@ server.  A project has no `:output' or `:agent'."
   :doc "Keymap for `t3-shell-projects-mode'."
   :parent tabulated-list-mode-map
   "@" #'t3-shell-connections
-  ;; The other T3 buffers still open Actions with C-c .; keep it here too.
   "C-c ." #'t3-shell-actions
-  "C-c C-a" #'t3-shell-actions
   "RET" #'t3-shell-projects-open
   "TAB" #'t3-shell-projects-toggle-checkouts
   "<tab>" #'t3-shell-projects-toggle-checkouts
@@ -641,7 +639,7 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
          (archived (seq-every-p (lambda (e) (t3-shell-projects--archived-p (cdr e))) entries)))
     (t3-shell-projects--each entries "project-update"
                              (lambda (e) `((id . ,(alist-get 'id (cdr e))) (archived . ,(if archived :false t))))
-                             (if archived "Restored" "Archived") '((organize . t)))))
+                             (if archived "Unarchived" "Archived") '((organize . t)))))
 
 (defun t3-shell-projects-remove ()
   "Remove the project at point from T3 on every server.

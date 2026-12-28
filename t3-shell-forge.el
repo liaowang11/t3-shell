@@ -234,10 +234,18 @@ On the last line, load more items."
   (if-let* ((more (button-at (point)))) (button-activate more) (t3-shell-forge--open-detail)))
 
 (defun t3-shell-forge--open-detail ()
-  (let* ((row (t3-shell-forge--row)) (ref (t3-shell-forge--reference row))
-         (kind t3-shell-forge--kind) (source (current-buffer))
+  (t3-shell-forge--open (t3-shell-dashboard-host) t3-shell-forge--kind (t3-shell-forge--row) (current-buffer)))
+
+;;;###autoload
+(defun t3-shell-forge-open-pull-request (env project-id pr)
+  "Show PR, a pull request link of a thread in PROJECT-ID on ENV, with its talk."
+  (t3-shell-forge--open env 'pr `((projectId . ,project-id) ,@pr) nil))
+
+(defun t3-shell-forge--open (env kind row source)
+  "Show the details of ROW, of KIND, on ENV; SOURCE is the list it is from."
+  (let* ((t3-shell-forge--kind kind) (ref (t3-shell-forge--reference row))
          (title (format "%s · %s" (alist-get 'host row) (t3-shell-forge--label row))))
-    (t3-shell-dashboard-open (t3-shell-dashboard-host) title #'t3-shell-forge-detail-mode #'t3-shell-forge--reload)
+    (t3-shell-dashboard-open env title #'t3-shell-forge-detail-mode #'t3-shell-forge--reload)
     (unless (equal ref t3-shell-forge--ref)
       (setq t3-shell-forge--detail nil)
       (let ((inhibit-read-only t)) (erase-buffer)))

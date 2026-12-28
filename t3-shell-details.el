@@ -144,17 +144,17 @@
          (project (t3-shell-project-name env (t3-shell-session-project-id session)))
          (group (or (t3-shell-get thread 'group 'name) (t3-shell-get (plist-get (t3-shell-session-draft session) :group) 'name)))
          (state (list title project workspace (t3-shell-env-state env) (t3-shell-session-status session)
-                      (alist-get 'branch thread) labels group steps usage pr agents (t3-shell-session-thread-id session))))
+                      (t3-shell--branch-label session) labels group steps usage pr agents (t3-shell-session-thread-id session))))
     (unless (equal state t3-shell-details--content)
       (let ((inhibit-read-only t))
         (t3-shell-redraw #'t3-shell-details--row-key
           (erase-buffer)
           (insert (propertize (t3-shell--one-line title) 'face 'bold) "\n")
-          (t3-shell-details--field "Host" (t3-shell-env-label env))
+          (t3-shell-details--field "Server" (t3-shell-env-label env))
           (t3-shell-details--field "Project" project)
           (t3-shell-details--field "Group" group)
           (t3-shell-details--field "Checkout" workspace)
-          (t3-shell-details--field "Branch" (alist-get 'branch thread))
+          (t3-shell-details--field "Branch" (t3-shell--branch-label session))
           (t3-shell-details--field "Status" (if (eq (t3-shell-env-state env) 'connected)
                                                (t3-shell-session-status session) (t3-shell-env-state env)))
           (when model
@@ -195,7 +195,7 @@
       (when (and t3-shell-details--session
                  (or (null event) (eq t3-shell-details--session (plist-get event :session))))
         (if (equal (plist-get event :event) "clean-up") (kill-buffer buffer)
-          (when (or (null event) (member (plist-get event :event) '("projection" "connection" "state-changed")))
+          (when (or (null event) (member (plist-get event :event) '("projection" "connection" "state-changed" "branch-changed")))
             (t3-shell-details--render)))))))
 
 (defun t3-shell-details--follow (frame)
@@ -212,7 +212,8 @@
 (defun t3-shell-details--cleanup ()
   (t3-shell-unsubscribe t3-shell-details--subscription)
   (remove-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)
-  (remove-hook 'window-selection-change-functions #'t3-shell-details--follow))
+  (remove-hook 'window-selection-change-functions #'t3-shell-details--follow)
+  (remove-hook 'window-buffer-change-functions #'t3-shell-details--follow))
 
 (defun t3-shell-details--revert (&rest _)
   "Redraw this panel from scratch, for `revert-buffer'."
@@ -237,7 +238,8 @@
   (setq t3-shell-details--subscription (t3-shell-subscribe-to :on-event #'t3-shell-details--update))
   (add-hook 'kill-buffer-hook #'t3-shell-details--cleanup nil t)
   (add-hook 't3-shell-rows-changed-hook #'t3-shell-details--update)
-  (add-hook 'window-selection-change-functions #'t3-shell-details--follow))
+  (add-hook 'window-selection-change-functions #'t3-shell-details--follow)
+  (add-hook 'window-buffer-change-functions #'t3-shell-details--follow))
 ;; After the mode: `g' comes from `special-mode-map', the parent keymap.
 (t3-shell--evil-panel-keys t3-shell-details-mode-map "RET" "s" "q" "TAB" "<tab>" "<backtab>")
 

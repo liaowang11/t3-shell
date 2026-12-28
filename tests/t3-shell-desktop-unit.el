@@ -51,7 +51,7 @@
      (setf (t3-shell-env-id env) "env2" (t3-shell-env-state env) 'connected)
      (t3-shell--on-state env)
      (should-not (assoc "open" sent))
-     (should (string-search "different T3 environment" (t3-shell-session-failure session))))
+     (should (string-search "different T3 server" (t3-shell-session-failure session))))
    ;; Restoring the same thread twice shows one shell.
    (let ((saved '(:url "https://b.invalid" :environment "e" :thread "t2")))
      (should (eq (t3-shell-desktop-restore nil "x" saved) (t3-shell-desktop-restore nil "x" saved))))
