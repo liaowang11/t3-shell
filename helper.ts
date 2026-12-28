@@ -11,6 +11,7 @@ import { compactOnReturn, tokensToCompact } from "./idle-compaction.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
+import { connectRequest, isConnectMethod } from "./t3-connect.ts";
 import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
@@ -5850,6 +5851,7 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isConnectMethod(method)) return connectRequest(method, params, (text, code) => new HelperError(text, code));
       if (isAdminMethod(method)) return adminRequest(adminAccess(attached()), method, params);
       if (isIssueMethod(method)) return issueRequest(issueAccess(attached()), method, params);
       if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
