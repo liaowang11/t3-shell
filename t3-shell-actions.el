@@ -48,12 +48,17 @@
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
+(defvar t3-shell-browser-watch--state)
+(declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
 (defun t3-shell-actions--view-session ()
-  "The session of the thread this Git, details or diff view is about, or nil.
+  "The session of the thread this view of one is about, or nil.
 Its shell must be open: that is where the thread's commands run."
   (when-let* ((session (cond ((derived-mode-p 't3-shell-git-mode) t3-shell-git--session)
                              ((derived-mode-p 't3-shell-details-mode) t3-shell-details--session)
+                             ((derived-mode-p 't3-shell-browser-watch-mode)
+                              (and t3-shell-browser-watch--state
+                                   (t3-shell-browser-watch--state-session t3-shell-browser-watch--state)))
                              ((derived-mode-p 't3-shell-diff-mode) (plist-get t3-shell-diff--context :session)))))
     (if (t3-shell-session-live-p session) session
       (let ((reopened (t3-shell-find-session (t3-shell-session-env session) (t3-shell-session-thread-id session))))
