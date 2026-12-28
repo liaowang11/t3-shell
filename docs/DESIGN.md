@@ -79,7 +79,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
   `yank` pastes images, drag-and-drop attaches files.
 - **Pickers:** `C-c C-m` interaction mode, `C-<tab>` cycle it, `C-c C-v` model, `C-c C-t`
-  thought/effort, `C-c C-s` other provider options, `C-c C-r` runtime (permission) mode. All
+  thought/effort, `C-c C-s` other provider options, `C-c C-r` permissions. All
   `completing-read`; also clickable in a text header line:
   `Claude ➤ Opus 5.5 · high ➤ Default ➤ full-access ➤ project ➤ title ◔`.
 - **Other keys (shell map):** `TAB`/`n` and `S-TAB`/`p` next/previous item and

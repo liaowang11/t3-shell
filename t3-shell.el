@@ -700,7 +700,7 @@ It counts from the active run's start."
   "Stock's names for runtime (permission) modes (web runtimeModeConfig.ts).")
 
 (defun t3-shell--runtime-mode-label (mode)
-  (or (cdr (assoc mode t3-shell--runtime-mode-labels)) mode "Default access"))
+  (or (cdr (assoc mode t3-shell--runtime-mode-labels)) mode "Default permissions"))
 
 (defun t3-shell--model-entry (selection)
   "The launch-options model entry for SELECTION.
@@ -870,7 +870,7 @@ A thread in its own worktree does not share it.  At most every ten seconds."
                       "checkout unknown")))))
 
 (defun t3-shell--movable-draft-p (session)
-  "Non-nil when SESSION is an unsent draft whose destination may still change."
+  "Non-nil when SESSION is a draft that can change project or checkout."
   (and (null (t3-shell-session-thread-id session))
        (null (plist-get (t3-shell-session-draft session) :side-parent))))
 
@@ -904,8 +904,8 @@ The send settings show in the order listed: `provider', `model' (with its
 reasoning level), `interaction' (Default or Plan) and `access'.
 `progress' is the task and context counts; it closes the line and is the
 first part a narrow window drops, unless the context is nearly full.
-The destination, a waiting child and the status always show.
-The viewport leaves the provider out."
+The status always shows.  The viewport leaves out the provider and can
+hide the project when space is short."
   :type '(repeat (choice (const provider) (const model) (const interaction) (const access) (const progress)))
   :group 't3-shell)
 
@@ -934,7 +934,7 @@ viewport shows the names its shell has loaded."
                                                  #'t3-shell-cycle-interaction-mode "Interaction mode (\\<t3-shell-mode-map>\\[t3-shell-set-interaction-mode])"))
                                 (access . ,(t3-shell--header-segment (t3-shell--runtime-mode-label runtime)
                                                                      #'t3-shell-set-runtime-mode
-                                                                     "Runtime mode (\\<t3-shell-mode-map>\\[t3-shell-set-runtime-mode])")))))
+                                                                     "Permissions (\\<t3-shell-mode-map>\\[t3-shell-set-runtime-mode])")))))
               (delq nil (mapcar (lambda (key) (assq key all)) t3-shell-header-segments))))))
     (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
       (if (and elsewhere (not t3-shell--header-drawing))
@@ -1367,8 +1367,8 @@ prompt, this saves the edit."
         (setq t3-shell--destination-loading t)
         (t3-shell--load-draft-defaults session t))
       (pcase t3-shell--destination-loading
-        ('failed (user-error "Could not load the models of this draft's new destination; message not sent"))
-        ('t (user-error "Still loading the models of this draft's new destination; send again in a moment"))))
+        ('failed (user-error "Could not load models for the new project; message not sent"))
+        ('t (user-error "Still loading models for the new project; send again in a moment"))))
     (unless builtin (t3-shell-requests-check-moved session))
     (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing) (not (string-blank-p raw))
                            (null t3-shell-compose--files) (t3-shell-session-thread-id session)
@@ -2121,11 +2121,11 @@ MODE is all, failures only, none, or Zen (final answers)."
   (message "Tool calls: %s" (car (rassq mode t3-shell--tool-visibility-choices))))
 
 (defun t3-shell-set-runtime-mode (mode)
-  "Set the runtime (permission) MODE.
+  "Set permissions for this thread or draft to MODE.
 Interactively, the mode in use is the default."
   (interactive
    (list (car (rassoc (t3-shell--read-choice
-                       "Permission mode"
+                       "Permissions"
                        (mapcar (lambda (entry) (cons (cdr entry) (cdr entry))) t3-shell--runtime-mode-labels)
                        (cdr (assoc (nth 1 (t3-shell--settings (t3-shell-current-session)))
                                    t3-shell--runtime-mode-labels)))
@@ -2275,9 +2275,9 @@ that case never silently fall back to a non-matching server."
           ((and (null owners) hint (null (cdr envs)))
            (if (y-or-n-p (format "%s; use %s instead? " hint (t3-shell-env-label (car envs))))
                (car envs)
-             (user-error "No T3 destination selected")))
+             (user-error "No server selected")))
           (t (t3-shell-read-environment
-              (if (and hint (null owners)) (concat hint "; choose a T3 server: ") "T3 environment: ")
+              (if (and hint (null owners)) (concat hint "; choose a T3 server: ") "Server: ")
               t (or owners envs))))))
 
 (defun t3-shell--display-buffer (buffer &optional other-window)
@@ -2326,8 +2326,8 @@ The thread is created on the first prompt.  DISPLAY pops to it."
     buffer))
 
 (defvar-local t3-shell--destination-loading nil
-  "Non-nil until a moved draft knows its new destination's models.
-A send then would launch with the previous destination's model.  The value
+  "Non-nil until a moved draft knows its new project's models.
+A send then would launch with the previous project's model.  The value
 is `failed' once the request failed; the next send asks again.")
 
 (defun t3-shell--load-draft-defaults (session &optional reconcile)
@@ -2347,7 +2347,7 @@ that arrives after the draft moved elsewhere is dropped."
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
                (when t3-shell--destination-loading (setq t3-shell--destination-loading 'failed))))
-           (when reconcile (message "T3: could not load models for the new destination: %s" failure)))
+           (when reconcile (message "T3: could not load models for the new project: %s" failure)))
           (t
            (when (buffer-live-p buffer)
              (with-current-buffer buffer
@@ -2388,7 +2388,7 @@ request, group), reloads the models and keeps the chosen model only when
 the new project offers it.  Nothing is sent or checked out."
   (unless (t3-shell--movable-draft-p session)
     (user-error (if (t3-shell-session-thread-id session)
-                    "This thread has started; its destination is fixed"
+                    "This thread has started; its project and checkout are fixed"
                   "A side chat runs in its parent's checkout")))
   (t3-shell--check-opening-host env)
   (let* ((draft (copy-sequence (t3-shell-session-draft session)))
@@ -2423,7 +2423,7 @@ the new project offers it.  Nothing is sent or checked out."
 
 (defun t3-shell--pick (env project-id &optional draft)
   "Pick a thread of ENV's PROJECT-ID, or an action, and act on it.
-DRAFT holds the settings of a new thread; the prompt names the destination
+DRAFT holds the settings of a new thread; the prompt names the project
 and says when DRAFT's directory is in no project."
   (let ((choice (t3-shell-resume-read
                  env project-id
@@ -3013,13 +3013,13 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c C-k" "Cancel edit" t3-shell-cancel-edit)
       ("M-p" "Previous prompt" t3-shell-previous-input)
       ("M-n" "Next prompt" t3-shell-next-input)
-      ("M-r" "Earlier prompt…" t3-shell-recall-input)
+      ("M-r" "Search prompts…" t3-shell-recall-input)
       ("C-c M-s" "Stash…" t3-shell-stash)]
      ["Move"
       ("C-c C-n" "Next item" t3-shell-ui-next-item)
       ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
       ("C-c C-a" "Pending request" t3-shell-jump-to-request)
-      ("C-c /" "Find in thread" t3-shell-find)
+      ("C-c /" "Search this thread" t3-shell-find)
       ("C-c C-e" "Load earlier" t3-shell-load-earlier)
       ("C-c C-o" "Viewport" t3-shell-viewport-toggle)
       ("C-c C-i" "Thread details" t3-shell-details)]
@@ -3031,7 +3031,7 @@ reviewable draft, use `t3-shell-stage-region' instead."
       ("C-c C-s" "Model option" t3-shell-set-option)
       ("C-c C-m" "Mode" t3-shell-set-interaction-mode)
       ("C-<tab>" "Next mode" t3-shell-cycle-interaction-mode)
-      ("C-c C-r" "Access" t3-shell-set-runtime-mode)]]
+      ("C-c C-r" "Permissions" t3-shell-set-runtime-mode)]]
     [["Copy"
       ("C-c M-w" "Copy message" t3-shell-links-copy-message)
       ("C-c M-c" "Copy block" t3-shell-copy-block)

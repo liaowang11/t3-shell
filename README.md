@@ -219,7 +219,7 @@ Optional integrations (opt-in):
 ## Use
 
 1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a host with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically. `M-x t3-shell` without a connected server offers the same choices and then opens the shell.
-2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the host, project and checkout in the header before sending. For parallel edits, choose a new worktree with `C-c C-x b`.
+2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the server, project and checkout in the header before sending. For parallel edits, choose a new worktree with `C-c C-x b`.
 3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
 4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current host and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR. The worktree cleanup check is read-only. Then settle the thread with `C-c C-x e`, snooze it with `C-c C-x z` or archive it with `C-c C-x a`; the next thread in the sidebar's order takes its place. Review branch/PR merge state and ignored files on the owning host before removing a checkout. Sending fork context back to a conversation does not merge Git changes.
 
@@ -272,9 +272,9 @@ Viewport pages indent the prompt and response two columns with display
 properties, so copied text has no added spaces. The sent prompt uses the
 `t3-shell-viewport-prompt` face. The viewport's header line shows the page
 kind, where the thread runs (as `To:` on the compose page), its title, the
-model and access mode, the status, and the page position (such as `27/27`).
+model and permissions, the status, and the page position (such as `27/27`).
 The status and position stay visible when the window is narrow: the title is
-cut first, and a view page gives up the destination before its settings. Set
+cut first, and a view page hides the project before its settings. Set
 `t3-shell-viewport-key-hints` to t to add key hints that follow the page
 (reading, composing, a pending request, a running turn) and show the keys as
 your bindings and Evil leave them; they are off by default, and `?` lists the
@@ -424,12 +424,12 @@ A started thread, a side chat and a draft being sent cannot move.
 The shell and both viewport pages share one header line, fitted to the
 window. The status always shows. Short of room, these give way in turn: the
 task and context counts, the title, the provider, a Default interaction mode,
-the checkout, a linked pull request, then the access mode and the model; a
+the checkout, a linked pull request, then permissions and the model; a
 very long project name or waiting-child notice is cut to make room for them.
 `t3-shell-header-segments` lists the optional parts (`provider`, `model`,
-`interaction`, `access`, `progress`) and their order. A draft cannot be sent
-while it loads the models of a destination it just moved to; if that load
-failed, the next send asks for them again.
+`interaction`, `access`, `progress`) and their order. A draft waits for the
+new project's models before sending. If loading fails, the next send asks
+for them again.
 
 The shell prompt and the viewport compose page use the same attachment controls:
 `C-c C-f` attaches a local file, `C-c C-y` pastes a clipboard image, `C-c M-p`
@@ -472,7 +472,7 @@ you send one. On a view page:
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
 | `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or request changes while you type, the follow-up returns to an empty draft or goes to the stash. |
 | `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page. `C-c C-c` rejects the permission at point or, elsewhere, stops the running turn. |
-| `C-c /` | Find a message in this thread and show its page. |
+| `C-c /` | Search this thread and show the matching page. |
 | `C-c C-w`, `C-c M-w`, `C-c M-c` | Link actions, copy the message, or copy the code block or table at point. |
 | `C-c .`, `C-c C-x` | Actions, including review work and queued prompts, or thread commands with their keys. |
 | `?`, `C-c ?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |

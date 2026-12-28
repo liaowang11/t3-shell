@@ -804,13 +804,13 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
                  (lambda (prompt _init hist default &rest _) (setq asked (list prompt hist default)) default)))
         ;; The interactive spec alone: the arguments `t3-shell-find' would get.
         (should (equal '("needle") (eval (cadr (interactive-form 't3-shell-find)) t))))
-      (should (equal '("Find in thread (default needle): " t3-shell-find-history "needle") asked)))))
+      (should (equal '("Search (default needle): " t3-shell-find-history "needle") asked)))))
 
 (ert-deftest t3-shell-recall-query-has-a-history ()
-  (let (hist)
-    (cl-letf (((symbol-function 'read-string) (lambda (_prompt _init history &rest _) (setq hist history) "q")))
+  (let (asked)
+    (cl-letf (((symbol-function 'read-string) (lambda (prompt _init history &rest _) (setq asked (list prompt history)) "q")))
       (should (equal '("q" nil) (t3-shell-recall--read-query))))
-    (should (eq 't3-shell-recall-history hist))))
+    (should (equal '("Search all threads: " t3-shell-recall-history) asked))))
 
 (ert-deftest t3-shell-recall-reader-refresh-keeps-the-place ()
   (t3-shell-recall-unit--with-reader

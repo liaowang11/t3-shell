@@ -146,7 +146,7 @@
         (call-interactively #'t3-shell-set-runtime-mode)
         (pcase-let ((`(,prompt ,def) (pop (car log))))
           (should (equal "Full access" def))
-          (should (string-search "Full access" prompt)))
+          (should (equal "Permissions (default Full access): " prompt)))
         ;; Accepting each default sent the current values back unchanged.
         (should (equal '((threadId . "t1") (runtimeMode . "full-access")) (nth 2 (car calls))))))))
 
@@ -374,6 +374,32 @@
                  (when (eq env a) (user-error "Already connecting")))))
       (t3-shell-reconnect-now 'all))
     (should (equal '("a" "b" "off") (sort tried #'string<)))))
+
+(ert-deftest t3-shell-ergo-permissions-and-search-use-the-same-names-on-both-pages ()
+  (t3-ergo-test--with-shell
+    (let* ((segment (alist-get 'access (t3-shell--header-settings session)))
+           (tooltip (funcall (get-text-property 0 'help-echo segment))))
+      (should (equal "Permissions (C-c C-r)" (substring-no-properties tooltip))))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (t3-shell-viewport-view)
+      (dolist (page (list #'ignore #'t3-shell-viewport-reply))
+        (funcall page)
+        (let ((compose (derived-mode-p 't3-shell-viewport-compose-mode)))
+          (t3-shell-viewport-help)
+          (with-current-buffer (help-buffer)
+            (should (string-match-p "C-c C-r +Permissions" (buffer-string)))
+            (unless compose (should (string-match-p "C-c / +Search this thread" (buffer-string))))
+            (should-not (string-search "destination" (buffer-string)))))))))
+
+(ert-deftest t3-shell-ergo-choosing-a-server-uses-its-name ()
+  (t3-ergo-test--with-shell
+    (let ((other (t3-shell-env--make :url "https://other.invalid" :state 'connected)) asked)
+      (cl-letf (((symbol-function 't3-shell-read-environment)
+                 (lambda (prompt _connected candidates &rest _)
+                   (setq asked (list prompt candidates)) (car candidates))))
+        (should (eq env (t3-shell--environment-for-directory temporary-file-directory (list env other))))
+        (should (equal (list "Server: " (list env other)) asked))))))
 
 (provide 't3-shell-command-ergonomics-unit)
 ;;; t3-shell-command-ergonomics-unit.el ends here
