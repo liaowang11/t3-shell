@@ -2155,6 +2155,15 @@ function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): s
   return thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
 }
 
+/** The folder of `cwd` inside its repository, whose root a Git diff's paths start at. */
+async function folderInRepository(session: ConnectedSession, cwd: string): Promise<string | undefined> {
+  const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true })).catch(() => null);
+  if (!status || !("isRepo" in status) || !status.isRepo || status.workingTree.rootPath === undefined) return undefined;
+  const root = `${normalizeProjectPathForComparison(status.workingTree.rootPath)}/`;
+  const folder = normalizeProjectPathForComparison(cwd);
+  return folder.startsWith(root) ? folder.slice(root.length) : undefined;
+}
+
 function threadWorkspace(session: Session, threadId: ThreadId): string | undefined {
   const current = session.details.get(threadId)?.projection?.thread;
   const thread = current?.id === threadId ? current : session.rows.get(threadId)?.row;
@@ -4520,14 +4529,17 @@ async function handle(method: unknown, params: Params) {
       if (method === "review-checkout-diff") {
         // The server picks the base, as for stock's branch changes.
         const sourceKind = params.base === true ? "branch-range" : "working-tree";
-        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
-          "Could not read the current checkout diff on this server.");
+        const [preview, folder] = await Promise.all([
+          runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
+            "Could not read the current checkout diff on this server."),
+          folderInRepository(session, cwd),
+        ]);
         const source = preview.sources.find((s) => s.kind === sourceKind);
         if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return these changes of this checkout.");
         // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
         const limit = 512 * 1024;
         const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
-        return { diff: source.diff.slice(0, end),
+        return { diff: source.diff.slice(0, end), folder,
           partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
             (!source.diff && !!source.files?.length) || source.diff.length > limit,
           ...(params.base === true ? { base: source.baseRef } : {}) };
@@ -4562,10 +4574,15 @@ async function handle(method: unknown, params: Params) {
         count = projection.checkpoints.findLast(readyForRun)?.appRunOrdinal;
       }
       if (count == null || count <= 0) throw new HelperError("This run has no ready T3 file checkpoint.");
-      return Effect.runPromise(session.client[rpc.getTurnDiff]({
-        threadId: source, fromTurnCount: count - 1, toTurnCount: count,
-        ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
-      }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); });
+      const cwd = threadWorkspace(session, source);
+      const [diff, folder] = await Promise.all([
+        Effect.runPromise(session.client[rpc.getTurnDiff]({
+          threadId: source, fromTurnCount: count - 1, toTurnCount: count,
+          ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
+        }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); }),
+        cwd === undefined ? undefined : folderInRepository(session, cwd),
+      ]);
+      return { ...diff, folder };
     }
     case "refresh-provider-status": {
       const session = attached();

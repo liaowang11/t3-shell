@@ -765,7 +765,7 @@ shown.  Start at PATH's changes, if given."
                    (format "Recorded changes · turn %s · %s" (alist-get 'toTurnCount result)
                            (pcase (t3-shell-diff-count patch)
                              (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n))))
-                   failure)))))
+                   failure (alist-get 'folder result))))))
    callback path))
 
 ;;;; Plan export

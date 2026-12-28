@@ -39,7 +39,7 @@ branch left its base."
                    (concat (if partial "Partial preview · " "")
                            (if base (format "Since %s" (or (alist-get 'base result) "the base branch")) "Working tree")
                            " · " title)
-                   failure)))))
+                   failure (alist-get 'folder result))))))
    nil path))
 
 (defun t3-shell-review--cleanup (session title cwd)
