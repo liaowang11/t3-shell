@@ -1605,8 +1605,11 @@ MODE is nil, \"steer\" or \"queue\"."
                                              ,@(when-let* ((change (t3-shell-workspace-branch-change session)))
                                                  `((branch . ,(cdr change))))
                                              ,@(t3-shell-compose-params composition))
-                            (lambda (_result failure)
+                            (lambda (result failure)
                               (when failure (message "T3: %s" failure))
+                              (when-let* ((tokens (alist-get 'compacted result)))
+                                (message "T3 compacts the old context first (%s tokens); your prompt follows"
+                                         (t3-shell-ui-format-tokens tokens)))
                               ;; Like stock, the arm ends only when the fresh message went through.
                               (when (and fresh (not failure) (buffer-live-p buffer))
                                 (with-current-buffer buffer (setq t3-shell-compose--fresh nil) (t3-shell-rerender)))

@@ -4,6 +4,7 @@ import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullReque
 import { answerText, mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
 import { pastedSecret, pastedSecretName, pastedSecretReference } from "./pasted-secret.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
+import { compactOnReturn, tokensToCompact } from "./idle-compaction.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
@@ -5440,7 +5441,14 @@ async function handle(method: unknown, params: Params) {
       if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       // Stock: a prompt sent after the checkout changed branch makes that branch the thread's.
       if (params.branch != null) await updateThread(session, id, { branch: stringParam(params, "branch") });
-      return dispatch(session, {
+      // An explicit mode sends into the context as it is.
+      const compacted = fresh || mode !== undefined ? null
+        : await tokensToCompact(selectedThread(session, id).projection, text, async () => {
+          const { providers, settings } = await readServerConfig(session);
+          return { providers: providers as readonly ServerProvider[], settings };
+        });
+      if (compacted !== null) await dispatch(session, compactOnReturn(id));
+      const sent = await dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
         messageId: newMessageId(params),
@@ -5451,9 +5459,10 @@ async function handle(method: unknown, params: Params) {
         createdBy: "user",
         creationSource: "web", // The upstream interactive-client provenance; no Emacs variant exists.
         ...(fresh ? { freshContext: true } : {}),
-        ...(mode === "queue" ? {} : { deliveryIntent: mode ?? "auto" }),
-        dispatchMode: { type: mode === "queue" ? "queue_after_active" : "start_immediately" },
+        ...(mode === "queue" || compacted !== null ? {} : { deliveryIntent: mode ?? "auto" }),
+        dispatchMode: { type: mode === "queue" || compacted !== null ? "queue_after_active" : "start_immediately" },
       });
+      return compacted === null ? sent : { ...sent, compacted };
     }
     case "resume-turn": {
       // As the web client's Resume: go on with the stopped turn, then let the queue behind it follow.

@@ -165,3 +165,36 @@ await connected({
     console.log("An answer carries its files, and links to the threads it names.");
   }).finally(() => rmSync(directory, { recursive: true, force: true }));
 }
+
+{
+  const AT = "2026-12-08T01:00:00.000Z";
+  const base = threadProjection("a", 1);
+  const modelSelection = { instanceId: "claudeAgent", model: "claude-opus-4-6" };
+  const prompt = { ...base.turnItems[0], id: "p", type: "user_message", text: "Fix the build", attachments: [], inputIntent: "turn_start" };
+  const commands = [];
+  await connected({
+    providers: [{ ...provider, instanceId: "claudeAgent", driver: "claudeAgent", slashCommands: [{ name: "compact" }] }],
+    rpc(frame, send, reply) {
+      if (frame.tag === "orchestration.dispatchCommand") { commands.push(frame.payload); reply({ sequence: 1 }); return true; }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      send({ kind: "snapshot", snapshotSequence: 1, projection: { ...base, thread: { ...base.thread, modelSelection, activeProviderThreadId: "p1" },
+        turnItems: [prompt], visibleTurnItems: [{ position: 0, visibility: "local", sourceThreadId: "a", sourceItemId: "p", item: prompt }],
+        providerThreads: [{ id: "p1", driver: "claudeAgent", providerInstanceId: "claudeAgent", providerSessionId: "s1", appThreadId: "a", ownerNodeId: null,
+          nativeThreadRef: null, nativeConversationHeadRef: null, status: "idle", firstRunOrdinal: 1, lastRunOrdinal: 1, handoffIds: [], forkedFrom: null,
+          contextUsage: { usedTokens: 293_611, maxTokens: 1_000_000 }, createdAt: AT, updatedAt: AT }] } }, { kind: "synchronized" });
+      return true;
+    },
+    settings: { idleCompaction: "onReturn" },
+  }, async ({ ask }) => {
+    await ask("open", { threadId: "a", keep: true });
+    const sent = async (params) => {
+      commands.length = 0;
+      const result = await ask("send", { threadId: "a", text: "Now the tests", ...params });
+      return [result.compacted, ...commands.map(({ text, idleCompaction, dispatchMode }) => [text, idleCompaction, dispatchMode.type])];
+    };
+    assert.deepEqual(await sent({}), [293_611, ["/compact", "onReturn", "start_immediately"], ["Now the tests", undefined, "queue_after_active"]]);
+    assert.deepEqual(await sent({ mode: "queue" }), [undefined, ["Now the tests", undefined, "queue_after_active"]]);
+    assert.deepEqual(await sent({ text: "/compact keep the API notes" }), [undefined, ["/compact keep the API notes", undefined, "start_immediately"]]);
+    console.log("A prompt to a thread left with a large context compacts it first.");
+  });
+}

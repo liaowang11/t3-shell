@@ -482,6 +482,10 @@ newline there. Idle primary submission, queued edits and request responses
 are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
 
+With T3's setting to compact an idle Claude thread "When you return", a prompt
+to a thread left long enough with a large context compacts it first, and a
+message says so. Queue the prompt explicitly to send it into the full history.
+
 If a send fails, T3 Shell restores the unsent text and files to an empty
 draft. If you have started another draft, recalled a prompt or opened a queue
 edit, it saves the failed message separately. Press `C-c M-s` in an empty
