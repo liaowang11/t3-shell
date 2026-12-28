@@ -345,6 +345,7 @@ The buffer keeps the text until the server accepts it."
 
 (defvar-keymap t3-shell-forge-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "f" #'t3-shell-forge-filter "/" #'t3-shell-forge-search
   "RET" #'t3-shell-forge-detail "<mouse-1>" #'t3-shell-forge-detail "b" #'t3-shell-forge-browse "]" #'t3-shell-forge-next-page
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
@@ -357,6 +358,7 @@ The buffer keeps the text until the server accepts it."
 
 (defvar-keymap t3-shell-forge-detail-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "]" #'t3-shell-forge-more-comments
   "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
   "b" #'t3-shell-forge-browse)

@@ -1079,7 +1079,7 @@ With mouse EVENT, run the button at the click."
      (t3-shell-stash . "Stash the draft or restore a stashed one")
      (t3-shell-viewport-compose-previous-input . "Previous prompt; the draft is kept")
      (t3-shell-viewport-compose-next-input . "Next prompt, back to the draft")
-     (t3-shell-viewport-compose-recall . "Search earlier prompts")
+     (t3-shell-recall-input . "Search earlier prompts")
      (t3-shell-viewport-previous-page . "Back to reading; the draft is kept")
      (t3-shell-attach-file . "Attach a file")
      (t3-shell-paste-image . "Paste an image")
@@ -1191,7 +1191,8 @@ While the agent works, name what each submit key does: steer or queue."
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
     (define-key map (kbd "M-p") #'t3-shell-viewport-compose-previous-input)
     (define-key map (kbd "M-n") #'t3-shell-viewport-compose-next-input)
-    (define-key map (kbd "M-r") #'t3-shell-viewport-compose-recall)
+    (define-key map (kbd "M-r") #'t3-shell-recall-input)
+    (define-key map (kbd "C-c M-y") #'t3-shell-links-yank)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
     (define-key map (kbd "C-c C-v") #'t3-shell-set-model)
     (define-key map (kbd "C-c C-t") #'t3-shell-set-effort)
@@ -1513,27 +1514,6 @@ On an empty page, take the suggested next prompt shown there."
   (unless (and (= n 1) (t3-shell-suggest-accept))
     (t3-shell-viewport-compose-previous-input (- n))))
 
-(defun t3-shell-viewport-compose-recall ()
-  "Search this thread's prompts and put the one chosen in the draft.
-The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
-  (interactive nil t3-shell-viewport-compose-mode)
-  (t3-shell-viewport--ensure-compose)
-  (let* ((items (t3-shell-compose-prompt-history t3-shell-viewport--session))
-         (_ (unless items (user-error "No earlier prompts")))
-         (candidates (cl-loop for text in items for i from 0
-                              collect (cons (concat (t3-shell--one-line text)
-                                                    (propertize (format " #%d" i) 'invisible t))
-                                            i)))
-         (table (lambda (string predicate action)
-                  (if (eq action 'metadata)
-                      '(metadata (category . t3-shell-prompt)
-                                 (display-sort-function . identity) (cycle-sort-function . identity))
-                    (complete-with-action action candidates string predicate))))
-         (index (cdr (assoc (completing-read "Search prompts: " table nil t) candidates))))
-    (unless index (user-error "No prompt chosen"))
-    (let ((history (t3-shell-compose--history-start t3-shell-viewport--session)))
-      (t3-shell-compose--history-show (plist-put history :items items) index))))
-
 ;;;; Following up from the minibuffer
 
 (defvar t3-shell-viewport--follow-up-history nil
@@ -1594,6 +1574,7 @@ is.  A refusal restores TEXT to an empty draft or saves it separately."
 
 ;;;; Shell commands, run from the viewport
 
+(define-obsolete-function-alias 't3-shell-viewport-compose-recall #'t3-shell-recall-input "0.4.0")
 (define-obsolete-function-alias 't3-shell-viewport-queue #'t3-shell-queue "0.4.0")
 (define-obsolete-function-alias 't3-shell-viewport-review-work #'t3-shell-review-work "0.4.0")
 

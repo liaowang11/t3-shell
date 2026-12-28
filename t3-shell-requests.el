@@ -120,12 +120,23 @@ and readable buffer names need not be unique.")
                      item)))
             (alist-get 'visibleTurnItems (t3-shell-session-projection session))))
 
+(defun t3-shell-requests--view-pending ()
+  "This buffer's request while it waits, or nil."
+  (pcase-let ((`(,session ,_ ,_ ,_ ,request-id) t3-shell-requests--view))
+    (and (t3-shell-session-live-p session)
+         (t3-shell-ui--pending-request (t3-shell-session-projection session) request-id))))
+
 (defun t3-shell-requests--view-options ()
   "The decisions this buffer's request still takes, as (DECISION . LABEL)."
-  (pcase-let ((`(,session ,_ ,_ ,_ ,request-id) t3-shell-requests--view))
-    (when (and (t3-shell-session-live-p session)
-               (t3-shell-ui--pending-request (t3-shell-session-projection session) request-id))
-      (t3-shell-ui--approval-options (t3-shell-requests--item session request-id)))))
+  (when-let* ((pending (t3-shell-requests--view-pending))
+              ((not (t3-shell-ui-request-gone-p pending))))
+    (t3-shell-ui--approval-options (t3-shell-requests--item (car t3-shell-requests--view) (alist-get 'id pending)))))
+
+(defun t3-shell-requests--view-closed-reason ()
+  "Why this buffer's request takes no answer."
+  (if (t3-shell-requests--view-pending)
+      "Provider process is gone.  Interrupt or restart the run to respond"
+    "This request was already answered"))
 
 (defconst t3-shell-requests--view-decisions
   '((t3-shell-request-view-allow "accept")
@@ -144,7 +155,8 @@ and readable buffer names need not be unique.")
 (defun t3-shell-requests--view-header ()
   (let ((options (t3-shell-requests--view-options)))
     (concat " "
-            (if (null options) (propertize "Already answered" 'face 'warning)
+            (if (null options) (propertize (if (t3-shell-requests--view-pending) "Provider process is gone" "Already answered")
+                                             'face 'warning)
               (mapconcat (pcase-lambda (`(,command . ,_))
                            (when-let* ((option (t3-shell-requests--view-decision command options)))
                              (substitute-command-keys (format "\\[%s] %s   " command (cdr option)))))
@@ -154,7 +166,7 @@ and readable buffer names need not be unique.")
 
 (defun t3-shell-requests--view-answer (command)
   "Answer this buffer's request as COMMAND does, and close the buffer."
-  (let* ((options (or (t3-shell-requests--view-options) (user-error "This request was already answered")))
+  (let* ((options (or (t3-shell-requests--view-options) (user-error "%s" (t3-shell-requests--view-closed-reason))))
          (decision (or (car (t3-shell-requests--view-decision command options))
                        (user-error "This request does not offer that")))
          (request-id (car (last t3-shell-requests--view)))

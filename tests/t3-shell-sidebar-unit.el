@@ -542,6 +542,53 @@
       (should-error (t3-shell-sidebar-snooze) :type 'user-error)
       (should-not asked))))
 
+;; With older settled threads not loaded, every server is asked for its groups: together,
+;; and without holding up Emacs.
+(ert-deftest t3-shell-sidebar-groups-are-asked-of-all-servers-at-once ()
+  (dolist (try '(sidebar menu-entry failure))
+    (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t))
+      (let* ((other (t3-shell-env--make :url "other" :id "o" :state 'connected))
+             (t3-shell--older-settled (make-hash-table :test #'eq))
+             (group '((id . "g1") (name . "Batch")))
+             asked offered calls said later)
+        (dolist (e (list env other)) (puthash e '((counts . (((projectId . "p") (count . 1))))) t3-shell--older-settled))
+        (t3-shell-sidebar-render)
+        (t3-shell-sidebar-unit--first-row)
+        (cl-letf (((symbol-function 't3-shell-connected-environments) (lambda () (list env other)))
+                  ((symbol-function 't3-shell-request-sync) (lambda (&rest _) (error "Blocks Emacs")))
+                  ((symbol-function 't3-shell-request)
+                   (lambda (e method _params callback &rest _)
+                     (should (equal "threads" method))
+                     (push (cons e callback) asked)))
+                  ((symbol-function 'run-at-time) (lambda (_t _r f &rest args) (setq later (lambda () (apply f args)))))
+                  ((symbol-function 'message) (lambda (format &rest args) (push (and format (apply #'format format args)) said)))
+                  ((symbol-function 'completing-read)
+                   (lambda (_prompt table &rest _)
+                     (setq offered (all-completions "" table))
+                     (seq-find (lambda (c) (string-prefix-p "Batch" c)) offered)))
+                  ((symbol-function 't3-shell-thread-call)
+                   (lambda (_env id _method params &rest _) (push (list id (t3-shell-get params 'group 'id)) calls))))
+          (if (eq try 'menu-entry)
+              ;; As from the thread's own shell, where point is on no row.
+              (let ((t3-shell-sidebar--menu-entry (cons env (t3-shell-row env "a"))))
+                (with-temp-buffer (t3-shell-sidebar-group-threads)
+                                  (should (equal 2 (length asked)))
+                                  (funcall (cdr (assq env asked)) nil nil)
+                                  (funcall (cdr (assq other asked)) (list (t3-shell-sidebar-unit--row "x" "X" 'canGroup t 'group group)) nil)
+                                  (let (t3-shell-sidebar--menu-entry) (funcall later))))
+            (t3-shell-sidebar-group-threads)
+            (should (equal 2 (length asked)))
+            (should-not offered)
+            (goto-char (point-min))
+            (funcall (cdr (assq other asked)) (list (t3-shell-sidebar-unit--row "x" "X" 'canGroup t 'group group)) nil)
+            (should-not later)
+            (funcall (cdr (assq env asked)) nil (and (eq try 'failure) "No answer"))
+            (when later (funcall later)))
+          (if (eq try 'failure)
+              (progn (should-not offered)
+                     (should (string-search "No answer" (car said))))
+            (should (equal '(("a" "g1")) calls))))))))
+
 (ert-deftest t3-shell-sidebar-group-menu-confirms-only-ungrouping ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'group '((id . "g1") (name . "Batch")))
@@ -2172,9 +2219,8 @@ Return the id of the thread it opened."
           (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text)))))
       (t3-shell-sidebar-mode-line-mode -1))))
 
-;; A server left disconnected on purpose is listed in the sidebar, but the
-;; global lighter does not nag about it.
-(ert-deftest t3-shell-sidebar-mode-line-ignores-a-server-left-offline ()
+;; A server left disconnected on purpose is listed in the sidebar, but no count nags about it.
+(ert-deftest t3-shell-sidebar-counts-ignore-a-server-left-offline ()
   (t3-shell-sidebar-unit--with-offline-peer
     (setf (t3-shell-env-wanted peer) nil)
     (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
@@ -2182,7 +2228,19 @@ Return the id of the thread it opened."
       (t3-shell-sidebar-mode)
       (t3-shell-sidebar-render)
       (should (string-search "Peer · Offline" (buffer-string)))
-      (should (string-search "1 offline" header-line-format)))))
+      (should-not (string-search "offline" header-line-format)))
+    ;; Nor about a configured one that was never connected.
+    (let ((t3-shell-servers '((:url "https://unused.example" :name "Unused"))) (t3-shell-sidebar--mode-line-cache nil))
+      (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
+      (with-temp-buffer
+        (t3-shell-sidebar-mode)
+        (t3-shell-sidebar-render)
+        (should (string-search "Unused · Offline" (buffer-string)))
+        (should-not (string-search "offline" header-line-format))))
+    ;; One that refused the credential is not off on purpose.
+    (setf (t3-shell-env-auth-failed peer) t)
+    (setq t3-shell-sidebar--mode-line-cache nil)
+    (should (equal " T3: 1 need you · 1 offline" (substring-no-properties (t3-shell-sidebar--mode-line-text))))))
 
 (ert-deftest t3-shell-sidebar-redraws-when-a-host-state-changes ()
   (t3-shell-sidebar-unit--with-offline-peer
@@ -2697,6 +2755,11 @@ Return the id of the thread it opened."
         (let ((command (alist-get (cons map key) bound nil nil #'equal)))
           (should command)
           (should (eq command (or (lookup-key map (kbd key)) 'quit-window)))))
+      ;; Commands whose key Evil keeps are under g.
+      (when (eq map t3-shell-sidebar-mode-map)
+        (dolist (key '("G" "V" "w"))
+          (should-not (alist-get (cons map key) bound nil nil #'equal))
+          (should (eq (lookup-key map key) (alist-get (cons map (concat "g " key)) bound nil nil #'equal)))))
       (dolist (key (append '("j" "k" "h" "l" "/" "G" "v") (unless (eq map t3-shell-sidebar-peek-mode-map) '("y"))))
         (should-not (alist-get (cons map key) bound nil nil #'equal))))))
 
@@ -2726,3 +2789,10 @@ Return the id of the thread it opened."
     (should (equal "Working" (funcall label 970 '(blockedOnThreadWait . t))))
     (should (equal "Input" (funcall label 970 '(pendingRuntimeRequest . ((kind . "user_input"))))))
     (let ((t3-shell-long-step-after nil)) (should (equal "Working" (funcall label 970))))))
+
+(ert-deftest t3-shell-sidebar-dates-a-snooze-more-than-six-days-away ()
+  (let ((until (time-add nil (* 86400 20))))
+    (should (string-search (format-time-string "Wakes %F %H:" until)
+                           (t3-shell-sidebar-detail
+                            (t3-shell-sidebar-unit--row "a" "Alpha" 'shelf "snoozed"
+                                                        'snoozedUntil (format-time-string "%FT%TZ" until t)))))))

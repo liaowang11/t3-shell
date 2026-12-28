@@ -61,6 +61,7 @@
 (autoload 't3-shell-links-copy "t3-shell-links" nil t)
 (autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
+(autoload 't3-shell-links-adopt-yank "t3-shell-links")
 (autoload 't3-shell-links-quote "t3-shell-links" nil t)
 (autoload 't3-shell-links-reply "t3-shell-links" nil t)
 (autoload 't3-shell-links-bookmark-jump "t3-shell-links")
@@ -2949,6 +2950,9 @@ INTERACTIVE."
         (kbd "g c") #'t3-shell-sidebar-new
         (kbd "g s") #'t3-shell-sidebar-search
         (kbd "g f") #'t3-shell-sidebar-filter
+        (kbd "g G") #'t3-shell-sidebar-group-threads
+        (kbd "g V") #'t3-shell-sidebar-toggle-layout
+        (kbd "g w") #'t3-shell-sidebar-copy-path
         (kbd "g U") #'t3-shell-sidebar-undo))))
 
 (with-eval-after-load 'evil

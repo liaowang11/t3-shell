@@ -273,16 +273,37 @@ they are, so copying the text copies no indentation.  Modifies TEXT."
   "The end of command output TEXT as a terminal leaves it."
   (t3-shell-ui-terminal-text (t3-shell-ui--tail text)))
 
+(defun t3-shell-ui--terminal-links (text)
+  "TEXT with the links a program wrote in it (OSC 8) as links.
+Links other than web pages and files become plain text."
+  (let ((pos 0) (from 0) dest parts)
+    (cl-flet ((add (end)
+                (let ((part (substring text from end)))
+                  (when dest
+                    (add-text-properties 0 (length part) (t3-shell-markdown--link-props dest) part))
+                  (push part parts))))
+      ;; Output that still runs can end inside a link's address.
+      (while (string-match "\e\\]8;[^;\a\e]*;\\([^\a\e]*\\)\\(?:\a\\|\e\\\\\\|\\'\\)" text pos)
+        (let ((url (match-string 1 text)))
+          (add (match-beginning 0))
+          (setq pos (match-end 0) from pos
+                dest (cond ((string-match-p "\\`\\(?:https?\\|mailto\\):" url) url)
+                           ;; It names the machine the command ran on, the thread's own.
+                           ((string-match "\\`file://[^/]*\\(/.+\\)" url) (match-string 1 url))))))
+      (add nil))
+    (apply #'concat (nreverse parts))))
+
 (defun t3-shell-ui-terminal-text (text)
   "Command output TEXT as a terminal leaves it.
-Colors become faces, and a rewritten line shows its last state."
+Colors become faces, links can be followed, and a rewritten line shows its last
+state."
   (when (string-search "\e" text)
-    (setq text (let ((ansi-color-context nil)) (ansi-color-apply text)))
+    (setq text (let ((ansi-color-context nil)) (ansi-color-apply (t3-shell-ui--terminal-links text))))
     (let ((pos 0))
       (while (< pos (length text))
         (let ((next (next-single-property-change pos 'font-lock-face text (length text))))
           (when-let* ((face (get-text-property pos 'font-lock-face text)))
-            (put-text-property pos next 'face face text)
+            (add-face-text-property pos next face nil text)
             (remove-text-properties pos next '(font-lock-face nil) text))
           (setq pos next)))))
   (if (string-search "\r" text)
@@ -1020,6 +1041,11 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                          box)
     box))
 
+(defun t3-shell-ui-request-gone-p (request)
+  "Non-nil when nothing waits for the answer to approval REQUEST any more.
+T3 keeps such a request pending until its run ends."
+  (not (member (t3-shell-get request 'responseCapability 'type) '(nil "live"))))
+
 (defun t3-shell-ui-approval-block (item pending &optional owner)
   "Permission box for ITEM.  PENDING is its runtime request; OWNER labels it."
   (let* ((what (t3-shell-ui-request-what item))
@@ -1036,7 +1062,8 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                    ("cancelled" "✗ Not allowed · ")
                    (_ "⚠ "))
                  what (t3-shell-ui--first-line detail 90)))
-      (let* ((options (t3-shell-ui--approval-options item))
+      (let* ((gone (t3-shell-ui-request-gone-p pending))
+             (options (and (not gone) (t3-shell-ui--approval-options item)))
              (respond (lambda (decision) (t3-shell-respond request-id decision)))
              (view (lambda () (t3-shell-view-request request-id)))
              (keyed (t3-shell-ui--approval-buttons options respond))
@@ -1046,11 +1073,13 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                     (t3-shell-ui-request-notes item)
                     (list "")
                     (t3-shell-ui--button-lines (cons (t3-shell-ui-button "View (v)" view) keyed))
-                    ;; Stock's composer placeholder while an approval is pending.
-                    (list (propertize (if (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability pending)))
-                                          "Or type feedback at the prompt to decline this request."
-                                        "Or type a message at the prompt to decline and redirect the agent.")
-                                      'face 't3-shell-dim))))
+                    (list (if gone
+                              (propertize "Provider process is gone. Interrupt or restart the run to respond." 'face 'warning)
+                            ;; Stock's composer placeholder while an approval is pending.
+                            (propertize (if (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability pending)))
+                                            "Or type feedback at the prompt to decline this request."
+                                          "Or type a message at the prompt to decline and redirect the agent.")
+                                        'face 't3-shell-dim)))))
              (box (t3-shell-ui--box "⚠ Tool Permission ⚠" body)))
         (t3-shell-ui--permission-card box request-id options respond view)))))
 

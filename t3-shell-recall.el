@@ -677,9 +677,10 @@ This shell's come first, with no repeats."
 (defun t3-shell-recall-input ()
   "Insert an earlier prompt from this or another open shell at point.
 A draft in the prompt stays; with point above the prompt, insert at its end."
-  (interactive nil t3-shell-mode)
-  (unless (t3-shell-buffer-session (current-buffer)) (t3-shell--need-shell))
-  (let* ((prompts (t3-shell-recall--prompts (current-buffer)))
+  (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
+  (let* ((shell (if (derived-mode-p 't3-shell-viewport-compose-mode) (t3-shell-viewport--live-shell) (current-buffer)))
+         (_ (unless (t3-shell-buffer-session shell) (t3-shell--need-shell)))
+         (prompts (t3-shell-recall--prompts shell))
          (_ (unless prompts (user-error "No earlier prompts")))
          (candidates (cl-loop for (text . title) in prompts
                               for i from 0

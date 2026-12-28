@@ -224,12 +224,14 @@ childThreadInputsTitle does (\"Subagent needs approval\")."
             ((equal (alist-get 'attention row) "approval") "Subagent needs approval")
             (t "Subagent needs input")))
      ((eq status 'limited)
-      (let ((reset (t3-shell-sidebar--time (alist-get 'usageLimitResetAt row))))
-        (if reset (format-time-string "Usage limit; resets %H:%M" reset) "Usage limit reached")))
+      (let ((reset (alist-get 'usageLimitResetAt row)))
+        (if (t3-shell-sidebar--time reset) (concat "Usage limit; resets " (t3-shell-limit--clock reset)) "Usage limit reached")))
      ((eq status 'failed) (t3-shell--one-line (or (t3-shell-string (alist-get 'lastError row)) "Failed")))
      ((equal (alist-get 'shelf row) "snoozed")
       (let ((until (t3-shell-wake-time row)))
-        (if (and until (not (eq until 'never))) (format-time-string "Wakes %a %H:%M" until) "Snoozed")))
+        (if (and until (not (eq until 'never)))
+            (concat "Wakes " (t3-shell-limit--clock (alist-get 'snoozedUntil row)))
+          "Snoozed")))
      (t (let ((message (alist-get 'latestVisibleMessage row)))
           (and message (t3-shell--one-line (t3-shell-string (alist-get 'text message)))))))))
 
@@ -660,8 +662,19 @@ sets it off, and a folded header ends in \" ⋯\"."
                                      (not (equal (t3-shell-connections--state url) "Ready"))))
                   (t3-shell-connections--urls)))))
 
+(defun t3-shell-sidebar--offline-count (urls)
+  "How many of the hosts URLS are in use.
+One left disconnected on purpose, or never connected, is no news."
+  (seq-count (lambda (url)
+               (when-let* ((env (t3-shell-env-by-url url)))
+                 (or (t3-shell--env-in-use-p env)
+                     ;; Its handshake goes on.
+                     (not (eq (t3-shell-env-state env) 'disconnected)))))
+             urls))
+
 (defun t3-shell-sidebar--header-line (entries &optional offline)
   "Header line counting ENTRIES that need you or work, and OFFLINE hosts.
+OFFLINE is a list of addresses; only those in use count.
 Marks and filters come first, since they change what the next command does.
 The Actions hint shows only when there is room for it."
   (let* ((need (seq-count #'t3-shell-sidebar--counts-p entries))
@@ -669,6 +682,7 @@ The Actions hint shows only when there is room for it."
                                               (not (t3-shell-sidebar--listed-parent-p e))))
                              entries))
          (away (seq-count #'t3-shell-sidebar--mark-offline-p t3-shell-sidebar--marks))
+         (offline (t3-shell-sidebar--offline-count offline))
          (line
           (concat
            " T3"
@@ -682,7 +696,7 @@ The Actions hint shows only when there is room for it."
                (propertize (format "  in %s" t3-shell-sidebar--project-filter) 'face 't3-shell-dim) "")
            (if (> need 0) (propertize (format "  %d need you" need) 'face 'warning) "")
            (if (> working 0) (propertize (format "  %d working" working) 'face 't3-shell-running) "")
-           (if offline (propertize (format "  %d offline" (length offline)) 'face 'warning) "")
+           (if (> offline 0) (propertize (format "  %d offline" offline) 'face 'warning) "")
            (if t3-shell-sidebar--more
                (propertize (substitute-command-keys "  \\<t3-shell-sidebar-mode-map>\\[t3-shell-sidebar-load-older] older")
                            'face 't3-shell-dim)
@@ -2807,9 +2821,8 @@ TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
            (eql (car t3-shell-sidebar--mode-line-cache) t3-shell--rows-version))
       (cdr t3-shell-sidebar--mode-line-cache)
     (let* ((count (t3-shell-sidebar-need-you-count))
-           ;; A server left disconnected on purpose is not news everywhere in Emacs.
-           (offline (seq-count (lambda (url) (not (equal (t3-shell-connections--state url) "Offline")))
-                               (let ((t3-shell-sidebar--scope nil)) (t3-shell-sidebar--offline-urls))))
+           (offline (t3-shell-sidebar--offline-count
+                     (let ((t3-shell-sidebar--scope nil)) (t3-shell-sidebar--offline-urls))))
            (text (if (and (zerop count) (zerop offline)) ""
                    (propertize (concat " T3:" (if (> count 0) (format " %d need you" count) "")
                                        (if (and (> count 0) (> offline 0)) " ·" "")

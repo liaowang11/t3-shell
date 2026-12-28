@@ -468,7 +468,7 @@ interface Session {
   rows: Map<ThreadId, { location: Location; row: OrchestrationV2ThreadShell }>;
   openings: Map<ThreadId, Detail>;
   details: Map<ThreadId, Detail>;
-  // The last opened thread: the target of thread methods that name no threadId.
+  // The last opened thread: a new thread starts with its model.
   focus?: ThreadId | undefined;
   // What `projects' needs of the server configuration, until something changes it.
   projectConfig?: Promise<{ scratchWorkspaceRoot?: string | undefined }> | undefined;
@@ -482,6 +482,9 @@ interface Session {
 
 const SOCKET_TIMEOUT = "15 seconds";
 const INITIAL_TIMEOUT_MS = 30_000;
+// A prompt sent while its thread opens waits this long.  With the send itself it stays within
+// Emacs' own deadline, so a prompt that Emacs gave up on is not sent later.
+const OPENING_WAIT_MS = 15_000;
 const encodeProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
 const decodeDescriptor = Schema.decodeUnknownSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const decodeAuthSession = Schema.decodeUnknownSync(Schema.toCodecJson(AuthSessionState));
@@ -730,28 +733,28 @@ async function fetchDescriptor(origin: string, signal: AbortSignal): Promise<Exe
       signal,
     });
   } catch {
-    throw new HelperError("Could not read the T3 environment descriptor. Check the server URL and connectivity.");
+    throw new HelperError("Could not reach the T3 server. Check the server URL and connectivity.");
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     if (response.status === 404 || response.status === 410) {
-      throw new HelperError(`No T3 environment descriptor at this origin (HTTP ${response.status}). Check the server URL, then retry.`, "incompatible_descriptor");
+      throw new HelperError(`No T3 server answers at this address (HTTP ${response.status}). Check the server URL, then retry.`, "incompatible_descriptor");
     }
-    throw new HelperError(`Could not read the T3 environment descriptor (HTTP ${response.status}).`);
+    throw new HelperError(`The T3 server did not describe itself (HTTP ${response.status}).`);
   }
   let raw: unknown;
   try {
     raw = await response.json();
   } catch (error) {
     // An incomplete body (lost connection or timeout) is not an incompatible server.
-    if (!(error instanceof SyntaxError)) throw new HelperError("Could not finish reading the T3 environment descriptor.");
-    throw new HelperError("T3 returned invalid JSON when attempting to read the T3 environment descriptor.", "incompatible_descriptor");
+    if (!(error instanceof SyntaxError)) throw new HelperError("The connection closed before the T3 server had described itself.");
+    throw new HelperError("The server at this address did not answer as a T3 server does.", "incompatible_descriptor");
   }
   let descriptor: ExecutionEnvironmentDescriptor;
   try {
     descriptor = decodeDescriptor(raw);
   } catch {
-    throw new HelperError("The server did not return a valid T3 environment descriptor.", "incompatible_descriptor");
+    throw new HelperError("The server at this address did not answer as a T3 server does.", "incompatible_descriptor");
   }
   if (descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
     throw new HelperError(`This helper requires T3 orchestration protocol ${ORCHESTRATION_PROTOCOL_VERSION}.`, "incompatible_descriptor");
@@ -1536,14 +1539,26 @@ function queuedPromptChoice(runId: RunId, message: OrchestrationV2ThreadProjecti
 }
 
 function selectedThread(session: Session, threadId?: unknown): Detail & { projection: OrchestrationV2ThreadProjection } {
-  const named = typeof threadId === "string" && threadId.trim() !== "";
-  const id = named ? ThreadId.make(threadId.trim()) : session.focus;
-  if (named ? session.openings.has(id!) : session.openings.size > 0 && ![...session.openings.values()].every((d) => d.keep)) {
-    throw new HelperError("Wait for the T3 thread to finish opening.");
-  }
-  const detail = id === undefined ? undefined : session.details.get(id);
-  if (detail?.projection === undefined) throw new HelperError(named ? "This T3 thread is not open." : "No T3 thread is open.");
+  // Never guess: a call that names no thread could act on the wrong one.
+  if (typeof threadId !== "string" || threadId.trim() === "") throw new HelperError("This request names no T3 thread.");
+  const id = ThreadId.make(threadId.trim());
+  if (session.openings.has(id)) throw new HelperError("Wait for the T3 thread to finish opening.");
+  const detail = session.details.get(id);
+  if (detail?.projection === undefined) throw new HelperError("This T3 thread is not open.");
   return detail as Detail & { projection: OrchestrationV2ThreadProjection };
+}
+
+/** Wait for a thread that is still opening, as just after a reconnect; fail if it does not open. */
+async function threadOpened(session: Session, threadId: unknown): Promise<void> {
+  const opening = typeof threadId === "string" ? session.openings.get(ThreadId.make(threadId.trim())) : undefined;
+  if (opening === undefined) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, OPENING_WAIT_MS); });
+  try {
+    await Promise.race([opening.initial.promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const threadSettings = ["modelSelection", "runtimeMode", "interactionMode"] as const;
@@ -1603,6 +1618,19 @@ async function dispatch(session: ConnectedSession, command: OrchestrationV2Comma
   } catch (error) {
     throw new HelperError(message(error, ambiguous));
   }
+}
+
+async function stopThread(session: ConnectedSession, id: ThreadId, projection?: OrchestrationV2ThreadProjection) {
+  if (session.threadStop === true) {
+    return dispatch(session, { type: "thread.stop", commandId: CommandId.make(randomUUID()), threadId: id });
+  }
+  const { runs } = projection ?? await runRpc(session, session.client[rpc.getThreadProjection]({ threadId: id }),
+    "T3 could not read the thread to stop.");
+  const run = runs.findLast(({ status }) =>
+    status === "preparing" || status === "starting" || status === "running" || status === "waiting");
+  if (run === undefined) throw new HelperError("No foreground T3 run to stop.");
+  return dispatch(session, { type: "run.interrupt", commandId: CommandId.make(randomUUID()), threadId: id, runId: run.id,
+    holdQueue: true });
 }
 
 function stringParam(params: Params, key: string): string {
@@ -2233,6 +2261,15 @@ function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): s
   const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
   if (expectedThreadId !== id) throw new HelperError("Select the draft's T3 thread before using its workspace.");
   return thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
+}
+
+/** The folder of `cwd` inside its repository, whose root a Git diff's paths start at. */
+async function folderInRepository(session: ConnectedSession, cwd: string): Promise<string | undefined> {
+  const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true })).catch(() => null);
+  if (!status || !("isRepo" in status) || !status.isRepo || status.workingTree.rootPath === undefined) return undefined;
+  const root = `${normalizeProjectPathForComparison(status.workingTree.rootPath)}/`;
+  const folder = normalizeProjectPathForComparison(cwd);
+  return folder.startsWith(root) ? folder.slice(root.length) : undefined;
 }
 
 /** What is known now of a thread: open, listed, or on the page of older settled ones. */
@@ -3020,7 +3057,6 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
         if (ref.kind === "image" || ref.kind === "file") return ""; // restored as staged attachments
         throw new HelperError("This prompt contains context T3 Shell cannot restore.");
       }).trim();
-    const draft = { text, files, records, mentionWorkspace };
     // Events that leave the target alone, such as our own read marker after a turn, do not count as a change.
     const assertCurrent = async () => {
       if (session.details.get(detail.id) !== detail ||
@@ -3058,15 +3094,9 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
       }
       throw new HelperError("T3 accepted the rewind but completion was not confirmed. Inspect the thread and files; do not repeat the rewind without checking.");
     };
-    if (method === "rewind-prepare") {
-      const nonce = randomUUID();
-      if (!lease.prepare(owner, nonce, commit)) throw new HelperError("The selected T3 thread is no longer available.");
-      return { ...draft, nonce };
-    }
-    // Backward-compatible wire method used by older Elisp, never by the new UI.
-    if (mentions.length) throw new HelperError("Update T3 Shell before rewinding a prompt with file mentions. Nothing was rewound.");
-    await commit(owner);
-    return draft;
+    const nonce = randomUUID();
+    if (!lease.prepare(owner, nonce, commit)) throw new HelperError("The selected T3 thread is no longer available.");
+    return { text, files, records, mentionWorkspace, nonce };
   } finally {
     lease.finish(owner);
   }
@@ -4912,14 +4942,17 @@ async function handle(method: unknown, params: Params) {
       if (method === "review-checkout-diff") {
         // The server picks the base, as for stock's branch changes.
         const sourceKind = params.base === true ? "branch-range" : "working-tree";
-        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
-          "Could not read the current checkout diff on this server.");
+        const [preview, folder] = await Promise.all([
+          runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
+            "Could not read the current checkout diff on this server."),
+          folderInRepository(session, cwd),
+        ]);
         const source = preview.sources.find((s) => s.kind === sourceKind);
         if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return these changes of this checkout.");
         // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
         const limit = 512 * 1024;
         const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
-        return { diff: source.diff.slice(0, end),
+        return { diff: source.diff.slice(0, end), folder,
           partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
             (!source.diff && !!source.files?.length) || source.diff.length > limit,
           ...(params.base === true ? { base: source.baseRef } : {}) };
@@ -4954,10 +4987,15 @@ async function handle(method: unknown, params: Params) {
         count = projection.checkpoints.findLast(readyForRun)?.appRunOrdinal;
       }
       if (count == null || count <= 0) throw new HelperError("This run has no ready T3 file checkpoint.");
-      return Effect.runPromise(session.client[rpc.getTurnDiff]({
-        threadId: source, fromTurnCount: count - 1, toTurnCount: count,
-        ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
-      }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); });
+      const cwd = threadWorkspace(session, source);
+      const [diff, folder] = await Promise.all([
+        Effect.runPromise(session.client[rpc.getTurnDiff]({
+          threadId: source, fromTurnCount: count - 1, toTurnCount: count,
+          ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
+        }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); }),
+        cwd === undefined ? undefined : folderInRepository(session, cwd),
+      ]);
+      return { ...diff, folder };
     }
     case "refresh-provider-status": {
       const session = attached();
@@ -5427,7 +5465,6 @@ async function handle(method: unknown, params: Params) {
     case "rewind-prepare":
     case "rewind-cancel":
     case "rewind-commit":
-    case "rewind-prompt":
       return rewindPrompt(attached(), params, method);
     case "open": {
       const session = attached();
@@ -5465,6 +5502,7 @@ async function handle(method: unknown, params: Params) {
     case "paste-thread-context":
       return pastedThreadContext(attached(), params);
     case "send": {
+      await threadOpened(attached(), params.openThreadId ?? params.threadId);
       const session = attached();
       const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
@@ -5694,25 +5732,18 @@ async function handle(method: unknown, params: Params) {
       if (!agent?.runId || !["running", "waiting", "pending"].includes(agent.status)) {
         throw new HelperError("That subagent is no longer running.");
       }
-      return dispatch(session, { type: "subagent.stop", commandId: CommandId.make(randomUUID()),
+      const stopped = dispatch(session, { type: "subagent.stop", commandId: CommandId.make(randomUUID()),
         threadId: id, runId: agent.runId, subagentId: agent.id });
+      const child = agent.origin === "app_owned" ? agent.childThreadId : null;
+      if (child === null) return stopped;
+      // T3 leaves the end of such a task to a stop of its own thread, and older servers refuse the first command.
+      await stopped.catch(() => undefined);
+      return stopThread(session, child);
     }
     case "stop": {
       const session = attached();
       const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
-      if (session.threadStop === true) {
-        return dispatch(session, { type: "thread.stop", commandId: CommandId.make(randomUUID()), threadId: id });
-      }
-      const run = projection.runs.findLast(({ status }) =>
-        status === "preparing" || status === "starting" || status === "running" || status === "waiting");
-      if (run === undefined) throw new HelperError("No foreground T3 run to stop.");
-      return dispatch(session, {
-        type: "run.interrupt",
-        commandId: CommandId.make(randomUUID()),
-        threadId: id,
-        runId: run.id,
-        holdQueue: true,
-      });
+      return stopThread(session, id, projection);
     }
     case "dismiss-question":
     case "answer-questions": {

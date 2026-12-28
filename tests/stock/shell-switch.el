@@ -69,7 +69,7 @@ PATH is T3_TEST_EMBARK_PATH.  ALPHA and BETA are open shells; Gamma (GAMMA-ID) h
       (unless (and (= 2 (length lines)) (string-search "Beta" (nth 0 lines)) (string-search "Alpha" (nth 1 lines)))
         (error "Narrowed to open shells, Vertico drew %S" lines))
       (dolist (line lines)
-        (unless (and (string-search "ready" line) (string-search project-name line))
+        (unless (and (string-search "Ready" line) (string-search project-name line))
           (error "No annotation under Marginalia: %S" line)))
       (princ (format "Live: `o SPC' narrowed to %d open shells; Marginalia showed %S\n" (length lines) lines)))
     (t3-shell-test-wait "Embark's settle of Alpha"
@@ -118,7 +118,7 @@ PATH is T3_TEST_EMBARK_PATH.  ALPHA and BETA are open shells; Gamma (GAMMA-ID) h
        (let ((alpha-note (cadr (assoc "Alpha" offered)))
              (gamma-note (cadr (assoc "Gamma" offered))))
          (dolist (note (list alpha-note gamma-note))
-           (unless (and (string-search "ready" note) (string-search project-name note))
+           (unless (and (string-search "Ready" note) (string-search project-name note))
              (error "Annotation lacks status or project: %S" note)))
          ;; Open shells come first, the bufferless thread after them.
          (unless (< (seq-position (mapcar #'car offered) "Alpha") (seq-position (mapcar #'car offered) "Gamma"))

@@ -42,9 +42,12 @@ can act on it, and :resumes and :snoozed for what is arranged already."
                           until (time-equal-p until time))))))
 
 (defun t3-shell-limit--clock (timestamp)
-  "TIMESTAMP as a clock time, with the weekday unless it is today."
+  "TIMESTAMP as a clock time, with the weekday unless it is today.
+More than six days away it has the date instead."
   (let ((time (t3-shell-time timestamp)))
-    (format-time-string (if (equal (format-time-string "%F" time) (format-time-string "%F")) "%H:%M" "%a %H:%M")
+    (format-time-string (cond ((equal (format-time-string "%F" time) (format-time-string "%F")) "%H:%M")
+                              ((> (abs (float-time (time-subtract time nil))) (* 6 86400)) "%F %H:%M")
+                              (t "%a %H:%M"))
                         time)))
 
 (defun t3-shell-limit-block (session)

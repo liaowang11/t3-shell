@@ -414,6 +414,7 @@ On an MCP server or provider that needs a sign-in, sign in."
 
 (defvar-keymap t3-shell-settings-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "RET" #'t3-shell-settings-edit "r" #'t3-shell-settings-refresh-provider
   "C" #'t3-shell-settings-customize "s" #'t3-shell-settings-sign-in "S" #'t3-shell-settings-sign-out
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)

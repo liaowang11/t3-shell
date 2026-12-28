@@ -45,10 +45,29 @@
 (declare-function t3-shell-sidebar--undo-run "t3-shell-sidebar")
 (declare-function t3-shell-sidebar--name-entries "t3-shell-sidebar")
 
+(defvar t3-shell-git--session)
+(defvar t3-shell-details--session)
+(defvar t3-shell-diff--context)
+(defvar t3-shell-browser-watch--state)
+(declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
+
+(defun t3-shell-actions--view-session ()
+  "The session of the thread this view of one is about, or nil.
+Its shell must be open: that is where the thread's commands run."
+  (when-let* ((session (cond ((derived-mode-p 't3-shell-git-mode) t3-shell-git--session)
+                             ((derived-mode-p 't3-shell-details-mode) t3-shell-details--session)
+                             ((derived-mode-p 't3-shell-browser-watch-mode)
+                              (and t3-shell-browser-watch--state
+                                   (t3-shell-browser-watch--state-session t3-shell-browser-watch--state)))
+                             ((derived-mode-p 't3-shell-diff-mode) (plist-get t3-shell-diff--context :session)))))
+    (if (t3-shell-session-live-p session) session
+      (let ((reopened (t3-shell-find-session (t3-shell-session-env session) (t3-shell-session-thread-id session))))
+        (and reopened (t3-shell-session-live-p reopened) reopened)))))
+
 (defun t3-shell-actions--session ()
   (if (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
       (and (boundp 't3-shell-viewport--shell) (t3-shell-buffer-session t3-shell-viewport--shell))
-    t3-shell--session))
+    (or t3-shell--session (t3-shell-actions--view-session))))
 
 (defun t3-shell-actions--project-row-p ()
   (and (derived-mode-p 't3-shell-projects-mode)
@@ -281,11 +300,18 @@ Commands at point are offered in the shell and on a view page."
   (t3-shell-thread-key command))
 
 (defun t3-shell-actions--command (command)
-  "COMMAND, or in a viewport one that runs it in the shell, whose session it reads."
-  (if (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
-           (memq command t3-shell-actions--shell-commands))
-      (t3-shell-viewport--in-shell command (t3-shell-viewport--live-shell))
-    command))
+  "COMMAND, or outside the shell one that runs it there, whose session it reads."
+  (if-let* (((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)))
+      (if (memq command t3-shell-actions--shell-commands)
+          (t3-shell-viewport--in-shell command (t3-shell-viewport--live-shell))
+        command)
+    (if-let* ((session (t3-shell-actions--view-session))
+              (shell (t3-shell-session-buffer session)))
+        (if (eq command 't3-shell-jump-to-request)
+            (lambda () (interactive) (pop-to-buffer shell t3-shell-display-action) (call-interactively command))
+          (require 't3-shell-viewport)
+          (t3-shell-viewport--in-shell command shell))
+      command)))
 
 (defun t3-shell-actions--run (command about)
   "Run COMMAND of a choice whose ABOUT says which threads it is for."

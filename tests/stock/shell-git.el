@@ -2,6 +2,7 @@
 (eval-and-compile (load (expand-file-name "shell-lifecycle-lib" (file-name-directory (macroexp-file-name))) nil t))
 (require 't3-shell-git)
 (require 't3-shell-settings)
+(require 't3-shell-review)
 
 (defun t3-git-test-action (view action)
   "Select ACTION in VIEW and wait for the server to finish refreshing."
@@ -59,6 +60,31 @@
        (unless (equal "upstream\n" (t3-lc-read-file (expand-file-name "upstream.txt" root)))
          (error "The working tree did not fast-forward")))
      (princ "Selected commit, push without committing unrelated work and fast-forward pull passed.\n")
+     ;; Git names a diff's files from the repository's root, also for a project in a subfolder.
+     (let* ((folder (expand-file-name "sub/app" root)) (file (expand-file-name "in app.txt" folder)))
+       (make-directory folder t)
+       (with-temp-file file (insert "one\n"))
+       (t3-lc-git root "add" "sub")
+       (t3-lc-git root "commit" "-m" "Add a subfolder")
+       (with-temp-file file (insert "one\ntwo\n"))
+       (let* ((project (alist-get 'id (t3-shell-request-sync env "project-add" `((workspaceRoot . ,folder) (title . "Subfolder")) 20)))
+              (thread (alist-get 'threadId (t3-shell-request-sync
+                                            env "launch" `((projectId . ,project) (title . "Subfolder")
+                                                           (workspaceStrategy (type . "root"))) 30)))
+              (shell (t3-shell-open-thread env thread t)))
+         (t3-shell-test-wait "subfolder thread" (lambda () (t3-shell-test-thread shell)) 15)
+         (save-window-excursion
+           (with-current-buffer shell
+             (t3-shell-review--checkout-diff (t3-shell-test-session shell) "Subfolder" (t3-shell--context-workspace (t3-shell-test-session shell))))
+           (let ((diff (window-buffer)))
+             (t3-shell-test-wait "subfolder diff" (lambda () (t3-shell-test-text diff "+two")) 15)
+             (with-current-buffer diff
+               (goto-char (point-min)) (search-forward "+two")
+               (call-interactively #'t3-shell-diff-goto-source)))
+           (with-current-buffer (window-buffer)
+             (unless (and (equal (file-truename file) (and buffer-file-name (file-truename buffer-file-name))) (= 2 (line-number-at-pos)))
+               (error "RET in the subfolder's diff showed %S" (current-buffer)))))))
+     (princ "RET in the diff of a project in a subfolder opened its file.\n")
      (t3-shell-settings env)
      (let ((view (current-buffer)))
        (t3-shell-test-wait "preferences" (lambda () (t3-shell-test-text view "Auto-pull")) 15)

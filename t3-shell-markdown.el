@@ -1651,9 +1651,13 @@ A fragment (#id) moves to that heading or footnote; other links go to
     (goto-char (posn-point (event-start event))))
   (let ((dest (get-text-property (point) 't3-shell-link)))
     (unless dest (user-error "No link here"))
-    (cond ((string-prefix-p "#" dest) (t3-shell-markdown-goto-fragment dest (point)))
-          (t3-shell-markdown-link-function (funcall t3-shell-markdown-link-function dest))
-          (t (t3-shell-markdown-open-destination dest default-directory)))))
+    (if (string-prefix-p "#" dest) (t3-shell-markdown-goto-fragment dest (point))
+      (t3-shell-markdown-follow-destination dest))))
+
+(defun t3-shell-markdown-follow-destination (dest)
+  "Open link DEST as this buffer does."
+  (if t3-shell-markdown-link-function (funcall t3-shell-markdown-link-function dest)
+    (t3-shell-markdown-open-destination dest default-directory)))
 
 (defun t3-shell-markdown-goto-fragment (href pos)
   "Move to the target of fragment HREF.

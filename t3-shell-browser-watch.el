@@ -352,7 +352,8 @@ Keep its last picture on show unless FORGET is non-nil."
   "g" #'t3-shell-browser-watch-reconnect
   "t" #'t3-shell-browser-watch-switch-tab
   "o" #'t3-shell-browser-watch-open-page
-  "w" #'t3-shell-browser-watch-copy-address)
+  "w" #'t3-shell-browser-watch-copy-address
+  "C-c ." #'t3-shell-actions)
 (t3-shell--evil-panel-keys t3-shell-browser-watch-mode-map "t" "o" "w")
 
 (define-derived-mode t3-shell-browser-watch-mode special-mode "T3 Browser"

@@ -230,7 +230,7 @@
            (t3-shell-test-wait "the row to go" (lambda () (not (gethash thread-id (gethash (t3-shell-env-url env) t3-shell--rows)))) 30)
            (princ "A worktree draft launched into a new worktree; C-c C-x d deleted the thread and, once confirmed, its worktree.\n"))))
      ;; Scratch: no project; T3 makes a scratch workspace.
-     (let ((shell (t3-shell-new-scratch env)))
+     (let ((shell (t3-shell-new env nil nil t)))
        (t3-shell-test-type shell "lifecycle: scratch")
        (t3-shell-test-wait "the scratch answer" (lambda () (t3-shell-test-text shell "LIFECYCLE-ANSWER")) 120)
        (when (equal project (alist-get 'projectId (t3-shell-test-thread shell))) (error "The scratch thread used the project"))

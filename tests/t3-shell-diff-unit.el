@@ -113,6 +113,20 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
           (call-interactively #'t3-shell-diff-goto-source)
           (should (equal (list (cdr case) "h" "th" session) (car opened))))))))
 
+;; Git names files from the repository's root, links from the checkout.
+(ert-deftest t3-shell-diff-ret-in-a-subfolder-project ()
+  (t3-shell-diff-unit--with-diff
+    (funcall (nth 2 (car requests)) `((diff . ,t3-shell-diff-unit--patch) (folder . "src")) nil)
+    (let (opened)
+      (cl-letf (((symbol-function 't3-shell--follow-source-link) (lambda (dest &rest _) (setq opened dest))))
+        (dolist (case '(("^[+]new twelve" . "one%20file.el:12") ("^[+]```b" . "../two.md:1")))
+          (goto-char (point-min)) (re-search-forward (car case))
+          (call-interactively #'t3-shell-diff-goto-source)
+          (should (equal (cdr case) opened)))))
+    ;; The agent works in the checkout too, so a comment names the file from there.
+    (goto-char (point-min)) (search-forward "+new twelve")
+    (should (equal "@one file.el:L12" (car (t3-shell-diff--range (pos-bol) (1+ (pos-eol))))))))
+
 (ert-deftest t3-shell-diff-comment-joins-the-draft-being-composed ()
   "Returning from the diff to compose and sending includes the comment."
   (require 't3-shell-viewport)

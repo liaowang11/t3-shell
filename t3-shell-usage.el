@@ -99,6 +99,7 @@
 
 (defvar-keymap t3-shell-usage-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "d" #'t3-shell-usage-toggle-days "r" #'t3-shell-usage-range)
 (define-derived-mode t3-shell-usage-mode special-mode "T3 Usage"
   "Usage totals and limits for one server.")
