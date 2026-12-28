@@ -2544,8 +2544,10 @@ async function launchThread(session: ConnectedSession, params: Params) {
   const result = await runRpc(session, session.client[rpc.launchThread](input).pipe(
     Effect.mapError((error) => new HelperError(tag(error) === "EnvironmentAuthorizationError"
       ? "The T3 session does not permit thread creation."
-      : "T3 could not confirm thread creation. Refresh the thread list before retrying.")))).catch((error) => {
-      throw new HelperError(message(error, "T3 did not acknowledge thread creation. Refresh the thread list before retrying."));
+      : "T3 could not confirm thread creation. Refresh the thread list before retrying.",
+      tag(error) === "EnvironmentAuthorizationError" ? undefined : "uncertain")))).catch((error) => {
+      throw error instanceof HelperError ? error
+        : new HelperError("T3 did not acknowledge thread creation. Refresh the thread list before retrying.", "uncertain");
     });
   if (pullRequest !== null) {
     try {

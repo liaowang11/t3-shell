@@ -140,8 +140,9 @@ Its shell must be open: that is where the thread's commands run."
                     send primary))))))
 
 (defconst t3-shell-actions--send-commands
-  '(t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue)
-  "Commands of `t3-shell-actions--submission', which send the prompt.")
+  '(t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
+    t3-shell-send-to-models)
+  "Commands that send the prompt, such as those of `t3-shell-actions--submission'.")
 
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back

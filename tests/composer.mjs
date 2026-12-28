@@ -345,3 +345,18 @@ await connected({
     console.log("A queued prompt keeps what its text still names.");
   });
 }
+
+await connected({
+  providers: [provider],
+  rpc(frame, _send, reply, fail) {
+    if (frame.tag === "vcs.listRefs") { reply({ refs: [], isRepo: false, hasPrimaryRemote: false, nextCursor: null, totalCount: 0 }); return true; }
+    if (frame.tag !== "orchestration.launchThread") return false;
+    fail({ _tag: "OrchestrationV2ThreadLaunchError", message: "no" });
+    return true;
+  },
+}, async ({ helper }) => {
+  const refused = await helper.request("launch", { projectId: project.id, text: "Go", modelSelection: { instanceId: "codex", model: "gpt-6-sol" }, runtimeMode: "full-access", interactionMode: "default" });
+  assert.match(refused.error, /Refresh the thread list/);
+  assert.equal(refused.errorCode, "uncertain");
+  console.log("A launch without a clear answer says that the thread may exist.");
+});

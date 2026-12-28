@@ -153,6 +153,7 @@ try {
   });
   assert.equal(launches.length, 1, `Launch never reached the server: ${launched.error}`);
   assert.equal(launched.error, "The T3 session does not permit thread creation.");
+  assert.equal(launched.errorCode, undefined, "a plain refusal started nothing");
   const sent = launches[0];
   assert.equal(sent.projectId, SCRATCH_PROJECT_ID);
   assert.equal(sent.title, "New thread");
