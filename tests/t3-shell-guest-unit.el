@@ -124,6 +124,18 @@
         (should-error (t3-shell-guest-send) :type 'user-error)
         (should-not calls)))))
 
+(ert-deftest t3-shell-guest-choice-is-for-the-branch-it-was-made-on ()
+  (dolist (decision '(t3-shell-guest-send t3-shell-guest-dismiss))
+    (dolist (key '(branch projectId))
+      (t3-guest-test--with (list (t3-guest-test--message "g1" "Try tabs") (t3-guest-test--message "g2" "Or not"))
+        (cl-letf (((symbol-function 't3-shell--context-workspace) (lambda (_) "/one"))
+                  ((symbol-function 't3-shell-read-choice)
+                   (lambda (&rest _) (setf (alist-get key (alist-get 'thread (t3-shell-session-projection session))) "other") "2. Or not")))
+          ;; Dismissing runs nothing there.
+          (if (eq decision 't3-shell-guest-dismiss) (funcall decision)
+            (should-error (funcall decision) :type 'user-error))
+          (should (eq (and calls t) (eq decision 't3-shell-guest-dismiss))))))))
+
 (ert-deftest t3-shell-guest-forgets-answers-that-are-done ()
   (t3-guest-test--with (list (t3-guest-test--message "g1" "Try tabs"))
     (t3-shell-guest-send)

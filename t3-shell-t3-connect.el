@@ -34,9 +34,10 @@ default.  See https://github.com/pingdotgg/t3code/discussions/67603."
 
 (defvar t3-shell-t3-connect--state nil
   "What is known of the account, as a plist; nil when signed out.
-:identity and :machines are the last answer, :problem says why there is no
-newer one, and :busy that one is awaited.  :code is a sign-in under way, or
-t until its code is there.  :leaving means that a sign-out is under way.")
+:identity, :sign-in and :machines are the last answer, :problem says why there
+is no newer one, and :busy is the request that awaits one.  :sign-in tells one
+sign-in from the next, also those of another Emacs.  :code is a sign-in under
+way, or t until its code is there.  :leaving means that a sign-out is under way.")
 
 (defvar t3-shell-t3-connect--generation 0
   "Counts the sign-ins and sign-outs: an answer from before one is dropped.")
@@ -53,6 +54,15 @@ t until its code is there.  :leaving means that a sign-out is under way.")
 (defun t3-shell-t3-connect--signed-in-p ()
   "Whether a sign-in is saved.  Its file is not read here."
   (file-exists-p (expand-file-name "t3-connect.json" t3-shell-auth-directory)))
+
+(defun t3-shell-t3-connect--account ()
+  "What changes when another sign-in than the one on the page counts."
+  (list t3-shell-t3-connect--generation (plist-get t3-shell-t3-connect--state :sign-in)))
+
+(defun t3-shell-t3-connect--check-account (account)
+  "Refuse an answer given while ACCOUNT was on the page and another is now."
+  (unless (equal account (t3-shell-t3-connect--account))
+    (user-error "The T3 Connect account changed meanwhile.  Look at the list again")))
 
 (defun t3-shell-t3-connect--request (method params callback &optional timeout)
   "Ask the helper for METHOD with PARAMS and the settings.
@@ -91,18 +101,23 @@ asks once it is done."
     (t3-shell-connections--draw))
   (when (and (t3-shell-t3-connect--signed-in-p)
              (not (seq-some (lambda (key) (plist-get t3-shell-t3-connect--state key)) '(:busy :leaving :code))))
-    (t3-shell-t3-connect--put :busy t)
-    (t3-shell-t3-connect--request
-     "machines" `((servers . ,(vconcat (t3-shell-connections--urls))))
-     (lambda (result failure code)
-       (cond ((not failure)
-              (t3-shell-t3-connect--put :busy nil :problem nil :identity (alist-get 'identity result) :machines (alist-get 'machines result)))
-             ((equal code "signed-out")
-              (setq t3-shell-t3-connect--state nil)
-              (t3-shell-connections--draw)
-              (message "%s" failure))
-             (t (when (equal code "other-settings") (t3-shell-t3-connect--put :machines nil :identity nil))
-                (t3-shell-t3-connect--put :busy nil :problem failure)))))))
+    (let ((request (list 'machines)))
+      (t3-shell-t3-connect--put :busy request)
+      (t3-shell-t3-connect--request
+       "machines" `((servers . ,(vconcat (t3-shell-connections--urls))))
+       (lambda (result failure code)
+         (cond
+          ;; The page was cleared since, as the sign-in is gone.
+          ((not (eq request (plist-get t3-shell-t3-connect--state :busy))))
+          ((not failure)
+           (t3-shell-t3-connect--put :busy nil :problem nil :identity (alist-get 'identity result)
+                                     :sign-in (alist-get 'signIn result) :machines (alist-get 'machines result)))
+          ((equal code "signed-out")
+           (setq t3-shell-t3-connect--state nil)
+           (t3-shell-connections--draw)
+           (message "%s" failure))
+          (t (when (equal code "other-settings") (t3-shell-t3-connect--put :machines nil :identity nil :sign-in nil))
+             (t3-shell-t3-connect--put :busy nil :problem failure))))))))
 
 ;;;; Signing in and out
 
@@ -120,10 +135,10 @@ cancels.  You need `t3-shell-t3-connect-client-id'."
   (interactive)
   (unless (t3-shell-string (string-trim (or t3-shell-t3-connect-client-id "")))
     (user-error "T3 Connect sign-in needs a client id that T3 has agreed to; see https://github.com/pingdotgg/t3code/discussions/67603"))
-  (let ((code (plist-get t3-shell-t3-connect--state :code)))
-    (when (and (not code) (t3-shell-t3-connect--signed-in-p) (called-interactively-p 'interactive)
-               (not (y-or-n-p "You are signed in to T3 Connect.  Sign in again? ")))
-      (user-error "Cancelled"))
+  (let ((code (plist-get t3-shell-t3-connect--state :code)) (account (t3-shell-t3-connect--account)))
+    (when (and (not code) (t3-shell-t3-connect--signed-in-p) (called-interactively-p 'interactive))
+      (unless (y-or-n-p "You are signed in to T3 Connect.  Sign in again? ") (user-error "Cancelled"))
+      (t3-shell-t3-connect--check-account account))
     (if (consp code) (t3-shell-t3-connect--say-code code)
       (unless code
         (cl-incf t3-shell-t3-connect--generation)
@@ -143,7 +158,7 @@ cancels.  You need `t3-shell-t3-connect-client-id'."
        (if failure (t3-shell-t3-connect--not-signed-in failure)
          ;; Nothing that was asked with an earlier sign-in counts now.
          (cl-incf t3-shell-t3-connect--generation)
-         (setq t3-shell-t3-connect--state nil)
+         (setq t3-shell-t3-connect--state (list :sign-in (alist-get 'signIn result)))
          (message "Signed in to T3 Connect%s" (if-let* ((who (t3-shell-string (alist-get 'identity result)))) (concat " as " who) ""))
          (t3-shell-t3-connect-refresh)))
      (+ 60 (alist-get 'expiresIn code)))))
@@ -175,16 +190,19 @@ cancels.  You need `t3-shell-t3-connect-client-id'."
 Machines you paired stay paired."
   (interactive)
   (unless (or t3-shell-t3-connect--state (t3-shell-t3-connect--signed-in-p)) (user-error "You are not signed in to T3 Connect"))
-  (when (or (not (called-interactively-p 'interactive)) (y-or-n-p "Sign out of T3 Connect?  Machines you paired stay paired. "))
-    (cl-incf t3-shell-t3-connect--generation)
-    (setq t3-shell-t3-connect--state (list :leaving t))
-    (t3-shell-connections--draw)
-    (t3-shell-t3-connect--request
-     "sign-out" nil
-     (lambda (_ failure _)
-       (setq t3-shell-t3-connect--state nil)
-       (message (if failure "T3: Could not sign out of T3 Connect: %s" "Signed out of T3 Connect") failure)
-       (if failure (t3-shell-t3-connect-refresh) (t3-shell-connections--draw))))))
+  (let ((account (t3-shell-t3-connect--account)))
+    (when (or (not (called-interactively-p 'interactive)) (y-or-n-p "Sign out of T3 Connect?  Machines you paired stay paired. "))
+      (t3-shell-t3-connect--check-account account)
+      (cl-incf t3-shell-t3-connect--generation)
+      (setq t3-shell-t3-connect--state (list :leaving t))
+      (t3-shell-connections--draw)
+      (t3-shell-t3-connect--request
+       ;; Another Emacs may have signed in since: the helper leaves that sign-in alone.
+       "sign-out" (when-let* ((sign-in (cadr account))) `((signIn . ,sign-in)))
+       (lambda (_ failure _)
+         (setq t3-shell-t3-connect--state nil)
+         (message (if failure "T3: Could not sign out of T3 Connect: %s" "Signed out of T3 Connect") failure)
+         (if failure (t3-shell-t3-connect-refresh) (t3-shell-connections--draw)))))))
 
 ;;;; Its part of the page
 
@@ -244,28 +262,30 @@ Machines you paired stay paired."
 (defun t3-shell-t3-connect--act (id)
   "Do what RET does on the row ID: the account, or a machine."
   (if (eq id 'account) (t3-shell-t3-connect--act-on-account)
-    (let* ((generation t3-shell-t3-connect--generation)
+    (let* ((account (t3-shell-t3-connect--account))
            (find (lambda () (seq-find (lambda (machine) (equal id (alist-get 'id machine))) (plist-get t3-shell-t3-connect--state :machines))))
            (machine (funcall find))
            (label (t3-shell--one-line (or (alist-get 'label machine) (user-error "This machine is gone"))))
            (url (or (alist-get 'url machine) (user-error "T3 Connect gives no HTTPS address for %s" label))))
       (if (t3-shell-truthy (alist-get 'paired machine)) (t3-shell--connect-paired url label)
         (let ((code (read-passwd (format "One-time pairing code from %s: " (t3-shell-t3-connect--label machine)))))
-          (unless (and (= generation t3-shell-t3-connect--generation) (equal url (alist-get 'url (funcall find))))
+          (unless (and (equal account (t3-shell-t3-connect--account)) (equal url (alist-get 'url (funcall find))))
             (user-error "The T3 Connect account or this machine changed.  Look at the list again"))
           (t3-shell-pair url code label))))))
 
 (defun t3-shell-t3-connect--act-on-account ()
   "Choose what to do with the account or the sign-in under way."
-  (let* ((code (plist-get t3-shell-t3-connect--state :code)) (generation t3-shell-t3-connect--generation)
+  (let* ((code (plist-get t3-shell-t3-connect--state :code)) (account (t3-shell-t3-connect--account))
          (choice (completing-read "T3 Connect: " (cond ((consp code) '("Open the page" "Copy code" "Cancel sign-in"))
                                                        (code '("Cancel sign-in"))
                                                        (t '("Refresh" "Sign in again" "Sign out")))
                                   nil t))
          (now (plist-get t3-shell-t3-connect--state :code)))
     ;; The code may have run out, or come, while the menu was open.
-    (unless (and (= generation t3-shell-t3-connect--generation) (or (eq code now) (and (eq code t) now)))
+    (unless (and (= (car account) t3-shell-t3-connect--generation) (or (eq code now) (and (eq code t) now)))
       (user-error "The sign-in to T3 Connect changed meanwhile.  Choose again"))
+    ;; Refresh is for whatever account there is.
+    (when (member choice '("Sign in again" "Sign out")) (t3-shell-t3-connect--check-account account))
     (pcase choice
       ("Open the page" (browse-url (alist-get 'link code)))
       ("Copy code" (kill-new (alist-get 'userCode code)) (message "Copied the code"))

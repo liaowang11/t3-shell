@@ -195,7 +195,7 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
             if (signal.aborted) throw cancelled();
             await replacePrivateFile(authDir, file, signed);
           });
-          return { identity: signed.identity };
+          return { identity: signed.identity, signIn: signed.signIn };
         }
       } finally {
         if (signingIn === flow) signingIn = undefined;
@@ -234,7 +234,7 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
         const paired = async (origin: string) => (await readAuthRecord(authDir, origin).catch(() => null))?.environmentId;
         const servers = await Promise.all((Array.isArray(params.servers) ? params.servers : []).filter((url) => typeof url === "string")
           .map(async (url: string) => ({ url, id: await paired(url) })));
-        return { identity: saved.identity, machines: await Promise.all(machines.map(async ({ environmentId: id, label, endpoint }) => {
+        return { identity: saved.identity, signIn: saved.signIn, machines: await Promise.all(machines.map(async ({ environmentId: id, label, endpoint }) => {
           let url: string | null = null;
           try {
             url = assertAllowedOrigin(new URL(endpoint.httpBaseUrl).origin, false);
@@ -249,7 +249,16 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
       signingIn?.ended.abort();
       signingIn = undefined;
       for (const ended of listings) ended.abort();
-      return { signedOut: await locked(remove) };
+      const wanted = text(params, "signIn");
+      return { signedOut: await locked(async () => {
+        const saved = wanted ? await readPrivateFile(file) : null;
+        let now: Account | undefined;
+        try {
+          now = saved === null ? undefined : decodeAccount(saved);
+        } catch { /* A damaged one is nobody's. */ }
+        if (now !== undefined && now.signIn !== wanted) throw fail("Another T3 Connect sign-in is saved now. Look at the list again.", "other-account");
+        return remove();
+      }) };
     }
     default:
       throw fail("Unknown helper method.");

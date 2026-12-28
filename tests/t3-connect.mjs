@@ -63,7 +63,7 @@ const slow = [scenario("Sign in with a code, list the machines, sign out.", { an
     assert.equal(start.page, `${fake.issuer}/activate`);
     assert.equal(start.link, `${fake.issuer}/activate?user_code=WDJB-MJHT`);
     assert.equal(start.expiresIn, 600);
-    assert.deepEqual(end.result, { identity: "ana@example.invalid" });
+    assert.deepEqual(end.result, { identity: "ana@example.invalid", signIn: (await saved()).signIn });
     assert.equal((await stat(file)).mode & 0o777, 0o600);
     assert.equal((await stat(authDir)).mode & 0o777, 0o700);
     assert.deepEqual((await readdir(authDir)).filter((name) => name.endsWith(".tmp")), []);
@@ -71,6 +71,7 @@ const slow = [scenario("Sign in with a code, list the machines, sign out.", { an
 
     const { result } = await ask("machines");
     assert.equal(result.identity, "ana@example.invalid");
+    assert.equal(result.signIn, end.result.signIn);
     assert.deepEqual(result.machines, [
       { id: "env-desk", label: "Desk", url: "https://desk.example.invalid", paired: false, server: null },
       { id: "env-lab", label: "Lab", url: "https://lab.example.invalid", paired: false, server: null },
@@ -246,6 +247,21 @@ for (const elsewhere of [false, true]) {
     assert.deepEqual(fake.calls, ["GET /v1/environments"]);
   });
 }
+
+await scenario("A sign-out is for the sign-in that was on the page.", {}, async ({ ask, open, signIn, signedIn, file }) => {
+  const { signIn: shown } = (await signIn()).end.result;
+  const { signIn: other } = (await signIn(open())).end.result;
+  const { error, errorCode } = await ask("sign-out", { signIn: shown });
+  assert.match(error, /Another T3 Connect sign-in/);
+  assert.equal(errorCode, "other-account");
+  assert.equal(await signedIn(), true);
+  assert.deepEqual((await ask("sign-out", { signIn: other })).result, { signedOut: true });
+  // A damaged file belongs to no sign-in that could be kept.
+  await signIn();
+  await writeFile(file, "{");
+  assert.deepEqual((await ask("sign-out", { signIn: shown })).result, { signedOut: true });
+  assert.deepEqual((await ask("sign-out", { signIn: shown })).result, { signedOut: false });
+});
 
 await scenario("A damaged file asks for a new sign-in.", {}, async ({ ask, signIn, file }) => {
   await signIn();

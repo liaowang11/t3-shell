@@ -103,7 +103,12 @@ what waits now."
 Read which one with PROMPT when there are several."
   (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
          (messages (or (t3-shell-guest--unanswered session) (user-error "No guest message waits in this thread")))
-         (place (lambda () (list (t3-shell-session-thread-id session) (t3-shell--context-workspace session))))
+         (place (lambda ()
+                  (cons (t3-shell-session-thread-id session)
+                        ;; Only a message that is sent runs something there.
+                        (when (equal decision "send")
+                          (list (t3-shell-session-project-id session) (t3-shell--context-workspace session)
+                                (alist-get 'branch (t3-shell-session-thread session)))))))
          (before (funcall place))
          (index 0)
          (choices (mapcar (lambda (message) (cons (format "%d. %s" (cl-incf index) (t3-shell-guest--label message)) message))

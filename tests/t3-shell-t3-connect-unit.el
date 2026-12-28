@@ -249,6 +249,48 @@ CODE]) replies to the oldest open one.  `shown' lists the messages."
             (should-error (t3-shell-t3-connect--act 'account) :type 'user-error))
           (should-not opened))))))
 
+(ert-deftest t3-shell-t3-connect-answers-are-for-the-sign-in-on-the-page ()
+  (let ((as (lambda (sign-in) `((signIn . ,sign-in) ,@(copy-tree t3-shell-t3-connect-test-machines)))) paired)
+    (cl-letf (((symbol-function 't3-shell-pair) (lambda (&rest args) (setq paired args))))
+      ;; Another Emacs signed in, and this one's list came, while a question was open.
+      (dolist (case '(("Sign out" . nil) ("Sign out" . t) ("Sign in again" . nil) ("Sign in again" . t) (pair)))
+        (dolist (other '(nil t))
+          (setq paired nil)
+          (t3-shell-t3-connect-test t
+            (t3-shell-connections)
+            (answer "machines" (funcall as "first"))
+            (let* ((meanwhile (lambda ()
+                                (t3-shell-t3-connect-refresh)
+                                (answer "machines" (funcall as (if other "second" "first")))))
+                   (act (lambda ()
+                          (cl-letf (((symbol-function 'completing-read)
+                                     (lambda (&rest _) (unless (cdr case) (funcall meanwhile)) (car case)))
+                                    ((symbol-function 'y-or-n-p) (lambda (&rest _) (when (cdr case) (funcall meanwhile)) t))
+                                    ((symbol-function 'called-interactively-p) (lambda (&rest _) t))
+                                    ((symbol-function 'read-passwd) (lambda (&rest _) (funcall meanwhile) "CODE")))
+                            (if (equal '(pair) case) (progn (row "Lab bench") (call-interactively (key-binding (kbd "RET"))))
+                              (t3-shell-t3-connect--act 'account))))))
+              (if other (should-error (funcall act) :type 'user-error) (funcall act))
+              (if (equal '(pair) case) (should (eq (not other) (and paired t)))
+                (should (equal (caar asked) (cond (other "machines") ((equal "Sign out" (car case)) "sign-out") (t "sign-in"))))
+                (when (equal "sign-out" (caar asked))
+                  (should (equal "first" (alist-get 'signIn (cadar asked)))))))))))))
+
+(ert-deftest t3-shell-t3-connect-cleared-page-stays-clear ()
+  (t3-shell-t3-connect-test t
+    (t3-shell-connections)
+    (answer "machines" t3-shell-t3-connect-test-machines)
+    (revert-buffer)
+    (delete-file file)
+    (revert-buffer)
+    (answer "machines" t3-shell-t3-connect-test-machines)
+    (should-not (string-search "T3 Connect" (buffer-string)))
+    ;; A new sign-in is listed as usual.
+    (write-region "" nil file nil 'silent)
+    (revert-buffer)
+    (answer "machines" t3-shell-t3-connect-test-machines)
+    (should (string-search "Lab bench" (buffer-string)))))
+
 (ert-deftest t3-shell-t3-connect-forgets-what-another-emacs-signed-out-of ()
   (t3-shell-t3-connect-test t
     (t3-shell-connections)
