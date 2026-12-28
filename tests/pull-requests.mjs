@@ -35,8 +35,10 @@ const threadComment = (id, login, body, more = {}) => ({ id, author: person(logi
 const activity = {
   comments: [{ ...threadComment("c1", "Bo", "Mine"), kind: "issue-comment", path: null, reviewState: null },
     { ...threadComment("c2", "ann", "Theirs"), kind: "issue-comment", path: null, reviewState: null },
-    { ...threadComment("c3", "bo", "Good"), kind: "review", path: null, reviewState: "APPROVED" }],
-  commentCount: 3, commentsTruncated: false, commits: [],
+    { ...threadComment("c3", "bo", "Good"), kind: "review", path: null, reviewState: "APPROVED" },
+    // GitHub gives the comments of the review threads here too.
+    { ...threadComment("r1", "bo", "Why?"), kind: "review-comment", path: "src/a.ts", reviewState: null }],
+  commentCount: 4, commentsTruncated: false, commits: [],
   reviewThreads: [{ id: "t1", path: "src/a.ts", line: 12, side: "right", isResolved: false, isOutdated: false,
     comments: [threadComment("r1", "bo", "Why?")], commentCount: 3, nextCommentsCursor: "more" },
   { id: "t2", path: "src/b.ts", line: null, side: "left", isResolved: true, isOutdated: true, canResolve: false,
@@ -90,7 +92,8 @@ await scenario("The page says what this account may do, thread by thread and com
   assert.equal(page.can.edit, true);
   assert.equal(page.can.labels, true);
   assert.equal(page.can.reviewers, true);
-  assert.deepEqual(page.comments.map(({ canEdit }) => canEdit), [true, false, false], "own comments only, and no review summary");
+  assert.deepEqual(page.comments.map(({ id, canEdit }) => [id, canEdit]), [["c1", true], ["c2", false], ["c3", false]],
+    "own comments only, no review summary, and a thread's comments only in their thread");
   assert.deepEqual(page.reviewThreads.map(({ id, canReply, canResolve }) => [id, canReply, canResolve]),
     [["t1", true, true], ["t2", true, false], ["t3", true, true]]);
   assert.equal(page.reviewThreads[0].comments[0].canEdit, true);

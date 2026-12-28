@@ -10,6 +10,7 @@
 //   POST /graphql IssueViewer, IssueSearch, IssueDetail, IssueComments, IssueNodeId, IssueStatuses
 //   POST /repos/OWNER/NAME/issues/N/comments, PATCH /repos/OWNER/NAME/issues/N
 //                                    → config.issues (three comments a page); writes go to FIXTURE.json
+//   the pages, lists, reviews and changes of pull requests → fake-github-pulls.mjs
 // Anything else gets 404 with a GitHub-shaped error. Each request is logged as one JSON line
 // (method, host, path, GraphQL operation and variables, whether the token matched); the token
 // itself is never logged. A request without the expected token gets 401.
@@ -17,6 +18,7 @@
 //   "issues": { "o/n": [ { number, title, body, state, comments: [text...] }... ] } }
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { answerPullRest, answerPulls } from "./fake-github-pulls.mjs";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((pairs, arg, i, all) =>
   arg.startsWith("--") ? [...pairs, [arg.slice(2), all[i + 1]]] : pairs, []));
@@ -30,6 +32,7 @@ const send = (res, status, body) => {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
 };
+const save = (value) => writeFileSync(args.config, JSON.stringify(value));
 const notFound = { message: "Not Found", documentation_url: "https://docs.github.com/rest" };
 
 // The PullRequestNode fields stock selects (sourceControlProvider.graphql).
@@ -130,6 +133,8 @@ const server = createServer((req, res) => {
       entry.operation = /(?:query|mutation)\s+(\w+)/.exec(graphql.query ?? "")?.[1] ?? null;
       entry.variables = graphql.variables ?? {};
     }
+    const input = !graphql && body ? JSON.parse(body) : undefined;
+    if (input) entry.body = input;
     appendFileSync(args.log, JSON.stringify(entry) + "\n");
     if (!authorized) return send(res, 401, { message: "Bad credentials", documentation_url: "https://docs.github.com/rest" });
     const c = config();
@@ -141,12 +146,16 @@ const server = createServer((req, res) => {
       return found ? send(res, 200, { name: key.split("/")[1], private: false, ...found }) : send(res, 404, notFound);
     }
     if (graphql) {
-      const data = answerIssues(entry.operation ?? "", graphql.variables ?? {}) ?? answer(graphql.query ?? "", graphql.variables ?? {});
+      const data = answerIssues(entry.operation ?? "", graphql.variables ?? {}) ??
+        answerPulls(entry.operation ?? "", graphql.variables ?? {}, config(), save) ?? answer(graphql.query ?? "", graphql.variables ?? {});
       if (data) return send(res, 200, { data });
       appendFileSync(args.log, JSON.stringify({ unanswered: graphql.query ?? null }) + "\n");
       return send(res, 200, { data: null, errors: [{ message: `fake-github does not answer ${entry.operation ?? "this query"}` }] });
     }
-    const written = body && writeIssue(req.method, path, JSON.parse(body));
+    const pull = answerPullRest({ method: req.method, path, accept: req.headers.accept, body: input }, c, save);
+    if (pull && typeof pull[1] === "string") return res.writeHead(pull[0], { "content-type": "text/plain; charset=utf-8" }).end(pull[1]);
+    if (pull) return send(res, ...pull);
+    const written = input && writeIssue(req.method, path, input);
     if (written) return send(res, req.method === "POST" ? 201 : 200, written);
     return send(res, 404, notFound);
   });

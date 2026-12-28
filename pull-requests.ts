@@ -46,10 +46,12 @@ function conversation(detail: PullRequestDetail, activity: PullRequestActivity) 
   const { review } = detail.capabilities;
   const comments = <T extends Parameters<typeof canEditPullRequestComment>[1]>(list: readonly T[]) =>
     list.map((comment) => ({ ...comment, canEdit: canEditPullRequestComment(detail, comment) }));
+  const threads = pullRequestConversationThreads(activity);
+  const shown = new Set(threads.flatMap((thread) => thread.comments.map(({ id }) => id)));
   return {
-    comments: comments(activity.comments),
+    comments: comments(activity.comments.filter(({ id }) => !shown.has(id))),
     commentsTruncated: activity.commentsTruncated || activity.reviewThreadsTruncated === true,
-    reviewThreads: pullRequestConversationThreads(activity).map((thread: PullRequestConversationThread) => ({
+    reviewThreads: threads.map((thread: PullRequestConversationThread) => ({
       ...thread,
       canReply: review.reply,
       canResolve: review.resolve && canResolvePullRequestThread(detail, thread),
@@ -79,6 +81,7 @@ export function pullRequestPage(detail: PullRequestDetail, activity: PullRequest
 // The whole patch usually comes as one page; a host without that sends its files in several.
 const MAX_DIFF_PAGES = 50;
 const MAX_DIFF_CHARS = 20_000_000;
+const DIFF_TIMEOUT_MS = 60_000;
 
 /** The changes of the pull request REF, every page of them. */
 async function readDiff(access: PullRequestAccess, ref: PullRequestRef) {
@@ -88,7 +91,7 @@ async function readDiff(access: PullRequestAccess, ref: PullRequestRef) {
   for (let page = 0; page === 0 || cursor; page += 1) {
     if (page === MAX_DIFF_PAGES || patch.length > MAX_DIFF_CHARS) return { patch, omitted, truncated: true };
     const response = await access.fetch("/api/pull-requests/diff", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...ref, ...(cursor ? { cursor } : {}) }) }).catch(() => { throw access.error(hint); });
+      signal: AbortSignal.timeout(DIFF_TIMEOUT_MS), body: JSON.stringify({ ...ref, ...(cursor ? { cursor } : {}) }) }).catch(() => { throw access.error(hint); });
     const body: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       const { operation, detail } = (body ?? {}) as { operation?: string; detail?: string };
@@ -136,7 +139,7 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       const { review } = detail.capabilities;
       return { ...await readDiff(access, ref), headSha: detail.headSha, title: detail.title, url: detail.url, viewer: detail.viewer,
         workspaceRoot: detail.workspaceRoot,
-        can: { verdicts: verdicts(detail), comment: review.inlineComment && detail.state === "open", range: review.rangeComment === true } };
+        can: { verdicts: verdicts(detail), comment: review.inlineComment, range: review.rangeComment === true } };
     }
     case "pr-review": {
       const input = read(PullRequestSubmitReviewInput);

@@ -99,7 +99,7 @@ On a review thread, or at mouse EVENT on one, go to its line."
   (when (mouse-event-p event) (mouse-set-point event))
   (t3-shell-dashboard-ensure "a list or page of pull requests" 't3-shell-forge-mode 't3-shell-forge-detail-mode)
   (unless (eq t3-shell-forge--kind 'pr) (user-error "An issue changes no files"))
-  (let* ((env (t3-shell-dashboard-host)) (ref (t3-shell-forge--reference (t3-shell-forge--row)))
+  (let* ((env (t3-shell-dashboard-host)) (ref (or t3-shell-forge--ref (t3-shell-forge--reference (t3-shell-forge--row))))
          (thread (and (derived-mode-p 't3-shell-forge-detail-mode) (get-text-property (point) 't3-shell-forge-thread)))
          (path (t3-shell-string (alist-get 'path thread))))
     (t3-shell-diff-open

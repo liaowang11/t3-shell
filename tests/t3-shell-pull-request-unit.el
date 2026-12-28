@@ -35,7 +35,8 @@ rename to new.ts
     (verdicts "comment" "approve" "request-changes") (edit . t) (labels . t) (reviewers . t)))
 
 (defconst t3-pull-unit--detail
-  `(,@t3-pull-unit--ref (title . "Fix 100%") (url . "https://h.invalid/o/r/pull/7") (state . "open") (body . "What")
+  ;; T3's details do not name the host; the page knows it from the row or link it came from.
+  `((projectId . "p") (repository . "o/r") (number . 7) (title . "Fix 100%") (url . "https://h.invalid/o/r/pull/7") (state . "open") (body . "What")
     (viewer . "bo") (headSha . "abc") (headBranch . "pr-head") (baseBranch . "main") (additions . 1) (deletions . 1)
     (mergeability . "mergeable") (updatedAt . "2026-12-01T00:00:00Z") (createdAt . "2026-12-01T00:00:00Z")
     (author (login . "ann")) (can ,@t3-pull-unit--can) (capabilities (diff . t))
