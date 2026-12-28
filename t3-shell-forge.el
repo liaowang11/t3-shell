@@ -497,9 +497,9 @@ The buffer keeps the text until the server accepts it."
   (t3-shell-dashboard-ensure "a T3 pull request or issue view" 't3-shell-forge-detail-mode)
   (let ((detail t3-shell-forge--detail) (ref t3-shell-forge--ref) (kind t3-shell-forge--kind)
         (env (t3-shell-dashboard-host)) (page (current-buffer)) (source t3-shell-forge--source))
-    (unless (and (or (eq kind 'pr) (t3-shell-truthy (alist-get 'writable detail)))
-                 (t3-shell-truthy (t3-shell-get detail 'capabilities 'comment))
-                 (t3-shell-truthy (t3-shell-get detail 'viewerPermissions 'comment)))
+    (unless (if (eq kind 'issue) (t3-shell-truthy (t3-shell-get detail 'can 'comment))
+              (and (t3-shell-truthy (t3-shell-get detail 'capabilities 'comment))
+                   (t3-shell-truthy (t3-shell-get detail 'viewerPermissions 'comment))))
       (user-error "Comments unavailable for this account"))
     (t3-shell-dashboard-compose
      env (format "Comment · %s · %s" (alist-get 'host ref) (t3-shell-forge--label (append ref detail))) "post"
@@ -560,8 +560,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
     (let* ((detail t3-shell-forge--detail)
            (states (remove (t3-shell-get detail 'state 'name)
                            (mapcar (lambda (s) (alist-get 'name s)) (alist-get 'states detail)))))
-      (unless (and states (t3-shell-truthy (alist-get 'writable detail))
-                   (t3-shell-truthy (t3-shell-get detail 'viewerPermissions 'setState)))
+      (unless (and states (t3-shell-truthy (t3-shell-get detail 'can 'state)))
         (user-error "No permitted issue state changes"))
       (let ((name (t3-shell-read-choice "New state: " states)))
         (unless (eq detail t3-shell-forge--detail) (user-error "Review the updated issue first"))

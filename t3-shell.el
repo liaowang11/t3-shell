@@ -1712,7 +1712,9 @@ At an empty prompt, take the suggested next prompt shown there."
            (t3-shell-open-session session (lambda (_s _f) (t3-shell-refresh-rows env)))
            (t3-shell--set-status session 'working nil)
            (when (t3-shell-session-live-p session)
-             (with-current-buffer buffer (t3-shell-rerender)))))))))
+             (with-current-buffer buffer (t3-shell-rerender)))
+           (when-let* ((warning (t3-shell-string (alist-get 'warning result))))
+             (message "%s  Link it from the thread's Actions" warning))))))))
 
 (defun t3-shell--json-selection (selection)
   "SELECTION with list-valued options turned into a vector for `json-serialize'."

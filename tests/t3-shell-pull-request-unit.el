@@ -519,14 +519,14 @@ rename to new.ts
     (should (equal "Fix 100%" (buffer-string)))
     (goto-char (point-max)) (insert "\nof it")
     (t3-shell-dashboard-send)
-    (should (equal `(,@t3-pull-unit--ref (title . "Fix 100% of it")) (nth 1 (assoc "pr-update" t3-pull-unit--requests))))
+    (should (equal `(,@t3-pull-unit--ref (title . "Fix 100% of it") (was (title . "Fix 100%"))) (nth 1 (assoc "pr-update" t3-pull-unit--requests))))
     (switch-to-buffer page)
     (goto-char (point-min))
     (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Description"))) (call-interactively (key-binding "e")))
     (should (equal "What" (buffer-string)))
     (erase-buffer)
     (t3-shell-dashboard-send)
-    (should (equal `(,@t3-pull-unit--ref (body . "")) (nth 1 (assoc "pr-update" t3-pull-unit--requests))))))
+    (should (equal `(,@t3-pull-unit--ref (body . "") (was (body . "What"))) (nth 1 (assoc "pr-update" t3-pull-unit--requests))))))
 
 (ert-deftest t3-pull-request-people-and-labels-are-edited-as-a-list ()
   (t3-pull-unit--with-page

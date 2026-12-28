@@ -204,18 +204,19 @@ Git counts no lines for untracked, binary and renamed files."
 A commit's message is written in a buffer that stays until the commit is
 made.  Answering no at the confirmation does nothing."
   (interactive nil t3-shell-git-mode)
-  (let* ((env (t3-shell-git--check)) (buffer (current-buffer))
-         (choices (seq-filter (lambda (entry) (member (cdr entry) (alist-get 'actions t3-shell-git--status)))
+  (let* ((env (t3-shell-git--check)) (buffer (current-buffer)) (status t3-shell-git--status)
+         (choices (seq-filter (lambda (entry) (member (cdr entry) (alist-get 'actions status)))
                               t3-shell-git--actions)))
     (when t3-shell-git--busy (user-error "A Git action is in progress"))
     (unless choices (user-error "No Git action available. Refresh or review the checkout"))
     (let* ((label (t3-shell-read-choice "Git action: " choices))
            (action (or (cdr (assoc label choices)) (user-error "Choose a Git action"))))
+      (t3-shell-git--check-status status)
       (cond
        ((equal action "publish") (t3-shell-git--publish))
        ((equal action "init")
         (when (t3-shell-git--confirm label env nil nil)
-          (t3-shell-git--send "git-init" nil t3-shell-git--status (lambda (_) "Git repository created"))))
+          (t3-shell-git--send "git-init" nil status (lambda (_) "Git repository created"))))
        ((not (string-prefix-p "commit" action)) (t3-shell-git--run label action))
        (t (t3-shell-git--marked-paths)
         (t3-shell-dashboard-compose
@@ -227,6 +228,12 @@ made.  Answering no at the confirmation does nothing."
            (unless (buffer-live-p buffer) (user-error "Reopen Git status and choose the action again"))
            (with-current-buffer buffer
              (unless (t3-shell-git--run label action message done) (user-error "Not committed"))))))))))
+
+(defun t3-shell-git--check-status (status)
+  "Signal a user error unless STATUS, which the user looked at, is still shown."
+  (t3-shell-git--check)
+  (when (or t3-shell-git--busy (not (eq status t3-shell-git--status)))
+    (user-error "Git status or selection changed. Review it again")))
 
 (defun t3-shell-git--confirm (label env branch paths)
   "Ask whether to do LABEL to BRANCH on ENV, committing PATHS if any.
@@ -265,12 +272,11 @@ DESCRIBE makes the outcome's text of the answer.  COMMITTED and DONE are the
 MESSAGE and DONE of `t3-shell-git--run'."
   (let ((env (t3-shell-git--check)) (buffer (current-buffer)) (target t3-shell-git--target)
         (branch (or (alist-get 'refName status) (alist-get 'checkout t3-shell-git--target))))
-    (when (or t3-shell-git--busy (not (eq status t3-shell-git--status)))
-      (user-error "Git status or selection changed. Review it again"))
+    (t3-shell-git--check-status status)
     (setq t3-shell-git--busy t mode-line-process " Git active…")
     (force-mode-line-update)
     (t3-shell-request
-     env method `(,@target (revision . ,(alist-get 'revision status)) ,@params)
+     env method `(,@target (revision . ,(alist-get 'revision status)) (expectedHead . ,(alist-get 'headSha status)) ,@params)
      (lambda (result failure)
        (when done (funcall done failure))
        (let ((summary (or failure (funcall describe result))))
@@ -299,31 +305,40 @@ MESSAGE and DONE of `t3-shell-git--run'."
                    (with-current-buffer buffer (t3-shell-git--publish-to (append hosts nil) status)))))))))))
 
 (defun t3-shell-git--read-repository (host)
-  "Read the owner and name of a new repository on HOST."
+  "Read the path of a new repository on HOST, such as owner/name."
   (let* ((session t3-shell-git--session) (env (t3-shell-session-env session))
          ;; A worktree's folder is named after its branch, so the project's is the better name.
          (folder (or (t3-shell-string (alist-get 'workspaceRoot (t3-shell-project env (t3-shell-session-project-id session))))
                      (alist-get 'checkout t3-shell-git--target)))
+         (path (or (alist-get 'path host) "owner/name"))
+         (one "[^/:[:space:]]+") (more (if (t3-shell-truthy (alist-get 'nested host)) "\\(?:/%s\\)+" "/%s"))
          (name (or t3-shell-git--repository
                    (concat (t3-shell-string (alist-get 'owner host)) "/" (car (last (split-string folder "[/\\]" t)))))))
     (while (progn
-             (setq name (string-trim (read-string (format "New repository on %s (owner/name): " (alist-get 'label host)) name))
+             (setq name (string-trim (read-string (format "New repository on %s (%s): " (alist-get 'label host) path) name))
                    t3-shell-git--repository name)
-             (not (string-match-p "\\`[^/]+/.*[^/]\\'" name))))
+             (not (string-match-p (concat "\\`" one (format more one) "\\'") name))))
     name))
 
 (defun t3-shell-git--publish-to (hosts status)
   "Ask which of HOSTS takes the repository that has STATUS, confirm and publish."
+  (t3-shell-git--check-status status)
   (let* ((env (t3-shell-git--check))
          (choices (mapcar (lambda (host) (cons (string-join (delq nil (list (alist-get 'label host) (alist-get 'host host))) " · ") host))
                           hosts))
          (host (cdr (if (cdr choices) (assoc (t3-shell-read-choice "Publish on: " choices) choices) (car choices))))
+         (_ (unless (t3-shell-string (alist-get 'host host))
+              (user-error "T3 cannot say which %s server it would publish to.  Publish with Git instead" (alist-get 'label host))))
          (repository (t3-shell-git--read-repository host))
-         (visibility (downcase (t3-shell-read-choice "Who can see it: " '("Private" "Public")))))
+         (visibilities (alist-get 'visibilities host))
+         ;; T3 wants an answer even where it has no effect.
+         (visibility (if (cdr visibilities) (downcase (t3-shell-read-choice "Who can see it: " (mapcar #'capitalize visibilities)))
+                       (or (car visibilities) "private"))))
     (when (yes-or-no-p
            (concat (when (t3-shell-truthy (alist-get 'hasWorkingTreeChanges status)) "Uncommitted changes are not published.\n")
-                   (format "Create the %s repository %s/%s and push %s of %s %s to it? " visibility
-                           (or (alist-get 'host host) (alist-get 'label host)) repository (alist-get 'refName status)
+                   (unless visibilities (format "The permissions of its project on %s decide who can see it.\n" (alist-get 'label host)))
+                   (format "Create the %srepository %s/%s and push %s of %s %s to it? " (if visibilities (concat visibility " ") "")
+                           (alist-get 'host host) repository (alist-get 'refName status)
                            (t3-shell-env-display-label env t) (alist-get 'checkout t3-shell-git--target))))
       (t3-shell-git--send "git-publish" `((expectedBranch . ,(alist-get 'refName status)) (provider . ,(alist-get 'provider host))
                                           (repository . ,repository) (visibility . ,visibility)

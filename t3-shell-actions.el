@@ -301,6 +301,7 @@ Commands at point are offered in the shell and on a view page."
   (pcase (nth 3 choice)
     ('row "This thread")
     ('marked "Marked threads")
+    ('issue "This issue")
     (_ (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))))
 
 (defun t3-shell-actions--group-index (choice)

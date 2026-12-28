@@ -3181,8 +3181,9 @@ async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd
   const actions: Array<GitStackedAction | "pull" | "init" | "publish"> = isRepo ? [] : ["init"];
   const complete = !("filesOmitted" in workingTree && workingTree.filesOmitted) &&
     (!("fileCount" in workingTree) || workingTree.fileCount === undefined || workingTree.files.length === workingTree.fileCount);
-  const canCommit = hasWorkingTreeChanges && complete && workingTree.files.length > 0 &&
-    workingTree.rootPath !== undefined && normalizeProjectPathForComparison(workingTree.rootPath) === normalizeProjectPathForComparison(cwd);
+  // In a folder of a larger repository, both would take in what is outside the folder.
+  const atRoot = workingTree.rootPath !== undefined && normalizeProjectPathForComparison(workingTree.rootPath) === normalizeProjectPathForComparison(cwd);
+  const canCommit = hasWorkingTreeChanges && complete && workingTree.files.length > 0 && atRoot;
   if (refName) {
     if (canCommit) actions.push("commit");
     if (hasUpstream && behindCount > 0 && !aheadCount && !hasWorkingTreeChanges) actions.push("pull");
@@ -3194,14 +3195,14 @@ async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd
         if (canCommit) actions.push("commit_push_pr");
       }
     }
-    if (isRepo && !hasPrimaryRemote) actions.push("publish");
+    if (isRepo && !hasPrimaryRemote && atRoot) actions.push("publish");
   }
   // Keep the receipt small even for checkouts with thousands of changed files.
   const revision = createHash("sha256").update(JSON.stringify([threadId, cwd, isRepo, refName, isDefaultRef, hasUpstream,
     hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount, hasWorkingTreeChanges, workingTree,
     pr?.number, pr?.state, "refsDigest" in status ? status.refsDigest : null])).digest("hex");
   return { isRepo, refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
-    hasWorkingTreeChanges, workingTree, pr, revision, actions };
+    hasWorkingTreeChanges, workingTree, pr, revision, actions, headSha: "headSha" in status ? status.headSha ?? null : null };
 }
 
 async function runGitAction(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
@@ -3255,9 +3256,10 @@ async function setUpRepository(session: ConnectedSession, threadId: ThreadId, cw
   if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope)) {
     throw new HelperError("The T3 session does not have permission for this Git action.");
   }
-  const { refName, actions } = await checkoutStatus(session, threadId, cwd);
+  const { refName, actions, headSha } = await checkoutStatus(session, threadId, cwd);
   // Not the revision: right after the first commit T3 may leave out the digest of the refs.
-  if (!actions.includes(action) || refName !== (params.expectedBranch ?? null)) {
+  if (!actions.includes(action) || refName !== (params.expectedBranch ?? null) || headSha !== (params.expectedHead ?? null) ||
+      selectedThreadWorkspace(session, threadId) !== cwd) {
     throw new HelperError("The checkout or its Git status changed. Refresh and review it again.");
   }
   if (action === "publish") return publishRepository(sourceControlAccess(session), cwd, params);
@@ -3496,12 +3498,12 @@ function pullRequestAccess(session: ConnectedSession) {
     run: <A, E>(request: Effect.Effect<A, E>, timeout?: number) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
     // A large diff takes longer than a request that is only acknowledged.
     fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }),
-    folder: (cwd: string) => folderInRepository(session, cwd), error: (text: string) => new HelperError(text) };
+    folder: (cwd: string) => folderInRepository(session, cwd), error: (text: string, code?: string) => new HelperError(text, code) };
 }
 
 const sourceControlAccess = (session: ConnectedSession): IssueAccess => ({
   client: session.client, run: (request, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
-  error: (text) => new HelperError(text) });
+  error: (text, code) => new HelperError(text, code) });
 
 function issueAccess(session: ConnectedSession): IssueAccess {
   if (!session.issues) throw new HelperError("This server does not support issues.");
@@ -3834,8 +3836,9 @@ async function handle(method: unknown, params: Params) {
       const ref = Schema.decodeUnknownSync(IssueRef)(params);
       if (method === "issue-detail") {
         const input = { ...ref, refresh: true };
-        return issuePage(issueAccess(session), await runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue."),
-          session.issueLinkedThreads === true);
+        const [detail, auth] = await Promise.all([runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue."),
+          readAuthSession(session)]);
+        return issuePage(issueAccess(session), detail, session.issueLinkedThreads === true, auth !== null && sessionGrantsScope(auth, AuthSourceControlWriteScope));
       }
       if (method === "issue-comments") {
         const input = Schema.decodeUnknownSync(IssueCommentsPageInput)(params);
