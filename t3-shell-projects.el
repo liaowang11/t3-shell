@@ -392,9 +392,9 @@ MODE defaults to the project index's."
 
 ;;;; Targets
 
-(defun t3-shell-projects--members ()
-  "Checkout entries of the row at point."
-  (pcase (or (tabulated-list-get-id) (user-error "No project on this line"))
+(defun t3-shell-projects--members (&optional row)
+  "Checkout entries of the row with the id ROW, or of the row at point."
+  (pcase (or row (tabulated-list-get-id) (user-error "No project on this line"))
     (`(group ,key) (cdr (assoc key (t3-shell-projects--groups))))
     (`(checkout ,url ,id) (seq-filter (lambda (e) (and (equal url (t3-shell-env-url (car e))) (equal id (alist-get 'id (cdr e)))))
                                       t3-shell-projects--data))
@@ -646,10 +646,14 @@ checkout anywhere. CALLBACK, if given, receives (CHANGED FAILURE)."
 Its threads go too.  Files stay."
   (interactive nil t3-shell-projects-mode)
   (t3-shell-projects--check)
-  (let ((entries (t3-shell-projects--members)))
+  (let* ((entries (t3-shell-projects--members))
+         (row (tabulated-list-get-id)))
     (unless (yes-or-no-p (format "Remove %s (%d checkout%s) and its threads from T3? Files stay. "
                                  (t3-shell-projects--label entries) (length entries) (if (cdr entries) "s" "")))
       (user-error "Not removed"))
+    ;; The list goes on changing while the question is open.
+    (unless (seq-set-equal-p (t3-shell-projects--scope entries) (t3-shell-projects--scope (t3-shell-projects--members row)))
+      (user-error "The checkouts of this project changed.  Nothing was removed; look again, then retry"))
     (t3-shell-projects--each entries "project-remove" (lambda (e) `((id . ,(alist-get 'id (cdr e)))))
                              "Removed" '((organize . :false)))))
 

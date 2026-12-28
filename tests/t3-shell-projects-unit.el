@@ -177,6 +177,30 @@
       (should (equal '("project-group-preflight" "project-group-preflight" "project-update" "project-update")
                      (mapcar #'cadr calls))))))
 
+;; What was asked about is what may go: a checkout that joined or left meanwhile stops it.
+(ert-deftest t3-shell-projects-remove-stops-when-the-group-changed ()
+  (dolist (change '(nil joined left))
+    (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
+      (t3-shell-projects--render)
+      (t3-shell-projects-unit--goto '(group "repo:spoon"))
+      (t3-shell-projects-unit--requests (lambda (&rest _) (cons nil nil))
+        (cl-letf (((symbol-function 't3-shell-projects--fetch) #'ignore)
+                  ((symbol-function 'yes-or-no-p)
+                   (lambda (prompt)
+                     (should (string-search "(2 checkouts)" prompt))
+                     (pcase change
+                       ('joined (push (cons one (t3-shell-projects-unit--project "d" "third" "/w/d" "repo:spoon"))
+                                      t3-shell-projects--data))
+                       ('left (setq t3-shell-projects--data
+                                    (seq-remove (lambda (e) (equal "b" (alist-get 'id (cdr e)))) t3-shell-projects--data))))
+                     (t3-shell-projects--render)
+                     t)))
+          (if (not change) (t3-shell-projects-remove)
+            (should (string-search "Nothing was removed"
+                                   (cadr (should-error (t3-shell-projects-remove) :type 'user-error))))))
+        (should (equal (unless change 2)
+                       (let ((n (seq-count (lambda (c) (equal "project-remove" (cadr c))) calls))) (and (> n 0) n))))))))
+
 ;; The filter also matches a member checkout's name and keeps the group row.
 (ert-deftest t3-shell-projects-filter-by-member-checkout ()
   (t3-shell-projects-unit--with (t3-shell-projects-unit--spoon) nil
