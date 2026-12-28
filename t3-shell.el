@@ -1843,13 +1843,16 @@ whose point is elsewhere.")
 (defun t3-shell--answer-files-question (questions files)
   "The one of QUESTIONS that FILES go with: the one at point, or ask.
 As in the web client, a question that takes only its options takes no files."
-  (when-let* ((questions (and files (seq-remove #'t3-shell-ui-question-closed-p questions))))
+  (when-let* ((all questions) (questions (and files (seq-remove #'t3-shell-ui-question-closed-p questions))))
     (or (and (null (cdr questions)) (car questions))
         (let ((id (or t3-shell-question-override (get-text-property (point) 't3-shell-question))))
           (seq-find (lambda (question) (equal id (alist-get 'id question))) questions))
-        (let ((choices (mapcar (lambda (question) (cons (alist-get 'question question) question)) questions)))
-          (cdr (assoc (completing-read (format "%s goes with the answer to: " (t3-shell-compose-file-names files)) choices nil t)
-                      choices))))))
+        (let ((choices (t3-shell-distinct-choices
+                        (mapcar (lambda (question) (cons (alist-get 'question question) question)) questions)
+                        (lambda (question) (format "question %d" (1+ (seq-position all question #'eq)))))))
+          (or (cdr (assoc (t3-shell-read-choice (format "%s goes with the answer to: " (t3-shell-compose-file-names files)) choices)
+                          choices))
+              (user-error "Nothing chosen"))))))
 
 (defun t3-shell--send-answers (request-id answers &optional files question)
   "Send ANSWERS to REQUEST-ID, and the staged FILES with the one to QUESTION.

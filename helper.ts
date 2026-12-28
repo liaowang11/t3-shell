@@ -476,6 +476,8 @@ interface Session {
   olderCountsDirty?: boolean;
   settledPage?: SettledPageState;
   gitWrites?: Set<string>;
+  /** Questions whose answer is on its way. */
+  answering?: Set<string>;
   /** Checkouts that change branch or thread now, and those where turns are about to start: never both. */
   readonly checkouts: { readonly changing: Set<string>; readonly starting: Map<string, number> };
   /** The last send of each thread that may compact it: the next one waits for it. */
@@ -5996,6 +5998,8 @@ async function handle(method: unknown, params: Params) {
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
       const requestId = RuntimeRequestId.make(stringParam(params, "requestId"));
       const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
+      const answering = session.answering ??= new Set();
+      if (answering.has(requestId)) throw new HelperError("Your answer to this question is still on its way to T3.");
       if (method === "dismiss-question") {
         if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type !== "message") {
           throw new HelperError("This T3 question cannot be dismissed. Answer it or stop the turn if it is still live.");
@@ -6007,6 +6011,9 @@ async function handle(method: unknown, params: Params) {
       }
       const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
       if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
+      // Its files can take a while: a later answer must not overtake it.
+      answering.add(requestId);
+      using _answering = { [Symbol.dispose]() { answering.delete(requestId); } };
       const answers = new Map<string, string | string[]>();
       const typed = Object.values(params.answers ?? {}).filter((answer) => typeof answer === "string").join("\n");
       const references = await submittedThreadContext(session, typed, params.threadReferences);
