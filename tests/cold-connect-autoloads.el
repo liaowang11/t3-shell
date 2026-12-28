@@ -48,7 +48,9 @@
 ;; In another test, something may have loaded grep.el before.
 (ert-deftest t3-shell-cold-search-in-a-checkout-here ()
   (require 't3-shell-files)
-  (let ((directory (file-name-as-directory (make-temp-file "t3-cold-search" t))) asked)
+  (let* ((directory (file-name-as-directory (make-temp-file "t3-cold-search" t))) asked
+         ;; Searching remembers the project.
+         (project-list-file (expand-file-name "projects.eld" directory)) (project--list 'unset))
     (write-region "hello\n" nil (expand-file-name "a.txt" directory) nil 'silent)
     (unwind-protect
         (cl-letf (((symbol-function 't3-shell-files--checkout) #'ignore)
