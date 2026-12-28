@@ -1473,17 +1473,26 @@ redirect."
                                (lambda (_r failure)
                                  (when failure (message "T3: %s" failure))
                                  (t3-shell-compose-settle buffer composition failure)))
-      (let ((pending (mapcar (lambda (a) (alist-get 'id a)) approvals)) (failed nil))
-        (cl-labels ((next ()
-                      (if (or failed (null pending))
-                          (if failed
-                              (t3-shell-compose-settle buffer composition failed)
-                            (if (buffer-live-p buffer)
-                                (with-current-buffer buffer (t3-shell--dispatch-input session buffer composition nil))
-                              (t3-shell-compose-settle buffer composition nil)))
-                        (t3-shell-session-call session "respond" `((requestId . ,(pop pending)) (decision . "decline"))
-                                               (lambda (_r failure) (setq failed failure) (next))))))
-          (next))))))
+      (let ((pending (mapcar (lambda (a) (alist-get 'id a)) approvals)))
+        ;; Each decline can finish after the shell closed or the server changed.
+        ;; Its success does not mean the redirect itself has been delivered.
+        (cl-labels ((fail (reason)
+                      (message "T3: %s" reason)
+                      (t3-shell-compose-settle buffer composition reason))
+                    (next (_result failure)
+                      (cond
+                       (failure (fail failure))
+                       ((not (buffer-live-p buffer)) (fail "The shell closed before the prompt was sent"))
+                       (t
+                        (condition-case err
+                            (progn
+                              (t3-shell-session-check-server session)
+                              (t3-shell-requests-check-moved session)
+                              (if pending
+                                  (t3-shell-session-call session "respond" `((requestId . ,(pop pending)) (decision . "decline")) #'next)
+                                (with-current-buffer buffer (t3-shell--dispatch-input session buffer composition nil))))
+                          (user-error (fail (error-message-string err))))))))
+          (next nil nil))))))
 
 (defun t3-shell--confirm-send-model (session buffer composition stored send)
   "Refresh the catalog before replacing STORED for this send of COMPOSITION."
