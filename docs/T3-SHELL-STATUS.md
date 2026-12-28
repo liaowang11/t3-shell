@@ -75,6 +75,7 @@ projects UI (deleted at M8).
 
 ## Open items
 
+- [ ] T3 Connect without a pairing code. Sign-in and the list of machines are built and tested with local fakes (`shell-t3-connect`), never against the real relay. Connecting without a code needs a Clerk session token; the relay refuses the CLI's OAuth token at `/v1/client/dpop-token`. It needs T3's agreement or a relay change. Until then: one pairing code per machine.
 - [x] Full `run-all.sh` at 3d6f09a: 64/64 PASS (the earlier 62/2 run's `bulk-actions` and `shell-compose` failures were fixed in 21e67b7). `projects-history-main` passed; one run is no flake rate.
 - [x] Full `run-all.sh` at 99ce6ef (projects index, switcher): 68/68 PASS (67 scenarios + the read-only variant), logs not kept. `shell-projects` then passed twice more with the scoped-list and checkout-activity steps.
 - [x] Full `run-all.sh` at f5c1037 (links, recall, queue, program status): 70/70 PASS (69 scenarios + the read-only variant).
@@ -114,7 +115,7 @@ Modules build on these and do not reach into helper requests directly, except th
 | --- | --- |
 | Environments | `t3-shell-env-url`, `t3-shell-environments`, `t3-shell-connected-environments`, `t3-shell-env-by-url`, `t3-shell-env-label`, `t3-shell-env-state`, `t3-shell-read-environment` |
 | Rows (every thread on every server, no detail stream) | `t3-shell-row-list ENV` (T3's navigator order), `t3-shell-row ENV ID`, `t3-shell-all-rows` → `((ENV . ROW) ...)` in that order, `t3-shell-rows ENV` (hash id → row, unordered), `t3-shell-refresh-rows ENV &optional CALLBACK`; tested in `t3-shell-apply-rows-keeps-order-and-notifies` |
-| Row meaning | `t3-shell-row-status ROW` → `(STATUS . KIND)`; row fields: `title shelf unread attention canSnooze projectActivity location status pendingRuntimeRequest latestVisibleMessage lastError usageLimitResetAt updatedAt projectId lineage` |
+| Row meaning | `t3-shell-row-status ROW` → `(STATUS . KIND)`, `t3-shell-row-guest-p ROW` (a guest's message waits); row fields: `title shelf unread attention canSnooze projectActivity location status pendingRuntimeRequest latestVisibleMessage lastError usageLimitResetAt updatedAt projectId lineage` |
 | Projects | `t3-shell-projects ENV`, `t3-shell-project ENV ID`, `t3-shell-project-name ENV ID`, `t3-shell-project-for-directory DIRECTORY &optional ENV` → `(ENV . PROJECT)` (deepest root, first server on a tie) |
 | Row display | `t3-shell-status-glyph STATUS &optional KIND UNREAD`, `t3-shell-age TIMESTAMP &optional NOW`, `t3-shell-time VALUE` |
 | Row changes | `t3-shell-rows-changed-hook` (runs after any server's rows refresh) |

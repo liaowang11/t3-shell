@@ -55,7 +55,7 @@ T3 stays authoritative for identity, permissions, Git, provider execution and fi
 
 This checkout builds against **T3 Code v0.1.18** (`54edf6a`), as recorded in [`t3code.lock.json`](t3code.lock.json). It works with servers from v0.1.11 on; an action that needs a newer server says which version. A daily job also builds the helper against the newest stable release and nightly. The [parity ledger](docs/T3-SHELL-PARITY.md) distinguishes stock-server scenarios from unit tests and lists the desktop features that use Emacs equivalents. Older screenshots show the split sidebar layout.
 
-Use the helper from the same checkout as the Emacs package. Available operations depend on server capabilities, account permissions and tracker access. T3 Connect relay discovery remains unsupported.
+Use the helper from the same checkout as the Emacs package. Available operations depend on server capabilities, account permissions and tracker access. [T3 Connect](#t3-connect) lists your machines, but each needs one pairing code.
 
 T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper binaries for each release tag.
 
@@ -207,6 +207,22 @@ Or for bearer auth, issue a short-lived client token in another terminal on the 
 > [!WARNING]
 > Treat the token like a password. It can operate every thread on that server, not only one project. Keep HTTPS for remote servers unless you have explicitly opted in over a trusted encrypted route.
 
+#### T3 Connect
+
+If your machines are linked to a T3 Connect account, T3 Shell can list them, so you do not type their addresses:
+
+```elisp
+(setopt t3-shell-t3-connect-client-id "YOUR-CLIENT-ID")
+```
+
+There is no default client id: T3 has not said yet whether other clients may use its own. [This discussion](https://github.com/pingdotgg/t3code/discussions/67603) asks for that. `t3-shell-t3-connect-issuer` and `t3-shell-t3-connect-relay-url` name the sign-in server and the relay.
+
+In **T3 Connections**, press `s` (`M-x t3-shell-t3-connect-sign-in`) to see a code. `RET` on its line opens the page to enter it on; another device works too. Your machines are listed below the servers. `RET` connects to one that is paired; for any other it first asks for one pairing code, which you make on that machine with `t3 pair` or in T3 Code under **Settings → Sharing & access**. `M-x t3-shell-t3-connect-sign-out` forgets the sign-in; paired machines stay paired.
+
+The code is needed because T3 Connect opens a machine only for T3's own apps: its relay refuses the kind of sign-in that a program such as Emacs gets. You need it once for each machine. To connect to a machine when Emacs starts, add its address to `t3-shell-servers`.
+
+The sign-in is kept in a private file in `t3-shell-auth-directory`, beside the pairing credentials.
+
 Optional integrations (opt-in):
 
 - `(t3-shell-program-status-mode 1)` — emit OSC 7501 status reports for Rex terminals.
@@ -248,7 +264,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials after a confirmation (only paired servers are offered). |
 | `M-x t3-shell-mcp-servers` | The MCP servers that every agent on a T3 server gets, and those your agents have in their own configs. `c` adds one by command or address; `RET` signs in or out, turns one on or off, changes its address, command, variables or headers, removes it, or imports one from an agent. Secret values are read without showing them. |
 | `M-x t3-shell-access` | Who can connect to a T3 server. `c` creates a pairing link with the permissions you choose and puts it in the kill ring; the server decides how long it lasts. `RET` revokes a client or a link. Also lists the machines the server is linked to: link another by address and pairing code, unlink one, or connect Emacs to it without a code. |
-| `M-x t3-shell-connections` | Check each server, connect, retry, pair, disconnect, unpair or inspect diagnostics. A connected server shows its T3 version and a newer release; `RET` lists the row's actions, among them `Update`, which asks first because the server restarts. `n`/`p` move, `g` refreshes. `M-x t3-shell-update-server` updates the current buffer's server. |
+| `M-x t3-shell-connections` | Check each server, connect, retry, pair, disconnect, unpair or inspect diagnostics. `s` signs in to [T3 Connect](#t3-connect), whose machines are then listed too. A connected server shows its T3 version and a newer release; `RET` lists the row's actions, among them `Update`, which asks first because the server restarts. `n`/`p` move, `g` refreshes. `M-x t3-shell-update-server` updates the current buffer's server. |
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`), grouped as This turn, This thread, This pull request, This issue, Project and model, Workspace, Copy and link, and Go elsewhere. The sidebar lists bulk actions separately under Marked threads. Entries show their keys when bound here. |
 | `M-x t3-shell-git` | Review Git status on the thread’s server. `d` or `RET` shows the diff from the file at point on, `m`, `u`, `U` and `t` mark, unmark, unmark all and toggle marks as in Dired, `b` opens the pull request in the browser, `a` chooses an action. A commit message is written in a buffer: `C-c C-c` commits, `C-c C-k` cancels. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. In a folder without a repository `a` initializes Git; for a repository without a remote it can publish it: it asks for the host if there are several, the owner and name and who can see it, and confirms before it creates anything. |
 | `M-x t3-shell-review-work` | Review uncommitted changes, changes since the base branch or another branch, one commit of the branch, and the thread's pull request (`C-c C-x v`). In a diff, `n`/`p` move by hunk, `N`/`P` by file and `M-g f` to a named file, `RET` opens the changed line and `g` reads the diff again. `i` hides or shows changes of whitespace alone, `t` test files, and `B` chooses the base branch; the header says what is hidden. `c` puts a comment on the line or region, with its file, lines and diff, in the thread's draft; several comments add up, and nothing is sent until you send the draft. In Evil use `TAB`/`S-TAB` for hunks. |
@@ -479,6 +495,8 @@ At a usage limit the thread shows a card with the reset time: **Resume at reset*
 After you stop a turn, **Resume turn** below the transcript lets the agent go on where it stopped, and the queued prompts behind it follow. At an empty prompt `RET` (`C-c C-c` on the compose page) does the same while that notice shows. **Actions** has it too, also during a usage limit.
 
 After you install a skill, plugin or MCP server, `M-x t3-shell-restart-agent` makes the thread's agent read it with your next prompt. The conversation stays.
+
+When you share a thread with a guest from T3 Code, what the guest writes waits for you below the transcript, with their name and files. **Send to agent** (`M-x t3-shell-guest-send`) lets the agent read it as your next prompt; **Dismiss** (`M-x t3-shell-guest-dismiss`) drops it. Both are in **Actions**. Until you answer, the sidebar lists the thread under those that need you, as **Request**. Guest links are made and ended in T3 Code.
 
 A goal set with `/goal` shows its state, objective, tokens and time below the transcript. **Resume goal** and **Clear goal** appear where the provider takes them.
 A delegated approval names the child thread and server that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.

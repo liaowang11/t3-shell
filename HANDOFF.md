@@ -22,14 +22,16 @@ Commit on `main`. Never modify the upstream t3code checkout used for builds.
 | `t3-shell-sidebar.el`, `t3-shell-projects.el` | Thread sidebar (shelves, attention, marks, bulk, undo); project index and project management. |
 | `t3-shell-recall.el`, `t3-shell-resume.el`, `t3-shell-queue.el`, `t3-shell-stash.el`, `t3-shell-program-status.el` | Recall and reader, resume picker, queue picker, prompt stash, OSC program status. |
 | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-agent.el`, `t3-shell-sending.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, suggested prompt, notices about hidden threads, usage-limit card, the agent's goal and stopped turn, prompts on their way, diffs with comments, Actions and menus. |
+| `t3-shell-guest.el` | What the guest of a shared thread wrote, until you send or dismiss it. |
+| `t3-shell-t3-connect.el`, [t3-connect.ts](t3-connect.ts) | Sign-in to T3 Connect and the account's machines, which `t3-shell-connections.el` lists. The helper keeps the tokens; Emacs never sees them. |
 | `t3-shell-acp.el` | ACP registry sessions: list, import, delete (`i` in the project index). |
 
 Keep T3 authoritative for identity, permissions, Git, provider execution, projections, and file access. Route operations to the authenticated environment that owns the project or thread; a URL alone is not identity. Never put credentials on the command line, in diagnostic output, or in browser handoff URLs. Non-loopback endpoints require HTTPS. Do not automatically retry a mutation whose acknowledgement was lost.
 
 ## Remaining work
 
-1. T3 Connect discovery, the one external ledger row: it needs a relay account (the relay URL is fixed in stock's web build and the protocol needs Clerk, DPoP and trusted TLS). T3 Shell has no relay client yet. Everything else that once needed an account runs on local fakes: `fake-gh` + `fake-github.mjs` (GitHub over gh's unix socket), `fake-codex.mjs` (Codex app-server probe), `stub-acp.mjs` (ACP agent), two linked stock servers (delegation).
-2. [docs/T3-SHELL-STATUS.md](docs/T3-SHELL-STATUS.md) has no open items left besides T3 Connect; agents' unverified notes are in `docs/reports/`.
+1. T3 Connect without a pairing code. Sign-in and the list of machines work and are tested with local fakes (`tests/fake-t3-connect.mjs`), never against the real relay. Connecting without a code needs a Clerk session token; the relay refuses the CLI's OAuth token at `/v1/client/dpop-token`. That needs T3's agreement or a relay change, and so does a default client id ([discussion](https://github.com/pingdotgg/t3code/discussions/67603)). Until then: one pairing code per machine. Everything else that once needed an account runs on local fakes too: `fake-gh` + `fake-github.mjs` (GitHub over gh's unix socket), `fake-codex.mjs` (Codex app-server probe), `stub-acp.mjs` (ACP agent), two linked stock servers (delegation).
+2. [docs/T3-SHELL-STATUS.md](docs/T3-SHELL-STATUS.md) has no open items left besides connecting through T3 Connect without a code; agents' unverified notes are in `docs/reports/`.
 3. After any code change, run `tests/stock/run-all.sh` on the final HEAD and update the ledger.
 
 ## Moving to a new T3 Code release
