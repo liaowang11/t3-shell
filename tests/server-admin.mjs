@@ -352,3 +352,43 @@ await scenario("Settings have the web's headings and words, and only what the se
   descriptor: { ...environment, capabilities: { ...environment.capabilities, environmentName: true, fastWorktreeCheckout: true,
     worktreesDirectory: true, storageCleanup: true, storageCleanupRun: true, settledWorktreeCleanup: true } },
   settings: { idleCompaction: "onReturn", storageCleanup: { worktreeSettledAfterDays: 14 } } });
+
+const LATER = new Date(Date.now() + 50 * 3_600_000).toISOString();
+const weekly = (usedPercent) => ({ id: "week", kind: "weekly", label: "Weekly", usedPercent, resetsAt: LATER });
+const usageProviders = [
+  catalog("codex", { displayName: "Codex", auth: { status: "authenticated", email: "me@example.invalid" }, usageLimits: { checkedAt: NOW, windows: [weekly(40)],
+    resetCredits: { availableCount: 2, nextExpiresAt: LATER } } }),
+  catalog("claudeAgent", { displayName: "Claude", usageLimits: { checkedAt: NOW, windows: [], needsUsageAccess: true } })];
+const hub = { id: "hub", kind: "cliproxy", label: "Pool", checkedAt: NOW, accounts: [
+  { id: "a1", driver: "grok", email: "pool@example.invalid", plan: "Pro", usageLimits: { checkedAt: NOW, windows: [weekly(70)],
+    resetCredits: { availableCount: 1, nextCreditId: "c9" } } }] };
+const summary = { contractVersion: 6, readAt: NOW, sinceDay: "2026-12-01", untilDay: "2026-12-08", timeZone: "UTC", scanDurationMs: 1, buckets: [], sources: [],
+  accessRequests: [{ instanceId: "claudeAgent", driver: "claudeAgent", provider: "claude", paths: ["/home/me/.claude/projects"] }],
+  pricing: { status: "fresh", source: "test", fetchedAt: NOW, knownModels: 1 } };
+await scenario("Usage lists the accounts of pooled sources, spends a reset credit and allows usage access.", {
+  "server.getUsageSummary": (_, { reply }) => reply(summary),
+  subscribeServerConfig: ({ usageLimitSources }, { send }) => send(usageLimitSources
+    ? { version: 1, type: "usageLimitSourcesUpdated", payload: { sources: [hub, { id: "down", kind: "cliproxy", label: "Other", checkedAt: NOW,
+      accounts: [], error: "Connection refused" }, { id: "q", kind: "http", label: "Gateway", checkedAt: NOW, accounts: [],
+      quotaAccounts: [{ id: "k", label: "Team key", windows: [weekly(10)] }] }] } }
+    : { version: 1, type: "hostPressureUpdated" }),
+  "provider.consumeResetCredit": ({ creditId }, { reply, fail }) => creditId === "c9" ? reply({ outcome: "reset" })
+    : fail({ _tag: "ProviderSetupError", instanceId: "codex", operation: "consume-reset-credit", detail: "The provider refused the credit." }),
+  "server.updateSettings": (_, { reply }) => reply({ settings: {} }),
+}, async ({ ask, helper, calls }) => {
+  const { limits, notices } = await ask("usage", { sinceDay: "2026-12-01", untilDay: "2026-12-08" });
+  assert.deepEqual(limits.map(({ name, via, windows }) => [name, via, windows.map(({ usedPercent }) => usedPercent)]),
+    [["Codex", null, [40]], ["Claude", null, []], ["pool@example.invalid", "Pool", [70]], ["Team key", "Gateway", [10]]]);
+  assert.deepEqual(notices, ["Other: Connection refused"]);
+  const [own] = limits[0].credits;
+  assert.match(own.summary, /^2 reset credits banked · next expires in 2d/);
+  assert.match(own.description, /cannot be undone/);
+  assert.equal(own.action, "Use reset");
+  assert.equal(await ask("usage-reset", { input: limits[2].credits[0].input }), "Reset applied. Your windows have cleared.");
+  assert.deepEqual(calls.at(-1), ["provider.consumeResetCredit", { sourceId: "hub", accountId: "a1", creditId: "c9" }]);
+  assert.match((await helper.request("usage-reset", { input: own.input })).error, /refused the credit/);
+  await ask("usage-allow", { instanceId: "claudeAgent" });
+  assert.deepEqual(calls.at(-1)[1].providerInstanceMutation, { operation: "upsert", instanceId: "claudeAgent",
+    instance: { driver: "claudeAgent", usageAccess: "allowed" } });
+}, { providers: usageProviders, permissions: ["providers:manage"],
+  descriptor: { ...environment, capabilities: { ...environment.capabilities, usageLimitSources: true } } });

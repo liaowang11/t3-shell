@@ -17,6 +17,7 @@ import { crossesReleaseTrack, desktopUpdateChannelOf } from "@t3tools/shared/cli
 import type { Client } from "./helper.ts";
 import { MCP_METHODS } from "./mcp-servers.ts";
 import { ACCESS_METHODS } from "./server-access.ts";
+import { USAGE_METHODS } from "./usage-limits.ts";
 
 export interface AdminAccess {
   readonly client: Client;
@@ -133,6 +134,7 @@ export type AdminMethods = Readonly<Record<string, (access: AdminAccess, params:
 const METHODS: AdminMethods = {
   ...MCP_METHODS,
   ...ACCESS_METHODS,
+  ...USAGE_METHODS,
   async "provider-update"(access, params) {
     const instanceId = Schema.decodeUnknownSync(ProviderInstanceId)(params.instanceId);
     const provider = (await access.config()).providers.find((item) => item.instanceId === instanceId);

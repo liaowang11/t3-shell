@@ -8,6 +8,7 @@ import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
+import { usageLimits } from "./usage-limits.ts";
 import { preferencePatch, preferenceRows } from "./preferences.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
@@ -118,6 +119,7 @@ import {
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
+  ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerProvider,
   ServerProviderDelta,
   ServerProviderModel,
@@ -316,6 +318,7 @@ const shellServerConfig = ServerConfig.mapFields((fields) => ({
   providers: shellServerProviders,
 }));
 const shellServerConfigEvent = Schema.Union([
+  ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerConfigStreamSnapshotEvent.mapFields((fields) => ({ ...fields, config: shellServerConfig })),
   ServerConfigStreamProviderStatusesEvent.mapFields(({ payload, ...fields }) => ({
     ...fields,
@@ -332,7 +335,6 @@ const shellServerConfigEvent = Schema.Union([
       "settingsUpdated",
       "settingsPatched",
       "environmentThemesUpdated",
-      "usageLimitSourcesUpdated",
       "hostPressureUpdated",
       "discoveryUpdated",
       "checkStampsUpdated",
@@ -3330,7 +3332,7 @@ function scheduledView(task: ScheduledTask) {
 
 // T3 writes these for the user; they hold no code, address or token.
 const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError",
-  "ProviderMcpSignInError", "PeerLinkError"]);
+  "ProviderMcpSignInError", "PeerLinkError", "UsageLimitSourceError"]);
 
 function adminAccess(session: ConnectedSession): AdminAccess {
   return { client: session.client, origin: session.origin,
@@ -3764,14 +3766,7 @@ async function handle(method: unknown, params: Params) {
         runRpc(session, session.client[WS_METHODS.serverGetUsageSummary](input), "T3 could not read usage for this date range."),
         readServerConfig(session),
       ]);
-      const limits = config.providers.flatMap(provider => {
-        const usage = provider.usageLimits;
-        if (!usage) return [];
-        return [{ name: provider.displayName || provider.instanceId, windows: usage.windows,
-          unavailable: usage.unavailable, needsUsageAccess: "needsUsageAccess" in usage && usage.needsUsageAccess,
-          zeroSpendCap: "zeroSpendCap" in usage && usage.zeroSpendCap }];
-      });
-      return { ...summary, limits };
+      return { ...summary, ...await usageLimits(adminAccess(session), session.environmentId!, config.providers as readonly ServerProvider[]) };
     }
     case "project-settings":
     case "project-settings-preflight":
