@@ -12,6 +12,8 @@
 (defvar-local t3-shell-settings--result nil "The preferences this view shows.")
 (defvar-local t3-shell-settings--sign-ins nil
   "Alist of provider instance id to the last step of its sign-in from here.")
+(defvar-local t3-shell-settings--installs nil
+  "Alist of provider instance id to the last step of an installation that runs.")
 (defvar-local t3-shell-settings--wanted nil "The provider to show once the view has loaded.")
 
 (defun t3-shell-settings--value (value)
@@ -28,17 +30,13 @@
                              (lambda () (t3-shell-settings--insert (alist-get 'settings result))))
   (when-let* ((wanted t3-shell-settings--wanted))
     (setq t3-shell-settings--wanted nil)
-    (goto-char (point-min))
-    (when-let* ((row (text-property-search-forward 't3-shell-setting wanted
-                                                   (lambda (id row) (equal id (alist-get 'instanceId row))))))
-      (goto-char (prop-match-beginning row))
-      (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window (point))))))
+    (t3-shell-dashboard-show-at 't3-shell-setting (lambda (row) (equal wanted (alist-get 'instanceId row))))))
 
 (defun t3-shell-settings--insert (settings)
   "Insert the providers, then SETTINGS by section."
   (let (section)
     (insert (propertize (substitute-command-keys
-                         "\\<t3-shell-settings-mode-map>\\[t3-shell-settings-edit] change   \\[t3-shell-settings-refresh-provider] refresh provider   \\[t3-shell-settings-sign-in] sign in   \\[t3-shell-settings-customize] customize Emacs\n\n")
+                         "\\<t3-shell-settings-mode-map>\\[t3-shell-settings-edit] change   \\[t3-shell-settings-refresh-provider] refresh provider   \\[t3-shell-settings-sign-in] sign in   \\[t3-shell-settings-update-provider] update or install   \\[t3-shell-settings-customize] customize Emacs\n\n")
                         'face 'shadow)
             (propertize "Providers\n" 'face 'bold))
     (dolist (provider t3-shell-settings--providers)
@@ -53,6 +51,7 @@
                                            (or (alist-get 'version provider) "installed") "not installed")))
                          "  ·  ")))
         (put-text-property start (point) 't3-shell-setting provider))
+      (t3-shell-settings--insert-program provider)
       (t3-shell-settings--insert-sign-in provider)
       (when (t3-shell-truthy (alist-get 'enabled provider))
         (seq-do (lambda (failure) (t3-shell-settings--insert-mcp-failure provider failure))
@@ -232,7 +231,7 @@ A nil STATE means that the last one still holds."
 (defun t3-shell-settings--provider ()
   "The provider of the row at point."
   (let* ((row (get-text-property (point) 't3-shell-setting))
-         (id (or (alist-get 'instanceId row) (alist-get 'signIn row) (user-error "Select a provider"))))
+         (id (or (alist-get 'instanceId row) (alist-get 'signIn row) (alist-get 'program row) (user-error "Select a provider"))))
     (seq-find (lambda (provider) (equal id (alist-get 'instanceId provider))) t3-shell-settings--providers)))
 
 (defun t3-shell-settings-sign-in ()
@@ -261,6 +260,167 @@ A nil STATE means that the last one still holds."
                                (message "Signed out of %s" name)
                                (t3-shell-settings--forget-options t3-shell-dashboard--env)
                                (t3-shell-settings--refresh)))))
+
+;;;; The program of a provider
+
+(defun t3-shell-settings--program-line (provider kind text &rest buttons)
+  "Insert TEXT and BUTTONS as the row KIND below PROVIDER.
+Each button is (LABEL ACTION HELP)."
+  (let ((start (point)) (id (alist-get 'instanceId provider)))
+    (insert "       " text)
+    (pcase-dolist (`(,label ,action ,help) buttons)
+      (insert (if (eq (char-before) ?\]) " " "  ") (t3-shell-ui-button label action help)))
+    (insert "\n")
+    (put-text-property start (point) 't3-shell-setting `((key . ,(list "program" id kind)) (program . ,id)))))
+
+(defun t3-shell-settings--problem (text)
+  (propertize (concat "✗ " (t3-shell--one-line text)) 'face 't3-shell-failed))
+
+(defun t3-shell-settings--insert-program (provider)
+  "Insert what there is to do about the program of PROVIDER: update or install it."
+  (let* ((program (alist-get 'program provider)) (update (alist-get 'update program)) (install (alist-get 'install program))
+         (id (alist-get 'instanceId provider)) (step (alist-get id t3-shell-settings--installs nil nil #'equal))
+         (offer (alist-get 'offer install))
+         (run (lambda () (t3-shell-settings--update-program provider))))
+    (when update
+      (let ((failure (t3-shell-string (alist-get 'failure update))))
+        (when failure (t3-shell-settings--program-line provider 'failure (t3-shell-settings--problem failure)))
+        (if (t3-shell-truthy (alist-get 'isUpdating update))
+            (t3-shell-settings--program-line
+             provider 'update (string-join (delq nil (list "Updating…" (t3-shell-string (alist-get 'progress update)))) "  "))
+          (apply #'t3-shell-settings--program-line provider 'update
+                 (concat (propertize (alist-get 'title update) 'face 'warning)
+                         (if-let* ((detail (t3-shell-string (alist-get 'detail update)))) (concat ": " (t3-shell--one-line detail)) "")
+                         (if-let* ((footer (t3-shell-string (alist-get 'footer update)))) (concat "  " footer) ""))
+                 (unless (equal "explain" (t3-shell-get update 'does 'kind))
+                   `((,(alist-get 'label update) ,run ,(or (t3-shell-get update 'does 'command) "Update it on the server"))))))))
+    (when-let* ((restart (t3-shell-string (alist-get 'restart program))))
+      (t3-shell-settings--program-line provider 'restart (propertize (t3-shell--one-line restart) 'face 'warning)))
+    (cond
+     ((or step (t3-shell-truthy (alist-get 'running install)))
+      (t3-shell-settings--program-line
+       provider 'install
+       (if step (t3-shell-settings--install-text step) (alist-get 'status install))
+       (list "Cancel" (lambda () (t3-shell-settings--cancel-install provider)) "Stop this installation"))
+      (unless step (t3-shell-settings--watch-install provider nil)))
+     ((and install (or (t3-shell-truthy (alist-get 'failed install)) (not (t3-shell-truthy (alist-get 'installed install)))
+                       (t3-shell-truthy (alist-get 'isUpdate offer))))
+      (apply #'t3-shell-settings--program-line provider 'install
+             (if (t3-shell-truthy (alist-get 'failed install))
+                 (t3-shell-settings--problem (or (t3-shell-string (alist-get 'message install)) "The installation failed"))
+               (alist-get 'status install))
+             (when offer `((,(alist-get 'label offer) ,run ,(or (t3-shell-string (alist-get 'note offer)) "Install it on the server")))))))))
+
+(defun t3-shell-settings--install-text (step)
+  "Where the installation at STEP stands."
+  (pcase (alist-get 'phase step)
+    ("downloading" (concat "Downloading" (if-let* ((done (alist-get 'downloaded step))) (concat "  " done) "")
+                           (if-let* ((percent (alist-get 'percent step))) (format " (%d%%)" percent) "")))
+    ("extracting" "Extracting")
+    ("verifying" "Checking")
+    (_ "Starting")))
+
+(defun t3-shell-settings--watch-install (provider step)
+  "Follow the installation of PROVIDER from STEP, the last known, to its end."
+  (let ((id (alist-get 'instanceId provider)))
+    (setf (alist-get id t3-shell-settings--installs nil nil #'equal) (or step '((phase . "starting"))))
+    (t3-shell-dashboard-call
+     "provider-install" `((instanceId . ,id) (action . "wait") ,@(and step `((seen . ,(alist-get 'seen step)))))
+     (lambda (next)
+       (let ((next (or next step)))
+         (cond ((or (null next) (t3-shell-truthy (alist-get 'running next)))
+                (t3-shell-settings--watch-install provider next)
+                (t3-shell-settings--render t3-shell-settings--result))
+               (t (t3-shell-settings--install-ended provider next)))))
+     (lambda () (t3-shell-settings--install-ended provider nil)))))
+
+(defun t3-shell-settings--install-ended (provider step)
+  "Forget the installation of PROVIDER, say how it ended at STEP and read again."
+  (let ((id (alist-get 'instanceId provider)) (name (alist-get 'displayName provider)))
+    (setf (alist-get id t3-shell-settings--installs nil t #'equal) nil)
+    (pcase (alist-get 'phase step)
+      ("succeeded" (message "Installed %s" name))
+      ("cancelled" (message "Cancelled installing %s" name))
+      ("failed" (message "Could not install %s: %s" name (or (t3-shell-string (alist-get 'message step)) "it did not finish"))))
+    (setq t3-shell-settings--wanted id)
+    (t3-shell-settings--forget-options t3-shell-dashboard--env)
+    (t3-shell-settings--refresh)))
+
+(defun t3-shell-settings--cancel-install (provider)
+  "Stop the installation of PROVIDER."
+  (let ((id (alist-get 'instanceId provider)))
+    (t3-shell-dashboard-call
+     "provider-install"
+     `((instanceId . ,id) (action . "cancel")
+       (operationId . ,(or (alist-get 'operationId (alist-get id t3-shell-settings--installs nil nil #'equal))
+                           (t3-shell-get provider 'program 'install 'operationId) (user-error "This installation has only just started"))))
+     #'ignore)))
+
+(defun t3-shell-settings--update-program (provider)
+  "Do the next thing about the program of PROVIDER, once confirmed.
+Update it, copy the command that does, or install it."
+  (let* ((id (alist-get 'instanceId provider)) (name (or (alist-get 'displayName provider) id))
+         (program (alist-get 'program provider)) (update (alist-get 'update program)) (does (alist-get 'does update))
+         (offer (t3-shell-get program 'install 'offer)) (host (t3-shell-env-display-label (t3-shell-dashboard-host)))
+         (confirm (lambda (label &optional note)
+                    (unless (y-or-n-p (format "%s on %s?%s " label host (if note (concat "  " note) ""))) (user-error "Cancelled")))))
+    (cond
+     ((or (assoc id t3-shell-settings--installs) (t3-shell-truthy (alist-get 'isUpdating update))) (user-error "%s is being changed already" name))
+     ((equal "update" (alist-get 'kind does))
+      (funcall confirm (format "%s: %s" name (alist-get 'label update)))
+      (message "Updating %s…" name)
+      (t3-shell-dashboard-call "provider-update"
+                               `((instanceId . ,id) ,@(when-let* ((version (alist-get 'targetVersion does))) `((targetVersion . ,version))))
+                               (lambda (_)
+                                 (message "Updated %s" name)
+                                 (t3-shell-settings--forget-options t3-shell-dashboard--env)
+                                 (t3-shell-settings--refresh))
+                               #'t3-shell-settings--refresh 620))
+     ((equal "copy" (alist-get 'kind does))
+      (kill-new (alist-get 'command does))
+      (message "Copied: %s  (run it on %s)" (alist-get 'command does) host))
+     (offer
+      (funcall confirm (alist-get 'label offer) (t3-shell-string (alist-get 'note offer)))
+      (t3-shell-dashboard-call "provider-install" `((instanceId . ,id) (action . "start"))
+                               (lambda (step)
+                                 (t3-shell-settings--watch-install provider step)
+                                 (t3-shell-settings--render t3-shell-settings--result))))
+     (update (user-error "%s: %s" (alist-get 'title update) (or (t3-shell-string (alist-get 'detail update)) "update it on the server")))
+     (t (user-error "Nothing to update or install for %s here" name)))))
+
+(defun t3-shell-settings-update-provider ()
+  "Update or install the program of the selected provider on this server.
+Where T3 cannot do it, copy the command that does."
+  (interactive nil t3-shell-settings-mode)
+  (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
+  (t3-shell-settings--update-program (t3-shell-settings--provider)))
+
+(defun t3-shell-settings-remove-provider ()
+  "Remove the program that T3 downloaded for the selected provider."
+  (interactive nil t3-shell-settings-mode)
+  (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
+  (let* ((provider (t3-shell-settings--provider)) (name (alist-get 'displayName provider)))
+    (unless (t3-shell-truthy (t3-shell-get provider 'program 'install 'canRemove)) (user-error "T3 downloaded no program for %s" name))
+    (unless (yes-or-no-p (format "Remove the downloaded runtime of %s from %s?  Sign-in and thread history are kept. "
+                                 name (t3-shell-env-display-label (t3-shell-dashboard-host))))
+      (user-error "Cancelled"))
+    (t3-shell-dashboard-call "provider-install" `((instanceId . ,(alist-get 'instanceId provider)) (action . "remove"))
+                             (lambda (_) (message "Removed the downloaded runtime of %s" name) (t3-shell-settings--refresh)))))
+
+(defun t3-shell-settings--choices ()
+  "What `t3-shell-actions' offers for the row at point."
+  (let* ((row (get-text-property (point) 't3-shell-setting))
+         (provider (and (or (alist-get 'instanceId row) (alist-get 'signIn row) (alist-get 'program row)) (t3-shell-settings--provider)))
+         (program (alist-get 'program provider)))
+    (if (null provider) (and (alist-get 'label row) '(("Change this setting" t3-shell-settings-edit)))
+      `((,(if (t3-shell-truthy (alist-get 'enabled provider)) "Disable this provider" "Enable this provider") t3-shell-settings-toggle-provider)
+        ("Refresh this provider's status and models" t3-shell-settings-refresh-provider)
+        ,@(when-let* ((label (or (t3-shell-get program 'update 'label) (t3-shell-get program 'install 'offer 'label))))
+            `((,label t3-shell-settings-update-provider)))
+        ,@(when (t3-shell-truthy (t3-shell-get program 'install 'canRemove))
+            '(("Remove the downloaded runtime" t3-shell-settings-remove-provider)))
+        ,@(when (t3-shell-truthy (alist-get 'canSignIn provider)) '(("Sign in to this provider" t3-shell-settings-sign-in)))
+        ,@(when (t3-shell-truthy (alist-get 'canSignOut provider)) '(("Sign out of this provider" t3-shell-settings-sign-out)))))))
 
 ;;;; MCP servers
 
@@ -314,6 +474,10 @@ T3 checks them for some seconds after it starts, and says little until then."
 (defvar t3-shell-settings--subscription
   (t3-shell-subscribe-to :event "provider-banners" :on-event #'t3-shell-settings--follow)
   "What keeps the settings views up to date.")
+
+(defvar t3-shell-settings--program-subscription
+  (t3-shell-subscribe-to :event "providers-changed" :on-event #'t3-shell-settings--follow)
+  "What shows the versions and updates of the providers as they change.")
 
 (defun t3-shell-settings--read (row)
   "Read a new value for setting ROW, offering its current value as the default."
@@ -375,8 +539,9 @@ On an MCP server or provider that needs a sign-in, sign in."
   (let ((row (get-text-property (point) 't3-shell-setting)))
     (cond ((alist-get 'mcpFailure row) (t3-shell-settings--mcp-sign-in (alist-get 'mcpFailure row)))
           ;; The first button of the row is its next step.
-          ((alist-get 'signIn row)
-           (goto-char (text-property-not-all (line-beginning-position) (line-end-position) 't3-shell-action nil))
+          ((or (alist-get 'signIn row) (alist-get 'program row))
+           (goto-char (or (text-property-not-all (line-beginning-position) (line-end-position) 't3-shell-action nil)
+                          (user-error "Nothing to do here")))
            (t3-shell-ui-press))
           (t (t3-shell-settings--change)))))
 
@@ -400,12 +565,20 @@ On an MCP server or provider that needs a sign-in, sign in."
         (t3-shell-settings--request env "preference-save"
                                     `((key . ,(alist-get 'key row)) (revision . ,revision) (value . ,new)))))))
 
+(defun t3-shell-settings-toggle-provider ()
+  "Enable or disable the selected provider after confirmation."
+  (interactive nil t3-shell-settings-mode)
+  (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
+  (let ((id (alist-get 'instanceId (t3-shell-settings--provider))))
+    (t3-shell-dashboard-show-at 't3-shell-setting (lambda (row) (equal id (alist-get 'instanceId row))))
+    (t3-shell-settings--change)))
+
 (defun t3-shell-settings-refresh-provider ()
   "Ask the server to refresh the selected provider's status and models."
   (interactive nil t3-shell-settings-mode)
   (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
   (when t3-shell-settings--saving (user-error "Wait for the previous change"))
-  (let ((id (or (alist-get 'instanceId (get-text-property (point) 't3-shell-setting)) (user-error "Select a provider"))))
+  (let ((id (alist-get 'instanceId (t3-shell-settings--provider))))
     (t3-shell-settings--request (t3-shell-dashboard-host) "refresh-provider-status" `((instanceId . ,id)))))
 
 (defun t3-shell-settings-customize ()
@@ -417,6 +590,7 @@ On an MCP server or provider that needs a sign-in, sign in."
   "C-c ." #'t3-shell-actions
   "RET" #'t3-shell-settings-edit "r" #'t3-shell-settings-refresh-provider
   "C" #'t3-shell-settings-customize "s" #'t3-shell-settings-sign-in "S" #'t3-shell-settings-sign-out
+  "u" #'t3-shell-settings-update-provider
   "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
 (define-derived-mode t3-shell-settings-mode special-mode "T3 Settings"
   "Inspect providers and edit defaults on a single T3 server.
@@ -424,8 +598,9 @@ On an MCP server or provider that needs a sign-in, sign in."
 \\{t3-shell-settings-mode-map}"
   (t3-shell-wrap-lines)
   (setq-local wrap-prefix (make-string 7 ?\s)
-              t3-shell-dashboard-row-property 't3-shell-setting))
-(t3-shell--evil-panel-keys t3-shell-settings-mode-map "RET" "C" "r" "s" "S")
+              t3-shell-dashboard-row-property 't3-shell-setting
+              t3-shell-dashboard-choices-function #'t3-shell-settings--choices))
+(t3-shell--evil-panel-keys t3-shell-settings-mode-map "RET" "C" "r" "s" "S" "u")
 
 ;;;###autoload
 (defun t3-shell-settings (env &optional provider)

@@ -67,3 +67,59 @@ await scenario("A webhook's address is read only when asked for, can be renewed,
     { id: "hook", acceptAnyOutcome: true }, { id: "hook", deliveryId: "d1", acceptAnyOutcome: true }]);
   assert.match((await helper.request("webhook-url", { id: "gone" })).error, /no webhook/);
 });
+
+const catalog = (instanceId, fields = {}) => ({ instanceId, driver: instanceId, displayName: instanceId.toUpperCase(), enabled: true, installed: true,
+  version: "1.0.0", status: "ready", auth: { status: "authenticated" }, checkedAt: NOW, models: [], slashCommands: [], skills: [], ...fields });
+const behind = (canUpdate) => ({ versionAdvisory: { status: "behind_latest", currentVersion: "1.0.0", latestVersion: "2.0.0",
+  updateCommand: "npm install -g fixture@latest", canUpdate, checkedAt: NOW, message: null } });
+const install = (fields = {}) => ({ driver: "antigravity", operationId: null, phase: "idle", downloadedBytes: 0, totalBytes: 50_000_000, version: "3.0.0",
+  installedVersion: null, canRemove: false, message: null, ...fields });
+const providers = [catalog("codex", behind(true)), catalog("grok", behind(false)),
+  catalog("antigravity", { installed: false, version: null, setup: { canAuthenticate: true, canInstall: true } }), catalog("claudeAgent")];
+{
+  const permissions = ["providers:manage"];
+  let watch, state = install();
+  await scenario("A provider says that it is behind, is updated, installed, cancelled and removed.", {
+    "provider.install.subscribe": (_, { send }) => { watch = send; send(state); },
+    "provider.install.start": (_, { reply }) => reply(state = install({ phase: "downloading", operationId: "op1", downloadedBytes: 25_000_000 })),
+    "provider.install.cancel": ({ operationId }, { reply }) => { assert.equal(operationId, "op1"); reply(state = install({ phase: "cancelled" })); },
+    "provider.install.remove": (_, { reply }) => reply(state = install()),
+    "server.updateProvider": ({ provider }, { reply, fail }) => provider === "codex" ? reply({ providers })
+      : fail({ _tag: "ServerProviderUpdateError", provider, reason: "This provider does not support one-click updates." }),
+  }, async ({ ask, helper, server, calls }) => {
+    const program = async (id) => (await ask("preferences")).providers.find(({ instanceId }) => instanceId === id).program;
+    const { update } = await program("codex");
+    assert.deepEqual([update.label, update.does, update.title, update.detail],
+      ["Update to v2.0.0", { kind: "update" }, "Update available", "v1.0.0 → v2.0.0"]);
+    assert.deepEqual((await program("grok")).update.does, { kind: "copy", command: "npm install -g fixture@latest" });
+    assert.equal(await program("claudeAgent"), null);
+    assert.deepEqual((await program("antigravity")).install.offer, { isUpdate: false, label: "Install ANTIGRAVITY",
+      note: "Runs Google's installer, which may also change your shell profile." });
+
+    await ask("provider-update", { instanceId: "codex" });
+    assert.deepEqual(calls.at(-1), ["server.updateProvider", { provider: "codex", instanceId: "codex" }]);
+    assert.match((await helper.request("provider-update", { instanceId: "grok" })).error, /one-click updates/);
+
+    const started = await ask("provider-install", { instanceId: "antigravity", action: "start" });
+    assert.deepEqual([started.running, started.percent, started.operationId], [true, 50, "op1"]);
+    const waiting = ask("provider-install", { instanceId: "antigravity", action: "wait", seen: started.seen });
+    while (!calls.some(([tag], i) => tag === "provider.install.subscribe" && i > calls.findLastIndex(([name]) => name === "provider.install.start")))
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    watch(state = install({ phase: "verifying", operationId: "op1" }));
+    assert.equal((await waiting).phase, "verifying");
+    assert.equal((await ask("provider-install", { instanceId: "antigravity", action: "cancel", operationId: "op1" })).phase, "cancelled");
+    state = install({ canRemove: true, installedVersion: "3.0.0", phase: "succeeded" });
+    assert.equal((await program("antigravity")).install.canRemove, true);
+    await ask("provider-install", { instanceId: "antigravity", action: "remove" });
+    assert.equal(calls.at(-1)[0], "provider.install.remove");
+
+    const mark = helper.events.length;
+    server.config({ version: 1, type: "providerStatuses", payload: { providers: providers.map((provider) => ({ ...provider,
+      updateState: { status: "running", startedAt: NOW, finishedAt: null, message: "Installing", output: null } })) } });
+    await helper.event((event) => event.event === "providers-changed", mark);
+
+    permissions.length = 0;
+    assert.equal((await program("codex")).update.does.kind, "explain", "a session that may not manage providers is told only that one exists");
+    assert.equal((await program("antigravity")), null);
+  }, { providers, permissions });
+}

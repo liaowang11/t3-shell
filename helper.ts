@@ -5,7 +5,7 @@ import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdent
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
-import { type AdminAccess, adminRequest, isAdminMethod } from "./server-admin.ts";
+import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
@@ -341,10 +341,12 @@ const shellServerConfigEvent = Schema.Union([
 const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
 const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
 const refreshProvidersRpc = WsRpcGroup.requests.get(WS_METHODS.serverRefreshProviders);
+const updateProviderRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateProvider);
 const updateSettingsRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateSettings);
 if (getServerConfigRpc?._tag !== WS_METHODS.serverGetConfig ||
     subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig ||
     refreshProvidersRpc?._tag !== WS_METHODS.serverRefreshProviders ||
+    updateProviderRpc?._tag !== WS_METHODS.serverUpdateProvider ||
     updateSettingsRpc?._tag !== WS_METHODS.serverUpdateSettings) {
   throw new Error("The T3 RPC group is missing server configuration or provider methods.");
 }
@@ -353,6 +355,7 @@ const makeClient = RpcClient.make(WsRpcGroup
     WS_METHODS.serverGetConfig,
     WS_METHODS.subscribeServerConfig,
     WS_METHODS.serverRefreshProviders,
+    WS_METHODS.serverUpdateProvider,
     WS_METHODS.serverUpdateSettings,
   )
   .add(
@@ -361,6 +364,7 @@ const makeClient = RpcClient.make(WsRpcGroup
       RpcSchema.Stream(shellServerConfigEvent, subscribeServerConfigRpc.successSchema.error),
     ),
     refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
+    updateProviderRpc.setSuccess(shellProviderUpdatedPayload),
     updateSettingsRpc.setSuccess(ServerSettings.mapFields(({ projectSettingsOverrides }) => ({ projectSettingsOverrides }))),
   ));
 export type Client = Effect.Success<typeof makeClient>;
@@ -1048,6 +1052,7 @@ function runSocket(session: Session, url: string) {
     session.client = guardClient(client, missingMethods(session.serverVersion ?? ""),
       (name) => new HelperError(missingMessage(name, session.serverVersion ?? ""), "unsupported"));
     let banners: ReadonlyArray<NonNullable<ReturnType<typeof providerBanner>>> = [];
+    let programs: string | undefined;
     yield* client[WS_METHODS.subscribeServerConfig]({ workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true }).pipe(
       Stream.runForEach((event) => Effect.sync(() => {
         if (event.type === "snapshot") {
@@ -1066,6 +1071,10 @@ function runSocket(session: Session, url: string) {
         const providers = event.type === "snapshot" ? event.config.providers
           : event.type === "providerStatuses" ? event.payload.providers : undefined;
         if (providers === undefined) return;
+        const versions = JSON.stringify(providers.map(({ instanceId, installed, version, versionAdvisory, updateState }) =>
+          [instanceId, installed, version, versionAdvisory?.latestVersion, updateState?.status, updateState?.message]));
+        if (programs !== undefined && programs !== versions && active === session) emit({ event: "providers-changed" });
+        programs = versions;
         const next = providers.map(providerBanner).filter((banner) => banner !== null);
         if (isDeepStrictEqual(banners, next)) return;
         banners = next;
@@ -3350,12 +3359,18 @@ function scheduledView(task: ScheduledTask) {
     threadId: task.threadId, webhook: webhook !== undefined, edit: JSON.stringify(editable) };
 }
 
+// T3 writes these for the user; they hold no code, address or token.
+const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError"]);
+
 function adminAccess(session: ConnectedSession): AdminAccess {
   return { client: session.client, origin: session.origin,
+    auth: () => readAuthSession(session),
+    providers: async () => (await readServerConfig(session)).providers as readonly ServerProvider[],
     tasks: async () => (await scheduledTasks(session)).tasks,
     run: (request, failure, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }).catch((error: unknown) => {
       if (error instanceof HelperError) throw error;
-      throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This session lacks permission for this." : failure);
+      throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This session lacks permission for this."
+        : typeof tag(error) === "string" && WRITTEN_ERRORS.has(tag(error) as string) && error instanceof Error && error.message ? error.message : failure);
     }),
     error: (text) => new HelperError(text) };
 }
@@ -3502,7 +3517,9 @@ async function handle(method: unknown, params: Params) {
       const config = await readServerConfig(session);
       const settings = preferenceRows(config, session.threadGroups === true);
       const places = modelPlaces(config.settings, config.providers as readonly ServerProvider[]);
-      if (method === "preferences") return {
+      if (method === "preferences") {
+        const programs = await providerPrograms(adminAccess(session), config.providers as readonly ServerProvider[], config.settings.providerInstances);
+        return {
         settings,
         providers: config.providers.map(provider => ({
           instanceId: provider.instanceId, displayName: provider.displayName, enabled: provider.enabled,
@@ -3514,8 +3531,10 @@ async function handle(method: unknown, params: Params) {
           canSignOut: provider.auth.status === "authenticated" && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true,
           // These are checked with a stored key, so nobody "signs in".
           usesKey: provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform",
+          program: programs.get(provider.instanceId),
         })),
-      };
+        };
+      }
       const auth = await readAuthSession(session);
       const failure = "T3 did not confirm the change. Refresh settings before retrying.";
       if (method === "provider-enable") {

@@ -977,6 +977,7 @@ Its thread was deleted."
          (setf (t3-shell-session-setup session) (alist-get 'setup frame))
          (t3-shell--emit "worktree-setup" session))))
     ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
+    ("providers-changed" (t3-shell--emit "providers-changed" nil (list :env env)))
     ("provider-banners"
      (let ((banners (alist-get 'banners frame)))
        (puthash (t3-shell-env-url env) banners t3-shell--provider-banners)
