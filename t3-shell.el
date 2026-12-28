@@ -1086,7 +1086,10 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                                                         (string-join
                                                          (append (list (funcall cut (concat server " · " project) prefix))
                                                                  (unless (memq 'no-checkout drop)
-                                                                   (list (funcall cut checkout (and (memq 'checkout drop) 16)))))
+                                                                   ;; Its base is the first part of a new worktree to go.
+                                                                   (list (if (memq 'checkout drop)
+                                                                             (funcall cut (car (split-string checkout " from ")) 16)
+                                                                           checkout))))
                                                          " · ")))
                                               place)))
                          (where (and where (not (string-empty-p where))

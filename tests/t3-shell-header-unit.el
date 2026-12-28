@@ -369,6 +369,15 @@ With DRAFT non-nil the session is an unsent draft with the same settings."
       (should (string-search "⑂ new worktree" header))
       (should-not (string-search "Full access" header)))))
 
+(ert-deftest t3-shell-header-of-a-half-width-draft-says-new-worktree ()
+  (let ((parts '(:head " Compose ➤ " :to "To: " :place ("stock" "notes-app" "⑂ new worktree from main") :movable t
+                 :title "" :status "  ○ new" :settings ((model . "Opus 5.6 Medium") (access . "Full access")))))
+    (dolist (width '(74 75 76 80))
+      (let ((header (substring-no-properties (t3-shell--header-layout width parts))))
+        (should (<= (string-width header) width))
+        (should (string-search "notes-app · ⑂ new worktree ➤ Opus" header))))
+    (should (string-search "⑂ new worktree from main" (t3-shell--header-layout nil parts)))))
+
 (ert-deftest t3-shell-header-of-a-draft-cuts-a-long-project-first ()
   (t3-header-test--with-shell t
     (setf (t3-shell-session-draft session)
