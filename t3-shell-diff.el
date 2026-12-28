@@ -286,6 +286,8 @@ buffer.  Start at PATH's changes, if given.  MORE is added to
                                                       (cdr (assoc path t3-shell-diff-files)))))
                                  (goto-char start)
                                  (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window start))))
+                             (when (and failure (not callback) (= (point-min) (point-max)))
+                               (message "T3: %s" failure))
                              (when callback
                                (when (and failure (= (point-min) (point-max))) (kill-buffer buffer))
                                (funcall callback (and (not failure) buffer) failure)))))
