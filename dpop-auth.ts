@@ -30,7 +30,6 @@ export type DpopAuthErrorCode =
   | "auth"
   | "re-pair"
   | "unpaired"
-  | "env_mismatch"
   | "clock_skew"
   | "unsupported_server";
 
@@ -130,7 +129,6 @@ export function signDpopProof(input: {
   readonly method: string;
   readonly url: string;
   readonly accessToken?: string;
-  readonly nowMs?: number;
   readonly jti?: string;
 }): string {
   const htu = normalizeDpopHtu(input.url);
@@ -148,7 +146,7 @@ export function signDpopProof(input: {
     htm: input.method.toUpperCase(),
     htu,
     jti: input.jti ?? randomUUID(),
-    iat: Math.floor((input.nowMs ?? Date.now()) / 1000),
+    iat: Math.floor(Date.now() / 1000),
     ...(input.accessToken ? { ath: computeAccessTokenHash(input.accessToken) } : {}),
   });
   // T3's verifier expects IEEE P1363 raw 64-byte r||s ECDSA signatures, not DER.
@@ -166,7 +164,6 @@ export function createWsUpgradeDpopProof(input: {
   readonly publicJwk: DpopPublicJwk;
   readonly wsUrl: URL;
   readonly wsTicket: string;
-  readonly nowMs?: number;
 }): string {
   const protocol =
     input.wsUrl.protocol === "wss:"
@@ -182,7 +179,6 @@ export function createWsUpgradeDpopProof(input: {
     method: "GET",
     url: htuUrl,
     accessToken: input.wsTicket,
-    ...(input.nowMs !== undefined ? { nowMs: input.nowMs } : {}),
   });
 }
 

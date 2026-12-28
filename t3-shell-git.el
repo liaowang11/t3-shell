@@ -266,6 +266,7 @@ FAILURE is its error, if any; COMMITTED says it committed the marked files."
 
 (defvar-keymap t3-shell-git-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "m" #'t3-shell-git-mark "u" #'t3-shell-git-unmark "U" #'t3-shell-git-unmark-all
   "t" #'t3-shell-git-toggle-marks "d" #'t3-shell-git-diff "RET" #'t3-shell-git-diff
   "a" #'t3-shell-git-action "b" #'t3-shell-git-open-pr
@@ -291,9 +292,7 @@ FAILURE is its error, if any; COMMITTED says it committed the marked files."
          (id (or (t3-shell-session-thread-id session) (user-error "Open a thread first")))
          (cwd (or (t3-shell--context-workspace session) (user-error "No checkout for this thread")))
          (target `((threadId . ,id) (checkout . ,cwd))))
-    (unless (and (t3-shell-env-ready-p env) (t3-shell-session-env-id session)
-                 (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
-      (user-error "Reconnect to the thread's original server"))
+    (t3-shell-session-check-server session)
     (t3-shell-dashboard-open env (t3-shell-git--title env session target) #'t3-shell-git-mode #'t3-shell-git--refresh)
     (unless (and (eq session t3-shell-git--session) (equal target t3-shell-git--target))
       (setq t3-shell-git--session session t3-shell-git--target target t3-shell-git--marked nil

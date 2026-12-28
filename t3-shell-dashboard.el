@@ -13,9 +13,9 @@
 (defun t3-shell-dashboard-host ()
   "Return the original connected host, rejecting an environment replacement."
   (unless t3-shell-dashboard--env (user-error "Not in a T3 dashboard"))
-  (unless (and (t3-shell-env-ready-p t3-shell-dashboard--env)
-               (equal t3-shell-dashboard--id (t3-shell-env-id t3-shell-dashboard--env)))
-    (user-error "Reconnect %s or reopen this view" (t3-shell-env-display-label t3-shell-dashboard--env t)))
+  (unless (t3-shell-env-ready-p t3-shell-dashboard--env) (t3-shell-not-connected t3-shell-dashboard--env))
+  (unless (equal t3-shell-dashboard--id (t3-shell-env-id t3-shell-dashboard--env))
+    (user-error "A different T3 server now answers at %s.  Open this view again" (t3-shell-env-url t3-shell-dashboard--env)))
   t3-shell-dashboard--env)
 
 (defun t3-shell-dashboard--context-env ()

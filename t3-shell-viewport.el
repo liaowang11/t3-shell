@@ -154,10 +154,10 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
        ;; A draft sent elsewhere runs in another checkout.
        (setq default-directory (buffer-local-value 'default-directory t3-shell-viewport--shell)))
      (force-mode-line-update))
-    ("projection"
+    ((or "projection" "worktree-setup")
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
     ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked"
-         "item-detail" "provider-banners" "notices-changed" "shelf-changed")
+         "item-detail" "provider-banners" "notices-changed" "shelf-changed" "branch-changed")
      (when (derived-mode-p 't3-shell-viewport-view-mode)
        (t3-shell-viewport--render))
      (force-mode-line-update))))
@@ -1079,7 +1079,7 @@ With mouse EVENT, run the button at the click."
      (t3-shell-stash . "Stash the draft or restore a stashed one")
      (t3-shell-viewport-compose-previous-input . "Previous prompt; the draft is kept")
      (t3-shell-viewport-compose-next-input . "Next prompt, back to the draft")
-     (t3-shell-viewport-compose-recall . "Search earlier prompts")
+     (t3-shell-recall-input . "Search earlier prompts")
      (t3-shell-viewport-previous-page . "Back to reading; the draft is kept")
      (t3-shell-attach-file . "Attach a file")
      (t3-shell-paste-image . "Paste an image")
@@ -1170,7 +1170,10 @@ While the agent works, name what each submit key does: steer or queue."
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
                   `((t3-shell-viewport-compose-submit
-                     . ,(or request (if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit")))))))
+                     . ,(or request
+                            (cond ((t3-shell-viewport--fresh-p) "submit to a fresh session")
+                                  ((t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session) "resume the stopped turn")
+                                  (t "submit"))))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
                                               (append specs '((t3-shell-viewport-compose-cancel . "cancel")))))))
@@ -1187,7 +1190,8 @@ While the agent works, name what each submit key does: steer or queue."
     (define-key map (kbd "C-c C-p") #'t3-shell-viewport-previous-page)
     (define-key map (kbd "M-p") #'t3-shell-viewport-compose-previous-input)
     (define-key map (kbd "M-n") #'t3-shell-viewport-compose-next-input)
-    (define-key map (kbd "M-r") #'t3-shell-viewport-compose-recall)
+    (define-key map (kbd "M-r") #'t3-shell-recall-input)
+    (define-key map (kbd "C-c M-y") #'t3-shell-links-yank)
     (define-key map (kbd "C-c C-o") #'t3-shell-viewport-toggle)
     (define-key map (kbd "C-c C-v") #'t3-shell-set-model)
     (define-key map (kbd "C-c C-t") #'t3-shell-set-effort)
@@ -1356,7 +1360,10 @@ The draft is the parked one and what the shell's prompt holds."
 (defun t3-shell-viewport-compose-submit ()
   "Submit with the primary key action, as RET at the shell prompt."
   (interactive (t3-shell-viewport--ensure-compose) t3-shell-viewport-compose-mode)
-  (t3-shell-viewport--submit-key nil))
+  (if (not (t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session))
+      (t3-shell-viewport--submit-key nil)
+    (t3-shell-resume-turn)
+    (t3-shell-viewport--enter-view 'remembered)))
 
 (defun t3-shell-viewport-compose-alternate-submit ()
   "Submit with the alternate key action, as M-RET in the shell."
@@ -1506,27 +1513,6 @@ On an empty page, take the suggested next prompt shown there."
   (unless (and (= n 1) (t3-shell-suggest-accept))
     (t3-shell-viewport-compose-previous-input (- n))))
 
-(defun t3-shell-viewport-compose-recall ()
-  "Search this thread's prompts and put the one chosen in the draft.
-The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
-  (interactive nil t3-shell-viewport-compose-mode)
-  (t3-shell-viewport--ensure-compose)
-  (let* ((items (t3-shell-compose-prompt-history t3-shell-viewport--session))
-         (_ (unless items (user-error "No earlier prompts")))
-         (candidates (cl-loop for text in items for i from 0
-                              collect (cons (concat (t3-shell--one-line text)
-                                                    (propertize (format " #%d" i) 'invisible t))
-                                            i)))
-         (table (lambda (string predicate action)
-                  (if (eq action 'metadata)
-                      '(metadata (category . t3-shell-prompt)
-                                 (display-sort-function . identity) (cycle-sort-function . identity))
-                    (complete-with-action action candidates string predicate))))
-         (index (cdr (assoc (completing-read "Search prompts: " table nil t) candidates))))
-    (unless index (user-error "No prompt chosen"))
-    (let ((history (t3-shell-compose--history-start t3-shell-viewport--session)))
-      (t3-shell-compose--history-show (plist-put history :items items) index))))
-
 ;;;; Following up from the minibuffer
 
 (defvar t3-shell-viewport--follow-up-history nil
@@ -1587,6 +1573,7 @@ is.  A refusal restores TEXT to an empty draft or saves it separately."
 
 ;;;; Shell commands, run from the viewport
 
+(define-obsolete-function-alias 't3-shell-viewport-compose-recall #'t3-shell-recall-input "0.4.0")
 (define-obsolete-function-alias 't3-shell-viewport-queue #'t3-shell-queue "0.4.0")
 (define-obsolete-function-alias 't3-shell-viewport-review-work #'t3-shell-review-work "0.4.0")
 

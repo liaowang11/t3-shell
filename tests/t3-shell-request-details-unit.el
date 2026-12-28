@@ -130,6 +130,17 @@
               ;; Back at the prompt, as after answering on the card.
               (should (= (point-max) (window-point)))
               (should-not (buffer-live-p view))
+              ;; The process is gone: say so, and offer no answer.
+              (setf (alist-get 'responseCapability (car (alist-get 'runtimeRequests (t3-shell-session-projection session))))
+                    '((type . "not_resumable")))
+              (goto-char (point-min))
+              (while (not (equal "rq1" (get-text-property (point) 't3-shell-request))) (forward-line 1))
+              (with-current-buffer (window-buffer (t3-shell-view-request "rq1"))
+                (should (string-search "Provider process is gone" (t3-shell-requests--view-header)))
+                (should-error (call-interactively (key-binding "y")) :type 'user-error)
+                (should (= 1 (length answered)))
+                (quit-window))
+              (switch-to-buffer shell)
               ;; Answered meanwhile: say so, and do not answer twice.
               (goto-char (point-min))
               (while (not (equal "rq1" (get-text-property (point) 't3-shell-request))) (forward-line 1))

@@ -120,5 +120,13 @@
       (with-temp-buffer
         (should (string-search "Usage limit" (or (cdr (assoc "limit" (t3-shell--status-blocks session))) "")))))))
 
+(ert-deftest t3-shell-limit-clock-dates-far-times ()
+  (cl-flet ((stamp (days) (format-time-string "%FT%TZ" (time-add nil (* 86400 days)) t))
+            (text (format days) (format-time-string format (time-add nil (* 86400 days)))))
+    (should (string-prefix-p (text "%a %H:" 3) (t3-shell-limit--clock (stamp 3))))
+    ;; A weekday a week away would read as one of the coming days.
+    (should (string-prefix-p (text "%F %H:" 6.5) (t3-shell-limit--clock (stamp 6.5))))
+    (should (string-prefix-p (text "%F %H:" 30) (t3-shell-limit--clock (stamp 30))))))
+
 (provide 't3-shell-limit-unit)
 ;;; t3-shell-limit-unit.el ends here

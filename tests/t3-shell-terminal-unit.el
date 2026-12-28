@@ -287,6 +287,27 @@
   (should (equal '(1000 . 1) (t3-shell-terminal--clamp-size '(5000 . 0))))
   (should (equal '(80 . 24) (t3-shell-terminal--clamp-size nil))))
 
+;; Typed text that did not arrive must not vanish without a word, nor tell it for every key.
+(ert-deftest t3-shell-terminal-lost-input-is-told-once-in-a-row ()
+  (pcase-let* ((`(,env . ,_session) (t3-terminal-test--session "th-1"))
+               (state (t3-shell-terminal--make-state :env env :thread-id "th-1" :terminal-id "term-1"))
+               (failure "No such terminal") (said nil))
+    (cl-letf (((symbol-function 't3-shell-request)
+               (lambda (_env _method _params callback &rest _) (funcall callback nil failure)))
+              ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+      (t3-shell-terminal--send-bytes state "l")
+      (t3-shell-terminal--send-bytes state "s")
+      (should (equal '("T3: No such terminal.  What you typed in the terminal was not sent") said))
+      (setq failure nil)
+      (t3-shell-terminal--send-bytes state "l")
+      (should (= 1 (length said)))
+      (setq failure "No such terminal")
+      ;; The terminal program's own replies are not what the user typed.
+      (let ((t3-shell-terminal--in-vt-output t)) (t3-shell-terminal--send-bytes state "\e[0n"))
+      (should (= 1 (length said)))
+      (t3-shell-terminal--send-bytes state "s")
+      (should (= 2 (length said))))))
+
 ;; Keys typed into an ended terminal, or while the server is away, must not reach the PTY;
 ;; a live one gets them as UTF-8 bytes.
 (ert-deftest t3-shell-terminal-keys-reach-only-a-live-connected-terminal ()

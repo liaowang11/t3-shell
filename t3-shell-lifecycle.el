@@ -33,6 +33,11 @@
 (declare-function t3-shell--json-selection "t3-shell")
 (declare-function t3-shell--rename "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell-workspace-choose-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace-create-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace--check-still "t3-shell-workspace")
+(declare-function t3-shell-workspace-move-to-project "t3-shell-workspace")
+(declare-function t3-shell-workspace--row "t3-shell-workspace")
 (declare-function t3-shell-retarget-draft "t3-shell")
 (declare-function t3-shell-read-checkout "t3-shell")
 (declare-function t3-shell-checkouts "t3-shell")
@@ -60,6 +65,8 @@
 
 (declare-function t3-shell-links-copy-thread-link "t3-shell-links")
 (declare-function t3-shell-links--input-chips "t3-shell-links")
+(declare-function t3-shell-viewport-buffer "t3-shell-viewport")
+(declare-function t3-shell-viewport--enter-compose "t3-shell-viewport")
 (defun t3-shell-lifecycle--session ()
   "This shell's or viewport's session; signal a `user-error' elsewhere."
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
@@ -127,19 +134,36 @@ The shell is on SESSION's environment."
                            (sourceItemId . ,(alist-get 'sourceItemId row)))
                          (t3-shell-lifecycle--open-result session)))
 
+(defun t3-shell-lifecycle--take-selection ()
+  "Deactivate the region of the selected window and return its text, or nil.
+A viewport runs commands in its shell, so the current buffer is not enough.
+Selected prompt text does not count."
+  (with-current-buffer (window-buffer)
+    (when (and (use-region-p)
+               (or (null t3-shell--input-start) (< (region-beginning) t3-shell--input-start)))
+      (prog1 (string-trim (buffer-substring-no-properties (region-beginning) (region-end)))
+        (deactivate-mark)))))
+
 (defun t3-shell-side-chat (&optional text)
   "Ask a side question about this thread in a new side-chat shell.
-With TEXT, send it at once; interactively, open an unsent side-chat draft."
+With TEXT, send it at once; interactively, open an unsent side-chat draft,
+which quotes the selected text."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((session (t3-shell-lifecycle--live-session)))
     (when-let* ((reason (t3-shell-lifecycle-side-refusal session))) (user-error "Side chat not started: %s" reason))
     (if text
         (t3-shell-session-call session "side-chat-create" `((text . ,text)) (t3-shell-lifecycle--open-result session))
-      (pcase-let ((`(,model ,runtime ,interaction) (t3-shell--settings session)))
-        (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
-                      (list :side-parent (t3-shell-session-thread-id session)
-                            :model-selection model :runtime-mode runtime :interaction-mode interaction)
-                      t)))))
+      (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
+                   (selection (t3-shell-lifecycle--take-selection))
+                   (shell (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
+                                        (list :side-parent (t3-shell-session-thread-id session)
+                                              :model-selection model :runtime-mode runtime
+                                              :interaction-mode interaction))))
+        (when (t3-shell-string selection)
+          (with-current-buffer shell
+            (t3-shell--set-input (concat (replace-regexp-in-string "^" "> " selection) "\n\n"))))
+        (t3-shell--display-buffer shell)
+        shell))))
 
 (defun t3-shell-lifecycle-side-refusal (session)
   "Why SESSION cannot start a side chat now, or nil.
@@ -540,12 +564,15 @@ and response chips retain the original references for permission checks on send.
 
 (defun t3-shell-rewind-at-point ()
   "Rewind the thread to before the prompt at point.
-Put that prompt back in the input. Asks whether to keep the workspace files or
-restore the recorded checkpoint."
+Put that prompt back in the input, which for a viewport is its compose page.
+Asks whether to keep the workspace files or restore the recorded checkpoint."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
-         ;; The prompt returns to the shell's input, even from a viewport.
+         ;; The prompt returns to the shell's input first, even from a viewport.
          (buffer (t3-shell-session-buffer session))
+         (viewport (cond ((derived-mode-p 't3-shell-viewport-view-mode) (current-buffer))
+                         ;; Its keys run this in the shell, with the page's row.
+                         (t3-shell-row-override (t3-shell-viewport-buffer buffer t))))
          (row (t3-shell-row-at-point))
          (params `((sourceItemId . ,(alist-get 'sourceItemId row)))))
     (unless (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id session))
@@ -573,9 +600,12 @@ restore the recorded checkpoint."
                                           " Files stay as they are."))
                                 (if worktree (list "Cancel" keep restore) (list "Cancel" keep)) nil t nil nil "Cancel")))
                   (when (member choice (list keep restore))
-                    (t3-shell-lifecycle--rewind session params plan (equal choice restore)))))))))))))
+                    (t3-shell-lifecycle--rewind session params plan (equal choice restore) viewport))))))))))))
 
-(defun t3-shell-lifecycle--rewind (session params plan restore)
+(defun t3-shell-lifecycle--rewind (session params plan restore &optional viewport)
+  "Rewind SESSION to before the prompt of PARAMS and PLAN, and recover that prompt.
+RESTORE also restores its files.  VIEWPORT, when it still shows the transcript
+at the end, then shows the prompt on its compose page."
   (let* ((buffer (t3-shell-session-buffer session))
          (directory (t3-shell-compose--temp-dir-for "rewind-")))
     (t3-shell-lifecycle-check-rewind)
@@ -621,7 +651,13 @@ restore the recorded checkpoint."
                      (let* ((t3-shell-request-timeout (max 165 t3-shell-request-timeout))
                             (done (lambda (result error)
                                     (when (buffer-live-p buffer)
-                                      (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil)))
+                                      (with-current-buffer buffer (setq t3-shell-lifecycle--rewind-pending nil))
+                                      (when (buffer-live-p viewport)
+                                        (with-current-buffer viewport
+                                          (when (derived-mode-p 't3-shell-viewport-view-mode)
+                                            (t3-shell-viewport--enter-compose)
+                                            (dolist (window (get-buffer-window-list nil nil t))
+                                              (set-window-point window (point)))))))
                                     (if error
                                         (message "T3: %s. Prompt recovered. Inspect the thread before retrying." (string-remove-suffix "." error))
                                       (message "%s"
@@ -696,6 +732,7 @@ Use the same base as the helper's launch when the project prefers worktrees."
 
 (defun t3-shell-new-scratch (env)
   "Open a new draft on ENV with no project; T3 gives it a scratch workspace."
+  (declare (obsolete t3-shell-new-thread "0.4.0"))
   (interactive (list (t3-shell-read-context-environment "Scratch thread on: " current-prefix-arg t)))
   (t3-shell-new env nil nil t))
 
@@ -734,7 +771,7 @@ shown.  Start at PATH's changes, if given."
                    (format "Recorded changes · turn %s · %s" (alist-get 'toTurnCount result)
                            (pcase (t3-shell-diff-count patch)
                              (0 "no changes") (1 "1 changed file") (n (format "%d changed files" n))))
-                   failure)))))
+                   failure (alist-get 'folder result))))))
    callback path))
 
 ;;;; Plan export
@@ -856,10 +893,8 @@ It runs in the thread's checkout or worktree."
 
 (defun t3-shell-lifecycle--draft-session (&optional before)
   "The draft whose checkout can change, still at BEFORE if given."
-  (let* ((session (t3-shell-lifecycle--movable-draft before))
-         (env (t3-shell-session-env session)))
-    (unless (and (t3-shell-env-ready-p env) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
-      (user-error "Reconnect to the draft's original server first"))
+  (let ((session (t3-shell-lifecycle--movable-draft before)))
+    (t3-shell-session-check-server session)
     (unless (plist-get (t3-shell-session-draft session) :project-id) (user-error "This draft has no project"))
     session))
 
@@ -925,12 +960,18 @@ DONE receives (NAME FAILURE)."
          (funcall done name nil))))))
 
 (defun t3-shell-set-checkout (&optional callback)
-  "Choose where this unsent draft runs, from one list; nothing is sent.
+  "Choose where this draft or thread runs, from one list; nothing is sent.
 The list holds the project checkout on its current branch, a new worktree,
 which asks for its base branch, a new branch, which asks for its name, and
 every branch: that one is checked out, or used from the worktree that has
-it.  CALLBACK, when given, receives (BRANCH FAILURE)."
+it.  A started thread has only the branches: it changes worktrees between
+turns.  CALLBACK, when given, receives (BRANCH FAILURE)."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (if (t3-shell-session-thread-id (t3-shell-current-session)) (t3-shell-workspace-choose-branch callback)
+    (t3-shell-lifecycle--set-draft-checkout callback)))
+
+(defun t3-shell-lifecycle--set-draft-checkout (callback)
+  "Choose where this unsent draft runs; CALLBACK as in `t3-shell-set-checkout'."
   (let* ((session (t3-shell-lifecycle--draft-session))
          (env (t3-shell-session-env session))
          (project (plist-get (t3-shell-session-draft session) :project-id))
@@ -985,16 +1026,23 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
     session))
 
 (defun t3-shell-lifecycle--read-branch ()
-  "Read a new branch name for this draft, refusing once the draft has moved."
-  (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
-    (prog1 (read-string "New branch: ")
-      (t3-shell-lifecycle--draft-session before))))
+  "Read a new branch name, refusing once a draft has moved."
+  (if (t3-shell-session-thread-id (t3-shell-current-session))
+      (progn (t3-shell-workspace--check-still (t3-shell-current-session)) (read-string "New branch: "))
+    (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
+      (prog1 (read-string "New branch: ")
+        (t3-shell-lifecycle--draft-session before)))))
 
 (defun t3-shell-create-branch (name &optional callback)
-  "Create branch NAME in the draft's checkout and switch to it; nothing is sent.
+  "Create branch NAME in this checkout and switch to it; nothing is sent.
 CALLBACK, when given, receives (REF FAILURE)."
   (interactive (list (t3-shell-lifecycle--read-branch))
                t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (if (t3-shell-session-thread-id (t3-shell-current-session)) (t3-shell-workspace-create-branch name callback)
+    (t3-shell-lifecycle--create-draft-branch name callback)))
+
+(defun t3-shell-lifecycle--create-draft-branch (name callback)
+  "Give this draft branch NAME; CALLBACK as in `t3-shell-create-branch'."
   (let* ((session (t3-shell-lifecycle--branchable-draft))
          (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
          (path (alist-get 'worktreePath strategy)))
@@ -1030,7 +1078,7 @@ worktree and a planned new worktree with the worktree glyph."
   (let* ((session (t3-shell-current-session))
          (shell (t3-shell-session-buffer session)))
     (when (t3-shell-session-thread-id session)
-      (user-error "This thread has started and stays in its checkout.  Start a new thread to work elsewhere"))
+      (user-error "This draft has started"))
     (when (plist-get (t3-shell-session-draft session) :side-parent)
       (user-error "A side chat runs in its parent's checkout"))
     (unless (buffer-live-p shell) (user-error "This draft's shell is closed"))
@@ -1089,12 +1137,20 @@ They are in its shell, on its compose page or parked behind its view page."
                ""))))
 
 (defun t3-shell-set-destination ()
-  "Choose the project this unsent draft goes to, on any connected server.
-\"No project\" gives it a scratch workspace.  The typed prompt, its mentions
-and staged files stay, and models are reloaded for a new project.  In a new
-project the draft uses that project's default; \\[t3-shell-set-checkout]
-changes that.  Nothing is sent."
+  "Choose the project this draft or thread belongs to; nothing is sent.
+A draft can go to any connected server; a started thread stays on its own.
+\"No project\" gives it a scratch workspace.  The typed prompt,
+its mentions and staged files stay, and models are reloaded for a new
+project.  In a new project a draft uses that project's default checkout;
+\\[t3-shell-set-checkout] changes that."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let ((session (t3-shell-current-session)))
+    (if (t3-shell-session-thread-id session)
+        (t3-shell-workspace-move-to-project (t3-shell-session-check-server session) (t3-shell-workspace--row session))
+      (t3-shell-lifecycle--set-draft-destination))))
+
+(defun t3-shell-lifecycle--set-draft-destination ()
+  "Choose the project this unsent draft goes to, on any connected server."
   (let* ((session (t3-shell-lifecycle--movable-draft))
          (draft (t3-shell-session-draft session))
          (here (t3-shell--session-checkout t))
@@ -1121,7 +1177,7 @@ Shell rows leave the archive out, so this reads it from T3."
   "Pick one of ENV's archived threads (in PROJECT-ID when given) and open it.
 \\[t3-shell-unarchive] in its shell unarchives it.  Interactively, ENV is the
 current buffer's server when it has one; with a prefix argument, choose it."
-  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t) nil))
+  (interactive (list (t3-shell-read-context-environment "Archived threads on: " current-prefix-arg t) nil))
   (let* ((server (t3-shell-env-id env))
          (rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
          (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)

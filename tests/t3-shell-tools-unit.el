@@ -87,7 +87,8 @@
                                           :projection `((thread (worktreePath . ,root) (projectId . "p")))))
          (t3-shell--projects (make-hash-table :test #'equal))
          (process-environment (cons "T3CODE_WORKTREE_PATH=/stale/inherited" process-environment))
-         (script '((name . "where") (command . "printf '%s|%s' \"$T3CODE_PROJECT_ROOT\" \"${T3CODE_WORKTREE_PATH-unset}\" > paths")))
+         ;; It runs in the user's shell, as in stock, so use no shell's own syntax.
+         (script '((name . "where") (command . "env > paths")))
          buffer)
     (unwind-protect
         (save-window-excursion
@@ -102,7 +103,8 @@
             (while (and process (process-live-p process)) (accept-process-output process 0.05)))
           (with-temp-buffer
             (insert-file-contents (expand-file-name "paths" root))
-            (should (equal (buffer-string) (format "%s|unset" root)))))
+            (should (string-search (format "\nT3CODE_PROJECT_ROOT=%s\n" root) (concat "\n" (buffer-string))))
+            (should-not (string-search "T3CODE_WORKTREE_PATH" (buffer-string)))))
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-directory root t))))
 

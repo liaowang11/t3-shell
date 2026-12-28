@@ -57,6 +57,8 @@ uses an Emacs shell buffer."
   env env-id env-url thread-id terminal-id cwd worktree-path provider-instance-id
   subscription-id sequence generation status label cols rows has-snapshot ended
   title error dir running-subprocess connect-gen
+  ;; Non-nil once lost input was told; nil again when input arrives.
+  input-lost
   ;; How often a shell that ends before it shows anything is still started again; nil once it has shown something.
   retries)
 
@@ -214,7 +216,12 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
              (terminalId . ,(t3-shell-terminal--state-terminal-id state))
              (dataBase64 . ,(base64-encode-string unibyte t))
              ,@(when reply '((reply . t))))
-           #'ignore))))))
+           (lambda (_result failure)
+             (cond ((not failure) (setf (t3-shell-terminal--state-input-lost state) nil))
+                   ((not (or reply (t3-shell-terminal--state-input-lost state)))
+                    (setf (t3-shell-terminal--state-input-lost state) t)
+                    (message "T3: %s.  What you typed in the terminal was not sent"
+                             (string-remove-suffix "." failure)))))))))))
 
 (defun t3-shell-terminal--on-resize (buf state size)
   "Handle Ghostel window resize SIZE for BUF and STATE without feedback loops."
@@ -461,7 +468,7 @@ with code 0."
   (pcase-let* ((`(,_ . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "Reconnect to %s first" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (t3-shell-request env "terminal-clear"
                       `((threadId . ,(t3-shell-terminal--state-thread-id state))
                         (terminalId . ,(t3-shell-terminal--state-terminal-id state))))))
@@ -473,7 +480,7 @@ with code 0."
   (pcase-let* ((`(,buf . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "Reconnect to %s first" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (t3-shell-terminal--start-over buf state)))
 
 (defun t3-shell-terminal--start-over (buf state)
@@ -492,7 +499,7 @@ with code 0."
                (env (t3-shell-terminal--state-env state))
                (tid (t3-shell-terminal--state-terminal-id state)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "Reconnect to %s first" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (when (yes-or-no-p "Close this terminal on the server? ")
       (t3-shell-request env "terminal-close"
                         `((threadId . ,(t3-shell-terminal--state-thread-id state))

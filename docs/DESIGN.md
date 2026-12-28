@@ -23,7 +23,7 @@ Package prefix: `t3-shell` (mirrors `agent-shell`).
 | Pull requests | `t3-shell-pull-request.el`, `pull-requests.ts` | Review, change and work on a pull request, from the page `t3-shell-forge.el` shows. |
 | Browser tab | `t3-shell-browser-watch.el`, `browser-watch.ts` | A live, read-only picture of an agent's browser tab. |
 | Viewport | `t3-shell-viewport.el`, `t3-shell-markdown-preview.el` | View/compose pages, one per interaction; the Markdown of a draft, drawn as it is typed. |
-| Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
+| Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-agent.el`, `t3-shell-sending.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, the agent's goal and stopped turn, prompts on their way, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
 | Vertico features | `t3-shell-switch.el`, `-consult.el`, `-links.el`, `-sidebar.el`, `-resume.el`, `-recall.el`, `-queue.el`, `-program-status.el` | Native versions of the agent-shell-vertico modules, reading the session layer. Vertico, Consult, Marginalia, Embark stay optional (`declare-function`, feature checks). |
 
 ### Session record and status
@@ -75,7 +75,8 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 - **Input:** `RET` submits; by default while busy `RET` steers and `M-RET` queues (T3
   `message.dispatch` delivery modes). The optional `agent-shell` busy-key profile swaps these
   two actions in the shell and viewport composers. A queued row offers Start (`s`) when idle
-  or Steer (`s`) during a turn, Edit (`e`) and Remove (`d`, with confirmation). Resume queue
+  or Steer (`s`) during a turn, Edit (`e`), arrows to move it (`M-<up>`, `M-<down>`) and Remove
+  (`d`, with confirmation). Resume queue
   (`r`) starts a held queue in order. At the shell prompt `C-c C-c` stops the run (confirm),
   `M-p`/`M-n` navigate history and `@` completes workspace files
   (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
@@ -122,7 +123,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 | `t3-shell-tools` and `t3-shell-voice` | Checkout shells, project scripts, browser previews and dictation into a draft | workspace mapping, project configuration and local tools |
 | `t3-shell-resume` | Thread picker annotations: Live/Resumable, provider, model, first message; narrowing | `threads`, search |
 | `t3-shell-recall` | Transcript recall without local Markdown files: browse/search all projects' threads through T3 `searchThreads`, open at the hit (pages in), reader view with clean mode (hide tools/thoughts) and `n/p N/P ] [` keys; optional Markdown export | T3 search, history pages |
-| `t3-shell-queue` | Pick a prompt to edit, start or steer, view or remove. `[Resume queue]` and `[Remove all]` act on the queue. | T3 queued runs |
+| `t3-shell-queue` | Pick a prompt to edit, start or steer, move, view or remove. `[Resume queue]` and `[Remove all]` act on the queue. | T3 queued runs |
 | `t3-shell-program-status` | Rex OSC 7501 reports (working/blocked/done/error, subagent records, 0.5 s detail merge) | session events |
 
 Evil bindings follow agent-shell-vertico (g-prefixed where Evil owns the key). Doom: optional
@@ -168,8 +169,7 @@ T3 Shell keeps several buffers live, so:
 - Only threads with an open buffer hold a detail subscription. Details live in a map keyed by
   thread id; every thread-scoped method takes `threadId`; `close` drops a subscription; a failed
   detail stream fails that thread, not the connection; reconnect replays every open thread.
-- A missing `threadId` falls back to the last opened thread. This kept the old UI working until
-  M8 and is still in the helper. T3 Shell's thread-scoped calls pass `threadId`; this was not
-  audited call by call after M8, so a call that omits it would act on the last opened thread.
+- A thread-scoped call that names no `threadId` is refused, so none acts on the wrong thread. A
+  prompt sent while its thread still opens waits for it (up to 15 seconds).
 - `thread.visit` is sent only when a session buffer is actually selected and displayed; previews,
   peeks and background buffers never mark a thread read.

@@ -46,6 +46,12 @@
        (not (t3-shell-env-handshake-in-flight env))
        (equal owner-id (t3-shell-env-id env))))
 
+(defun t3-shell-file--check-host (env owner-id)
+  "Signal, saying what to do, unless ENV is ready and still server OWNER-ID."
+  (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
+  (unless (t3-shell-file--same-host-p env owner-id)
+    (user-error "A different T3 server now answers at %s.  Open the file from its thread again" (t3-shell-env-url env))))
+
 (defun t3-shell-file--host-identity (env owner-id)
   "Return host identity string for ENV and OWNER-ID without secrets."
   (let ((origin (and env (t3-shell--url-origin (t3-shell-env-url env)))))
@@ -53,7 +59,7 @@
     (cond ((and origin owner-id) (format "%s [%s]" origin owner-id))
           (owner-id)
           (origin)
-          (t (user-error "No source host for this link")))))
+          (t (user-error "This link does not say which T3 server its file is on")))))
 
 (defun t3-shell-file--copy-location (env owner-id workspace source path suffix)
   "Copy formatted remote file location for ENV and OWNER-ID to the kill ring.
@@ -125,8 +131,7 @@ ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
     (unless ctx (user-error "Not in a remote T3 file buffer"))
     (let ((env (plist-get ctx :env))
           (owner-id (plist-get ctx :owner-id)))
-      (unless (t3-shell-file--same-host-p env owner-id)
-        (user-error "This T3 server is no longer connected to the source host"))
+      (t3-shell-file--check-host env owner-id)
       (t3-shell-file--view-remote
        env owner-id (plist-get ctx :source) (plist-get ctx :workspace)
        (plist-get ctx :path) (plist-get ctx :display-path)
@@ -140,8 +145,7 @@ ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
     (unless ctx (user-error "Not in a remote T3 file buffer"))
     (let ((env (plist-get ctx :env))
           (owner-id (plist-get ctx :owner-id)))
-      (unless (t3-shell-file--same-host-p env owner-id)
-        (user-error "This T3 server is no longer connected to the source host"))
+      (t3-shell-file--check-host env owner-id)
       (t3-shell-file--preview-in-browser
        env owner-id (plist-get ctx :source) (plist-get ctx :workspace)
        (plist-get ctx :path) (plist-get ctx :inside-workspace)))))

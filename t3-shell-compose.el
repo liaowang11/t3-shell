@@ -40,7 +40,9 @@
 (declare-function t3-shell--shell-read "t3-shell")
 (declare-function t3-shell--selected-viewport "t3-shell")
 (declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
+(declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
 (declare-function t3-shell-set-model "t3-shell")
+(declare-function t3-shell-sending-end "t3-shell-sending" (composition failure))
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-fork "t3-shell-lifecycle")
 (declare-function t3-shell-lifecycle--completed-response-p "t3-shell-lifecycle")
@@ -212,6 +214,12 @@ They are cached per provider and checkout."
           (unless (t3-shell-truthy (alist-get 'pending result))
             (setq t3-shell-compose--commands (cons instance result)))
           result)))))
+
+(defun t3-shell-compose-forget-commands (session)
+  "Read SESSION's slash commands and skills again at the next completion."
+  (when-let* ((shell (t3-shell-session-buffer session)) ((buffer-live-p shell)))
+    (dolist (buffer (list shell (and (fboundp 't3-shell-viewport-buffer) (t3-shell-viewport-buffer shell t))))
+      (when buffer (with-current-buffer buffer (setq t3-shell-compose--commands nil))))))
 
 ;;;; Completion style: T3 already filtered, so show its matches as they are
 
@@ -600,12 +608,14 @@ After an empty item, end the list instead.  Pasted text is left alone."
 
 (defun t3-shell-yank (&optional arg)
   "Attach the image on the clipboard, or `yank' when it holds text or no image.
+A yanked T3 thread link or reference becomes a reference the send carries.
 ARG is as in `yank'.  From the transcript it goes to the end of the prompt."
   (interactive "P" t3-shell-mode t3-shell-viewport-compose-mode)
   (unless (and (null arg) (display-graphic-p) (not (t3-shell-compose--clipboard-text-p))
                (condition-case nil (progn (t3-shell-paste-image) t) (user-error nil)))
     (when (and t3-shell--input-start (< (point) t3-shell--input-start)) (goto-char (point-max)))
-    (yank arg)))
+    (yank arg)
+    (unless arg (t3-shell-links-adopt-yank (mark t) (point)))))
 (put 't3-shell-yank 'delete-selection 'yank)
 
 (defun t3-shell-compose-drop (uri _action)
@@ -831,6 +841,7 @@ The additions come from `t3-shell-compose-params-functions'."
   (let ((mentions (plist-get composition :mentions))
         (files (plist-get composition :files)))
     (append
+     (when-let* ((id (plist-get composition :message-id))) `((messageId . ,id)))
      (when mentions `((mentions . ,(vconcat (cdr mentions))) (mentionWorkspace . ,(car mentions))))
      (when files `((files . ,(vconcat (mapcar (lambda (f) `((path . ,(plist-get f :path)) (mimeType . ,(plist-get f :mime))))
                                               files)))))
@@ -936,6 +947,7 @@ SAVING is the queued edit being saved, if any.  Never retry the send."
 (defun t3-shell-compose-settle (buffer composition failure &optional saving)
   "Finish a send or queued edit SAVING from BUFFER.  Recover on FAILURE.
 Only release COMPOSITION's files after delivery or a separate recovery."
+  (t3-shell-sending-end composition failure)
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))

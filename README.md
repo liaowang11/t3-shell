@@ -61,7 +61,7 @@ T3 Shell is released on GitHub (`liaowang11/t3-shell`) with prebuilt helper bina
 
 ## Install
 
-Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code server you can reach. For source builds, start with the T3 release in `t3code.lock.json`; the dependency script selects pnpm from that upstream checkout.
+Requirements: Emacs 30.1+, Node 24.10+ on the Emacs machine, and a T3 Code server you can reach. For source builds, start with the T3 release in `t3code.lock.json`; the dependency script selects pnpm from that upstream checkout. Linux and macOS are tested; Windows is untested.
 
 ### 1 · Install T3 Shell in Emacs
 
@@ -220,7 +220,7 @@ Optional integrations (opt-in):
 
 1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a server with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically. `M-x t3-shell` without a connected server offers the same choices and then opens the shell.
 2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the server, project and checkout in the header before sending. For parallel edits, choose a new worktree with `C-c C-x b`.
-3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
+3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. It also works in the Git, diff, details, pull request, usage, settings and task views; those of a thread offer that thread’s actions. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
 4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current server and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR. The worktree cleanup check is read-only. Then settle the thread with `C-c C-x e`, snooze it with `C-c C-x z` or archive it with `C-c C-x a`; the next thread in the sidebar's order takes its place. Review branch/PR merge state and ignored files on the owning server before removing a checkout. Sending fork context back to a conversation does not merge Git changes.
 
 | Command | Action |
@@ -248,7 +248,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`), grouped as This turn, This thread, This pull request, Project and model, Workspace, Copy and link, and Go elsewhere. The sidebar lists bulk actions separately under Marked threads. Entries show their keys when bound here. |
 | `M-x t3-shell-git` | Review Git status on the thread’s server. `d` or `RET` shows the diff from the file at point on, `m`, `u`, `U` and `t` mark, unmark, unmark all and toggle marks as in Dired, `b` opens the pull request in the browser, `a` chooses an action. A commit message is written in a buffer: `C-c C-c` commits, `C-c C-k` cancels. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |
 | `M-x t3-shell-review-work` | Review uncommitted changes, changes since the base branch and the thread's pull request (`C-c C-x v`). In a diff, `n`/`p` move by hunk, `N`/`P` by file and `M-g f` to a named file, `RET` opens the changed line and `g` reads the diff again. `c` puts a comment on the line or region, with its file, lines and diff, in the thread's draft; several comments add up, and nothing is sent until you send the draft. In Evil use `TAB`/`S-TAB` for hunks. |
-| `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. With several down, **All down servers** retries each of them, including ones you disconnected. |
+| `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. With several down, **All servers in use** retries each of them, except those you disconnected. |
 
 Prefix arguments mean the same thing across commands that act on a server: with several connected, a command uses the server of the current buffer (thread, sidebar row, project or dashboard) and `C-u` asks which one. Commands that open a thread (`t3-shell-switch`, the jump commands) show it in another window with `C-u`.
 
@@ -378,10 +378,10 @@ the text under it.
 | Key | Action |
 | --- | --- |
 | `RET` | Send the prompt. While a run is busy, steer it. On a fold, approval or button, act on it. |
-| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits and `d` asks before removing it. `r` resumes a held queue in order. |
+| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits, `M-<up>` and `M-<down>` move it, and `d` asks before removing it. `r` resumes a held queue in order. |
 | `C-c C-c` | Reject the permission at point. Elsewhere, stop the run. |
-| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
-| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
+| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. The model list follows T3: favorites first, hidden models on request; `M-x t3-shell-toggle-favorite-model` adds or removes a favorite. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
+| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text, and turns a pasted T3 thread link or reference into one that brings its context along. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c C-x V` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. When the agent suggests a next prompt, it shows as gray text at the empty prompt and `M-n` takes it. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. An unsent prompt also goes to the stash when its shell or viewport is killed or Emacs exits; the thread says so when you open it again. |
@@ -391,10 +391,10 @@ the text under it.
 | `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |
-| `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. Above the prompt, `r` replies to the response at point or quotes the region. |
+| `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; paste a reference with its context and wait for T3's answer (`C-y` does this too). Above the prompt, `r` replies to the response at point or quotes the region. |
 | `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its server, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), draft project (`t`), draft checkout (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, quoting the selected text; `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), project (`t`), checkout or branch (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
 
 Settling, snoozing or archiving a thread shows the next one that is neither
 settled nor snoozed, in the sidebar's order and in the same kind of view;
@@ -419,12 +419,28 @@ offers the project checkout, a new worktree or an existing branch. Choose
 **Project checkout** to stay in the project directory even when the default
 is a worktree. You can also create a branch unless T3 will name it for a
 new worktree. A new worktree uses the base you pick and the project's
-setting for starting from origin.
+setting for starting from origin. While T3 prepares it, a notice shows the
+step and the setup script's last lines, with a button to cancel.
+
+`C-c C-x b` also works in a started thread. It lists the branches of the
+thread's checkout and a new branch. A branch that a worktree already holds
+takes the thread there; the thread changes worktrees only between turns.
+T3 Shell asks first when a thread is working in the checkout.
 
 The prompt, its `@` mentions and staged attachments stay in place. Moving
 to another project loads its checkout default and models. The draft keeps
 your model if the project offers it, otherwise it uses the project's default.
-A started thread, a side chat and a draft being sent cannot move.
+A side chat and a draft being sent cannot move.
+
+`C-c C-x t` moves a started thread to another project of its server, or to
+no project. The conversation goes along and files stay where they are. A
+thread without a project can also become one, with "Turn this thread into a
+project" in `C-c .`. Both are in the sidebar's thread menu too, and need T3
+Code 0.1.14 or later for the move.
+
+When a turn fails because the thread's folder is gone, a notice names the
+folder. Prompts wait, with their text, until you choose another folder,
+continue without the project, or put the folder back and check again.
 
 The shell and both viewport pages share one header line, fitted to the
 window. The status always shows. Short of room, these give way in turn: the
@@ -434,6 +450,8 @@ very long project name or waiting-child notice is cut to make room for them.
 If the project checkout changes branch, the header shows the change, for
 example `main (was topic)`. That warning takes priority over the settings
 and pull request, but not over a pending permission decision.
+A notice above the prompt offers to restore the thread's branch; the next
+prompt otherwise runs on the new one.
 `t3-shell-header-segments` lists the optional parts (`provider`, `model`,
 `interaction`, `access`, `progress`) and their order. A draft waits for the
 new project's models before sending. If loading fails, the next send asks
@@ -448,6 +466,12 @@ either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses one the agent does not wait for). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
+
+After you stop a turn, **Resume turn** below the transcript lets the agent go on where it stopped, and the queued prompts behind it follow. At an empty prompt `RET` (`C-c C-c` on the compose page) does the same while that notice shows. **Actions** has it too, also during a usage limit.
+
+After you install a skill, plugin or MCP server, `M-x t3-shell-restart-agent` makes the thread's agent read it with your next prompt. The conversation stays.
+
+A goal set with `/goal` shows its state, objective, tokens and time below the transcript. **Resume goal** and **Clear goal** appear where the provider takes them.
 A delegated approval names the child thread and server that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit
@@ -486,13 +510,17 @@ you send one. On a view page:
 | `?`, `C-c ?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
 | `g`, `q` | Redraw the page; quit the window. |
 
+`t3-shell-links-map` holds the link commands on one key each. It is not bound:
+give it a prefix of your own if you use them often.
+
 Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
 `-yank` put their text on the compose page, after the draft.
 
 On the compose page, `C-c C-c` and `M-RET` submit, `C-c C-q` queues, `C-c C-k`
 discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
-`M-n` cycle this thread's earlier prompts and `M-r` searches them; the unsent
-draft is kept, and `M-n` past the newest prompt brings it back. `C-c M-s`
+`M-n` cycle this thread's earlier prompts; the unsent draft is kept, and `M-n`
+past the newest prompt brings it back. `M-r` searches the prompts of all open
+shells and inserts one at point. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
 request on its page. `C-c ?` lists the keys. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
@@ -525,7 +553,7 @@ Press `G` on a thread to group it or the marked threads. On a named group headin
 | `/` or `f` | Filter loaded rows by plain words. `status:`, `name:`, `project:`, `agent:` and `output:` limit a word to one field. The project index takes the same words. Empty the prompt to clear the filter. |
 | `C-c /`, `s` | Search the current thread, or search titles and messages across the scope. |
 
-In Evil normal state the lists (sidebar, peek, project index, clones and transcript reader) keep their own action keys, such as `RET`, `TAB`, `m`, `P` and `f`; in the peek `y`, `n`, `!` and the digits answer. Evil keeps the keys that move, search and select: `j`/`k`/`h`/`l`, `/`, `gg`, `G`, `v`, `V`, `w`, `C-o`, and `y` outside the peek. The sidebar has these commands under `g` instead: `g j` for the next request, `g p` to peek, `g f` to filter, `g s` to search and `g U` to undo. `g r` refreshes a list in Evil and `g` does in standard Emacs.
+In Evil normal state the lists (sidebar, peek, project index, clones and transcript reader) keep their own action keys, such as `RET`, `TAB`, `m`, `P` and `f`; in the peek `y`, `n`, `!` and the digits answer. Evil keeps the keys that move, search and select: `j`/`k`/`h`/`l`, `/`, `gg`, `G`, `v`, `V`, `w`, `C-o`, and `y` outside the peek. The sidebar has these commands under `g` instead: `g j` for the next request, `g p` to peek, `g f` to filter, `g s` to search, `g G` to group, `g V` for the layout, `g w` to copy a path and `g U` to undo. `g r` refreshes a list in Evil and `g` does in standard Emacs.
 
 In the standard Emacs keymap, `RET` opens a thread, `C-o` previews it, and `.` (or `C-c .`) opens Actions: first what you can do with that thread, then with the marked ones, then pull requests, issues, usage and the rest. `n`/`p` move between rows. Marks work as in Dired: `m` marks, `u` unmarks, `U` unmarks all, `t` toggles. `P`/`e`/`z`/`*`/`A`/`D` pin, settle, snooze, mark unread, archive and delete the marked rows or the row at point, and `r` renames the row at point; `undo` (`C-/`) takes back the last settle, snooze, unpin or archive within 5 seconds. Deleting is permanent. `P` pins, and unpins only when every target is pinned. After a bulk action, the rows it failed on stay marked. `s` searches and `c` starts a new thread in the project of the row at point (`C-u c` asks for the project). `?` (`describe-mode`) lists the rest.
 

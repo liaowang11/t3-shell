@@ -145,6 +145,7 @@ A REVERSIBLE change asks with `y-or-n-p', any other with `yes-or-no-p'."
 
 (defvar-keymap t3-shell-scheduled-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "c" #'t3-shell-scheduled-new "RET" #'t3-shell-scheduled-edit
   "o" #'t3-shell-scheduled-open "r" #'t3-shell-scheduled-run "e" #'t3-shell-scheduled-toggle
   "D" #'t3-shell-scheduled-delete

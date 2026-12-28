@@ -372,25 +372,33 @@
         (should-error (call-interactively #'t3-shell-disconnect) :type 'user-error)
         (ignore off)))))
 
-;; Reconnect offers servers that are not up, plus all of them at once.
+;; Reconnect offers servers that are not up, plus those in use at once.  None of it waits
+;; for a server to answer.
 (ert-deftest t3-shell-reconnect-now-offers-servers-that-are-down ()
   (t3-shell-startup-test--with-envs
       ((up :url "https://up.example" :name "Up" :state 'connected)
        (busy :url "https://busy.example" :name "Busy" :state 'connecting)
        (a :url "https://a.example" :name "A" :state 'disconnected :wanted t)
-       (b :url "https://b.example" :name "B" :state 'disconnected))
+       (off :url "https://off.example" :name "Off" :state 'disconnected)
+       (b :url "https://b.example" :name "B" :state 'disconnected :wanted t))
     (let (offered retried)
-      (cl-letf (((symbol-function 't3-shell-connect) (lambda (url &rest _) (push url retried)))
+      (dolist (env (list a b off)) (puthash (t3-shell-env-url env) "token" t3-shell--tokens))
+      (cl-letf (((symbol-function 't3-shell--connect) (lambda (env _) (push (t3-shell-env-url env) retried)))
+                ((symbol-function 't3-shell--probe-server) (lambda (&rest _) (error "Blocks Emacs")))
                 ((symbol-function 't3-shell--refresh-token) #'ignore)
                 ((symbol-function 'completing-read)
                  (lambda (_prompt choices &rest _)
                    (setq offered (mapcar #'car choices))
                    (car (last offered)))))
         (call-interactively #'t3-shell-reconnect-now)
-        (should (equal '("A (disconnected)" "B (disconnected)" "All down servers (2)") offered))
+        (should (equal '("A (disconnected)" "Off (disconnected)" "B (disconnected)" "All servers in use (2)") offered))
         (should (seq-set-equal-p (list "https://a.example" "https://b.example") retried))
         (ignore up busy)
-        (dolist (env (list a b)) (setf (t3-shell-env-state env) 'connected))
+        ;; With one left in use, that is not a choice of several.
+        (setf (t3-shell-env-wanted b) nil)
+        (call-interactively #'t3-shell-reconnect-now)
+        (should-not (seq-some (lambda (c) (string-prefix-p "All" c)) offered))
+        (dolist (env (list a b off)) (setf (t3-shell-env-state env) 'connected))
         (should-error (call-interactively #'t3-shell-reconnect-now) :type 'user-error)))))
 
 ;; Unpair deletes credentials: pairing servers only, and confirm by name.

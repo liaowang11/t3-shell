@@ -58,7 +58,7 @@ export function reviewCheckoutFixture(template) {
           }
           assert.deepEqual(frame.payload, { cwd: checkout, localOnly: true });
           reply({ isRepo: true, isDefaultRef: false, hasPrimaryRemote: false, refName: "feature",
-            hasWorkingTreeChanges: state === "dirty", workingTree: { rootPath: state === "unknown" ? "/wrong/root" : state === "trailing" ? `${checkout}/` : checkout,
+            hasWorkingTreeChanges: state === "dirty", workingTree: { rootPath: state === "unknown" ? "/wrong/root" : state === "trailing" ? `${checkout}/` : state === "nested" ? "/remote/" : checkout,
               insertions: 0, deletions: 0, files: [] }, hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null });
           break;
         case "review.getDiffPreview":
@@ -95,7 +95,11 @@ export function reviewCheckoutFixture(template) {
         assert.equal(diff.result.base, undefined);
         const range = await request("review-checkout-diff", { threadId, checkout, base: true });
         assert.deepEqual(range.result, { diff: "since main", partial: false, base: "origin/main" }, range.error);
-        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature" });
+        state = "nested";
+        const nested = await call("review-checkout-diff");
+        assert.equal(nested.result?.folder, "worktrees/feature", "the diff's paths start at the repository's root");
+        state = "dirty";
+        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature", dirty: true });
         for (state of ["shared", "dirty", "unknown", "clean"]) {
           reads = [];
           const checked = await call("review-worktree-cleanup");

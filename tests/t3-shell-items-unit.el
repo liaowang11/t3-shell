@@ -638,5 +638,23 @@
       (t3-shell-items-test--with ((list (funcall notice "n2" "2026-12-23T09:00:00.000Z")))
         (t3-shell-items-test--has "[ Sign in ]")))))
 
+;; Programs write links into their output (OSC 8); the address must not show as text.
+(ert-deftest t3-shell-items-links-in-command-output-can-be-opened ()
+  (let* ((link (lambda (to label) (format "\e]8;id=1;%s\e\\%s\e]8;;\a" to label)))
+         (text (t3-shell-ui-terminal-text
+                (concat "See " (funcall link "https://example.org/run/1" "\e[31mrun 1\e[0m") " and "
+                        (funcall link "file://build-host/repo/my%20notes.md" "notes") ", not "
+                        (funcall link "javascript:alert(1)" "this") ".\e]8;;https://cut.exam")))
+         (at (lambda (label property) (get-text-property (string-search label text) property text))))
+    (should (equal "See run 1 and notes, not this." (substring-no-properties text)))
+    (should (equal "https://example.org/run/1" (funcall at "run 1" 't3-shell-link)))
+    (should (eq t3-shell-markdown-link-map (funcall at "run 1" 'keymap)))
+    ;; Its own color stays.
+    (should (string-search ":foreground" (format "%S" (funcall at "run 1" 'face))))
+    ;; The host is the thread's own, so only the path names the file.
+    (should (equal "/repo/my%20notes.md" (funcall at "notes" 't3-shell-link)))
+    (should-not (funcall at "this" 't3-shell-link))
+    (should-not (funcall at " and" 't3-shell-link))))
+
 (provide 't3-shell-items-unit)
 ;;; t3-shell-items-unit.el ends here

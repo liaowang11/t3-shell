@@ -1260,22 +1260,26 @@
         (t3-shell-viewport-compose-next-input 1)
         (should (equal "private draft" (buffer-string)))))))
 
-(ert-deftest t3-shell-viewport-compose-recall-searches-and-keeps-the-draft ()
+(ert-deftest t3-shell-viewport-compose-recall-searches-every-shell-and-inserts-at-point ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
     (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
       (with-current-buffer viewport
-        (insert "unsent")
-        (should (eq #'t3-shell-viewport-compose-recall (key-binding (kbd "M-r"))))
-        (cl-letf (((symbol-function 'completing-read)
-                   (lambda (_prompt table &rest _)
-                     (seq-find (lambda (c) (string-prefix-p "first" c)) (all-completions "" table)))))
-          (t3-shell-viewport-compose-recall))
-        (should (derived-mode-p 't3-shell-viewport-compose-mode))
-        (should (equal "first prompt" (buffer-string)))
-        (t3-shell-viewport-compose-next-input 1)
-        (should (equal "second prompt" (buffer-string)))
-        (t3-shell-viewport-compose-next-input 1)
-        (should (equal "unsent" (buffer-string)))))))
+        (insert "un sent")
+        (goto-char 4)
+        (let ((other (t3-shell--session-buffer (t3-shell-make-session (t3-shell-session-env session) "other"))) offered)
+          (t3-viewport-unit--project (t3-shell-buffer-session other) (t3-viewport-unit--items '(1 "elsewhere" "r")))
+          (unwind-protect
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt table &rest _)
+                           (setq offered (all-completions "" table))
+                           (seq-find (lambda (c) (string-prefix-p "elsewhere" c)) offered))))
+                (with-current-buffer shell (ring-insert t3-shell--input-ring "just typed"))
+                (call-interactively (key-binding (kbd "M-r")))
+                (should (equal '("just typed" "second prompt" "first prompt" "elsewhere")
+                               (mapcar (lambda (c) (substring-no-properties c 0 -1)) offered)))
+                (should (derived-mode-p 't3-shell-viewport-compose-mode))
+                (should (equal "un elsewheresent" (buffer-string))))
+            (kill-buffer other)))))))
 
 (ert-deftest t3-shell-viewport-reply-quotes-the-active-region ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "the first reply")))
@@ -1633,7 +1637,7 @@
                          t3-shell-viewport-last-page t3-shell-viewport-refresh t3-shell-viewport-compose-submit
                          t3-shell-viewport-compose-alternate-submit t3-shell-viewport-compose-queue
                          t3-shell-viewport-compose-send t3-shell-viewport-compose-previous-input
-                         t3-shell-viewport-compose-next-input t3-shell-viewport-compose-recall
+                         t3-shell-viewport-compose-next-input
                          t3-shell-viewport-follow-up t3-shell-viewport-interrupt t3-shell-viewport-thread-commands
                          t3-shell-viewport-toggle-fold t3-shell-viewport-press t3-shell-viewport-return
                          t3-shell-viewport-help
@@ -1664,3 +1668,39 @@
         (should-not (key-binding (kbd "C-c i")))
         (should (string-search (key-description (where-is-internal #'t3-shell-actions nil t))
                                mode-line-process))))))
+
+(ert-deftest t3-shell-viewport-side-chat-quotes-the-selected-text ()
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "the first reply\nand more")))
+    (cl-flet ((select (from to)
+                (goto-char (point-min))
+                (search-forward from) (set-mark (match-beginning 0))
+                (search-forward to) (activate-mark))
+              (asked (thunk)
+                (let ((before (t3-shell-buffers)))
+                  (funcall thunk)
+                  (let ((draft (car (seq-difference (t3-shell-buffers) before))))
+                    (prog1 (with-current-buffer draft
+                             (should (= (point) (point-max)))
+                             (should (equal "t1" (plist-get (t3-shell-session-draft t3-shell--session) :side-parent)))
+                             (t3-shell--input))
+                      (kill-buffer draft))))))
+      (save-window-excursion
+        (let ((transient-mark-mode t))
+          (with-current-buffer shell (t3-shell-rerender))
+          (switch-to-buffer shell)
+          (select "first reply" "and more")
+          (should (equal "> first reply\n> and more\n\n" (asked #'t3-shell-side-chat)))
+          (should-not (use-region-p))
+          (should (equal "" (asked #'t3-shell-side-chat)))
+          ;; A page's own selection counts, not one left in the shell.
+          (select "the" "first")
+          (switch-to-buffer (t3-shell-viewport-view))
+          (should (equal "" (asked (lookup-key (t3-shell-viewport--thread-map) "s"))))
+          (switch-to-buffer (t3-shell-viewport-buffer shell t))
+          (select "the first" "reply")
+          (should (equal "> the first reply\n\n" (asked (lookup-key (t3-shell-viewport--thread-map) "s"))))
+          ;; Selected draft text is what you are typing, not what you ask about.
+          (switch-to-buffer shell)
+          (t3-shell--set-input "my words")
+          (select "my" "words")
+          (should (equal "" (asked #'t3-shell-side-chat))))))))

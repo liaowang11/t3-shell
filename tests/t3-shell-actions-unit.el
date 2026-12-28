@@ -562,5 +562,46 @@
     (dolist (choice (t3-shell-actions--choices))
       (should-not (string-search "--" (symbol-name (cadr choice)))))))
 
+;; A view of a thread offers what its thread can do, and does it there.
+(ert-deftest t3-shell-actions-work-in-views-of-a-thread ()
+  (require 't3-shell-git)
+  (require 't3-shell-details)
+  (require 't3-shell-diff)
+  (dolist (view `((t3-shell-git-mode . ,(lambda (s) (setq t3-shell-git--session s)))
+                  (t3-shell-details-mode . ,(lambda (s) (setq t3-shell-details--session s)))
+                  (t3-shell-diff-mode . ,(lambda (s) (setq t3-shell-diff--context (list :session s))))))
+    (ert-info ((symbol-name (car view)))
+      (t3-actions-test--with-shell
+        (with-temp-buffer
+          (funcall (car view))
+          (funcall (cdr view) session)
+          (should (eq 't3-shell-actions (key-binding (kbd "C-c ."))))
+          (let ((panel (current-buffer)))
+            (t3-actions-test--select "Regenerate this thread's title")
+            (should (eq panel (current-buffer))))
+          (should (equal `(,env "thread-organize" ((threadId . "t1") (action . "regenerate-title"))) (car calls)))
+          ;; A request is answered in the shell, so that is where this goes.
+          (setf (t3-shell-session-status session) 'blocked)
+          (save-window-excursion
+            (cl-letf (((symbol-function 't3-shell-jump-to-request)
+                       (lambda () (interactive) (should (eq shell (current-buffer))) (should (eq shell (window-buffer))))))
+              (t3-actions-test--select "Inspect pending request in this thread")))
+          ;; Without its shell there is no thread to act on, but one can go elsewhere.
+          (kill-buffer shell)
+          (let ((labels (mapcar #'car (t3-shell-actions--choices))))
+            (should-not (member "Regenerate this thread's title" labels))
+            (should (member "Switch or resume by thread title" labels))))))))
+
+(ert-deftest t3-shell-actions-work-in-server-views ()
+  (dolist (feature '(t3-shell-usage t3-shell-settings t3-shell-scheduled t3-shell-forge)) (require feature))
+  (dolist (mode '(t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode
+                  t3-shell-forge-detail-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (should (eq 't3-shell-actions (key-binding (kbd "C-c ."))))
+      (let ((labels (mapcar #'car (t3-shell-actions--choices))))
+        (should (member "Browse pull requests" labels))
+        (should-not (member "Rename this thread" labels))))))
+
 (provide 't3-shell-actions-unit)
 ;;; t3-shell-actions-unit.el ends here

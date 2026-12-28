@@ -26,22 +26,46 @@
                        (expectedGroup . ,(or (alist-get 'group (cdr entry)) :null))))
      (seq-difference targets changed #'eq))))
 
-(defun t3-shell-sidebar--group-rows ()
-  "Read all non-archived group members, even outside this sidebar's page."
-  (cl-loop for env in (t3-shell-connected-environments)
-           for server = (t3-shell-env-id env)
-           for rows = (if (alist-get 'counts (gethash env t3-shell--older-settled))
-                          (t3-shell-request-sync env "threads" `((archived . :false)
-                                                                (workingShelf . ,(if t3-shell-working-shelf t :false))) 30)
-                        (t3-shell-row-list env))
-           nconc (cl-loop for row in rows
-                          when (and (alist-get 'group row) (not (equal "archive" (alist-get 'shelf row)))
-                                    (t3-shell-truthy (alist-get 'canGroup row)))
-                          collect (t3-shell-sidebar--stamp (cons env row) server))))
+(defun t3-shell-sidebar--group-members (env server rows)
+  "The non-archived group members among ROWS of ENV, which was SERVER then."
+  (cl-loop for row in rows
+           when (and (alist-get 'group row) (not (equal "archive" (alist-get 'shelf row)))
+                     (t3-shell-truthy (alist-get 'canGroup row)))
+           collect (t3-shell-sidebar--stamp (cons env row) server)))
 
-(defun t3-shell-sidebar--choose-group (targets)
+(defun t3-shell-sidebar--with-group-members (then)
+  "Call THEN with all non-archived group members of the connected servers.
+A server whose older settled threads are not all here is asked for them.  THEN
+then runs once every server answered, in this buffer and about the same thread."
+  (let* ((envs (t3-shell-connected-environments))
+         (asked (seq-filter (lambda (env) (alist-get 'counts (gethash env t3-shell--older-settled))) envs))
+         (left (length asked)) (members (make-hash-table :test #'eq)) (failures nil)
+         (buffer (current-buffer)) (entry t3-shell-sidebar--menu-entry)
+         (finish (lambda () (funcall then (mapcan (lambda (env) (gethash env members)) envs)))))
+    (dolist (env (seq-difference envs asked #'eq))
+      (puthash env (t3-shell-sidebar--group-members env (t3-shell-env-id env) (t3-shell-row-list env)) members))
+    (if (null asked) (funcall finish)
+      (message "Reading the thread groups…")
+      (dolist (env asked)
+        (let ((server (t3-shell-env-id env)))
+          (t3-shell-request
+           env "threads" `((archived . :false) (workingShelf . ,(if t3-shell-working-shelf t :false)))
+           (lambda (rows failure)
+             (if failure (push (format "%s: %s" (t3-shell-env-label env) failure) failures)
+               (puthash env (t3-shell-sidebar--group-members env server rows) members))
+             (when (zerop (cl-decf left))
+               (if failures (message "T3: %s" (string-join (nreverse failures) "; "))
+                 (t3-shell--continue-later
+                  (lambda ()
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (let ((t3-shell-sidebar--menu-entry entry)) (funcall finish)))))))))
+           30))))))
+
+(defun t3-shell-sidebar--choose-group (targets members)
+  "Ask for the group of TARGETS among those of MEMBERS, or a new one."
   (let ((groups (make-hash-table :test #'equal)) choices)
-    (dolist (entry (t3-shell-sidebar--group-rows))
+    (dolist (entry members)
       (let* ((group (alist-get 'group (cdr entry))) (id (alist-get 'id group)))
         (unless (gethash id groups)
           (puthash id group groups)
@@ -64,7 +88,9 @@ On a named group heading with no marks, choose an operation for the group."
   (if (and (not t3-shell-sidebar--marks) (get-text-property (point) 't3-shell-sidebar-thread-group))
       (t3-shell-sidebar-group-menu)
     (let ((targets (t3-shell-sidebar--targets)))
-      (t3-shell-sidebar--set-thread-group targets (t3-shell-sidebar--choose-group targets)))))
+      (t3-shell-sidebar--with-group-members
+       (lambda (members)
+         (t3-shell-sidebar--set-thread-group targets (t3-shell-sidebar--choose-group targets members)))))))
 
 (defun t3-shell-sidebar--new-in-group (targets group)
   (let* ((t3-shell-sidebar--scope
@@ -79,11 +105,14 @@ Only ungrouping asks for confirmation; the other operations are undone the
 same way they are done."
   (interactive nil t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
-  (let* ((id (or (cdr (get-text-property (point) 't3-shell-sidebar-thread-group))
-                 (t3-shell-get (cdr (t3-shell-sidebar--entry-at-point)) 'group 'id)
-                 (user-error "Move to a named thread group")))
-         (targets (seq-filter (lambda (e) (equal id (t3-shell-get (cdr e) 'group 'id)))
-                              (t3-shell-sidebar--group-rows)))
+  (let ((id (or (cdr (get-text-property (point) 't3-shell-sidebar-thread-group))
+                (t3-shell-get (cdr (t3-shell-sidebar--entry-at-point)) 'group 'id)
+                (user-error "Move to a named thread group"))))
+    (t3-shell-sidebar--with-group-members (lambda (members) (t3-shell-sidebar--change-group id members)))))
+
+(defun t3-shell-sidebar--change-group (id members)
+  "Choose an operation for the group ID, whose threads are among MEMBERS."
+  (let* ((targets (seq-filter (lambda (e) (equal id (t3-shell-get (cdr e) 'group 'id))) members))
          (group (alist-get 'group (cdar targets)))
          (loose (seq-remove #'t3-shell-sidebar--pinned-p targets))
          (sleeping (seq-filter (lambda (e) (equal "snoozed" (alist-get 'shelf (cdr e)))) targets))

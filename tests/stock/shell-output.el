@@ -125,7 +125,7 @@
        (with-current-buffer (save-window-excursion (t3-shell-sidebar) (current-buffer))
          (t3-shell-sidebar-render)
          (unless (t3-shell-test-text (current-buffer) "Working now") (error "The sidebar does not show it")))
-       (unless (seq-some (lambda (target) (string-search "working now" (t3-shell-switch--annotate (t3-shell-switch--candidate target))))
+       (unless (seq-some (lambda (target) (string-search "Working now" (t3-shell-switch--annotate (t3-shell-switch--candidate target))))
                          (t3-shell-switch--targets))
          (error "The switcher does not show it"))
        (t3-shell-sidebar)
