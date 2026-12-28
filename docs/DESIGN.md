@@ -167,8 +167,7 @@ T3 Shell keeps several buffers live, so:
 - Only threads with an open buffer hold a detail subscription. Details live in a map keyed by
   thread id; every thread-scoped method takes `threadId`; `close` drops a subscription; a failed
   detail stream fails that thread, not the connection; reconnect replays every open thread.
-- A missing `threadId` falls back to the last opened thread. This kept the old UI working until
-  M8 and is still in the helper. T3 Shell's thread-scoped calls pass `threadId`; this was not
-  audited call by call after M8, so a call that omits it would act on the last opened thread.
+- A thread-scoped call that names no `threadId` is refused, so none acts on the wrong thread. A
+  prompt sent while its thread still opens waits for it (up to 15 seconds).
 - `thread.visit` is sent only when a session buffer is actually selected and displayed; previews,
   peeks and background buffers never mark a thread read.

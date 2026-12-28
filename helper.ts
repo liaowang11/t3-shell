@@ -454,7 +454,7 @@ interface Session {
   rows: Map<ThreadId, { location: Location; row: OrchestrationV2ThreadShell }>;
   openings: Map<ThreadId, Detail>;
   details: Map<ThreadId, Detail>;
-  // The last opened thread: the target of thread methods that name no threadId.
+  // The last opened thread: a new thread starts with its model.
   focus?: ThreadId | undefined;
   // What `projects' needs of the server configuration, until something changes it.
   projectConfig?: Promise<{ scratchWorkspaceRoot?: string | undefined }> | undefined;
@@ -468,6 +468,9 @@ interface Session {
 
 const SOCKET_TIMEOUT = "15 seconds";
 const INITIAL_TIMEOUT_MS = 30_000;
+// A prompt sent while its thread opens waits this long.  With the send itself it stays within
+// Emacs' own deadline, so a prompt that Emacs gave up on is not sent later.
+const OPENING_WAIT_MS = 15_000;
 const encodeProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
 const decodeDescriptor = Schema.decodeUnknownSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const decodeAuthSession = Schema.decodeUnknownSync(Schema.toCodecJson(AuthSessionState));
@@ -1470,14 +1473,26 @@ function queuedPromptChoice(runId: RunId, message: OrchestrationV2ThreadProjecti
 }
 
 function selectedThread(session: Session, threadId?: unknown): Detail & { projection: OrchestrationV2ThreadProjection } {
-  const named = typeof threadId === "string" && threadId.trim() !== "";
-  const id = named ? ThreadId.make(threadId.trim()) : session.focus;
-  if (named ? session.openings.has(id!) : session.openings.size > 0 && ![...session.openings.values()].every((d) => d.keep)) {
-    throw new HelperError("Wait for the T3 thread to finish opening.");
-  }
-  const detail = id === undefined ? undefined : session.details.get(id);
-  if (detail?.projection === undefined) throw new HelperError(named ? "This T3 thread is not open." : "No T3 thread is open.");
+  // Never guess: a call that names no thread could act on the wrong one.
+  if (typeof threadId !== "string" || threadId.trim() === "") throw new HelperError("This request names no T3 thread.");
+  const id = ThreadId.make(threadId.trim());
+  if (session.openings.has(id)) throw new HelperError("Wait for the T3 thread to finish opening.");
+  const detail = session.details.get(id);
+  if (detail?.projection === undefined) throw new HelperError("This T3 thread is not open.");
   return detail as Detail & { projection: OrchestrationV2ThreadProjection };
+}
+
+/** Wait for a thread that is still opening, as just after a reconnect; fail if it does not open. */
+async function threadOpened(session: Session, threadId: unknown): Promise<void> {
+  const opening = typeof threadId === "string" ? session.openings.get(ThreadId.make(threadId.trim())) : undefined;
+  if (opening === undefined) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, OPENING_WAIT_MS); });
+  try {
+    await Promise.race([opening.initial.promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const threadSettings = ["modelSelection", "runtimeMode", "interactionMode"] as const;
@@ -5049,6 +5064,7 @@ async function handle(method: unknown, params: Params) {
     case "paste-thread-context":
       return pastedThreadContext(attached(), params);
     case "send": {
+      await threadOpened(attached(), params.openThreadId ?? params.threadId);
       const session = attached();
       const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");

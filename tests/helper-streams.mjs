@@ -405,3 +405,53 @@ await scenario("Half an emoji does not make a frame unreadable.", {
   const shown = helper.events.findLast((event) => event.event === "thread").projection.visibleTurnItems[0].item.text;
   assert.equal(shown, "cut \ufffd, whole \u{1f33f}, written \\ud83d");
 });
+
+// A prompt sent while its thread is still opening, as just after a reconnect, waits for it.
+{
+  const projection = threadProjection("a", 1);
+  const sent = [];
+  let release;
+  await scenario("A prompt waits for its thread to open, and is sent once.", {
+    rpc(frame, send, reply) {
+      if (frame.tag === "orchestration.dispatchCommand") {
+        sent.push(frame.payload.text);
+        reply({ sequence: 2 });
+        return true;
+      }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      release = () => send({ kind: "snapshot", snapshotSequence: 1, projection }, { kind: "synchronized" });
+      return true;
+    },
+  }, async ({ server, helper, connect }) => {
+    const open = async () => {
+      release = undefined;
+      const opened = helper.request("open", { threadId: "a", keep: true });
+      while (release === undefined) await sleep(5);
+      return opened;
+    };
+    const opening = open();
+    while (release === undefined) await sleep(5);
+    const send = helper.request("send", { threadId: "a", text: "early" });
+    await sleep(100);
+    assert.deepEqual(sent, []);
+    release();
+    assert.equal((await send).error, undefined);
+    assert.equal((await opening).error, undefined);
+    assert.deepEqual(sent, ["early"]);
+    // The only open thread is still not a guess for a call that names none.
+    assert.match((await helper.request("send", { text: "whose?" })).error, /names no T3 thread/);
+    // A connection lost meanwhile refuses the prompt; the caller keeps the text.
+    await helper.request("close", { threadId: "a" });
+    const mark = helper.events.length;
+    void open();
+    while (release === undefined) await sleep(5);
+    const lostSend = helper.request("send", { threadId: "a", text: "lost" });
+    await sleep(50);
+    server.drop();
+    assert.ok((await lostSend).error);
+    await helper.event(lost, mark);
+    await connect();
+    await sleep(50);
+    assert.deepEqual(sent, ["early"]);
+  });
+}
