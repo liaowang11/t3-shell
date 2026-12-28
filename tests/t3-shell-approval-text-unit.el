@@ -174,5 +174,20 @@
           (when (buffer-live-p view) (kill-buffer view))
           (kill-buffer shell))))))
 
+;; Nothing can take an answer once the agent's process is gone.
+(ert-deftest t3-shell-approval-without-its-process-offers-no-answer ()
+  (let* ((item (t3-shell-approval-test--item '(prompt . "ls")))
+         (card (t3-shell-ui-approval-block item '((id . "r") (responseCapability . ((type . "not_resumable"))))))
+         (text (substring-no-properties card)))
+    (t3-shell-approval-test--has text "ls" "View (v)" "Provider process is gone. Interrupt or restart the run to respond.")
+    (should-not (string-search "Allow" text))
+    (should-not (string-search "Reject" text))
+    (should-not (string-search "at the prompt" text))
+    (should-not (lookup-key (get-text-property 0 'keymap card) "y"))
+    (should (equal '(view) (mapcar #'car (get-text-property 0 't3-shell-request-actions card))))
+    ;; A live request still takes one.
+    (t3-shell-approval-test--has
+     (t3-shell-ui-approval-block item '((id . "r") (responseCapability . ((type . "live"))))) "Allow" "Reject")))
+
 (provide 't3-shell-approval-text-unit)
 ;;; t3-shell-approval-text-unit.el ends here

@@ -1020,6 +1020,11 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                          box)
     box))
 
+(defun t3-shell-ui-request-gone-p (request)
+  "Non-nil when nothing waits for the answer to approval REQUEST any more.
+T3 keeps such a request pending until its run ends."
+  (not (member (t3-shell-get request 'responseCapability 'type) '(nil "live"))))
+
 (defun t3-shell-ui-approval-block (item pending &optional owner)
   "Permission box for ITEM.  PENDING is its runtime request; OWNER labels it."
   (let* ((what (t3-shell-ui-request-what item))
@@ -1036,7 +1041,8 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                    ("cancelled" "✗ Not allowed · ")
                    (_ "⚠ "))
                  what (t3-shell-ui--first-line detail 90)))
-      (let* ((options (t3-shell-ui--approval-options item))
+      (let* ((gone (t3-shell-ui-request-gone-p pending))
+             (options (and (not gone) (t3-shell-ui--approval-options item)))
              (respond (lambda (decision) (t3-shell-respond request-id decision)))
              (view (lambda () (t3-shell-view-request request-id)))
              (keyed (t3-shell-ui--approval-buttons options respond))
@@ -1046,11 +1052,13 @@ RESPOND and VIEW retain the exact local or CHILD thread destination."
                     (t3-shell-ui-request-notes item)
                     (list "")
                     (t3-shell-ui--button-lines (cons (t3-shell-ui-button "View (v)" view) keyed))
-                    ;; Stock's composer placeholder while an approval is pending.
-                    (list (propertize (if (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability pending)))
-                                          "Or type feedback at the prompt to decline this request."
-                                        "Or type a message at the prompt to decline and redirect the agent.")
-                                      'face 't3-shell-dim))))
+                    (list (if gone
+                              (propertize "Provider process is gone. Interrupt or restart the run to respond." 'face 'warning)
+                            ;; Stock's composer placeholder while an approval is pending.
+                            (propertize (if (t3-shell-truthy (alist-get 'supportsFeedback (alist-get 'responseCapability pending)))
+                                            "Or type feedback at the prompt to decline this request."
+                                          "Or type a message at the prompt to decline and redirect the agent.")
+                                        'face 't3-shell-dim)))))
              (box (t3-shell-ui--box "⚠ Tool Permission ⚠" body)))
         (t3-shell-ui--permission-card box request-id options respond view)))))
 
