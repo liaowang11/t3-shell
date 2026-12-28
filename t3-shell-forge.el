@@ -331,10 +331,13 @@ On a button or link, follow that."
   (interactive nil t3-shell-forge-detail-mode)
   (t3-shell-forge--ensure-page)
   ;; In Evil's states this command comes before the button's own key.
-  (if-let* ((button (button-at (point)))) (button-activate button)
+  (cond
+   ((button-at (point)) (button-activate (button-at (point))))
+   ((get-text-property (point) 't3-shell-link) (t3-shell-markdown-follow-link))
+   (t
     (unless (t3-shell-string (alist-get 'path (t3-shell-forge--thread-at-point)))
       (user-error "This thread is about the whole change"))
-    (t3-shell-pull-request-files)))
+    (t3-shell-pull-request-files))))
 
 (defun t3-shell-forge--more-replies (thread cursor)
   "Add the page of THREAD's comments at CURSOR to those shown."
@@ -452,9 +455,11 @@ On the last line, load more items."
   (unless t3-shell-forge--detail (user-error "This page is still loading")))
 
 (defun t3-shell-forge--confirm (description detail env)
-  "Ask whether to do DESCRIPTION to the item DETAIL on ENV."
-  (yes-or-no-p (format "%s\n%s · %s on %s as %s? " description (alist-get 'title detail) (alist-get 'url detail)
-                       (t3-shell-env-display-label env) (or (alist-get 'viewer detail) "the current account"))))
+  "Ask whether to do DESCRIPTION to the item DETAIL on ENV.
+Another server can answer there by then, which signals a `user-error'."
+  (when (yes-or-no-p (format "%s\n%s · %s on %s as %s? " description (alist-get 'title detail) (alist-get 'url detail)
+                             (t3-shell-env-display-label env) (or (alist-get 'viewer detail) "the current account")))
+    (t3-shell-dashboard-host)))
 
 (defun t3-shell-forge--request (env method params page source done)
   "Send METHOD with PARAMS to ENV, then call DONE with nil or an error message.

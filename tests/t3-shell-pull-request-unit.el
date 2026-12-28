@@ -307,6 +307,7 @@ rename to new.ts
       (cl-letf (((symbol-function 'completing-read) (lambda (_ table &rest _) (car (all-completions "" table)))))
         ;; From the page too.
         (switch-to-buffer page)
+        (should (equal "This pull request" (t3-shell-actions--group (assoc "Remove a comment not submitted" (t3-shell-actions--choices)))))
         (call-interactively #'t3-shell-pull-diff-remove-comment)
         (should (equal "Lost remark" (current-kill 0)))
         (should-not (t3-shell-pull-request--pending env t3-pull-unit--ref))
@@ -365,7 +366,15 @@ rename to new.ts
     ;; Evil runs the command itself, not the button's own key.
     (call-interactively #'t3-shell-forge-visit)
     (should (eq page (current-buffer)))
-    (should (string-search "Why?" (buffer-string)))))
+    (should (string-search "Why?" (buffer-string)))
+    ;; A link in what someone wrote is no button.
+    (let ((inhibit-read-only t) followed)
+      (goto-char (point-max))
+      (insert (propertize "docs" 't3-shell-link "https://docs.invalid" 't3-shell-forge-thread '((id . "x"))))
+      (backward-char)
+      (cl-letf (((symbol-function 't3-shell-markdown-follow-link) (lambda (&rest _) (setq followed t))))
+        (call-interactively #'t3-shell-forge-visit))
+      (should followed))))
 
 (ert-deftest t3-pull-request-source-in-a-subfolder-project ()
   (t3-pull-unit--with-page

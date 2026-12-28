@@ -201,13 +201,14 @@ export function threadProjection(id, count, size = 60) {
 // TICKET (PATH) the requests for a ticket other than the RPC one; it returns a body, or nothing for a 404.
 // HTTP (REQ, RES), when given, may answer a request itself and return true.
 // THREADS and PROJECTS replace the listed ones.
-export async function startServer({ rpc, history, readThread, preview, ticket, http: answer, permissions = [], threads = [thread],
+export async function startServer({ rpc, history, readThread, preview, ticket, answer, http: answer, permissions = [], threads = [thread],
   projects = [project], settings = {}, providers = [], descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, providers, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
   const state = { calls: [], interrupts: [], shell: undefined, config: undefined, threads: new Map() };
   const server = http.createServer(async (req, res) => {
     if (await answer?.(req, res)) return;
+    if (answer?.(req, res)) return;
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
       : req.url === "/api/auth/session" ? { authenticated: true, auth: serverConfig.auth, permissions }

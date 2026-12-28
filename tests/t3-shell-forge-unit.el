@@ -201,6 +201,11 @@
           (should-not requests)
           ;; The page reloaded meanwhile: same item, new object.
           (with-current-buffer page (setq t3-shell-forge--detail (copy-tree detail)))
+          ;; Another server answers there by the time of the yes.
+          (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (setf (t3-shell-env-id env) "two") t)))
+            (should-error (t3-shell-dashboard-send) :type 'user-error))
+          (should-not requests)
+          (setf (t3-shell-env-id env) "one")
           (setq answer t)
           (t3-shell-dashboard-send)
           (should (equal "pr-comment" (car (car requests))))
