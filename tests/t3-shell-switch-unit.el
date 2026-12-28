@@ -103,9 +103,9 @@ Shell buffers made in BODY are killed afterwards."
       (should-not (alist-get 'group-function metadata))
       (let ((asks (substring-no-properties (funcall annotate (t3-shell-switch-unit--candidate table "Asks"))))
             (runs (substring-no-properties (funcall annotate (t3-shell-switch-unit--candidate table "Runs")))))
-        (should (string-match-p "⚠ needs you · alpha · 5m\\'" asks))
+        (should (string-match-p "⚠ Approval · alpha · 5m\\'" asks))
         ;; An open shell's own selection wins over its row's.
-        (should (string-match-p "◔ working · claude-sonnet-4-6 · beta · 5m\\'" runs)))
+        (should (string-match-p "◔ Working · claude-sonnet-4-6 · beta · 5m\\'" runs)))
       ;; A second connected server adds the server label.
       (let ((other (t3-shell-env--make :url "http://other:1" :name "box" :state 'connected)))
         (puthash "http://other:1" other t3-shell--environments)
@@ -114,7 +114,7 @@ Shell buffers made in BODY are killed afterwards."
       ;; Grouping is metadata, by status or project.
       (let ((t3-shell-switch-group-by 'status))
         (let ((group (alist-get 'group-function (cdr (funcall table "" nil 'metadata)))))
-          (should (equal "Needs You" (funcall group (t3-shell-switch-unit--candidate table "Asks") nil)))
+          (should (equal "Approval" (funcall group (t3-shell-switch-unit--candidate table "Asks") nil)))
           (should (equal "Working" (funcall group (t3-shell-switch-unit--candidate table "Runs") nil)))))
       (let ((t3-shell-switch-group-by 'project))
         (should (string-prefix-p "beta @ " (t3-shell-switch--group (t3-shell-switch-unit--candidate table "Runs") nil)))))))
@@ -125,7 +125,7 @@ Shell buffers made in BODY are killed afterwards."
       (list (t3-shell-switch-unit--row "a" "Asks" 'modelSelection '((instanceId . "claudeAgent") (model . "claude-opus-5-5"))))
     (let* ((table (t3-shell-switch--table #'t3-shell-switch--targets))
            (annotate (alist-get 'annotation-function (cdr (funcall table "" nil 'metadata)))))
-      (should (string-match-p "✓ ready · claude-opus-5-5 · alpha · 5m\\'"
+      (should (string-match-p "✓ Ready · claude-opus-5-5 · alpha · 5m\\'"
                               (substring-no-properties (funcall annotate (t3-shell-switch-unit--candidate table "Asks"))))))))
 
 (ert-deftest t3-shell-switch-labels-an-open-unlisted-thread ()
@@ -134,7 +134,7 @@ Shell buffers made in BODY are killed afterwards."
     (t3-shell-switch-unit--shell env "gone")
     (let* ((table (t3-shell-switch--table #'t3-shell-switch--targets))
            (annotate (alist-get 'annotation-function (cdr (funcall table "" nil 'metadata)))))
-      (should (string-prefix-p "▫ not listed" (string-trim (substring-no-properties
+      (should (string-prefix-p "▫ Not listed" (string-trim (substring-no-properties
                                                             (funcall annotate (t3-shell-switch-unit--candidate table "Untitled")))))))))
 
 (ert-deftest t3-shell-switch-previews-live-shells-only ()
@@ -620,3 +620,21 @@ Shell buffers made in BODY are killed afterwards."
           (let* ((cut (next-single-property-change (point-min) 'display)))
             (should (equal "…" (get-text-property cut 'display)))
             (should (< (1- cut) t3-shell-switch--title-max-width))))))))
+
+(ert-deftest t3-shell-switch-uses-the-sidebars-status-words ()
+  (let ((t3-shell-long-step-after 600))
+    (pcase-dolist (`(,word ,group . ,fields)
+                   '(("Input" "Input" pendingRuntimeRequest ((kind . "user_input")))
+                     ("Waiting" "Waiting" pendingBackgroundTasks t)
+                     ("Done" "Done" unread t)
+                     ("Limited" "Limited" status "failed" lastErrorClass "usage_limit")
+                     ("Working 1h" "Working" status "running" updatedAt "1h")
+                     ("Ready" "Ready")))
+      (when (equal "1h" (plist-get fields 'updatedAt))
+        (setq fields (plist-put (copy-sequence fields) 'updatedAt (format-time-string "%FT%TZ" (time-subtract nil 3700) t))))
+      (t3-shell-switch-unit--with-rows (list (apply #'t3-shell-switch-unit--row "a" "Alpha" fields))
+        (let ((candidate (t3-shell-switch-unit--candidate (t3-shell-switch--table #'t3-shell-switch--targets) "Alpha"))
+              (t3-shell-switch-group-by 'status))
+          (should (string-match-p (format "\\` *[^ ] %s ·" word)
+                                  (substring-no-properties (t3-shell-switch--annotate candidate))))
+          (should (equal group (t3-shell-switch--group candidate nil))))))))

@@ -26,6 +26,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 't3-shell)
+(require 't3-shell-sidebar)
 
 (declare-function consult--read "consult")
 (declare-function consult--buffer-preview "consult")
@@ -247,13 +248,16 @@ keeps only that project's threads.  CURRENT defaults to
 
 ;;;; Annotation and grouping
 
-(defun t3-shell-switch--status-label (status kind)
-  (pcase status
-    ('working "working")
-    ('blocked (if (eq kind 'question) "asks you" "needs you"))
-    ('failed "failed") ('limited "limited") ('stopped "stopped")
-    ('background "background") ('new "new") ('unlisted "not listed")
-    (_ "ready")))
+(defun t3-shell-switch--status-label (info)
+  "The status of INFO in the sidebar's words, or a word where it has none."
+  (or (when-let* ((row (plist-get info :row))) (t3-shell-sidebar-status-label row))
+      (pcase-let ((`(,status . ,kind) (t3-shell-switch--status info)))
+        (pcase status
+          ('working "Working")
+          ('blocked (if (eq kind 'question) "Input" "Approval"))
+          ('failed "Failed") ('limited "Limited") ('stopped "Stopped")
+          ('background "Waiting") ('new "New") ('unlisted "Not listed")
+          (_ "Ready")))))
 
 (defun t3-shell-switch--annotate (candidate)
   "Annotation for CANDIDATE: status · model · project · server · age."
@@ -265,10 +269,9 @@ keeps only that project's threads.  CURRENT defaults to
                  (sep (propertize " · " 'face 't3-shell-dim))
                  (fields (delq nil
                                (list (concat (t3-shell-status-glyph status kind unread) " "
-                                             (if-let* ((time (t3-shell-row-long-step (plist-get info :row))))
-                                                 (propertize (concat "working " time) 'face 'warning)
-                                               (propertize (t3-shell-switch--status-label status kind)
-                                                           'face (if (eq status 'blocked) 'warning 't3-shell-dim))))
+                                             (propertize (t3-shell-switch--status-label info)
+                                                         'face (if (or (eq status 'blocked) (t3-shell-row-long-step (plist-get info :row)))
+                                                                   'warning 't3-shell-dim)))
                                      (when-let* ((model (t3-shell-switch--model info))) (propertize model 'face 't3-shell-dim))
                                      (when-let* ((project (t3-shell-switch--project-label info))) (propertize project 'face 't3-shell-dim))
                                      (and env (cdr (t3-shell-connected-environments))
@@ -285,8 +288,8 @@ With TRANSFORM, return CANDIDATE."
                 (target (t3-shell-switch--candidate-target candidate)))
       (let ((info (t3-shell-switch--info target)))
         (pcase t3-shell-switch-group-by
-          ('status (pcase-let ((`(,status . ,kind) (t3-shell-switch--status info)))
-                     (capitalize (t3-shell-switch--status-label status kind))))
+          ;; Without the time of a long step, which would split the group.
+          ('status (replace-regexp-in-string "\\`Working .*" "Working" (t3-shell-switch--status-label info)))
           ('project (let ((project (or (t3-shell-switch--project-label info) "T3"))
                           (env (plist-get info :env)))
                       (if (and env (cdr (t3-shell-connected-environments)))
