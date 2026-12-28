@@ -87,7 +87,7 @@
     (t3-workflows-test--answer '((enabled . :false)))
     (should (string-search "Workflows are off on this server" (buffer-string)))
     (setf (t3-shell-env-missing-methods t3-workflows-test--env) '("workflows.get"))
-    (should (string-search "0.1.14" (cadr (should-error (t3-shell-workflows t3-workflows-test--env) :type 'user-error))))))
+    (should (string-search "0.1.12" (cadr (should-error (t3-shell-workflows t3-workflows-test--env) :type 'user-error))))))
 
 (ert-deftest t3-shell-workflows-answers-a-question ()
   (t3-workflows-test--with
@@ -213,6 +213,81 @@
       (setf (t3-shell-env-state env) 'disconnected)
       (t3-shell--on-state env)
       (should (= 0 (t3-shell-workflow-needs env))))))
+
+(ert-deftest t3-shell-workflows-a-lost-server-keeps-its-reason ()
+  "The page is read again only from the server that was asked."
+  (t3-workflows-test--with
+    (t3-shell-workflows t3-workflows-test--env)
+    (t3-workflows-test--answer t3-workflows-test--list)
+    (t3-workflows-test--at "Release 1.1")
+    (t3-shell-workflows-resume)
+    (setf (t3-shell-env-state t3-workflows-test--env) 'disconnected)
+    (t3-workflows-test--answer nil "The T3 helper stopped")
+    (should-not t3-shell-workflows--busy)
+    (should (equal "workflow-resume" (caar t3-workflows-test--requests)))
+    ;; A late answer of the old server does not end the wait for the new one's.
+    (setf (t3-shell-env-state t3-workflows-test--env) 'connected)
+    (t3-shell-workflows-resume)
+    (let ((late (nth 2 (car t3-workflows-test--requests))))
+      (setf (t3-shell-env-id t3-workflows-test--env) "other")
+      (t3-shell-workflows t3-workflows-test--env)
+      (setq t3-shell-workflows--busy t t3-workflows-test--requests nil)
+      (funcall late nil nil)
+      (should t3-shell-workflows--busy)
+      (should-not t3-workflows-test--requests))))
+
+(ert-deftest t3-shell-workflows-return-on-a-link-opens-the-link ()
+  (t3-workflows-test--with
+    (t3-shell-workflows t3-workflows-test--env)
+    (t3-workflows-test--answer t3-workflows-test--list)
+    (t3-shell-workflows-open)
+    (t3-workflows-test--answer t3-workflows-test--run)
+    (goto-char (point-min)) (search-forward "https://example.org/n")
+    (let (opened)
+      (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq opened url)))
+                ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Asked for an answer"))))
+        ;; Evil's own RET runs this, not the link's keymap.
+        (t3-shell-workflows-open))
+      (should (equal "https://example.org/notes" opened)))))
+
+(ert-deftest t3-shell-workflows-answers-only-the-server-that-asked ()
+  (dolist (command '(t3-shell-workflows-answer t3-shell-workflows-cancel))
+    (t3-workflows-test--with
+      (t3-shell-workflows t3-workflows-test--env)
+      (t3-workflows-test--answer t3-workflows-test--list)
+      (let* ((env t3-workflows-test--env) prompted (change #'ignore)
+             (ask (lambda (value) (lambda (&rest _) (setq prompted t) (funcall change) value))))
+        (cl-letf (((symbol-function 'completing-read) (funcall ask "Ship")) ((symbol-function 'yes-or-no-p) (funcall ask t)))
+          ;; Without a connection nobody fills in anything.
+          (setf (t3-shell-env-state env) 'disconnected)
+          (should-error (funcall command) :type 'user-error)
+          (should-not prompted)
+          (setf (t3-shell-env-state env) 'connected)
+          ;; The page itself may show the new server by the time of the answer.
+          (setq change (lambda () (setf (t3-shell-env-id env) "other") (t3-shell-workflows env)))
+          (should (string-search "different T3 server" (cadr (should-error (funcall command) :type 'user-error))))
+          (should-not (seq-find (lambda (request) (member (car request) '("workflow-answer" "workflow-cancel"))) t3-workflows-test--requests)))))))
+
+(ert-deftest t3-shell-workflows-actions-notice-a-changed-row-or-server ()
+  (require 't3-shell-actions)
+  (t3-workflows-test--with
+    (t3-shell-workflows t3-workflows-test--env)
+    (t3-workflows-test--answer t3-workflows-test--list)
+    (let ((target (t3-shell-actions--target)))
+      ;; News about the same run is no other run.
+      (t3-shell-dashboard-refresh)
+      (t3-workflows-test--answer (let ((runs (alist-get 'runs t3-workflows-test--list)))
+                                   `((runs . (((now . "elsewhere") ,@(car runs)) ,@(cdr runs))) ,@t3-workflows-test--list)))
+      (should (equal target (t3-shell-actions--target)))
+      (setf (t3-shell-env-id t3-workflows-test--env) "other")
+      (should-not (equal target (t3-shell-actions--target)))
+      (setf (t3-shell-env-id t3-workflows-test--env) "e")
+      (t3-workflows-test--at "Release 1.0")
+      (should-not (equal target (t3-shell-actions--target))))
+    (t3-shell-workflows--open-run t3-workflows-test--env "parent")
+    (let ((target (t3-shell-actions--target)))
+      (t3-shell-workflows--open-run t3-workflows-test--env "child")
+      (should-not (equal target (t3-shell-actions--target))))))
 
 (provide 't3-shell-workflows-unit)
 ;;; t3-shell-workflows-unit.el ends here

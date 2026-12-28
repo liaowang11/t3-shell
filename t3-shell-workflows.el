@@ -206,7 +206,8 @@ A question offers its answers."
   (interactive nil t3-shell-workflows-mode t3-shell-workflow-run-mode)
   (t3-shell-workflows--ensure)
   (pcase-let ((env (t3-shell-dashboard-host)) (`(,type . ,data) (or (t3-shell-workflows--row) (user-error "Nothing to open on this line"))))
-    (pcase type
+    (pcase (if (button-at (point)) 'link type)
+      ('link (push-button))
       ('run (t3-shell-workflows--open-run env (alist-get 'runId data)))
       ('question (t3-shell-workflows-answer))
       ('file (let ((folder (list :env env :owner-id (t3-shell-env-id env) :workspace (alist-get 'directory data))))
@@ -227,9 +228,11 @@ A question offers its answers."
       (t3-shell-workflows--open-run (t3-shell-dashboard-host) parent)
     (t3-shell-workflows (t3-shell-dashboard-host))))
 
-(defun t3-shell-workflows--change (method params done)
-  "Send METHOD with PARAMS, say DONE once it is accepted, and refresh."
+(defun t3-shell-workflows--change (id method params done)
+  "Send METHOD with PARAMS, say DONE once it is accepted, and refresh.
+ID is the server that the run was read from, before any prompt."
   (let ((env (t3-shell-dashboard-host)) (buffer (current-buffer)))
+    (t3-shell-check-server env id "Nothing was sent")
     (when t3-shell-workflows--busy (user-error "Wait for the previous operation"))
     (setq t3-shell-workflows--busy t)
     (t3-shell-request env method params
@@ -237,8 +240,11 @@ A question offers its answers."
                         (message "T3: %s" (or failure done))
                         (when (buffer-live-p buffer)
                           (with-current-buffer buffer
-                            (setq t3-shell-workflows--busy nil)
-                            (t3-shell-dashboard-refresh)))))))
+                            (when (equal id t3-shell-dashboard--id)
+                              (setq t3-shell-workflows--busy nil)
+                              ;; Without its server the page keeps what it shows.
+                              (when (and (t3-shell-env-ready-p env) (equal id (t3-shell-env-id env)))
+                                (t3-shell-dashboard-refresh)))))))))
 
 (defun t3-shell-workflows-answer (&optional reason)
   "Answer the question at point, or one that the run at point asks.
@@ -246,7 +252,8 @@ Some answers need a reason.  With a prefix argument, REASON is asked for
 with any of them."
   (interactive "P" t3-shell-workflows-mode t3-shell-workflow-run-mode)
   (t3-shell-workflows--ensure)
-  (let* ((questions (if-let* ((row (t3-shell-workflows--row 'question))) (list (cdr row))
+  (let* ((id (t3-shell-env-id (t3-shell-dashboard-host)))
+         (questions (if-let* ((row (t3-shell-workflows--row 'question))) (list (cdr row))
                       (or (alist-get 'questions (t3-shell-workflows--run)) (user-error "This run asks nothing"))))
          (titles (mapcar (lambda (question) (cons (t3-shell-workflows--line (alist-get 'title question)) question)) questions))
          (question (if (cdr questions) (cdr (assoc (t3-shell-read-choice "Question: " titles) titles)) (car questions)))
@@ -262,7 +269,7 @@ with any of them."
          (why (if (or needed reason) (string-trim (read-string (if needed "Reason: " "Reason (optional): "))) "")))
     (when (string-blank-p choice) (user-error "Nothing chosen"))
     (when (and needed (string-empty-p why)) (user-error "%s needs a reason; nothing was sent" choice))
-    (t3-shell-workflows--change "workflow-answer"
+    (t3-shell-workflows--change id "workflow-answer"
                                 `((runId . ,(alist-get 'runId question)) (name . ,(alist-get 'name question)) (choice . ,choice) (reason . ,why))
                                 (format "answered %s" choice))))
 
@@ -272,18 +279,18 @@ with any of them."
   (t3-shell-workflows--ensure)
   (let ((run (t3-shell-workflows--run)))
     (unless (t3-shell-truthy (alist-get 'canResume run)) (user-error "Only a paused run can resume"))
-    (t3-shell-workflows--change "workflow-resume" `((runId . ,(alist-get 'runId run))) "the run goes on")))
+    (t3-shell-workflows--change t3-shell-dashboard--id "workflow-resume" `((runId . ,(alist-get 'runId run))) "the run goes on")))
 
 (defun t3-shell-workflows-cancel ()
   "End a run for good, after a question."
   (interactive nil t3-shell-workflows-mode t3-shell-workflow-run-mode)
   (t3-shell-workflows--ensure)
-  (let ((run (t3-shell-workflows--run)))
+  (let ((run (t3-shell-workflows--run)) (id (t3-shell-env-id (t3-shell-dashboard-host))))
     (unless (t3-shell-truthy (alist-get 'canCancel run)) (user-error "This run has ended"))
     (unless (yes-or-no-p (format "Cancel “%s” on %s?  Its agents stop, and it cannot go on later. "
                                  (t3-shell-workflows--line (alist-get 'title run)) (t3-shell-env-display-label (t3-shell-dashboard-host))))
       (user-error "Not cancelled"))
-    (t3-shell-workflows--change "workflow-cancel" `((runId . ,(alist-get 'runId run))) "the run was cancelled")))
+    (t3-shell-workflows--change id "workflow-cancel" `((runId . ,(alist-get 'runId run))) "the run was cancelled")))
 
 ;;;; Modes
 
@@ -328,7 +335,7 @@ Those that wait for you come first.  With a prefix argument, choose the
 server."
   (interactive (list (t3-shell-read-context-environment "Workflow runs on: " current-prefix-arg t)))
   (unless (t3-shell-env-has-p env "workflows.get")
-    (user-error "Workflows need T3 Code 0.1.14 or later on %s" (t3-shell-env-label env)))
+    (user-error "Workflows need T3 Code 0.1.12 or later on %s" (t3-shell-env-label env)))
   (t3-shell-dashboard-open env "Workflow runs" #'t3-shell-workflows-mode #'t3-shell-workflows--refresh)
   (t3-shell-workflows--refresh))
 
