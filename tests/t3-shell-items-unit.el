@@ -597,6 +597,9 @@
       (should (= 2 (length (split-string (t3-shell-items-test--text) "API Error: 400 No"))))
       (t3-shell-items-test--has "✗ Error"))
     ;; An answer that says more stays.
+    ;; From T3 0.1.19 the failure also names the provider.
+    (t3-shell-items-test--with ((cl-subst "Claude Code: API Error: 400 No" "API Error: 400 No" (funcall items "API Error: 400 No\n") :test #'equal))
+      (should (= 2 (length (split-string (t3-shell-items-test--text) "API Error: 400 No")))))
     (t3-shell-items-test--with ((funcall items "I tried. API Error: 400 No"))
       (t3-shell-items-test--has "I tried. API Error: 400 No")
       (t3-shell-items-test--has "✗ Error"))))
