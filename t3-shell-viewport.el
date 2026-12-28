@@ -203,7 +203,7 @@ A steer stays on the page of the turn it joined."
 (defun t3-shell-viewport--page-style ()
   "Widths and label functions used by cached page blocks."
   (list (t3-shell-ui--table-width) (bound-and-true-p t3-shell-links-card-width)
-        t3-shell-ui-prompt-chips-function t3-shell-markdown-link-label-function))
+        t3-shell-ui-prompt-chips-function t3-shell-ui-fold-background-updates t3-shell-markdown-link-label-function))
 
 (defun t3-shell-viewport--page-inputs ()
   "Everything the earlier page shown reads from its session, or nil.
@@ -996,18 +996,19 @@ Return non-nil after moving, nil while waiting for history."
   "Expand or collapse the fragment at point (or at mouse EVENT) on this page."
   (interactive (progn (t3-shell-viewport--ensure-view) (list last-nonmenu-event)) t3-shell-viewport-view-mode)
   (when (mouse-event-p event) (mouse-set-point event))
-  (let ((key (or (get-text-property (point) 't3-shell-fold)
-                 (get-text-property (point) 't3-shell-fold-body))))
+  (let ((key (t3-shell-ui--fold-at-point)))
     (unless key (user-error "Nothing to fold here"))
     (let* ((default (let ((pos (or (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key) (point))))
                       (get-text-property pos 't3-shell-fold-default)))
            (closed (t3-shell-ui--folded-p key default)))
       (when closed (t3-shell-ui-forget-failed-detail t3-shell-viewport--session key))
       (puthash key (if closed 'open 'closed) t3-shell-ui--folds)
-      (setq t3-shell-viewport--pages-cache nil))
-    (t3-shell-viewport--render)
-    (when-let* ((pos (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key)))
-      (goto-char pos))))
+      (setq t3-shell-viewport--pages-cache nil)
+      (t3-shell-viewport--render)
+      (when-let* ((pos (t3-shell-viewport--property-equal (point-min) t3-shell-ui--end 't3-shell-fold key))
+                  ;; A long text goes on where it was cut.
+                  ((not (and closed (get-text-property pos 't3-shell-fold-row)))))
+        (goto-char pos)))))
 
 (defun t3-shell-viewport-press (&optional event)
   "Run the button at point in the shell, where its session lives.
@@ -1625,14 +1626,15 @@ A compose page is left alone."
   (when (buffer-live-p viewport)
     (with-current-buffer viewport
       (when (and (derived-mode-p 't3-shell-viewport-view-mode) (buffer-live-p t3-shell-viewport--shell))
-        (let (parent location)
+        (let (parents location)
           (with-current-buffer t3-shell-viewport--shell
-            (setq parent (get-text-property (point) 't3-shell-work-parent)
+            (setq parents (list (get-text-property (point) 't3-shell-work-parent)
+                                (get-text-property (point) 't3-shell-fold-text))
                   location (t3-shell-viewport--block-key-at (point))))
           (when location
             ;; Search revealed this work in the shell.  The viewport keeps
             ;; its own folds, which determine which blocks its pages contain.
-            (when parent (puthash parent 'open t3-shell-ui--folds))
+            (dolist (parent (delq nil parents)) (puthash parent 'open t3-shell-ui--folds))
             (t3-shell-viewport--show-location location)))))))
 
 ;;;###autoload

@@ -388,7 +388,7 @@ the text under it.
 | `C-c C-e` | Load earlier history. |
 | `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item (prompt, start of a response, fold or expanded output, link, button, code block, figure, request); jump to a pending request. Above the prompt, `p`/`S-TAB` and `n`/`TAB` move too. |
 | `v` on a permission | Read the whole request, including the diff if the agent sent one. ACP agents can send it with the request, as can Codex since T3 0.1.18. `y`, `!` and `n` answer it there. |
-| `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
+| `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. To fold a short background update once a newer reply replaces it, set `t3-shell-ui-fold-background-updates`. |
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; paste a reference with its context and wait for T3's answer (`C-y` does this too). Above the prompt, `r` replies to the response at point or quotes the region. |
