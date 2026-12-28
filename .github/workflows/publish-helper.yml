@@ -16,6 +16,7 @@ on:
       - "thread-notices.ts"
       - "inbox-order.ts"
       - "model-preferences.ts"
+      - "pasted-secret.ts"
       - "prompt-links.ts"
       - "source-aliases.mjs"
       - "terminal-attach.ts"

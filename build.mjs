@@ -17,6 +17,7 @@ export const HELPER_SOURCE_FILES = [
   'model-preferences.ts',
   'package-lock.json',
   'package.json',
+  'pasted-secret.ts',
   'prompt-links.ts',
   'protocol-state.ts',
   'pull-requests.ts',

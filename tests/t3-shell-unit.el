@@ -632,9 +632,9 @@
                                      session (save-excursion (skip-chars-backward "^ ") (point))))))
             ;; At the start: built-ins first, provider /clear hidden, /model once, /compact allowed alone.
             (let ((all (names "/")))
-              (should (equal '("model" "clear" "side" "btw" "compact" "init" "review") all)))
-            ;; Mid-prompt: only /model and skills.
-            (should (equal '("model" "review") (names "explain this /")))
+              (should (equal '("model" "clear" "secret" "side" "btw" "compact" "init" "review") all)))
+            ;; Mid-prompt: only /model, /secret and skills.
+            (should (equal '("model" "secret" "review") (names "explain this /")))
             ;; /compact needs an otherwise empty prompt.
             (t3-shell--set-input "/ more text")
             (goto-char (+ t3-shell--input-start 1))

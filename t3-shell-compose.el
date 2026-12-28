@@ -49,6 +49,8 @@
 (declare-function t3-shell-lifecycle--completed-response-p "t3-shell-lifecycle")
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
 (defvar t3-shell--launch-options)
+(autoload 't3-shell-add-secret "t3-shell-secret" nil t)
+(autoload 't3-shell-secret-notice-yank "t3-shell-secret")
 (autoload 't3-shell-links--insert-reference "t3-shell-links")
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
 (declare-function t3-shell-stash-entries "t3-shell-stash")
@@ -336,6 +338,7 @@ They are cached per provider and checkout."
 (defconst t3-shell-compose-builtin-commands
   '(("model" . "Choose the model") ("clear" . "Start a fresh session with the next message")
     ("fork" . "Fork from the latest response") ("usage-limits" . "Show usage and account limits")
+    ("secret" . "Add a key or password without showing it to the chat")
     ("side" . "Ask a side question in a new side chat") ("btw" . "Ask a side question in a new side chat"))
   "Slash commands T3 Shell handles itself, as the stock composer does.")
 
@@ -463,6 +466,7 @@ may wait for an answer."
                 (pcase (car c)
                   ((or "side" "btw") (not (t3-shell-session-thread-id session)))
                   ((or "fork" "usage-limits") (not (t3-shell-compose--local-command-p session (car c))))
+                  ("secret" (not (t3-shell-env-has-p (t3-shell-session-env session) "secrets.storePasted")))
                   ("clear" (not (t3-shell-compose-fresh-available session)))))
               t3-shell-compose-builtin-commands))
 
@@ -557,6 +561,7 @@ T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
   "Run built-in slash command NAME on the current thread or draft."
   (pcase name
     ("model" (call-interactively #'t3-shell-set-model))
+    ("secret" (t3-shell-add-secret))
     ((or "fork" "usage-limits")
      (let ((session (t3-shell-current-session)))
        (unless (t3-shell-compose--local-command-p session name) (user-error "/%s is no longer available" name))
@@ -746,7 +751,9 @@ ARG is as in `yank'.  From the transcript it goes to the end of the prompt."
                (condition-case nil (progn (t3-shell-paste-image) t) (user-error nil)))
     (when (and t3-shell--input-start (< (point) t3-shell--input-start)) (goto-char (point-max)))
     (yank arg)
-    (unless arg (t3-shell-links-adopt-yank (mark t) (point)))))
+    (unless arg
+      (t3-shell-links-adopt-yank (mark t) (point))
+      (t3-shell-secret-notice-yank (mark t) (point)))))
 (put 't3-shell-yank 'delete-selection 'yank)
 
 (defun t3-shell-compose-drop (uri _action)

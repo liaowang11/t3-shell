@@ -96,3 +96,26 @@ await connected({
   assert.ok(text[1].text.startsWith("[#9](t3-context://v1/review-comment/"), text[1].text);
   console.log("# names pull requests, linked ones first.");
 });
+
+const KEY = ["ghp", "9fK2mQ7xLp0ZsT4vBn8WYR3cJd6HgU1eAoXi"].join("_");
+await connected({
+  rpc(frame, _send, reply) {
+    if (frame.tag !== "secrets.storePasted") return false;
+    reply({ file: `/srv/t3/secrets/files/${"0".repeat(32)}` });
+    return true;
+  },
+}, async ({ ask, calls, helper }) => {
+  assert.equal((await ask("pasted-secret-name", { text: `TOKEN=${KEY}` })).name, "TOKEN");
+  assert.equal((await ask("pasted-secret-name", { text: "an ordinary paste" })).name, null);
+  const stored = await ask("store-secret", { threadId: "a", name: "TOKEN", value: `TOKEN=${KEY}` });
+  assert.match(stored.text, /^TOKEN \(saved in `\/srv\/t3\/secrets\/files\/0{32}`; read it inside commands and never print it\)$/);
+  assert.equal((await ask("store-secret", { name: "TOKEN", value: "plain words", prompt: `Use ${stored.text}` })).name, "TOKEN_2");
+  const [own, draft] = calls("secrets.storePasted");
+  assert.deepEqual(own, { threadId: "a", value: KEY });
+  assert.equal(draft.value, "plain words");
+  const refused = await helper.request("store-secret", { name: "not a name", value: KEY });
+  assert.match(refused.error, /letters, digits and underscores/);
+  assert.equal(calls("secrets.storePasted").length, 2);
+  assert.ok(!JSON.stringify(helper.events).includes(KEY));
+  console.log("A secret is stored by T3 and leaves its file's name.");
+});

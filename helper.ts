@@ -2,6 +2,7 @@ import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
+import { pastedSecret, pastedSecretName, pastedSecretReference } from "./pasted-secret.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
@@ -4886,6 +4887,18 @@ async function handle(method: unknown, params: Params) {
       await runRpc(session, session.client[WS_METHODS.serverRefreshProviders]({ instanceId, refreshModels: true }),
         "T3 could not refresh the selected provider.");
       return null;
+    }
+    case "pasted-secret-name":
+      return { name: pastedSecretName(stringParam(params, "text")) };
+    case "store-secret": {
+      const session = attached();
+      const secret = pastedSecret(stringParam(params, "name"), stringParam(params, "value"), typeof params.prompt === "string" ? params.prompt : "");
+      if ("error" in secret) throw new HelperError(secret.error);
+      // T3 names the file after the thread.  A draft has none yet, and any id does.
+      const threadId = ThreadId.make(params.threadId === undefined ? randomUUID() : stringParam(params, "threadId"));
+      const { file } = await runRpc(session, session.client[WS_METHODS.secretsStorePasted]({ threadId, value: secret.value }),
+        "T3 could not store this secret.");
+      return { name: secret.name, text: pastedSecretReference(secret.name, file) };
     }
     case "secret-request-options":
     case "answer-secret-request": {

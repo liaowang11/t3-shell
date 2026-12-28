@@ -25,6 +25,7 @@
 (require 't3-shell-figures)
 
 (autoload 't3-shell--need-shell "t3-shell")
+(autoload 't3-shell-secret-chips "t3-shell-secret")
 (declare-function t3-shell-checkpoint-patch "t3-shell-lifecycle")
 (declare-function t3-shell-export-plan "t3-shell-lifecycle")
 
@@ -1349,7 +1350,7 @@ PICKS maps the ids of its questions to the labels chosen so far."
 (defun t3-shell-ui--context-chips (text records)
   "TEXT with its context references shown as chips, using the message's RECORDS.
 A file mention reads @path and opens the file; other references show their
-label."
+label, and a stored key its name."
   (replace-regexp-in-string
    t3-shell-ui--context-reference-regexp
    (lambda (match)
@@ -1362,7 +1363,7 @@ label."
            (apply #'propertize (concat "@" path)
                   (append (t3-shell-markdown--link-props path) '(face t3-shell-mention)))
          (propertize (concat "@" label) 'face 't3-shell-mention 'help-echo (format "%s reference" kind)))))
-   text t t))
+   (t3-shell-secret-chips text) t t))
 
 (defvar t3-shell-ui-prompt-chips-function #'t3-shell-ui--context-chips
   "Function of (TEXT RECORDS) showing a sent prompt's context references.

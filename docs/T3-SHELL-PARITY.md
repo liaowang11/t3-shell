@@ -89,6 +89,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | --- | --- | --- | --- | --- |
 | `@` mentions, `/` commands, `$` skills, attachments | shell-compose | 01–03 | done | pair checked: mention and attachment on the sent prompt; chip shows `@path` (accepted); a worktree thread's mentions search its worktree (shell-lifecycle-branches) |
 | `@` threads, machines, models and projects; `#` pull requests | ERT, helper | — | done | T3's own matching and order; files come first in a word with `/` or `.`; a linked machine's threads show when T3 Shell is connected to it; a thread T3 no longer lists (settled long ago) is not offered |
+| `/secret`, and a pasted key kept out of the chat | ERT, helper | — | done | T3 0.1.17 or later; the value is typed or pasted, not read from a password manager; storing a pasted key also clears the prompt's undo history |
 | `/clear` fresh context | shell-compose | 02 | done-unpaired | |
 | Queued-prompt edit | shell-compose | 03 | done | pair checked: queued row and edit state; stock edits in place in the queue row, Emacs in the prompt with an "Editing a queued prompt" line. If T3 starts the prompt first, the edit ends: an unchanged one restores the draft, a changed one becomes the draft and the draft before it is stashed (stock drops the edit when there is a draft) |
 | Attachment-only launch | shell-launch, ERT | 01 | done | stock bootstrap prompt to the provider, title "File: notes.txt", one file record; the bootstrap text is hidden in the transcript and recall, as stock |
