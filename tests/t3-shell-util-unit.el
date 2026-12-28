@@ -83,6 +83,24 @@
   (cl-letf (((symbol-function 'completing-read) (lambda (_p _c _f require _i _h default) (should require) default)))
     (should (equal "b" (t3-shell-read-choice "Pick: " '("a" "b") nil "b")))))
 
+(ert-deftest t3-shell-util-read-choice-keeps-the-order ()
+  "Snooze times, efforts and actions stay in their order where completion sorts."
+  (let (shown)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_p collection &rest _)
+                 (let* ((metadata (completion-metadata "" collection nil))
+                        (sort (or (completion-metadata-get metadata 'display-sort-function)
+                                  (lambda (all) (sort all #'string<)))))
+                   (setq shown (funcall sort (all-completions "" collection)))
+                   (car shown)))))
+      (should (equal "In 1 hour" (t3-shell-read-choice "Snooze until: " '("In 1 hour" "Tomorrow" "Custom…"))))
+      (should (equal '("In 1 hour" "Tomorrow" "Custom…") shown)))
+    ;; A caller's own completion properties stay.
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (&rest _) (plist-get completion-extra-properties :annotation-function))))
+      (let ((completion-extra-properties '(:annotation-function ignore)))
+        (should (eq 'ignore (t3-shell-read-choice "Pick: " '("a"))))))))
+
 (ert-deftest t3-shell-util-evil-panel-keys ()
   "Panels get refresh and quit in Evil even when `g' is missing from the parent map."
   (let ((map (make-sparse-keymap)) bound)
