@@ -49,7 +49,10 @@
   picks
   ;; What T3 sent on demand of tool items: item id -> (REVISION GENERATION STATE ITEM),
   ;; see `t3-shell-ui--detail'.
-  details)
+  details
+  ;; What a look at the thread's folder said after a turn failed for want of it:
+  ;; (FAILURE . STATE), see `t3-shell-workspace-missing'.
+  folder)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 

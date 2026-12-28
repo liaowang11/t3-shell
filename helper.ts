@@ -3,7 +3,7 @@ import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
-import { sameFolder, workingIn } from "./thread-workspace.ts";
+import { missingWorkspace, sameFolder, workingIn } from "./thread-workspace.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
@@ -1157,7 +1157,8 @@ async function writeDetail(session: Session, detail: Detail): Promise<void> {
   // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
   const line = frame({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
     projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [], visibleTurnItems: shownTurnItems(projection.visibleTurnItems) })), turnItems: undefined,
-      ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
+      ...projectedToolDisplay(projection), ...threadProgress(projection),
+      missingWorkspace: missingWorkspace(projection, threadWorkspace(session, detail.id)) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
   stdout.write(line, () => resolve());
   offerSuggestion(session, detail);
@@ -4636,6 +4637,7 @@ async function handle(method: unknown, params: Params) {
     case "thread-list-refs":
     case "thread-switch-ref":
     case "thread-create-ref":
+    case "workspace-folder":
     case "review-worktree-cleanup": {
       // Resolve this on the owning server. The path from the review menu is an
       // assertion against a stale selection, never the cwd of an arbitrary query.
@@ -4654,6 +4656,11 @@ async function handle(method: unknown, params: Params) {
       if (method === "git-action") return gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
       if (method === "restore-branch") return gitWrite(session, cwd, () => restoreBranch(session, threadId, cwd, params));
       if (method === "checkout-branch") return localCheckout(session, cwd);
+      if (method === "workspace-folder") {
+        const { entries } = await runRpc(session, session.client[WS_METHODS.filesystemGetMetadata]({ paths: [cwd] }),
+          "T3 could not check this folder.");
+        return { missing: entries[0]?.kind !== "directory" };
+      }
       if (method === "thread-list-refs") return (await readCheckoutRefs(session, cwd)).refs;
       if (method === "thread-switch-ref" || method === "thread-create-ref") {
         if (selectedThread(session, threadId).projection.thread.archivedAt !== null) throw new HelperError("Unarchive this thread before changing its branch.");

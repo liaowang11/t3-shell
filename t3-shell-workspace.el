@@ -193,14 +193,17 @@ CALLBACK, when given, receives (BRANCH FAILURE)."
 (defun t3-shell-workspace--able-p (env capability)
   (t3-shell-truthy (alist-get capability (t3-shell-env-capabilities env))))
 
+(defun t3-shell-workspace--relocatable-p (env row)
+  "Non-nil when the server ENV can give the thread ROW another folder."
+  (and (t3-shell-workspace--able-p env 'workspaceMoves)
+       (not (equal "subagent" (alist-get 'relationshipToParent (alist-get 'lineage row))))
+       (not (t3-shell-string (alist-get 'archivedAt row)))
+       (member (alist-get 'state (alist-get 'handoff row)) '(nil "failed"))))
+
 (defun t3-shell-workspace-movable-p (env row)
   "Non-nil when the server ENV can move the thread ROW to another project."
-  (let ((lineage (alist-get 'lineage row)))
-    (and (t3-shell-workspace--able-p env 'workspaceMoves)
-         (not (t3-shell-truthy (alist-get 'sideChat lineage)))
-         (not (equal "subagent" (alist-get 'relationshipToParent lineage)))
-         (not (t3-shell-string (alist-get 'archivedAt row)))
-         (member (alist-get 'state (alist-get 'handoff row)) '(nil "failed")))))
+  (and (t3-shell-workspace--relocatable-p env row)
+       (not (t3-shell-truthy (alist-get 'sideChat (alist-get 'lineage row))))))
 
 (defun t3-shell-workspace-promotable-p (env row)
   "Non-nil when the thread ROW of ENV is in no project and can become one."
@@ -220,6 +223,9 @@ CALLBACK, when given, receives (BRANCH FAILURE)."
     (when (buffer-live-p (t3-shell-session-buffer session))
       (with-current-buffer (t3-shell-session-buffer session)
         (setq t3-shell--launch-options nil t3-shell--options-requested nil)))
+    ;; T3 made sure of the new folder.
+    (when-let* ((folder (t3-shell-session-folder session)))
+      (setf (t3-shell-session-folder session) (cons (car folder) 'present)))
     (t3-shell-workspace--set-branch session nil)))
 
 (defun t3-shell-workspace--move (env id target)
@@ -279,6 +285,140 @@ The other threads in that folder go along."
   (interactive)
   (let ((session (t3-shell-workspace--thread-session)))
     (t3-shell-workspace-promote (t3-shell-session-check-server session) (t3-shell-workspace--row session))))
+
+;;;; A missing folder
+
+(defun t3-shell-workspace--folder-failure (session)
+  "What ended SESSION's last turn when its folder was gone, or nil.
+It is (PATH . FAILURE), for the folder the thread still runs in."
+  (when-let* ((missing (alist-get 'missingWorkspace (t3-shell-session-projection session)))
+              (path (alist-get 'path missing))
+              ((equal path (t3-shell--context-workspace session))))
+    (cons path (alist-get 'failure missing))))
+
+(defun t3-shell-workspace-missing (session)
+  "The folder of SESSION's thread when it is gone, or nil."
+  (when-let* ((failure (t3-shell-workspace--folder-failure session))
+              (known (t3-shell-session-folder session))
+              ((equal failure (car known)))
+              ((memq (cdr known) '(checking missing))))
+    (car failure)))
+
+(defun t3-shell-workspace--look (session &optional done)
+  "Ask T3 whether SESSION's folder is there; DONE is called with the answer.
+That is `missing', `present' or `unknown'.  A prompt is held back only while
+the folder is missing or being looked at."
+  (when-let* ((failure (t3-shell-workspace--folder-failure session)))
+    (setf (t3-shell-session-folder session) (cons failure 'checking))
+    (t3-shell-session-call
+     session "workspace-folder" `((checkout . ,(car failure)))
+     (lambda (result problem)
+       (when (equal failure (car (t3-shell-session-folder session)))
+         (let ((state (cond (problem 'unknown) ((t3-shell-truthy (alist-get 'missing result)) 'missing) (t 'present))))
+           (setf (t3-shell-session-folder session) (cons failure state))
+           (t3-shell--emit "notices-changed" session)
+           (when done (funcall done state))))))))
+
+(defun t3-shell-workspace-follow (session)
+  "Look at SESSION's folder once after each turn that failed for want of it."
+  (when-let* ((failure (t3-shell-workspace--folder-failure session))
+              ((not (equal failure (car (t3-shell-session-folder session)))))
+              ((t3-shell-env-ready-p (t3-shell-session-env session))))
+    (t3-shell-workspace--look session)))
+
+(defun t3-shell-workspace-check-folder (session)
+  "Refuse a prompt for SESSION while its thread's folder is missing."
+  (when-let* ((path (t3-shell-workspace-missing session)))
+    (user-error "This thread's folder %s is missing; your text was not sent" (abbreviate-file-name path))))
+
+(defun t3-shell-workspace--in-root-p (session)
+  "Non-nil when SESSION runs in the folder of its project, not one of its own."
+  (let ((thread (t3-shell-session-thread session)))
+    (not (or (t3-shell-string (alist-get 'worktreePath thread))
+             (t3-shell-truthy (alist-get 'scratch (t3-shell-project (t3-shell-session-env session)
+                                                                    (alist-get 'projectId thread))))))))
+
+(defun t3-shell-workspace-folder-choices (session)
+  "What can be done about SESSION's missing folder, as (LABEL COMMAND) lists."
+  (when (t3-shell-workspace-missing session)
+    (let ((env (t3-shell-session-env session)) (row (t3-shell-workspace--row session)))
+      (append (when (t3-shell-workspace--relocatable-p env row)
+                `((,(if (t3-shell-workspace--in-root-p session) "Change project folder" "Choose folder")
+                   t3-shell-choose-folder)))
+              (when (t3-shell-workspace-movable-p env row) '(("Continue without project" t3-shell-leave-project)))
+              '(("Check again" t3-shell-check-folder))))))
+
+(defun t3-shell-workspace-folder-block (session)
+  "The notice that the folder of SESSION's thread is missing, or nil."
+  (when-let* ((path (t3-shell-workspace-missing session)))
+    (concat (propertize (concat "  ✗ Workspace folder missing: " (abbreviate-file-name path)) 'face 't3-shell-failed)
+            "\n  "
+            (mapconcat (lambda (choice) (apply #'t3-shell-ui-button choice)) (t3-shell-workspace-folder-choices session) " ")
+            "\n\n")))
+
+(defun t3-shell-workspace--missing-session ()
+  "The session here whose folder is missing, or signal a `user-error'."
+  (let ((session (t3-shell-workspace--thread-session)))
+    (unless (t3-shell-workspace-missing session) (user-error "This thread's folder is not missing"))
+    session))
+
+;;;###autoload
+(defun t3-shell-check-folder ()
+  "Look again whether this thread's missing folder is back."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (t3-shell-workspace--look (t3-shell-workspace--missing-session)
+                            (lambda (state)
+                              (message (pcase state
+                                         ('missing "The folder is still missing")
+                                         ('present "The folder is back")
+                                         (_ "T3 could not look; you can send again"))))))
+
+;;;###autoload
+(defun t3-shell-choose-folder ()
+  "Choose another folder on the server for this thread, whose folder is gone.
+A thread in its project's folder changes the folder of the whole project."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (let* ((session (t3-shell-workspace--missing-session))
+         (env (t3-shell-session-check-server session))
+         (id (t3-shell-session-thread-id session))
+         (type (if (t3-shell-workspace--in-root-p session) "project-directory" "directory")))
+    (unless (t3-shell-workspace--relocatable-p env (t3-shell-workspace--row session))
+      (user-error "This T3 server cannot give the thread another folder"))
+    (t3-shell-workspace--browse
+     env (or (file-name-directory (directory-file-name (t3-shell-workspace-missing session))) "~/")
+     (lambda (path) (t3-shell-workspace--move env id `((type . ,type) (path . ,path)))))))
+
+(defun t3-shell-workspace--browse (env path use)
+  "Browse the folders of server ENV from PATH; call USE with the chosen one."
+  (t3-shell-request
+   env "project-browse" `((path . ,path))
+   (lambda (listing failure)
+     (t3-shell--continue-later
+      (lambda ()
+        (if failure
+            (t3-shell-workspace--browse env (read-string (format "%s  Browse from: " failure) "~/") use)
+          (let* ((folder (alist-get 'parentPath listing))
+                 (entries (mapcar (lambda (entry) (cons (concat (alist-get 'name entry) "/") (alist-get 'fullPath entry)))
+                                  (alist-get 'entries listing)))
+                 (choice (t3-shell-read-choice (format "Folder for this thread, in %s: " folder)
+                                               (append '("Use this folder" "Go to another path") (mapcar #'car entries)))))
+            (pcase choice
+              ("Use this folder" (funcall use (directory-file-name folder)))
+              ("Go to another path" (t3-shell-workspace--browse env (read-string "Browse from: " folder) use))
+              (_ (t3-shell-workspace--browse env (file-name-as-directory (cdr (assoc choice entries))) use))))))))))
+
+;;;###autoload
+(defun t3-shell-leave-project ()
+  "Continue this thread, whose folder is gone, in an empty folder of its own."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (let* ((session (t3-shell-workspace--missing-session)) (env (t3-shell-session-check-server session)))
+    (unless (t3-shell-workspace-movable-p env (t3-shell-workspace--row session))
+      (user-error "This thread cannot leave its project"))
+    (when (yes-or-no-p "Continue in an empty folder, without the project?  The conversation stays. ")
+      (t3-shell-workspace--move env (t3-shell-session-thread-id session) '((type . "scratch"))))))
 
 (provide 't3-shell-workspace)
 ;;; t3-shell-workspace.el ends here

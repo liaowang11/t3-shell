@@ -2563,6 +2563,7 @@ While it works or waits, the prompt steers it."
     (condition-case err
         (progn
           (unless (eq session (t3-shell-sidebar--peek-session)) (user-error "The preview changed"))
+          (t3-shell-workspace-check-folder session)
           (t3-shell-sidebar--peek-call
            "send" `((text . ,text)
                     ,@(and (memq (car (t3-shell-row-status (t3-shell-session-row session))) '(working blocked))

@@ -435,6 +435,10 @@ thread without a project can also become one, with "Turn this thread into a
 project" in `C-c .`. Both are in the sidebar's thread menu too, and need T3
 Code 0.1.14 or later for the move.
 
+When a turn fails because the thread's folder is gone, a notice names the
+folder. Prompts wait, with their text, until you choose another folder,
+continue without the project, or put the folder back and check again.
+
 The shell and both viewport pages share one header line, fitted to the
 window. The status always shows. Short of room, these give way in turn: the
 task and context counts, the title, the provider, a Default interaction mode,

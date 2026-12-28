@@ -477,6 +477,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
         (pcase (plist-get event :event)
           ("projection"
            (t3-shell--follow-directory)
+           (t3-shell-workspace-follow session)
            (t3-shell-compose-check-edit)
            (t3-shell-schedule-render session #'t3-shell--refresh))
           ((or "connection" "thread-deleted" "error")
@@ -601,6 +602,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "limit" limit) blocks))
     (when-let* ((branch (t3-shell-workspace-branch-block session)))
       (push (cons "branch" branch) blocks))
+    (when-let* ((folder (t3-shell-workspace-folder-block session)))
+      (push (cons "folder" folder) blocks))
     (when-let* ((shelf (t3-shell--shelf-block session)))
       (push (cons "shelf" shelf) blocks))
     (when-let* ((compose (and (not viewport) (t3-shell-compose-block))))
@@ -1415,6 +1418,8 @@ prompt, this saves the edit."
         ('failed (user-error "Could not load models for the new project; message not sent"))
         ('t (user-error "Still loading models for the new project; send again in a moment"))))
     (unless builtin (t3-shell-requests-check-moved session))
+    ;; Saving the edit of a queued prompt starts no turn.
+    (unless (or builtin t3-shell-compose--editing) (t3-shell-workspace-check-folder session))
     (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing) (not (string-blank-p raw))
                            (null t3-shell-compose--files) (t3-shell-session-thread-id session)
                            (t3-shell--pending-question session)))

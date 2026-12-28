@@ -8,7 +8,7 @@ const TREE = "/tmp/t3-trees/topic";
 const PERMISSIONS = ["orchestration:read", "orchestration:operate", "source-control:write"];
 
 /** Start a server whose thread "a" has FIELDS and whose checkouts GIT describes; connect, open "a" and call RUN. */
-async function scenario(name, { fields = {}, git = {}, permissions = PERMISSIONS, rows = [], rpc, server: more = {} }, run) {
+async function scenario(name, { fields = {}, projection = {}, git = {}, permissions = PERMISSIONS, rows = [], rpc, server: more = {} }, run) {
   const world = {
     // Folder -> what is checked out there.
     heads: { [ROOT]: "main" }, dirty: false, refs: [], switchTo: (cwd, refName) => { world.heads[cwd] = refName; return { refName }; },
@@ -24,7 +24,7 @@ async function scenario(name, { fields = {}, git = {}, permissions = PERMISSIONS
       if (tag === "orchestration.subscribeThread") {
         const whole = threadProjection(payload.threadId, 2);
         world.thread = send;
-        send({ kind: "snapshot", snapshotSequence: 1, projection: { ...whole, thread: { ...whole.thread, ...fields } } }, { kind: "synchronized" });
+        send({ kind: "snapshot", snapshotSequence: 1, projection: { ...whole, ...projection, thread: { ...whole.thread, ...fields } } }, { kind: "synchronized" });
         return true;
       }
       if (tag === "orchestration.dispatchCommand") { world.commands.push(payload); reply({ sequence: 9 }); return true; }
@@ -212,3 +212,43 @@ await scenario("A thread without a project becomes one.", moved({ projectId: "p3
   assert.deepEqual((await helper.request("project-promote", { threadId: "a" })).result, { id: "p3" });
   assert.deepEqual(sent("projects.createFromThread"), [{ threadId: "a" }]);
 });
+
+// The thread's folder is gone.
+const NOW = "2026-12-08T01:00:00.000Z";
+const run = (id, ordinal, status, more = {}) => ({ id, threadId: "a", ordinal, providerInstanceId: "codex", modelSelection: thread.modelSelection,
+  providerThreadId: null, userMessageId: `${id}-m`, rootNodeId: null, activeAttemptId: null, status, requestedAt: NOW,
+  startedAt: NOW, completedAt: status === "failed" || status === "completed" ? NOW : null, checkpointId: null, contextHandoffId: null, ...more });
+const failedFor = (path) => {
+  const error = { createdBy: "agent", creationSource: "provider", id: "e1", threadId: "a", runId: "r1", nodeId: null, providerThreadId: null,
+    providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 1, status: "failed", title: null, startedAt: NOW, completedAt: NOW, updatedAt: NOW,
+    type: "error", failure: { class: "unknown", message: `This thread's workspace folder no longer exists or is not a directory: ${path}`, code: null, retryable: null } };
+  return { runs: [run("r1", 1, "failed")], turnItems: [error],
+    visibleTurnItems: [{ position: 0, visibility: "local", sourceThreadId: "a", sourceItemId: "e1", item: error }] };
+};
+const metadata = (entry) => (frame, _send, reply, fail) => {
+  if (frame.tag !== "filesystem.getMetadata") return false;
+  if (entry === "fail") fail({ _tag: "Denied" }); else reply({ entries: [entry] });
+  return true;
+};
+const shown = (helper) => helper.events.findLast((event) => event.event === "thread").projection.missingWorkspace;
+
+await scenario("A missing folder is named with the failure that said so.", { projection: failedFor(ROOT), rpc: metadata(null) }, async ({ helper, sent }) => {
+  assert.deepEqual(shown(helper), { path: ROOT, failure: `e1@${NOW}` });
+  assert.deepEqual((await helper.request("workspace-folder", { threadId: "a", checkout: ROOT })).result, { missing: true });
+  assert.deepEqual(sent("filesystem.getMetadata"), [{ paths: [ROOT] }]);
+});
+
+await scenario("A folder that is back is not missing.", { projection: failedFor(ROOT), rpc: metadata({ kind: "directory" }) }, async ({ helper }) => {
+  assert.deepEqual((await helper.request("workspace-folder", { threadId: "a", checkout: ROOT })).result, { missing: false });
+});
+
+await scenario("A folder T3 cannot look at is reported as unknown.", { projection: failedFor(ROOT), rpc: metadata("fail") }, async ({ helper }) => {
+  assert.match((await helper.request("workspace-folder", { threadId: "a", checkout: ROOT })).error, /could not check/);
+});
+
+await scenario("A failure about another folder says nothing of this one.", { projection: failedFor("/tmp/elsewhere") }, async ({ helper }) => {
+  assert.equal(shown(helper), undefined);
+});
+
+await scenario("A later turn that ran clears the failure.", { projection: { ...failedFor(ROOT), runs: [run("r1", 1, "failed"), run("r2", 2, "completed")] } },
+  async ({ helper }) => { assert.equal(shown(helper), undefined); });

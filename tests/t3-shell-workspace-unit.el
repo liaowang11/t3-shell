@@ -294,5 +294,82 @@
     (setf (t3-shell-env-capabilities env) nil)
     (should-not (memq 't3-shell-sidebar-move-to-project (mapcar #'cdr (t3-shell-sidebar--menu-items (cons env row)))))))
 
+;;;; A missing folder
+
+(defun t3-workspace-test--lose (session path failure)
+  "Have SESSION's last turn fail with FAILURE because PATH is gone."
+  (setf (alist-get 'missingWorkspace (t3-shell-session-projection session)) `((path . ,path) (failure . ,failure)))
+  (t3-shell--on-session-event (list :event "projection" :session session)))
+
+(ert-deftest t3-shell-workspace-missing-folder-holds-prompts ()
+  (t3-workspace-test--with-projects nil
+    (setq replies '(("workspace-folder" ((missing . t)) nil)))
+    (t3-workspace-test--lose session "/srv/alpha" "e1")
+    (should (equal '("workspace-folder" (threadId . "t1") (checkout . "/srv/alpha")) (car sent)))
+    (let ((text (t3-workspace-test--notices session)))
+      (dolist (part '("Workspace folder missing: /srv/alpha" "[ Change project folder ]" "[ Continue without project ]" "[ Check again ]"))
+        (should (string-search part text))))
+    ;; The same failure is not looked at again.
+    (t3-workspace-test--lose session "/srv/alpha" "e1")
+    (should (= 1 (length sent)))
+    (t3-shell--set-input "Keep me")
+    (should (string-search "/srv/alpha" (cadr (should-error (t3-shell-send-input) :type 'user-error))))
+    (should (equal "Keep me" (t3-shell--input)))
+    ;; Saving a queued prompt's edit starts no turn.
+    (let ((t3-shell-compose--editing t) saved)
+      (cl-letf (((symbol-function 't3-shell-compose-save-edit) (lambda () (setq saved t))))
+        (t3-shell-send-input)
+        (should saved)))
+    ;; It is back.
+    (setq replies '(("workspace-folder" ((missing . :false)) nil)))
+    (t3-shell-check-folder)
+    (should-not (string-search "Workspace folder missing" (t3-workspace-test--notices session)))
+    (t3-shell-send-input)
+    (should (equal "send" (caar sent)))))
+
+(ert-deftest t3-shell-workspace-a-failed-look-does-not-hold-prompts ()
+  (t3-workspace-test--with nil
+    (setq replies '(("workspace-folder" nil "T3 could not check this folder.")))
+    (t3-workspace-test--lose session "/srv/alpha" "e1")
+    (should-not (string-search "Workspace folder missing" (t3-workspace-test--notices session)))
+    (t3-shell--set-input "Go")
+    (t3-shell-send-input)
+    (should (equal "send" (caar sent)))
+    ;; A later turn that failed the same way is looked at again.
+    (setq replies '(("workspace-folder" ((missing . t)) nil)))
+    (t3-workspace-test--lose session "/srv/alpha" "e2")
+    (let ((text (t3-workspace-test--notices session)))
+      (should (string-search "Workspace folder missing" text))
+      ;; An old server cannot move the thread.
+      (should-not (string-search "folder ]" text)))))
+
+(ert-deftest t3-shell-workspace-choose-a-folder ()
+  (dolist (case '((nil "project-directory" "/srv/alpha") (((worktreePath . "/trees/x") (lineage (sideChat . t))) "directory" "/trees/x")))
+    (pcase-let ((`(,fields ,type ,path) case))
+      (t3-workspace-test--with-projects fields
+        (setq replies '(("workspace-folder" ((missing . t)) nil)
+                        ("project-browse" ((parentPath . "/srv/") (entries . (((name . "new") (fullPath . "/srv/new"))))) nil)
+                        ("thread-move-workspace" ((projectId . "p1") (cwd . "/srv/new")) nil)))
+        (t3-workspace-test--lose session path "e1")
+        ;; A side chat stays with its parent's project.
+        (should (eq (null fields) (and (string-search "Continue without" (t3-workspace-test--notices session)) t)))
+        (let ((answers '("new/" "Use this folder")))
+          (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (pop answers))))
+            (t3-shell-choose-folder)))
+        (should (equal (list (file-name-directory path) "/srv/new/")
+                       (nreverse (cl-loop for (method . params) in sent when (equal method "project-browse")
+                                          collect (alist-get 'path params)))))
+        (should (equal `((type . ,type) (path . "/srv")) (alist-get 'target (cdar sent))))
+        (should-not (string-search "Workspace folder missing" (t3-workspace-test--notices session)))))))
+
+(ert-deftest t3-shell-workspace-continue-without-a-project ()
+  (t3-workspace-test--with-projects nil
+    (setq replies '(("workspace-folder" ((missing . t)) nil) ("thread-move-workspace" ((projectId . "none") (cwd . "/srv/scratch/t1")) nil)))
+    (t3-workspace-test--lose session "/srv/alpha" "e1")
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) nil))) (t3-shell-leave-project))
+    (should-not (assoc "thread-move-workspace" sent))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) t))) (t3-shell-leave-project))
+    (should (equal '((type . "scratch")) (alist-get 'target (cdar sent))))))
+
 (provide 't3-shell-workspace-unit)
 ;;; t3-shell-workspace-unit.el ends here
