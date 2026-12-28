@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 export const HELPER_PROTOCOL = 6;
 
 export const HELPER_SOURCE_FILES = [
+  'browser-watch.ts',
   'build.mjs',
   'dpop-auth.ts',
   'helper.ts',

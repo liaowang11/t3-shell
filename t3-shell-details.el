@@ -12,6 +12,7 @@
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
 (autoload 't3-shell-browser "t3-shell-tools" nil t)
+(autoload 't3-shell-browser-watch "t3-shell-browser-watch" nil t)
 
 (defconst t3-shell-details--name "*T3 Details*")
 (defvar-local t3-shell-details--session nil)
@@ -164,6 +165,8 @@
             (t3-shell-details--button "Project scripts" #'t3-shell-project-scripts))
           (when workspace (t3-shell-details--button "Terminal" #'t3-shell-terminal))
           (t3-shell-details--button "Browser preview" #'t3-shell-browser)
+          (when (t3-shell-session-thread-id session)
+            (t3-shell-details--button "Watch the agent's browser" #'t3-shell-browser-watch))
           (when pr (t3-shell-details--button (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request))
           (when (t3-shell-session-thread-id session)
             (t3-shell-details--button "Review changes" #'t3-shell-review-work))

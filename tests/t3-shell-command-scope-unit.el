@@ -8,6 +8,7 @@
 (require 't3-shell-git)
 (require 't3-shell-review)
 (require 't3-shell-tools)
+(require 't3-shell-browser-watch)
 (require 't3-shell-connections)
 
 (defconst t3-shell-command-scope-unit--commands
@@ -16,6 +17,8 @@
     t3-shell-git t3-shell-git-mark t3-shell-git-unmark t3-shell-git-unmark-all t3-shell-git-toggle-marks
     t3-shell-git-diff t3-shell-git-action t3-shell-git-open-pr
     t3-shell-review-work t3-shell-project-scripts t3-shell-terminal t3-shell-browser
+    t3-shell-browser-watch t3-shell-browser-watch-reconnect t3-shell-browser-watch-switch-tab
+    t3-shell-browser-watch-open-page t3-shell-browser-watch-copy-address
     t3-shell-connections-act-at-point)
   "Commands that only work in particular buffers.")
 

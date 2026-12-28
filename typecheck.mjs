@@ -91,6 +91,7 @@ const tsconfig = {
   },
   files: [
     'helper.ts',
+    'browser-watch.ts',
     'dpop-auth.ts',
     'thread-history.ts',
     ...(existsSync(markdownMath) ? [markdownMath] : []),

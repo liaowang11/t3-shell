@@ -74,7 +74,8 @@ manually."
   "Rolling GitHub prerelease tag carrying the latest main helper build.")
 
 (defconst t3-shell--helper-source-files
-  '("build.mjs"
+  '("browser-watch.ts"
+    "build.mjs"
     "dpop-auth.ts"
     "helper.ts"
     "inbox-order.ts"

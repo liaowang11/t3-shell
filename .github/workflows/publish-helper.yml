@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "helper.ts"
+      - "browser-watch.ts"
       - "dpop-auth.ts"
       - "protocol-state.ts"
       - "server-methods.ts"
