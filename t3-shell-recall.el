@@ -710,9 +710,10 @@ A draft in the prompt stays; with point above the prompt, insert at its end."
   "Minibuffer history of `t3-shell-find' queries.")
 
 (defun t3-shell-find--ensure ()
-  "Require a launched thread in a shell or reading page before asking."
+  "Check for a launched thread before asking, returning no interactive args."
   (t3-shell-ui--ensure-transcript)
-  (t3-shell--require-thread-id (t3-shell-current-session)))
+  (t3-shell--require-thread-id (t3-shell-current-session))
+  nil)
 
 ;;;###autoload
 (defun t3-shell-find (query &optional index)

@@ -442,5 +442,17 @@
       (should (equal "draft" (t3-shell--input)))
       (should-not calls))))
 
+(ert-deftest t3-shell-ergo-step-through-search-matches-interactively ()
+  (require 't3-shell-recall)
+  (t3-ergo-test--with-shell
+    (dolist (buffer (list shell (t3-shell-viewport-buffer shell)))
+      (with-current-buffer buffer
+        (setq t3-shell--find-state '(:query "needle" :index 0 :total 3))
+        (let (steps)
+          (cl-letf (((symbol-function 't3-shell-find) (lambda (query index) (push (list query index) steps))))
+            (call-interactively #'t3-shell-find-next)
+            (call-interactively #'t3-shell-find-previous))
+          (should (equal '(("needle" 2) ("needle" 1)) steps)))))))
+
 (provide 't3-shell-command-ergonomics-unit)
 ;;; t3-shell-command-ergonomics-unit.el ends here
