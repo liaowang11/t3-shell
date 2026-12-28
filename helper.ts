@@ -4,7 +4,10 @@ import { withTestFiles } from "./diff-files.ts";
 import { isIssueMethod, type IssueAccess, issueLink, issuePage, issueRequest, resolveIssueReference } from "./issues.ts";
 import { publishHosts, publishRepository } from "./publish.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
+import { answerText, mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
+import { pastedSecret, pastedSecretName, pastedSecretReference } from "./pasted-secret.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
+import { compactOnReturn, tokensToCompact } from "./idle-compaction.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
@@ -146,7 +149,9 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ThreadStreamItem,
+  EnvironmentContextRecord,
   ResponseContextRecord,
+  ReviewCommentContextRecord,
   ThreadContextRecord,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -316,6 +321,7 @@ const shellServerConfig = ServerConfig.mapFields((fields) => ({
   scratchWorkspaceRoot: fields.scratchWorkspaceRoot,
   newProjectsRoot: fields.newProjectsRoot,
   secretRequestReferences: fields.secretRequestReferences,
+  pastedSecretFiles: fields.pastedSecretFiles,
   managedPolicy: Schema.optionalKey(shellManagedPolicy),
   settings: shellServerSettings,
   providers: shellServerProviders,
@@ -470,8 +476,14 @@ interface Session {
   olderCountsDirty?: boolean;
   settledPage?: SettledPageState;
   gitWrites?: Set<string>;
+  /** Questions whose answer is on its way. */
+  answering?: Set<string>;
   /** Checkouts that change branch or thread now, and those where turns are about to start: never both. */
   readonly checkouts: { readonly changing: Set<string>; readonly starting: Map<string, number> };
+  /** The last send of each thread that may compact it: the next one waits for it. */
+  readonly sends: Map<ThreadId, Promise<void>>;
+  /** Compactions T3 took but does not show yet. */
+  readonly compactions: Map<ThreadId, { readonly messageId: MessageId; readonly until: number }>;
   watchingClones?: boolean;
   serverBrowser?: boolean;
   workspaceMoves?: boolean;
@@ -501,6 +513,8 @@ const INITIAL_TIMEOUT_MS = 30_000;
 // A prompt sent while its thread opens waits this long.  With the send itself it stays within
 // Emacs' own deadline, so a prompt that Emacs gave up on is not sent later.
 const OPENING_WAIT_MS = 15_000;
+// How long a compaction that T3 took keeps later prompts behind it before the transcript shows it.
+const COMPACTION_SHOWS_MS = 30_000;
 const encodeProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
 const decodeDescriptor = Schema.decodeUnknownSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const decodeAuthSession = Schema.decodeUnknownSync(Schema.toCodecJson(AuthSessionState));
@@ -1486,6 +1500,8 @@ async function connect(origin: string, auth: SessionAuth) {
     shellSequence: -1,
     rows: new Map(),
     checkouts: { changing: new Set(), starting: new Map() },
+    sends: new Map(),
+    compactions: new Map(),
     projects: new Map(),
     openings: new Map(),
     details: new Map(),
@@ -2050,12 +2066,26 @@ async function readableThreadEnvironments(session: ConnectedSession, ids: Iterab
   return allowed;
 }
 
+const decodeMachines = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ environmentId: EnvironmentId, label: Schema.String })));
+
+const composerItemAccess = (session: ConnectedSession): ComposerItemAccess => ({
+  client: session.client, environmentId: session.environmentId!, config: () => readServerConfig(session),
+  run: (request) => runRpc(session, request, "T3 could not read what this prompt can name."),
+});
+
+const composerQuery = ({ query }: Params) => typeof query === "string" ? query.trim().slice(0, 256) : "";
+
+const composerShells = (session: ConnectedSession) =>
+  [...session.rows.values()].map(({ row }) => presentThreadShell(session.environmentId!, row));
+
 const decodeThreadContext = Schema.decodeUnknownSync(ThreadContextRecord);
 const decodeResponseContext = Schema.decodeUnknownSync(ResponseContextRecord);
-// Draft records Emacs keeps beside the text: thread chips, and the response a reply answers.
-const decodeDraftContext = (value: unknown) =>
-  typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "response"
-    ? decodeResponseContext(value) : decodeThreadContext(value);
+// Draft records Emacs keeps beside the text: the chips for threads, machines and pull requests,
+// and the response a reply answers.
+const DraftContextRecord = Schema.Union([ThreadContextRecord, ResponseContextRecord, EnvironmentContextRecord, ReviewCommentContextRecord]);
+type DraftContextRecord = typeof DraftContextRecord.Type;
+const decodeDraftContext = Schema.decodeUnknownSync(DraftContextRecord);
+const isDraftContext = Schema.is(DraftContextRecord);
 
 async function pastedThreadContext(session: ConnectedSession, params: Params) {
   const text = stringParam(params, "text");
@@ -2091,15 +2121,14 @@ async function pastedThreadContext(session: ConnectedSession, params: Params) {
 
 async function submittedThreadContext(session: ConnectedSession, text: string, raw: unknown) {
   if (!Array.isArray(raw) || !raw.length) return [];
-  const used = new Set(collectComposerContextReferences(text).filter(({ kind }) => kind === "thread" || kind === "response")
-    .map(({ kind, contextId }) => `${kind}:${contextId}`));
-  const records = new Map<string, typeof ThreadContextRecord.Type | typeof ResponseContextRecord.Type>();
+  const used = new Set(collectComposerContextReferences(text).map(({ kind, contextId }) => `${kind}:${contextId}`));
+  const records = new Map<string, DraftContextRecord>();
   for (const value of raw) {
     const record = decodeDraftContext(value);
     if (used.has(`${record.kind}:${record.contextId}`)) records.set(record.contextId, record);
   }
-  const environments = [...records.values()]
-    .map((record) => record.kind === "thread" ? record.environmentId : record.citation.environmentId);
+  const environments = [...records.values()].flatMap((record) => record.kind === "thread" ? [record.environmentId]
+    : record.kind === "response" ? [record.citation.environmentId] : []);
   const allowed = await readableThreadEnvironments(session, environments);
   if (environments.some((environmentId) => !allowed.has(environmentId))) {
     throw new HelperError("Remove references to T3 environments this draft can no longer read.");
@@ -2347,6 +2376,38 @@ function startTurn(session: Session, threadId: ThreadId): Disposable & ReturnTyp
   return { ...(cwd === undefined ? { [Symbol.dispose]() {} } : startIn(session, cwd)), ...stayPut(session, threadId) };
 }
 
+/** Wait until no other send decides whether to compact this thread, and keep the next one waiting. */
+async function sendAlone(session: Session, threadId: ThreadId): Promise<Disposable> {
+  const before = session.sends.get(threadId);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  session.sends.set(threadId, promise);
+  const done = () => {
+    resolve();
+    if (session.sends.get(threadId) === promise) session.sends.delete(threadId);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), OPENING_WAIT_MS); });
+  try {
+    // Emacs gives up on a prompt after a while; it must not leave later.
+    if (before !== undefined && await Promise.race([before, late]) === true) {
+      void before.then(done);
+      throw new HelperError("T3 is still taking the prompt before this one. Send it again in a moment.");
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return { [Symbol.dispose]: done };
+}
+
+/** Whether T3 took a compaction of this thread that its transcript does not show yet. */
+function compactionPending(session: Session, { id, projection }: { readonly id: ThreadId; readonly projection: OrchestrationV2ThreadProjection }): boolean {
+  const compaction = session.compactions.get(id);
+  if (compaction === undefined) return false;
+  if (Date.now() < compaction.until && !projection.runs.some(({ userMessageId }) => userMessageId === compaction.messageId)) return true;
+  session.compactions.delete(id);
+  return false;
+}
+
 /** Keep turns out of the checkout CWD while its branch or its thread changes. */
 function changeCheckout(session: Session, cwd: string): Disposable {
   const { changing, starting } = session.checkouts;
@@ -2509,8 +2570,10 @@ async function launchThread(session: ConnectedSession, params: Params) {
   const result = await runRpc(session, session.client[rpc.launchThread](input).pipe(
     Effect.mapError((error) => new HelperError(tag(error) === "EnvironmentAuthorizationError"
       ? "The T3 session does not permit thread creation."
-      : "T3 could not confirm thread creation. Refresh the thread list before retrying.")))).catch((error) => {
-      throw new HelperError(message(error, "T3 did not acknowledge thread creation. Refresh the thread list before retrying."));
+      : "T3 could not confirm thread creation. Refresh the thread list before retrying.",
+      tag(error) === "EnvironmentAuthorizationError" ? undefined : "uncertain")))).catch((error) => {
+      throw error instanceof HelperError ? error
+        : new HelperError("T3 did not acknowledge thread creation. Refresh the thread list before retrying.", "uncertain");
     });
   if (pullRequest !== null) {
     try {
@@ -2782,6 +2845,12 @@ async function readAuthSession(session: Session) {
     return null;
   }
   return decodeAuthSession(await response.json());
+}
+
+/** Whether this session may put a pasted key in a file on the server, as the web's composer decides it. */
+async function storesSecrets(session: ConnectedSession): Promise<boolean> {
+  const [{ pastedSecretFiles }, auth] = await Promise.all([readServerConfig(session), readAuthSession(session)]);
+  return pastedSecretFiles === true && auth !== null && sessionGrantsScope(auth, AuthOrchestrationOperateScope);
 }
 
 async function offerDeleteWorktree(session: ConnectedSession, threadId: ThreadId) {
@@ -3072,8 +3141,7 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
     if (!isAbsolute(directory)) throw new HelperError("T3 needs a local directory for recalled attachments.");
     const files = await recallRewindFiles(session, item.attachments, directory, signal);
     const resolved = item.context ? { text: item.text, records: item.context.records } : upgradeLegacyContextMessage(item.text);
-    const records = resolved.records.filter((record) => (record.kind === "thread" && "threadId" in record) ||
-      (record.kind === "response" && "citation" in record) || (record.kind === "mention" && "path" in record));
+    const records = resolved.records.filter((record) => isDraftContext(record) || (record.kind === "mention" && "path" in record));
     const mentions = records.filter((record) => record.kind === "mention" && "path" in record);
     const mentionWorkspace = mentions.length ? selectedThreadWorkspace(session, detail.id) : null;
     for (const mention of mentions) checkMentionPath(mention.path);
@@ -4385,6 +4453,30 @@ async function handle(method: unknown, params: Params) {
         "T3 could not search files in this workspace. Check filesystem:read access.");
       return { cwd, paths: result.entries.map(({ path }) => path), truncated: result.truncated };
     }
+    case "composer-mentions": {
+      const session = attached();
+      const query = composerQuery(params);
+      const { scratchWorkspaceRoot } = await readProjectConfig(session);
+      return mentionItems(composerItemAccess(session), {
+        query, threadId: params.threadId === undefined ? null : ThreadId.make(stringParam(params, "threadId")),
+        machines: decodeMachines(params.machines ?? []), shells: composerShells(session),
+        projects: [...session.projects.values()].map((project) => ({ ...project, ...(scratchProject(project, scratchWorkspaceRoot) ? { isScratch: true as const } : {}) })),
+      });
+    }
+    case "composer-linked-threads": {
+      const session = attached();
+      return { items: threadItems({ query: composerQuery(params), shells: composerShells(session),
+        environmentId: session.environmentId!, home: EnvironmentId.make(stringParam(params, "home")), machine: stringParam(params, "machine") }) };
+    }
+    case "composer-pull-requests": {
+      const session = attached();
+      const known = params.threadId === undefined ? undefined : knownThread(session, ThreadId.make(stringParam(params, "threadId")));
+      const projectId = known?.projectId ?? optionalProjectId(params);
+      if (!session.pullRequests || projectId === undefined) return { items: [] };
+      const items = await pullRequestItems(composerItemAccess(session), composerQuery(params),
+        requireProject(session, projectId), known?.pullRequests ?? []);
+      return items === null ? { items: [], superseded: true } : { items };
+    }
     case "draft-list-refs":
     case "draft-switch-ref": {
       const session = attached();
@@ -5117,6 +5209,21 @@ async function handle(method: unknown, params: Params) {
         "T3 could not refresh the selected provider.");
       return null;
     }
+    case "pasted-secret-name": {
+      const name = pastedSecretName(stringParam(params, "text"));
+      return { name: name === null || await storesSecrets(attached()) ? name : null };
+    }
+    case "store-secret": {
+      const session = attached();
+      const secret = pastedSecret(stringParam(params, "name"), stringParam(params, "value"), typeof params.prompt === "string" ? params.prompt : "");
+      if ("error" in secret) throw new HelperError(secret.error);
+      if (!await storesSecrets(session)) throw new HelperError("T3 does not store secrets for this session. Check its access permissions.");
+      // T3 names the file after the thread.  A draft has none yet, and any id does.
+      const threadId = ThreadId.make(params.threadId === undefined ? randomUUID() : stringParam(params, "threadId"));
+      const { file } = await runRpc(session, session.client[WS_METHODS.secretsStorePasted]({ threadId, value: secret.value }),
+        "T3 could not store this secret.");
+      return { name: secret.name, text: pastedSecretReference(secret.name, file) };
+    }
     case "secret-request-options":
     case "answer-secret-request": {
       const session = attached();
@@ -5635,7 +5742,7 @@ async function handle(method: unknown, params: Params) {
         text = `${formatComposerContextReference(replyTo)} ${text}`;
       }
       const references = [...(Array.isArray(params.threadReferences) ? params.threadReferences : []), ...(replyTo ? [replyTo] : [])];
-      const records = new Map<string, typeof ThreadContextRecord.Type | typeof ResponseContextRecord.Type | MentionContextRecord>(
+      const records = new Map<string, DraftContextRecord | MentionContextRecord>(
         (await submittedThreadContext(session, text, references)).map((record) => [record.contextId, record]),
       );
       if (children.length) {
@@ -5659,12 +5766,39 @@ async function handle(method: unknown, params: Params) {
         text = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
-      await claiming(session, attachments, async () => {
+      let compacted: Awaited<ReturnType<typeof tokensToCompact>> = null;
+      let behind = mode === "queue";
+      const ready = () => {
         if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-        await adoptBranch(session, id, params, start);
         start.sameBranch(params.branch ?? undefined);
+      };
+      // An explicit mode sends into the context as it is.
+      using _alone = !fresh && mode === undefined ? await sendAlone(session, id).catch(async (error: unknown) => {
+        await releaseUploads(session, attachments.map((attachment) => attachment.id));
+        throw error;
+      }) : undefined;
+      await claiming(session, attachments, async () => {
+        ready();
+        await adoptBranch(session, id, params, start);
+        if (!fresh && mode === undefined) {
+          behind = compactionPending(session, selectedThread(session, id));
+          if (!behind) {
+            compacted = await tokensToCompact(() => selectedThread(session, id).projection, text, async () => {
+              const { providers, settings } = await readServerConfig(session);
+              return { providers: providers as readonly ServerProvider[], settings };
+            });
+          }
+        }
+        ready();
+        if (compacted !== null) {
+          const compaction = compactOnReturn(id);
+          await dispatch(session, compaction);
+          session.compactions.set(id, { messageId: compaction.messageId, until: Date.now() + COMPACTION_SHOWS_MS });
+          behind = true;
+          ready();
+        }
       });
-      return await dispatch(session, {
+      const sent = await dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
         messageId: newMessageId(params),
@@ -5675,9 +5809,10 @@ async function handle(method: unknown, params: Params) {
         createdBy: "user",
         creationSource: "web", // The upstream interactive-client provenance; no Emacs variant exists.
         ...(fresh ? { freshContext: true } : {}),
-        ...(mode === "queue" ? {} : { deliveryIntent: mode ?? "auto" }),
-        dispatchMode: { type: mode === "queue" ? "queue_after_active" : "start_immediately" },
+        ...(behind || mode === "queue" ? {} : { deliveryIntent: mode ?? "auto" }),
+        dispatchMode: { type: behind ? "queue_after_active" : "start_immediately" },
       });
+      return compacted === null ? sent : { ...sent, compacted };
     }
     case "resume-turn": {
       // As the web client's Resume: go on with the stopped turn, then let the queue behind it follow.
@@ -5744,10 +5879,12 @@ async function handle(method: unknown, params: Params) {
       const files = Array.isArray(params.files) ? params.files : [];
       if (kept.length + files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
       let text = typeof params.text === "string" ? params.text.trim() : "";
-      const used = new Set(collectComposerContextReferences(text).map(({ contextId }) => contextId));
+      const named = (text: string) => new Set(collectComposerContextReferences(text).map(({ contextId }) => contextId));
+      const [before, used] = [named(message.text), named(text)];
+      // A record goes when the edit took its reference out of the text.
       const records = new Map((message.context?.records ?? [])
         .filter((record) => (!("attachmentId" in record) || keptIds.has(record.attachmentId)) &&
-          (record.kind !== "thread" && record.kind !== "environment" && record.kind !== "mention" || used.has(record.contextId)))
+          (record.kind !== "thread" && record.kind !== "environment" && record.kind !== "mention" && !before.has(record.contextId) || used.has(record.contextId)))
         .map((record) => [record.contextId, record]));
       for (const record of await submittedThreadContext(session, text, params.threadReferences)) records.set(record.contextId, record);
       text = withThreadMentions(session, id, params, text, records);
@@ -5853,6 +5990,20 @@ async function handle(method: unknown, params: Params) {
       await stopped.catch(() => undefined);
       return stopThread(session, child);
     }
+    case "stop-workflow": {
+      const session = attached();
+      const { id, projection } = selectedThread(session, stringParam(params, "threadId"));
+      const agent = projection.subagents.find((agent) => agent.id === params.subagentId);
+      if (agent?.workflow === undefined || agent.status !== "running" || agent.runId !== params.runId) throw new HelperError("This workflow is no longer running.");
+      return runRpc(session, session.client[rpc.stopWorkflow]({ threadId: id, subagentId: agent.id }).pipe(Effect.mapError((error) =>
+        // Its message is a plain sentence that says why.
+        new HelperError(error._tag === "OrchestrationV2StopWorkflowError" ? error.message : "T3 could not stop the workflow."))));
+    }
+    case "native-child-work": {
+      const session = attached();
+      return runRpc(session, session.client[rpc.getNativeChildWork]({ threadId: ThreadId.make(stringParam(params, "childThreadId")) }),
+        "T3 could not read the subagent's steps.");
+    }
     case "stop": {
       const session = attached();
       const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
@@ -5865,11 +6016,16 @@ async function handle(method: unknown, params: Params) {
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
       const requestId = RuntimeRequestId.make(stringParam(params, "requestId"));
       const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
+      const answering = session.answering ??= new Set();
+      if (answering.has(requestId)) throw new HelperError("Your last choice for this question is still on its way to T3.");
+      // Its files can take a while: a later choice must not overtake it.
+      answering.add(requestId);
+      using _answering = { [Symbol.dispose]() { answering.delete(requestId); } };
       if (method === "dismiss-question") {
         if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type !== "message") {
           throw new HelperError("This T3 question cannot be dismissed. Answer it or stop the turn if it is still live.");
         }
-        return dispatch(session, { type: "thread.user-input.dismiss", commandId: CommandId.make(randomUUID()), threadId: id, requestId });
+        return await dispatch(session, { type: "thread.user-input.dismiss", commandId: CommandId.make(randomUUID()), threadId: id, requestId });
       }
       if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type === "not_resumable") {
         throw new HelperError("This T3 question is no longer answerable.");
@@ -5879,6 +6035,8 @@ async function handle(method: unknown, params: Params) {
       // The turn that asked has ended: this answer starts another.
       using start = request.responseCapability.type === "message" ? startTurn(session, id) : undefined;
       const answers = new Map<string, string | string[]>();
+      const typed = Object.values(params.answers ?? {}).filter((answer) => typeof answer === "string").join("\n");
+      const references = await submittedThreadContext(session, typed, params.threadReferences);
       const filesByQuestionId = new Map<string, readonly unknown[]>();
       const input = params.answers;
       const files = params.files;
@@ -5890,7 +6048,7 @@ async function handle(method: unknown, params: Params) {
         if (typeof answer !== "string" && !(Array.isArray(answer) && answer.every((value) => typeof value === "string"))) {
           throw new HelperError("Each T3 question requires an answer.");
         }
-        answers.set(question.id, answer);
+        answers.set(question.id, typeof answer === "string" ? answerText(answer, references) : answer);
         const entries = files && typeof files === "object" && Object.hasOwn(files, question.id)
           ? (files as Params)[question.id] : undefined;
         if (Array.isArray(entries) && entries.length) filesByQuestionId.set(question.id, entries);

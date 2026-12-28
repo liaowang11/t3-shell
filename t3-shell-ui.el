@@ -25,6 +25,7 @@
 (require 't3-shell-figures)
 
 (autoload 't3-shell--need-shell "t3-shell")
+(autoload 't3-shell-secret-chips "t3-shell-secret")
 (declare-function t3-shell-checkpoint-patch "t3-shell-lifecycle")
 (declare-function t3-shell-export-plan "t3-shell-lifecycle")
 
@@ -381,6 +382,111 @@ by display prefixes.  FACE, when non-nil, replaces the header's faces."
                       (put-text-property pos next 't3-shell-fold-body key text))
                     (setq pos next)))
                 text)))))
+
+;;;; Long prompts, plans and replaced updates
+
+(defconst t3-shell-ui--long-lines 16
+  "A prompt of this many lines, or paragraphs that fill as many, is folded.
+About what stock measures: twice the part that stays in view.")
+
+(defun t3-shell-ui--long-cut (text)
+  "Where to cut TEXT when it is long: after about half of the least long text."
+  (let ((pos 0) (lines 0) cut)
+    (while (and pos (< pos (length text)))
+      (let* ((end (or (string-search "\n" text pos) (length text)))
+             (rows (max 1 (ceiling (- end pos) 80)))
+             (room (- (/ t3-shell-ui--long-lines 2) lines)))
+        (when (and (not cut) (>= rows room))
+          (setq cut (if (= rows room) end
+                      ;; Within a paragraph, cut after a word.
+                      (let ((at (min end (+ pos (* room 80)))))
+                        (1+ (or (cl-position-if (lambda (c) (memq c '(?\s ?\n))) text :start pos :end at :from-end t)
+                                (1- at)))))))
+        (setq lines (+ lines rows) pos (1+ end))))
+    (and (>= lines t3-shell-ui--long-lines) cut)))
+
+(defun t3-shell-ui--fold-text (key text pad more)
+  "TEXT, a long part's start or all of it, with the row that folds it as KEY.
+PAD indents the row, and MORE says what opening it shows."
+  (let* ((closed (t3-shell-ui--folded-p key t))
+         (row (concat (propertize pad 'face 't3-shell-dim)
+                      (t3-shell-ui--fold-header key nil (if closed more "Show less") nil nil t (if closed "▶ " "▼ ")
+                                                't3-shell-dim))))
+    (t3-shell-markdown-note (list 'fold key t closed))
+    ;; Search, and the toggle command in the text, find its fold.
+    (concat (propertize text 't3-shell-fold-text key)
+            (propertize row 't3-shell-fold key 't3-shell-fold-default t 't3-shell-fold-row t))))
+
+(defun t3-shell-ui--fold-at-point ()
+  "The key of the fold at point, on its row or in its text.
+Move to the start of a row that ends a cut text: its next line comes there."
+  (when (get-text-property (point) 't3-shell-fold-row) (goto-char (line-beginning-position)))
+  (or (get-text-property (point) 't3-shell-fold)
+      (get-text-property (point) 't3-shell-fold-body)
+      (get-text-property (point) 't3-shell-fold-text)))
+
+(defun t3-shell-ui-open-long (id)
+  "Unfold the long prompt, plan or replaced update ID, as a jump to it does.
+Return non-nil when it was folded."
+  (let ((folded nil))
+    (dolist (key (list (concat "prompt:" id) (concat "plan:" id) (concat "i:" id)))
+      (when (and (t3-shell-ui--fold-pos key) (t3-shell-ui--folded-p key t))
+        (puthash key 'open t3-shell-ui--folds)
+        (setq folded t)))
+    folded))
+
+(defun t3-shell-ui--plan-long-p (markdown)
+  "Non-nil when stock folds a proposed plan of MARKDOWN."
+  (or (> (length markdown) 900) (> (length (split-string markdown "\n")) 20)))
+
+(defun t3-shell-ui--plan-start (markdown)
+  "The first ten lines with text of MARKDOWN, as stock's folded plan."
+  (let ((shown 0))
+    (string-trim-right
+     (mapconcat #'identity
+                (cl-loop for line in (split-string markdown "\n")
+                         while (or (string-blank-p line) (<= (cl-incf shown) 10))
+                         collect line)
+                "\n"))))
+
+(defcustom t3-shell-ui-fold-background-updates nil
+  "Whether a newer reply folds the short background update before it.
+Those are replies to a finished subagent or a watched pull request.  Answers to
+your messages and longer updates stay open.  Stock's Labs setting \"Fold
+background updates\"."
+  :type 'boolean
+  :group 't3-shell)
+
+(defun t3-shell-ui--wake-p (item)
+  "Non-nil when notification ITEM made the agent go on by itself."
+  (pcase (t3-shell-get item 'source 'kind)
+    ("monitor" t)
+    ((or "subagent" "delegated_task") (not (member (alist-get 'outcome item) '("updated" "unknown"))))))
+
+(defun t3-shell-ui--replaced-updates (rows runs-by-id)
+  "Ids of the brief background updates in turn ROWS that a later reply replaced.
+RUNS-BY-ID maps run ids to runs.  This is stock's
+`selectSupersededTurnFoldUpdateIds': the first answer never counts, and a run
+replaces nothing before it ends."
+  (let (replaced answered in-wake replied run-updates earlier last-run)
+    (cl-flet ((end-run ()
+                (when replied
+                  (setq replaced (append earlier replaced) earlier run-updates run-updates nil replied nil))))
+      (dolist (row rows)
+        (let* ((item (alist-get 'item row)) (text (string-trim (or (alist-get 'text item) ""))))
+          (pcase (alist-get 'type item)
+            ("notification" (when (t3-shell-ui--wake-p item) (end-run) (setq in-wake answered)))
+            ("user_input_request" (setq answered nil in-wake nil replied nil run-updates nil earlier nil))
+            ((and "assistant_message"
+                  (guard (not (or (string-empty-p text) (equal (alist-get 'phase item) "commentary")
+                                  (equal (alist-get 'delivery item) "async")))))
+             (setq answered t replied t last-run (alist-get 'runId item))
+             (when (and in-wake (< (length text) 400) (not (string-match-p "!\\[[^]]*\\]" text)))
+               (push (alist-get 'id item) run-updates))))))
+      (when (or (null last-run)
+                (not (member (alist-get 'status (gethash last-run runs-by-id)) '("preparing" "queued" "starting" "running" "waiting"))))
+        (end-run)))
+    replaced))
 
 ;;;; Tool items
 
@@ -1284,9 +1390,10 @@ Add them to KEYMAP and ACTIONS, for as many as there are OPTIONS, up to 9."
                                    (funcall choose n)))))
      box)))
 
-(defun t3-shell-ui-question-block (item pending &optional owner picks)
+(defun t3-shell-ui-question-block (item pending &optional owner picks files)
   "Question form for ITEM.  PENDING is its runtime request; OWNER labels it.
-PICKS maps the ids of its questions to the labels chosen so far."
+PICKS maps the ids of its questions to the labels chosen so far, and FILES are
+the names of the staged attachments."
   (let ((questions (append (alist-get 'questions item) nil))
         (request-id (alist-get 'requestId item)))
     (if (not pending)
@@ -1298,6 +1405,7 @@ PICKS maps the ids of its questions to the labels chosen so far."
                                       (list "")))
                             questions))
              (options (seq-some (lambda (question) (alist-get 'options question)) questions))
+             (open (seq-remove #'t3-shell-ui-question-closed-p questions))
              ;; T3 closes a question only when the agent does not wait on it.
              (dismiss (and (equal "message" (t3-shell-get pending 'responseCapability 'type))
                            (lambda () (t3-shell-dismiss-question request-id))))
@@ -1310,7 +1418,15 @@ PICKS maps the ids of its questions to the labels chosen so far."
                          (single "Type your answer at the prompt.")
                          (options "Press numbers to choose, then answer.")))
              (box (t3-shell-ui--box "? Question" (append (when owner (list (concat "Answer goes to: " owner)))
-                                                         lines buttons
+                                                         lines
+                                                         (and files
+                                                              (list (concat (propertize "◈ " 'face 't3-shell-dim) (string-join files "  ")
+                                                                            (propertize (cond ((null open) "  stays with your draft: only the options answer this")
+                                                                                              ((null (cdr questions)) "  goes with your answer")
+                                                                                              ((cdr open) "  goes with the question at point")
+                                                                                              (t (concat "  goes with the answer to: " (alist-get 'question (car open)))))
+                                                                                        'face 't3-shell-dim))))
+                                                         buttons
                                                          (and hint (list (propertize hint 'face 't3-shell-dim))))))
              (map (make-sparse-keymap))
              (actions `((accept . ,(lambda () (t3-shell-answer request-id)))
@@ -1349,7 +1465,7 @@ PICKS maps the ids of its questions to the labels chosen so far."
 (defun t3-shell-ui--context-chips (text records)
   "TEXT with its context references shown as chips, using the message's RECORDS.
 A file mention reads @path and opens the file; other references show their
-label."
+label, and a stored key its name."
   (replace-regexp-in-string
    t3-shell-ui--context-reference-regexp
    (lambda (match)
@@ -1362,7 +1478,7 @@ label."
            (apply #'propertize (concat "@" path)
                   (append (t3-shell-markdown--link-props path) '(face t3-shell-mention)))
          (propertize (concat "@" label) 'face 't3-shell-mention 'help-echo (format "%s reference" kind)))))
-   text t t))
+   (t3-shell-secret-chips text) t t))
 
 (defvar t3-shell-ui-prompt-chips-function #'t3-shell-ui--context-chips
   "Function of (TEXT RECORDS) showing a sent prompt's context references.
@@ -1468,14 +1584,22 @@ The other thread's title, and whether it opens here, change on their own."
                    ""))
          (meta-pad (if t3-shell-ui-show-prompt-prefix "     " "  "))
          (body (funcall t3-shell-ui-prompt-chips-function
-                (propertize (string-trim-right text) 'face 't3-shell-user-input) records)))
+                (propertize (string-trim-right text) 'face 't3-shell-user-input) records))
+         (fold (concat "prompt:" (alist-get 'id item)))
+         (cut (t3-shell-ui--long-cut body))
+         (more (format "Show all %d lines" (length (split-string body "\n")))))
     (concat (if (t3-shell-truthy (alist-get 'freshContext item))
                 ;; Stock FreshSessionRow: /clear started a new provider session here.
                 (propertize "  ── New session ──\n" 'face 't3-shell-dim)
               "")
-            (propertize (t3-shell-ui--with-time (concat prompt body "\n") "Sent"
-                                                (or (alist-get 'startedAt item) (alist-get 'updatedAt item)))
-                        't3-shell-turn t)
+            (let* ((shown (if (and cut (t3-shell-ui--folded-p fold t))
+                              (concat (string-trim-right (substring body 0 cut))
+                                      (if (eq (aref body cut) ?\n) "" "…"))
+                            body))
+                   (text (propertize (t3-shell-ui--with-time (concat prompt shown "\n") "Sent"
+                                                             (or (alist-get 'startedAt item) (alist-get 'updatedAt item)))
+                                     't3-shell-turn t)))
+              (if cut (t3-shell-ui--fold-text fold text meta-pad (if (string-search "\n" body) more "Show all")) text))
             (if files (concat (propertize (concat meta-pad "◈ ") 'face 't3-shell-dim) (string-join files ", ") "\n") "")
             (if-let* ((sender (t3-shell-ui--sender item)))
                 (let ((line (concat meta-pad "⇠ " sender "\n")))
@@ -2084,6 +2208,7 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
          (previous-markdown (plist-get context :previous))
          (next-markdown (plist-get context :next))
          (session (plist-get context :session))
+         (replaced (and t3-shell-ui-fold-background-updates (t3-shell-ui--replaced-updates rows runs-by-id)))
          (parents (make-hash-table :test #'equal))
          (rows-by-id (make-hash-table :test #'equal))
          (blocks '())
@@ -2198,6 +2323,10 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                             (let ((text (alist-get 'text item)))
                               (when (t3-shell-string text)
                                 (let ((block (concat (t3-shell-ui--cached-markdown id text previous-markdown next-markdown) "\n")))
+                                  (when (member id replaced)
+                                    (setq block (concat (t3-shell-ui-fragment (concat "i:" id) nil (t3-shell-ui--first-line text 90)
+                                                                              nil nil block t 't3-shell-dim)
+                                                        "\n")))
                                   ;; A growing answer's time would change with every chunk.
                                   (if (equal (alist-get 'status item) "completed")
                                       (t3-shell-ui--with-time block "Answered" (alist-get 'updatedAt item))
@@ -2211,13 +2340,21 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                                     (t3-shell-ui-button "Copy plan" (lambda () (t3-shell-export-plan "Copy to clipboard"))
                                                         "Copy this plan's Markdown")
                                     "\n\n"
-                                    (t3-shell-ui--cached-markdown id (alist-get 'markdown item) previous-markdown next-markdown) "\n"))
+                                    (let* ((markdown (or (alist-get 'markdown item) "")) (fold (concat "plan:" id))
+                                           (long (t3-shell-ui--plan-long-p markdown)) (closed (and long (t3-shell-ui--folded-p fold t)))
+                                           (text (concat (t3-shell-ui--cached-markdown
+                                                          (if closed (concat "start:" id) id)
+                                                          (if closed (t3-shell-ui--plan-start markdown) markdown)
+                                                          previous-markdown next-markdown)
+                                                         "\n")))
+                                      (if long (concat (t3-shell-ui--fold-text fold text "  " "Show the whole plan") "\n") text))))
                            ("todo_list" (t3-shell-ui--plan-block item))
                            ("approval_request"
                             (t3-shell-ui-approval-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner))
                            ("user_input_request"
                             (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner
-                                                        (cdr (assoc (alist-get 'requestId item) (plist-get context :picks)))))
+                                                        (cdr (assoc (alist-get 'requestId item) (plist-get context :picks)))
+                                                        (plist-get context :staged)))
                            ("error" (t3-shell-ui--error-block item))
                            ("checkpoint" (t3-shell-ui--checkpoint-block item))
                            ("run_interrupt_request" (t3-shell-ui--stop-request item projection))
@@ -2329,7 +2466,8 @@ PAGES and SENT are the projection's html pages and sent messages by source."
           ("system_notice" (push (t3-shell-ui--mcp-signed-in-p item) details))
           ("run_interrupt_request" (push (t3-shell-ui--stoppable-run (plist-get context :projection)) details)))
         (when (member (alist-get 'type item) '("approval_request" "user_input_request"))
-          (push (cons (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+          (push (list (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+                      (plist-get context :staged)
                       (cdr (assoc (alist-get 'requestId item) (plist-get context :picks))))
                 requests))))
     (list rows
@@ -2400,12 +2538,14 @@ reuse their blocks."
          (t3-shell-ui--checkout (t3-shell-ui--session-checkout session))
          (context (list :projection projection :session session :owner owner :pages pages :sent sent
                         :picks (and session (t3-shell-session-picks session))
+                        :staged (mapcar (lambda (file) (file-name-nondirectory (plist-get file :path)))
+                                        (and session (fboundp 't3-shell-compose-draft-files) (t3-shell-compose-draft-files session)))
                         :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
                         :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
                         :previous previous-markdown))
          ;; Render settings a turn's blocks depend on beyond its own rows.
          (settings (list style t3-shell-ui--checkout (t3-shell-ui--fold-settings) t3-shell-ui-show-prompt-prefix
-                         t3-shell-ui-tool-visibility t3-shell-expand-running-activity
+                         t3-shell-ui-tool-visibility t3-shell-ui-fold-background-updates t3-shell-expand-running-activity
                          t3-shell-tool-output-limit t3-shell-ui-checkpoint-files-shown
                          t3-shell-ui-t3-tool-labels t3-shell-ui-prompt-chips-function
                          (bound-and-true-p t3-shell-links-card-width)))
@@ -2760,8 +2900,7 @@ One on a queued prompt stays on that prompt when the queue changes."
                       (list last-nonmenu-event))
                t3-shell-mode)
   (when (mouse-event-p event) (mouse-set-point event))
-  (let ((key (or (get-text-property (point) 't3-shell-fold)
-                 (get-text-property (point) 't3-shell-fold-body))))
+  (let ((key (t3-shell-ui--fold-at-point)))
     (unless key (user-error "Nothing to fold here"))
     (unless t3-shell-ui--folds (setq t3-shell-ui--folds (make-hash-table :test #'equal)))
     (let* ((default (save-excursion
@@ -2769,10 +2908,12 @@ One on a queued prompt stays on that prompt when the queue changes."
                         (get-text-property pos 't3-shell-fold-default))))
            (closed (t3-shell-ui--folded-p key default)))
       (when closed (t3-shell-ui-forget-failed-detail t3-shell--session key))
-      (puthash key (if closed 'open 'closed) t3-shell-ui--folds))
-    (t3-shell-rerender)
-    (when-let* ((pos (t3-shell-ui--fold-pos key)))
-      (goto-char pos))))
+      (puthash key (if closed 'open 'closed) t3-shell-ui--folds)
+      (t3-shell-rerender)
+      (when-let* ((pos (t3-shell-ui--fold-pos key))
+                  ;; A long text goes on where it was cut.
+                  ((not (and closed (get-text-property pos 't3-shell-fold-row)))))
+        (goto-char pos)))))
 
 (defvar-local t3-shell-ui-item-boundary-function nil
   "Function of (DIRECTION) called when item motion finds no further item.

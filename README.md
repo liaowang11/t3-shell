@@ -385,18 +385,18 @@ the text under it.
 | `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits, `M-<up>` and `M-<down>` move it, and `d` asks before removing it. `r` resumes a held queue in order. |
 | `C-c C-c` | Reject the permission at point. Elsewhere, stop the run. |
 | `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. The model list follows T3: favorites first, hidden models on request; `M-x t3-shell-toggle-favorite-model` adds or removes a favorite. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
-| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text, and turns a pasted T3 thread link or reference into one that brings its context along. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
+| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text, and turns a pasted T3 thread link or reference into one that brings its context along. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files, threads (here and on linked machines), machines, models and projects; `#` completes the project's pull requests by number or words, the thread's own first; `/` completes commands and skills; `TAB` completes there. `/secret` (or `M-x t3-shell-add-secret`) reads a key or password without showing it: T3 stores it on its server and the prompt only names the file. Paste something that looks like a key and T3 Shell offers the same for it; no command sends the prompt until the key is stored or you choose to send it as it is. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Repeat to finish or use `C-u C-c C-x V` to cancel. Emacs records with `rec` (sox), `arecord` or `ffmpeg`, whichever it finds, and the thread's T3 server transcribes the recording; the server needs a speech model, which you download in T3 Code under Settings, Voice. On macOS, Emacs needs the Microphone permission. To record another way, set `t3-shell-voice-recorder`. To transcribe on this computer, set `t3-shell-voice-command` to a list of a local program and its arguments that records until EOF and prints the transcript. A recording that the server could not transcribe is kept until you retry or cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. When the agent suggests a next prompt, it shows as gray text at the empty prompt and `M-n` takes it. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. An unsent prompt also goes to the stash when its shell or viewport is killed or Emacs exits; the thread says so when you open it again. |
 | `C-c C-e` | Load earlier history. |
 | `C-c C-p`, `C-c C-n`, `C-c C-a` | Previous or next item (prompt, start of a response, fold or expanded output, link, button, code block, figure, request); jump to a pending request. Above the prompt, `p`/`S-TAB` and `n`/`TAB` move too. |
 | `v` on a permission | Read the whole request, including the diff if the agent sent one. ACP agents can send it with the request, as can Codex since T3 0.1.18. `y`, `!` and `n` answer it there. |
-| `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. |
+| `C-c M-v` | Tool visibility: Show all, Hide successful, Hide all, Zen. To fold a short background update once a newer reply replaces it, set `t3-shell-ui-fold-background-updates`. |
 | `C-c C-u` | Follow a command's live output in its own buffer. |
 | `C-c M-c` | Copy the code block or table at point (`C-u` copies a table as CSV). |
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; paste a reference with its context and wait for T3's answer (`C-y` does this too). Above the prompt, `r` replies to the response at point or quotes the region. |
-| `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its server, checkout, model, tasks and context usage when reported. |
+| `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its server, checkout, model, tasks and context usage when reported. On a subagent, `RET` opens it, `s` stops it (a workflow with all its agents) and `w` reads the steps of an Antigravity subagent. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
 | `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, quoting the selected text; `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), project (`t`), checkout or branch (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
 
@@ -425,6 +425,12 @@ is a worktree. You can also create a branch unless T3 will name it for a
 new worktree. A new worktree uses the base you pick and the project's
 setting for starting from origin. While T3 prepares it, a notice shows the
 step and the setup script's last lines, with a button to cancel.
+
+To compare models, write the prompt in a draft and choose **Send this prompt
+to several models** in `C-c .` (`t3-shell-send-to-models`). Each model starts
+its own thread in a new worktree from the last commit of the draft's branch,
+and the draft stays open. If a thread does not start, a message names its model
+and the prompt comes back.
 
 `C-c C-x b` also works in a started thread. It lists the branches of the
 thread's checkout and a new branch. A branch that a worktree already holds
@@ -486,6 +492,14 @@ newline there. Idle primary submission, queued edits and request responses
 are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
 
+With T3's setting to compact an idle Claude thread "When you return", a prompt
+to a thread left long enough with a large context compacts it first, and a
+message says so. Queue the prompt explicitly to send it into the full history.
+
+T3 takes at most 120,000 characters in one prompt. For a longer one, T3 Shell
+offers to attach the text as a file, and you say in the prompt what to do
+with it.
+
 If a send fails, T3 Shell restores the unsent text and files to an empty
 draft. If you have started another draft, recalled a prompt or opened a queue
 edit, it saves the failed message separately. Press `C-c M-s` in an empty
@@ -528,8 +542,9 @@ shells and inserts one at point. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
 request on its page. `C-c ?` lists the keys. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
-feedback, or declines and sends a new message. A file is not a text answer
-or feedback.
+feedback, or declines and sends a new message. Files you attach go with your
+answer; with several questions on the card, with the one at point. A question that
+takes only its options takes no files. A file is not feedback.
 
 The compose page draws your Markdown as you type it, quoted replies included:
 bold, italics, code, links, headings, lists and quotes look as they do in the

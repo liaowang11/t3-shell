@@ -62,6 +62,10 @@
 (autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
 (autoload 't3-shell-links-adopt-yank "t3-shell-links")
+(autoload 't3-shell-links--references-params "t3-shell-links")
+(autoload 't3-shell-send-to-models "t3-shell-models" nil t)
+(autoload 't3-shell-models-launch "t3-shell-models")
+(defvar t3-shell-models-chosen)
 (autoload 't3-shell-links-quote "t3-shell-links" nil t)
 (autoload 't3-shell-links-reply "t3-shell-links" nil t)
 (autoload 't3-shell-links-bookmark-jump "t3-shell-links")
@@ -1482,8 +1486,8 @@ prompt, this saves the edit."
     (unless builtin (t3-shell-requests-check-moved session))
     ;; Saving the edit of a queued prompt starts no turn.
     (unless (or builtin t3-shell-compose--editing) (t3-shell-workspace-check-folder session))
-    (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing) (not (string-blank-p raw))
-                           (null t3-shell-compose--files) (t3-shell-session-thread-id session)
+    (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing)
+                           (or t3-shell-compose--files (not (string-blank-p raw))) (t3-shell-session-thread-id session)
                            (t3-shell--pending-question session)))
                 ((t3-shell-ui-question-closed-p (car (alist-get 'questions item)))))
       (user-error "The question above takes only its options: press the number of one; your text was not sent"))
@@ -1497,6 +1501,10 @@ prompt, this saves the edit."
       (pcase (downcase (string-trim-left raw))
         ("/fork" (user-error "Cannot fork now.  Wait for a completed response and answer pending requests"))
         ("/usage-limits" (user-error "No usage limits reported for this provider"))))
+    (unless builtin (t3-shell-compose-check-keys))
+    ;; T3 sets no limit to an answer.
+    (unless (or builtin (and (not mode) (t3-shell-session-thread-id session) (t3-shell--pending-question session)))
+      (t3-shell-compose-check-length))
     ;; Stock: /side where side chats are unavailable is refused, not sent as text.
     (unless t3-shell-compose--editing (t3-shell-lifecycle-check-side-command session raw))
     (cond
@@ -1523,21 +1531,23 @@ prompt, this saves the edit."
         (t3-shell--emit "input-submitted" session (list :text text))
         (t3-shell--or-settle buffer composition
           (cond
-           ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session)
-                 (not (string-blank-p text)) (null (plist-get composition :files)))
-            ;; Stock's composer: typed text is your own answer to the pending question.
+           ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session))
+            ;; Stock's composer: typed text is your own answer to the pending question,
+            ;; and the attachments go with it.
             (let* ((item (t3-shell--pending-question session))
                    (question (car (alist-get 'questions item))))
-              (t3-shell-session-call session "answer-questions"
-                                     `((requestId . ,(alist-get 'requestId item))
-                                       (answers . ((,(intern (alist-get 'id question)) . ,text))))
-                                     (lambda (_r failure)
-                                       (if failure (message "T3: %s" failure)
-                                         (t3-shell--emit "question-response" session))
-                                       (t3-shell-compose-settle buffer composition failure)))))
+              (t3-shell--check-answering (alist-get 'requestId item))
+              (t3-shell--answer-request session "answer-questions" (alist-get 'requestId item)
+                                        `((answers . ((,(intern (alist-get 'id question)) . ,text)))
+                                          ,@(t3-shell--answer-files question (plist-get composition :files))
+                                          ,@(t3-shell-links--references-params composition))
+                                        (lambda (_r failure)
+                                          (if failure (message "T3: %s" failure)
+                                            (t3-shell--emit "question-response" session))
+                                          (t3-shell-compose-settle buffer composition failure)))))
            ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-approvals session))
             (t3-shell--answer-approvals-with session buffer composition))
-         (t (t3-shell--dispatch-input session buffer composition mode)))))))))
+           (t (t3-shell--dispatch-input session buffer composition mode)))))))))
 
 (defun t3-shell--pending-question (session)
   "SESSION's pending single-question user-input item, or nil."
@@ -1642,9 +1652,12 @@ MODE is nil, \"steer\" or \"queue\"."
                                              ,@(when-let* ((change (t3-shell-workspace-branch-change session)))
                                                  `((branch . ,(cdr change))))
                                              ,@(t3-shell-compose-params composition))
-                            (lambda (_result failure)
+                            (lambda (result failure)
                               (setq failure (t3-shell-sending-verdict composition failure))
                               (when failure (message "T3: %s" failure))
+                              (when-let* ((tokens (alist-get 'compacted result)))
+                                (message "T3 compacts the old context first (%s tokens); your prompt follows"
+                                         (t3-shell-ui-format-tokens tokens)))
                               ;; Like stock, the arm ends only when the fresh message went through.
                               (when (and fresh (not failure) (buffer-live-p buffer))
                                 (with-current-buffer buffer (setq t3-shell-compose--fresh nil) (t3-shell-rerender)))
@@ -1653,7 +1666,8 @@ MODE is nil, \"steer\" or \"queue\"."
               (if (and stored (not (equal stored shown)))
                   (t3-shell--confirm-send-model session buffer composition stored send)
                 (funcall send)))
-          (t3-shell--launch session composition))))
+          (if (bound-and-true-p t3-shell-models-chosen) (t3-shell-models-launch session composition)
+            (t3-shell--launch session composition)))))
 
 (defun t3-shell-queue-input ()
   "Queue the input to run after the current turn."
@@ -1678,21 +1692,26 @@ At an empty prompt, take the suggested next prompt shown there."
 
 ;;;; Launching a draft
 
+(defun t3-shell--launch-params (session composition)
+  "Helper params that start SESSION's draft with COMPOSITION as first prompt."
+  (let ((draft (t3-shell-session-draft session)))
+    `((text . ,(plist-get composition :text))
+      ,@(t3-shell-compose-params composition)
+      ,@(when-let* ((p (plist-get draft :project-id))) `((projectId . ,p)))
+      ,@(when-let* ((m (plist-get draft :model-selection))) `((modelSelection . ,(t3-shell--json-selection m))))
+      ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
+      ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
+      ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
+      ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
+      ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u)))
+      ,@(when-let* ((i (plist-get draft :issue))) `((issue . ,i))))))
+
 (defun t3-shell--launch (session composition)
   "Create SESSION's thread from its draft with COMPOSITION as the first prompt."
   (let* ((env (t3-shell-session-env session))
          (buffer (t3-shell-session-buffer session))
          (draft (t3-shell-session-draft session))
-         (params `((text . ,(plist-get composition :text))
-                   ,@(t3-shell-compose-params composition)
-                   ,@(when-let* ((p (plist-get draft :project-id))) `((projectId . ,p)))
-                   ,@(when-let* ((m (plist-get draft :model-selection))) `((modelSelection . ,(t3-shell--json-selection m))))
-                   ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
-                   ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
-                   ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
-                   ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
-                   ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u)))
-                   ,@(when-let* ((i (plist-get draft :issue))) `((issue . ,i))))))
+         (params (t3-shell--launch-params session composition)))
     (setf (t3-shell-session-failure session) nil)
     (funcall
      (if (plist-get draft :side-parent)
@@ -1811,29 +1830,85 @@ Return the window that shows it."
             (mapcar (lambda (row) (alist-get 'item row))
                     (alist-get 'visibleTurnItems (t3-shell-session-projection t3-shell--session)))))
 
-(defun t3-shell--send-answers (request-id answers)
-  (let ((session t3-shell--session))
-    (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers))
-                           (lambda (_result failure)
-                             (if failure (message "T3: %s" failure)
-                               (setf (t3-shell-session-picks session)
-                                     (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session))))
-                               (t3-shell--emit "question-response" session)
-                               (t3-shell--hint-next-request session request-id))))
+(defun t3-shell--answer-files (question files)
+  "Params that send FILES with the answer to QUESTION."
+  (when-let* ((sent (alist-get 'files (t3-shell-compose-params (list :files files)))))
+    `((files . ((,(intern (alist-get 'id question)) . ,sent))))))
+
+(defvar t3-shell-question-override nil
+  "When non-nil, the id of the question the user points at, or `none'.
+The viewport binds it while it runs a card's command in the shell buffer,
+whose point is elsewhere.")
+
+(defun t3-shell--answer-files-question (questions files)
+  "The one of QUESTIONS that FILES go with: the one at point, or ask.
+As in the web client, a question that takes only its options takes no files."
+  (when-let* ((all questions) (questions (and files (seq-remove #'t3-shell-ui-question-closed-p questions))))
+    (or (and (null (cdr questions)) (car questions))
+        (let ((id (or t3-shell-question-override (get-text-property (point) 't3-shell-question))))
+          (seq-find (lambda (question) (equal id (alist-get 'id question))) questions))
+        (let ((choices (t3-shell-distinct-choices
+                        (mapcar (lambda (question) (cons (alist-get 'question question) question)) questions)
+                        (lambda (question) (format "question %d" (1+ (seq-position all question #'eq)))))))
+          (or (cdr (assoc (t3-shell-read-choice (format "%s goes with the answer to: " (t3-shell-compose-file-names files)) choices)
+                          choices))
+              (user-error "Nothing chosen"))))))
+
+;; The helper refuses a second answer too; this comes before you are asked for one.
+(defun t3-shell--check-answering (request-id)
+  "Signal an error while an answer to REQUEST-ID is on its way to T3."
+  (when (member request-id (t3-shell-session-answering t3-shell--session))
+    (user-error "Your last choice for this question is still on its way to T3")))
+
+(defun t3-shell--answer-request (session method request-id params callback)
+  "Call METHOD of SESSION for question REQUEST-ID with PARAMS, then CALLBACK.
+Until T3 replies, `t3-shell--check-answering' refuses another answer to it."
+  (let ((settle (lambda ()
+                  (setf (t3-shell-session-answering session)
+                        (remove request-id (t3-shell-session-answering session))))))
+    (push request-id (t3-shell-session-answering session))
+    (condition-case err
+        (t3-shell-session-call session method `((requestId . ,request-id) ,@params)
+                               (lambda (result failure) (funcall settle) (funcall callback result failure)))
+      ((error quit) (funcall settle) (signal (car err) (cdr err))))))
+
+(defun t3-shell--send-answers (request-id answers &optional files question)
+  "Send ANSWERS to REQUEST-ID, and the staged FILES with the one to QUESTION.
+Until T3 has them, the files are in no draft: another send cannot take them."
+  (let* ((session t3-shell--session)
+         (composition (and files question (t3-shell-compose-take-files session files)))
+         (settle (lambda (failure) (when composition (t3-shell-compose-settle-files session composition failure)))))
+    (condition-case err
+        (t3-shell--answer-request session "answer-questions" request-id
+                                  `((answers . ,answers) ,@(and composition (t3-shell--answer-files question files)))
+                                  (lambda (_result failure)
+                                    (funcall settle failure)
+                                    (if failure (message "T3: %s" failure)
+                                      (setf (t3-shell-session-picks session)
+                                            (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session))))
+                                      (t3-shell--emit "question-response" session)
+                                      (t3-shell--hint-next-request session request-id))))
+      ((error quit)
+       (unless (plist-get composition :settled) (funcall settle (error-message-string err)))
+       (signal (car err) (cdr err))))
     (goto-char (point-max))))
 
 (defun t3-shell-answer-digit (request-id n)
   "Answer a single-choice question REQUEST-ID with option N."
+  (t3-shell--check-answering request-id)
   (let* ((question (car (alist-get 'questions (t3-shell--question-item request-id))))
          (option (nth (1- n) (alist-get 'options question))))
     (unless option (user-error "No option %d" n))
     (t3-shell--send-answers request-id
-                            `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option)))))))
+                            `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option))))
+                            (t3-shell-compose-draft-files t3-shell--session)
+                            (unless (t3-shell-ui-question-closed-p question) question))))
 
 (defun t3-shell-pick-answer (request-id question-id n)
   "Choose option N of QUESTION-ID on the card of REQUEST-ID, to send later.
 Choosing again undoes it where several answers are allowed.  With one answer
 given, point goes on to the next open question, or to the Answer button."
+  (t3-shell--check-answering request-id)
   (let* ((session t3-shell--session)
          (questions (append (alist-get 'questions (t3-shell--question-item request-id)) nil))
          (question (seq-find (lambda (q) (equal question-id (alist-get 'id q))) questions))
@@ -1930,8 +2005,12 @@ an answer you choose: a stray RET must not give it."
 
 (defun t3-shell-answer (request-id)
   "Send the answers to REQUEST-ID's questions.
-Read those not chosen on its card in the minibuffer."
+Read those not chosen on its card in the minibuffer.  Staged attachments go
+with the answer to the question at point."
+  (t3-shell--check-answering request-id)
   (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
+         (files (t3-shell-compose-draft-files t3-shell--session))
+         (target (t3-shell--answer-files-question questions files))
          (picks (cdr (assoc request-id (t3-shell-session-picks t3-shell--session))))
          (answers
           (seq-remove (lambda (answer) (eq 'skip (cdr answer)))
@@ -1939,7 +2018,11 @@ Read those not chosen on its card in the minibuffer."
                                 (cons (intern (alist-get 'id question))
                                       (t3-shell--read-question question (cdr (assoc (alist-get 'id question) picks)))))
                               questions))))
-    (t3-shell--send-answers request-id answers)))
+    (when (and target (not (assq (intern (alist-get 'id target)) answers)))
+      (push (cons (intern (alist-get 'id target)) "") answers))
+    (when (and target (seq-difference files (t3-shell-compose-draft-files t3-shell--session) #'eq))
+      (user-error "The attachments changed meanwhile; nothing was sent"))
+    (t3-shell--send-answers request-id answers files target)))
 
 (defvar t3-shell--html-render-dirs nil
   "Temporary directories created for downloaded html_render pages.")
@@ -1980,7 +2063,9 @@ in a sandbox)."
 
 (defun t3-shell-dismiss-question (request-id)
   "Dismiss question REQUEST-ID."
-  (t3-shell-session-call t3-shell--session "dismiss-question" `((requestId . ,request-id))))
+  (t3-shell--check-answering request-id)
+  (t3-shell--answer-request t3-shell--session "dismiss-question" request-id nil
+                            (lambda (_result failure) (when failure (message "T3: %s" failure)))))
 
 ;;;; Interrupt, history, queue
 
@@ -2286,24 +2371,26 @@ Interactively, the mode not in use is the default."
 
 (defun t3-shell-reveal-message (buffer id)
   "Make shell BUFFER show message or item ID.
-It is shown even when its tool visibility hides it. A quote or search jump
-calls this before it looks for the row, as stock reveals a cited message."
+It is shown whole, even when its tool visibility hides it. A quote or search
+jump calls this before it looks for the row, as stock reveals a cited message."
   (with-current-buffer buffer
-    (if (eq t3-shell-ui-tool-visibility 'show-all)
-        (when-let* ((projection (and t3-shell--session (t3-shell-session-projection t3-shell--session)))
-                    (row (seq-find (lambda (row)
-                                     (let ((item (alist-get 'item row)))
-                                       (member id (list (alist-get 'id item) (alist-get 'messageId item)
-                                                        (alist-get 'sourceItemId row)))))
-                                   (alist-get 'visibleTurnItems projection)))
-                    (run (alist-get 'runId (alist-get 'item row)))
-                    (key (concat "t:" run))
-                    ((t3-shell-ui--fold-pos key))
-                    ((t3-shell-ui--folded-p key t)))
-          (puthash key 'open t3-shell-ui--folds)
-          (t3-shell-rerender))
-      (unless (equal t3-shell-ui-revealed-message id)
-        (setq t3-shell-ui-revealed-message id)
+    (let* ((projection (and t3-shell--session (t3-shell-session-projection t3-shell--session)))
+           (row (seq-find (lambda (row)
+                            (let ((item (alist-get 'item row)))
+                              (member id (list (alist-get 'id item) (alist-get 'messageId item)
+                                               (alist-get 'sourceItemId row)))))
+                          (alist-get 'visibleTurnItems projection))))
+      (if (eq t3-shell-ui-tool-visibility 'show-all)
+          (when-let* ((run (alist-get 'runId (alist-get 'item row)))
+                      (key (concat "t:" run))
+                      ((t3-shell-ui--fold-pos key))
+                      ((t3-shell-ui--folded-p key t)))
+            (puthash key 'open t3-shell-ui--folds)
+            (t3-shell-rerender))
+        (unless (equal t3-shell-ui-revealed-message id)
+          (setq t3-shell-ui-revealed-message id)
+          (t3-shell-rerender)))
+      (when-let* ((item (alist-get 'id (alist-get 'item row))) ((t3-shell-ui-open-long item)))
         (t3-shell-rerender)))))
 
 (defconst t3-shell--tool-visibility-choices
@@ -2610,7 +2697,7 @@ the new project offers it.  Nothing is sent or checked out."
       (with-current-buffer buffer
         ;; Completion caches are keyed by a scope that does not name the server.
         (setq t3-shell-compose--file-cache nil t3-shell-compose--commands nil
-              t3-shell-compose--cache-checkout nil)
+              t3-shell-compose--item-cache nil t3-shell-compose--cache-checkout nil)
         (t3-shell--follow-directory)
         (when moved
           (setq t3-shell--launch-options nil t3-shell--options-requested nil

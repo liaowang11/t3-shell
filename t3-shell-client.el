@@ -76,14 +76,17 @@ manually."
 (defconst t3-shell--helper-source-files
   '("browser-watch.ts"
     "build.mjs"
+    "composer-items.ts"
     "diff-files.ts"
     "dpop-auth.ts"
     "helper.ts"
+    "idle-compaction.ts"
     "inbox-order.ts"
     "issues.ts"
     "model-preferences.ts"
     "package-lock.json"
     "package.json"
+    "pasted-secret.ts"
     "prompt-links.ts"
     "protocol-state.ts"
     "publish.ts"
@@ -1071,6 +1074,10 @@ timer's error."
                            (apply function args)
                          (user-error (message "%s" (error-message-string err)))))))
 
+(defvar t3-shell-unanswered nil
+  "Non-nil in the callback of a request that got no answer.
+T3 may have done what it asked for.")
+
 (defun t3-shell--finish (env entry result failure)
   (cancel-timer (car entry))
   (when-let* ((callback (cdr entry)))
@@ -1082,7 +1089,8 @@ timer's error."
   (let ((pending (t3-shell-env-pending env)) entries)
     (maphash (lambda (_id entry) (push entry entries)) pending)
     (clrhash pending)
-    (dolist (entry entries) (t3-shell--finish env entry nil failure))))
+    (let ((t3-shell-unanswered t))
+      (dolist (entry entries) (t3-shell--finish env entry nil failure)))))
 
 (defun t3-shell--dispatch (env frame)
   (let ((event (alist-get 'event frame)))
@@ -1319,7 +1327,8 @@ the bytes at 64 KiB/s for each attached file, and 30 s for each open thread a
 connect replays.  A shorter wait reports a timeout for work that then runs."
   (+ t3-shell-request-timeout
      (cl-loop for file across (let ((files (and (listp params) (alist-get 'files params))))
-                                (if (vectorp files) files []))
+                                ;; Answers name theirs per question.
+                                (if (consp files) (apply #'vconcat (mapcar #'cdr files)) (or files [])))
               for path = (alist-get 'path file)
               for size = (and path (condition-case nil
                                        (file-attribute-size (file-attributes (file-truename path)))
@@ -1342,8 +1351,9 @@ PARAMS is an alist (or nil).  Returns the request id."
                                 (lambda ()
                                   (when-let* ((entry (gethash id (t3-shell-env-pending env))))
                                     (remhash id (t3-shell-env-pending env))
-                                    (t3-shell--finish env entry nil
-                                                      (format "T3 did not answer %s in time; it may still have run" method)))))))
+                                    (let ((t3-shell-unanswered t))
+                                      (t3-shell--finish env entry nil
+                                                        (format "T3 did not answer %s in time; it may still have run" method))))))))
         (puthash id (cons timer callback) (t3-shell-env-pending env))
         (when-let* ((failure
                      (condition-case nil

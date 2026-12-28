@@ -493,3 +493,39 @@ await scenario("Half an emoji does not make a frame unreadable.", {
       threadStop ? ["thread.stop", "b", undefined] : ["run.interrupt", "b", "b-run"]]);
   });
 }
+
+{
+  const projection = threadProjection("a", 1);
+  const agent = { threadId: "a", runId: "a-run-1", parentNodeId: "n", createdBy: "agent", driver: "claudeAgent", origin: "provider_native",
+    providerInstanceId: "claude", providerThreadId: null, childThreadId: null, nativeTaskRef: null, prompt: "work", title: "Release",
+    model: null, status: "running", result: null, startedAt: null, completedAt: null, updatedAt: projection.updatedAt };
+  const asked = [];
+  const children = [{ conversationId: "c", role: "Researcher", prompt: "Find it", truncated: false,
+    steps: [{ index: 0, type: "MESSAGE", status: "DONE", text: "Found it", toolCalls: [] }] }];
+  await scenario("A workflow stops as a whole, and a native subagent's steps are read.", {
+    rpc(frame, send, reply, fail) {
+      if (frame.tag === "orchestration.stopWorkflow") {
+        asked.push(frame.payload);
+        if (asked.length === 1) reply(null);
+        else fail({ _tag: "OrchestrationV2StopWorkflowError", ...frame.payload, reason: "unavailable" });
+        return true;
+      }
+      if (frame.tag === "orchestration.getNativeChildWork") { reply({ children }); return true; }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      send({ kind: "snapshot", snapshotSequence: 1, projection: { ...projection, subagents: [
+        { ...agent, id: "flow", workflow: { phases: [], agents: [] } }, { ...agent, id: "plain" }] } }, { kind: "synchronized" });
+      return true;
+    },
+  }, async ({ helper }) => {
+    await helper.request("open", { threadId: "a", keep: true });
+    const stop = (subagentId, runId = "a-run-1") => helper.request("stop-workflow", { threadId: "a", subagentId, runId });
+    assert.equal((await stop("flow", "a-run-0")).error, "This workflow is no longer running.", "a later run of it goes on");
+    assert.deepEqual(asked, []);
+    assert.equal((await stop("flow")).error, undefined);
+    assert.deepEqual(asked, [{ threadId: "a", subagentId: "flow" }]);
+    assert.equal((await stop("flow")).error, "This workflow has no live provider task.");
+    assert.equal((await stop("plain")).error, "This workflow is no longer running.");
+    assert.equal(asked.length, 2);
+    assert.deepEqual((await helper.request("native-child-work", { childThreadId: "b" })).result, { children });
+  });
+}

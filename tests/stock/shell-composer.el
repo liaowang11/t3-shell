@@ -1,0 +1,107 @@
+;;; shell-composer.el --- T3 Shell: threads by @, secrets, answers with files, folds, several models -*- lexical-binding: t; -*-
+(eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
+(require 't3-shell-secret)
+(require 't3-shell-models)
+
+;; In two parts, so that the buffer this file loads from does not hold the value.
+(defconst t3-shell-test-secret (concat "Sk9Composer4" "Fixture7Value"))
+
+(defun t3-shell-test-idle (shell text)
+  "Wait until SHELL shows TEXT and its turn is over."
+  (t3-shell-test-wait text (lambda () (and (t3-shell-test-text shell text) (eq 'done (t3-shell-test-status shell)))) 90))
+
+(t3-shell-test-run
+ (lambda ()
+   (let* ((env (t3-shell-test-connect))
+          (project (t3-shell-test-project env (getenv "T3_TEST_COMPOSER")))
+          (file (getenv "T3_TEST_COMPOSER_FILE"))
+          (first (t3-shell-new env project '(:runtime-mode "full-access") t)))
+     ;; A staged file goes with the typed answer of a question.
+     (t3-shell-test-type first "Ask where it is")
+     (t3-shell-test-wait "the question" (lambda () (t3-shell-test-text first "Where is it?")) 90)
+     (with-current-buffer first
+       (t3-shell-attach-file file)
+       (unless (t3-shell-test-text first "goes with your answer") (error "The card does not show the file")))
+     (t3-shell-test-type first "On the map")
+     (t3-shell-test-idle first "ANSWER-PROOF")
+     (unless (string-search "map.txt" (json-serialize (vconcat (t3-shell-test-fake-requests)) :null-object nil :false-object :false))
+       (error "The agent did not hear of the file"))
+     (when (buffer-local-value 't3-shell-compose--files first) (error "The answered file is still staged"))
+     (princ "A question's typed answer took the staged file to the agent.\n")
+     ;; `@' names the other thread, and T3 keeps the record.
+     (let ((second (t3-shell-new env project '(:runtime-mode "full-access") t))
+           (long (mapconcat (lambda (n) (format "Line %d" n)) (number-sequence 1 30) "\n")))
+       (with-current-buffer second
+         (goto-char (point-max))
+         (insert "Compare with @where")
+         (let (names)
+           (t3-shell-test-wait "the thread among the choices"
+                               (lambda ()
+                                 (setq names (when-let* ((capf (t3-shell-compose-completion-at-point)))
+                                               (all-completions (buffer-substring (car capf) (cadr capf)) (nth 2 capf))))
+                                 (seq-some (lambda (name) (string-search "Ask where it is" name)) names))
+                               20))
+         (completion-at-point)
+         (unless (string-search "Ask where it is" (t3-shell--input)) (error "Completion left %S" (t3-shell--input)))
+         ;; A secret goes to T3; the prompt gets the name of its file.
+         (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "FIXTURE_KEY"))
+                   ((symbol-function 'read-passwd) (lambda (&rest _) (copy-sequence t3-shell-test-secret))))
+           (goto-char (point-max))
+           (insert " using ")
+           (t3-shell-add-secret))
+         (t3-shell-test-wait "the secret's reference" (lambda () (string-search "FIXTURE_KEY (saved in `" (t3-shell--input))) 30)
+         (goto-char (point-max))
+         (insert "\n" long)
+         (let ((path (progn (string-match "saved in `\\([^`]+\\)`" (t3-shell--input)) (match-string 1 (t3-shell--input)))))
+           (unless (equal t3-shell-test-secret (with-temp-buffer (insert-file-contents path) (string-trim (buffer-string))))
+             (error "The secret's file does not hold it")))
+         (t3-shell-return))
+       (t3-shell-test-idle second "COMPOSER-REPLY")
+       (let ((message (car (t3-shell-test-messages second))))
+         (unless (seq-find (lambda (record) (and (equal "thread" (alist-get 'kind record))
+                                                 (equal (t3-shell-session-thread-id (t3-shell-test-session first)) (alist-get 'threadId record))))
+                           (t3-shell-test-records message))
+           (error "No record of the thread: %S" (alist-get 'context message)))
+         (when (string-search t3-shell-test-secret (format "%S" (t3-shell-session-projection (t3-shell-test-session second))))
+           (error "The secret is in the thread")))
+       (with-temp-buffer
+         (insert-file-contents (getenv "T3_TEST_FAKE_ANTHROPIC_LOG"))
+         (when (search-forward t3-shell-test-secret nil t) (error "The secret went to the provider")))
+       (dolist (buffer (buffer-list))
+         (with-current-buffer buffer
+           (save-restriction (widen) (save-excursion (goto-char (point-min))
+                                                     (when (search-forward t3-shell-test-secret nil t) (error "The secret is in %S" buffer))))))
+       (princ "@ named the other thread, with its record; the secret is only in the file T3 keeps.\n")
+       ;; The long prompt is folded, and opens.
+       (with-current-buffer second
+         (when (t3-shell-test-text second "Line 30") (error "The long prompt is not folded"))
+         (goto-char (point-min))
+         (search-forward "Show all")
+         (t3-shell-test-key second "RET")
+         (unless (t3-shell-test-text second "Line 30") (error "The long prompt did not open")))
+       (t3-stock-snap "01-prompt" :path (t3-shell-test-web-path second) :waitText "COMPOSER-REPLY")
+       (princ "A long prompt was folded, and RET opened it.\n"))
+     ;; One prompt, two models, two worktrees.
+     (let ((draft (t3-shell-new env project '(:runtime-mode "full-access") t)) (before (hash-table-keys (t3-shell-rows env)))
+           labels)
+       (with-current-buffer draft
+         (goto-char (point-max))
+         (insert "Try it both ways")
+         (cl-letf (((symbol-function 'completing-read-multiple)
+                    (lambda (_prompt table &rest _)
+                      (setq labels (seq-take (seq-filter (lambda (label) (string-match-p "Opus\\|Sonnet\\|Haiku" label)) (all-completions "" table)) 2)))))
+           (t3-shell-send-to-models)
+           (t3-shell-test-wait "the choice" (lambda () labels) 30)))
+       (unless (= 2 (length labels)) (error "Only %S to choose from" labels))
+       (let (rows)
+         (t3-shell-test-wait "two threads"
+                             (lambda ()
+                               (setq rows (seq-remove (lambda (row) (member (alist-get 'id row) before)) (hash-table-values (t3-shell-rows env))))
+                               (and (= 2 (length rows)) (seq-every-p (lambda (row) (t3-shell-string (alist-get 'worktreePath row))) rows)))
+                             60)
+         (when (equal (alist-get 'worktreePath (car rows)) (alist-get 'worktreePath (cadr rows))) (error "Both work in one checkout"))
+         (when (equal (alist-get 'modelSelection (car rows)) (alist-get 'modelSelection (cadr rows))) (error "Both have one model")))
+       (when (t3-shell-session-thread-id (t3-shell-test-session draft)) (error "The draft became a thread"))
+       (unless (equal "" (with-current-buffer draft (t3-shell--input))) (error "The prompt is still in the draft"))
+       (princ "One prompt started two threads, each with its model in its own worktree.\n"))
+     (princ "PASS shell-composer\n"))))

@@ -542,9 +542,9 @@ Then show the next thread in its project."
 
 (defun t3-shell-lifecycle-recalled-text (text records &optional workspace)
   "Restore reference properties in rewound TEXT using RECORDS and WORKSPACE.
-Mentions become editable @path tokens, as if chosen by completion.  Thread
-and response chips retain the original references for permission checks on send."
-  (let* ((links (seq-filter (lambda (r) (member (alist-get 'kind r) '("thread" "response"))) records))
+Mentions become editable @path tokens, as if chosen by completion.  Every
+other chip keeps its original reference for the permission checks on send."
+  (let* ((links (seq-remove (lambda (r) (equal "mention" (alist-get 'kind r))) records))
          (result (if links (propertize text 't3-shell-links-records links
                                        'rear-nonsticky '(t3-shell-links-records)) text)))
     (if (not workspace) result

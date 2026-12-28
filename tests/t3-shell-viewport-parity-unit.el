@@ -282,8 +282,9 @@
     (should-not (string-search "C-c C-c: answer" (t3-parity-unit--header)))
     (erase-buffer)
     (insert "here")
+    ;; A file goes with the answer.
     (setq t3-shell-compose--files '((:path "file.png")))
-    (should-not (string-search "C-c C-c: answer" (t3-parity-unit--header)))
+    (should (string-search "C-c C-c: answer" (t3-parity-unit--header)))
     (setq t3-shell-compose--files nil)
     (should (string-search "C-c C-c: answer" (t3-shell-viewport--header-line 80)))
     (call-interactively (key-binding (kbd "C-c C-c")))
