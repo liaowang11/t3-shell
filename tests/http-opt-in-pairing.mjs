@@ -29,10 +29,11 @@ const cleanEnv = Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith("CLAUDE") && !k.startsWith("ANTHROPIC")),
 );
 
+// Its own process group: stopping `npx` alone would leave T3 running.
 const serverProc = spawn(
   t3Bin,
   [...t3PrefixArgs, "--no-browser", "--host", "127.0.0.1", "--port", String(port), "--base-dir", baseDir],
-  { env: cleanEnv, stdio: ["ignore", "pipe", "pipe"] },
+  { env: cleanEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] },
 );
 
 const proxySockets = new Set();
@@ -128,7 +129,7 @@ try {
   if (helper) { helper.stdin.end(); helper.kill(); }
   for (const s of proxySockets) s.destroy();
   proxy.close();
-  serverProc.kill("SIGTERM");
+  process.kill(-serverProc.pid, "SIGTERM");
   await new Promise((r) => serverProc.once("exit", r)).catch(() => {});
   rmSync(workDir, { recursive: true, force: true });
 }
