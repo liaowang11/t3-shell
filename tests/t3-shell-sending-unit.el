@@ -3,6 +3,7 @@
 (require 'ert)
 (require 't3-shell)
 (require 't3-shell-viewport)
+(require 't3-shell-stash)
 
 (defmacro t3-sending-test--with (thread-id &rest body)
   "Run BODY in the shell of THREAD-ID, or of a draft when it is nil.
@@ -91,6 +92,64 @@ Timers wait in `timers', newest first, each (SECONDS . THUNK)."
     (should-not (string-search "Sending…" (buffer-string)))
     (should (equal "Lost?" (t3-shell--input)))
     (should (= 1 (t3-sending-test--count "Lost?")))))
+
+(ert-deftest t3-shell-sending-delivered-prompt-does-not-come-back ()
+  "T3 can have the prompt although the request for it timed out."
+  (dolist (queued '(nil t))
+    (t3-sending-test--with "t1"
+      (t3-shell--set-input "Once")
+      (if queued (t3-shell-queue-input) (t3-shell-send-input))
+      (let* ((call (t3-sending-test--sent calls)) (id (alist-get 'messageId (nth 1 call))))
+        (if queued
+            (t3-sending-test--arrive session `(runs . (((id . "r2") (status . "queued") (ordinal . 2) (userMessageId . ,id))))
+                                     `(messages . (((id . ,id) (text . "Once")))))
+          (t3-sending-test--arrive session `(visibleTurnItems . (,(t3-sending-test--user-row id "Once")))))
+        (funcall (nth 2 call) nil "T3 did not answer; an unacknowledged request may have run")
+        (should (string-empty-p (t3-shell--input)))
+        (should (= 0 t3-shell-compose--sending))
+        (should-not (t3-shell-stash-entries))
+        (should (= 1 (t3-sending-test--count "Once")))))))
+
+(ert-deftest t3-shell-sending-delivered-from-the-compose-page ()
+  (t3-sending-test--with "t1"
+    (with-current-buffer (t3-shell-viewport-buffer shell)
+      (t3-shell-viewport-reply)
+      (insert "From the page")
+      (t3-shell-viewport-compose-submit)
+      (let ((call (t3-sending-test--sent calls)))
+        (with-current-buffer shell
+          (t3-sending-test--arrive session `(visibleTurnItems . (,(t3-sending-test--user-row (alist-get 'messageId (nth 1 call)) "From the page")))))
+        (funcall (nth 2 call) nil "timed out")
+        (t3-shell-viewport-reply)
+        (should (equal "" (buffer-string)))))))
+
+(ert-deftest t3-shell-sending-late-arrival-says-so ()
+  (t3-sending-test--with "t1"
+    (t3-shell--set-input "Lost?")
+    (t3-shell-send-input)
+    (let* ((call (t3-sending-test--sent calls)) (id (alist-get 'messageId (nth 1 call))) said)
+      (funcall (nth 2 call) nil "timed out")
+      (should (equal "Lost?" (t3-shell--input)))
+      (should-not (t3-shell-sending-p session))
+      (cl-letf (((symbol-function 'message) (lambda (format &rest args) (when format (push (apply #'format format args) said)))))
+        (t3-sending-test--arrive session `(visibleTurnItems . (,(t3-sending-test--user-row id "Lost?")))))
+      (should (seq-some (lambda (text) (string-search "did get this prompt" text)) said))
+      ;; The text is the user's to keep or delete.
+      (should (equal "Lost?" (t3-shell--input))))))
+
+(ert-deftest t3-shell-sending-that-cannot-start-gives-the-text-back ()
+  (dolist (thread '("t1" nil))
+    (t3-sending-test--with thread
+      (t3-shell--set-input "Keep me")
+      (let ((t3-shell-compose-params-functions (list (lambda (_) (user-error "No")))))
+        (should-error (t3-shell-send-input) :type 'user-error))
+      (should-not (t3-sending-test--sent calls))
+      (should (equal "Keep me" (t3-shell--input)))
+      (should (= 0 t3-shell-compose--sending))
+      (should-not (t3-shell-sending-p session))
+      ;; It can go out again.
+      (t3-shell-send-input)
+      (should (equal "Keep me" (alist-get 'text (nth 1 (t3-sending-test--sent calls))))))))
 
 (ert-deftest t3-shell-sending-queued-prompt-becomes-its-card ()
   (t3-sending-test--with "t1"
