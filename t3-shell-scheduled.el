@@ -122,7 +122,7 @@ The project of the task at point is the default."
   "Confirm VERB on the task at point, then send METHOD with PARAMS.
 A REVERSIBLE change asks with `y-or-n-p', any other with `yes-or-no-p'."
   (t3-shell-dashboard-ensure "a T3 scheduled tasks view" 't3-shell-scheduled-mode)
-  (let* ((env (t3-shell-dashboard-host)) (task (t3-shell-scheduled--task)) (source (current-buffer)))
+  (let* ((env (t3-shell-dashboard-host)) (task (t3-shell-scheduled--task)))
     (when t3-shell-scheduled--busy (user-error "Wait for the previous operation"))
     (unless (funcall (if reversible #'y-or-n-p #'yes-or-no-p)
                      (format "%s “%s” on %s? " verb (alist-get 'title task) (t3-shell-env-display-label env t)))
@@ -130,12 +130,11 @@ A REVERSIBLE change asks with `y-or-n-p', any other with `yes-or-no-p'."
     (unless (and (eq env (t3-shell-dashboard-host)) (eq task (t3-shell-scheduled--task)))
       (user-error "The task changed. Select it again"))
     (setq t3-shell-scheduled--busy t)
-    (t3-shell-request env method `((id . ,(alist-get 'id task)) (revision . ,(alist-get 'updatedAt task)) ,@params)
-                      (lambda (_ failure)
-                        (when (buffer-live-p source)
-                          (with-current-buffer source
-                            (setq t3-shell-scheduled--busy nil)
-                            (if failure (message "T3: %s" failure) (t3-shell-scheduled--refresh))))))))
+    (t3-shell-dashboard-call method `((id . ,(alist-get 'id task)) (revision . ,(alist-get 'updatedAt task)) ,@params)
+                             (lambda (_)
+                               (setq t3-shell-scheduled--busy nil)
+                               (t3-shell-scheduled--refresh))
+                             (lambda () (setq t3-shell-scheduled--busy nil)))))
 
 (defun t3-shell-scheduled-toggle ()
   "Enable or disable the task at point."
@@ -187,7 +186,7 @@ Anyone who has it can start the task, so it is not shown."
   "Replace the webhook URL of the task at point and copy the new one."
   (interactive nil t3-shell-scheduled-mode)
   (let ((task (t3-shell-scheduled--webhook)))
-    (unless (yes-or-no-p (format "Replace the webhook URL of “%s”?  The current URL stops working. " (alist-get 'title task)))
+    (unless (t3-shell-dashboard-ask #'yes-or-no-p (format "Replace the webhook URL of “%s”?  The current URL stops working. " (alist-get 'title task)))
       (user-error "Cancelled"))
     (t3-shell-dashboard-call "webhook-renew" `((id . ,(alist-get 'id task)))
                              (lambda (result)

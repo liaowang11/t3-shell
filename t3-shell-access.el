@@ -98,31 +98,31 @@ KIND is `client', `link' or `machine'."
   (pcase (or (get-text-property (point) 't3-shell-access) (user-error "Select a client, link or machine"))
     (`(client . ,client)
      (if (t3-shell-truthy (alist-get 'current client)) (t3-shell-access--give-up client)
-       (when (yes-or-no-p (format "Revoke %s?  %s  " (alist-get 'name client) (alist-get 'consequence client)))
+       (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Revoke %s?  %s  " (alist-get 'name client) (alist-get 'consequence client)))
          (t3-shell-access--call "access-revoke-client" client "Revoked %s"))))
     (`(link . ,link)
-     (when (yes-or-no-p (format "Revoke the pairing link %s?  Nobody can use it any more.  " (alist-get 'name link)))
+     (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Revoke the pairing link %s?  Nobody can use it any more.  " (alist-get 'name link)))
        (t3-shell-access--call "access-revoke-link" link "Revoked the link %s")))
     (`(machine . ,machine)
-     (pcase (t3-shell-read-choice (format "%s: " (alist-get 'label machine))
-                                  `(,@(unless (t3-shell-access--connected machine) '("Connect Emacs to it")) "Unlink"))
+     (pcase (t3-shell-dashboard-ask #'t3-shell-read-choice (format "%s: " (alist-get 'label machine))
+                                    `(,@(unless (t3-shell-access--connected machine) '("Connect Emacs to it")) "Unlink"))
        ("Unlink"
-        (when (yes-or-no-p (format "Unlink %s?  Agents on this server can no longer work there.  " (alist-get 'label machine)))
+        (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Unlink %s?  Agents on this server can no longer work there.  " (alist-get 'label machine)))
           (t3-shell-dashboard-call
            "machine-unlink" `((id . ,(alist-get 'id machine)))
            (lambda (result)
              (message (if (t3-shell-truthy (alist-get 'endedThere result)) "Unlinked %s"
                         "Unlinked %s here.  It could not be told: revoke this server among its clients too")
                       (alist-get 'label machine))
-             (t3-shell-access--refresh))
-           #'t3-shell-access--refresh 90)))
+             (t3-shell-dashboard-reread))
+           #'t3-shell-dashboard-reread 90)))
        (_ (t3-shell-access--pair machine))))))
 
 (defun t3-shell-access--call (method row said)
   "Send METHOD about ROW, show SAID and read the page again."
   (t3-shell-dashboard-call method `((id . ,(alist-get 'id row)))
-                           (lambda (_) (message said (alist-get 'name row)) (t3-shell-access--refresh))
-                           #'t3-shell-access--refresh))
+                           (lambda (_) (message said (alist-get 'name row)) (t3-shell-dashboard-reread))
+                           #'t3-shell-dashboard-reread))
 
 (defun t3-shell-access--give-up (client)
   "Offer to unpair Emacs, which CLIENT is.
@@ -130,8 +130,8 @@ The server never ends the session that asks, so Emacs gives it up itself."
   (let ((env (t3-shell-dashboard-host)))
     (unless (eq (t3-shell-env-auth-mode env) 'pairing)
       (user-error "This is the session Emacs uses.  Its token comes from your settings; revoke it on the server's machine"))
-    (when (yes-or-no-p (format "%s is this Emacs.  Unpair it from %s and lose this connection?  "
-                               (alist-get 'name client) (t3-shell-env-display-label env)))
+    (when (t3-shell-dashboard-ask #'yes-or-no-p (format "%s is this Emacs.  Unpair it from %s and lose this connection?  "
+                                                        (alist-get 'name client) (t3-shell-env-display-label env)))
       (let ((t3-shell-context-environment-function (lambda () env)) (current-prefix-arg nil))
         ;; It asks once more, naming the credentials.
         (call-interactively #'t3-shell-unpair)))))
@@ -158,7 +158,8 @@ It lets one client in, once, with the access you choose; the server decides
 how long it stays valid.  The link is a password, so it is not shown."
   (interactive nil t3-shell-access-mode)
   (t3-shell-access--check)
-  (let ((name (string-trim (read-string "Name for the new client (optional): " (alist-get 'name t3-shell-access--typed)))) (scopes (t3-shell-access--read-scopes)))
+  (let ((name (string-trim (t3-shell-dashboard-ask #'read-string "Name for the new client (optional): " (alist-get 'name t3-shell-access--typed))))
+        (scopes (t3-shell-dashboard-ask #'t3-shell-access--read-scopes)))
     (t3-shell-dashboard-call
      "access-create-link" `((name . ,name) (scopes . ,scopes))
      (lambda (link)
@@ -166,43 +167,55 @@ how long it stays valid.  The link is a password, so it is not shown."
        (kill-new (alist-get 'url link))
        (message "Copied the pairing link.  It works once, until %s%s" (t3-shell-access--date (alist-get 'expiresAt link))
                 (if (t3-shell-truthy (alist-get 'local link)) ", on the server's own machine only: Emacs knows no other address of it" ""))
-       (t3-shell-access--refresh))
+       (t3-shell-dashboard-reread))
      (lambda () (setf (alist-get 'name t3-shell-access--typed) name)))))
 
 (defun t3-shell-access-revoke-others ()
   "Sign out every client of this server except this Emacs."
   (interactive nil t3-shell-access-mode)
   (t3-shell-access--check)
-  (when (yes-or-no-p (format "Sign out all other clients of %s?  Each needs a new pairing link to connect again.  "
-                             (t3-shell-env-display-label (t3-shell-dashboard-host))))
+  (when (t3-shell-dashboard-ask
+         #'yes-or-no-p (format "Sign out all other clients of %s?  Each needs a new pairing link to connect again.  "
+                               (t3-shell-env-display-label (t3-shell-dashboard-host))))
     (t3-shell-dashboard-call "access-revoke-others" nil
-                             (lambda (result) (message "%s" (alist-get 'text result)) (t3-shell-access--refresh))
-                             #'t3-shell-access--refresh)))
+                             (lambda (result) (message "%s" (alist-get 'text result)) (t3-shell-dashboard-reread))
+                             #'t3-shell-dashboard-reread)))
 
 ;;;; Linked machines
+
+(defun t3-shell-access--target (address)
+  "The origin that ADDRESS leads to, or nil when it could hold a secret.
+ADDRESS is what was typed: an address, or a pairing link in any form."
+  (or (t3-shell--extract-pairing-origin address)
+      (and (string-match-p "\\`[[:alnum:]._-]+\\(?::[0-9]+\\)?\\'" address)
+           ;; One word can be a code typed in the wrong place.
+           (string-match-p "[.:]" address)
+           address)))
 
 (defun t3-shell-access-link-machine ()
   "Link this server to another machine, so that its agents can work there.
 Give the machine's pairing link, or its address and a pairing code from it."
   (interactive nil t3-shell-access-mode)
   (t3-shell-access--check)
-  (let* ((address (string-trim (let ((history-add-new-input nil)) (read-string "Address or pairing link of the other machine: " (alist-get 'address t3-shell-access--typed)))))
+  (let* ((address (string-trim (let ((history-add-new-input nil))
+                                 (t3-shell-dashboard-ask #'read-string "Address or pairing link of the other machine: " (alist-get 'address t3-shell-access--typed)))))
          (code (unless (t3-shell--pairing-url-has-credential-p address)
                  (when (string-empty-p address) (user-error "Enter the other machine's address"))
-                 (read-passwd "Pairing code from that machine: ")))
-         (access (or (t3-shell-requests--read-access nil) (user-error "Choose an access level")))
-         (target (t3-shell-requests--origin address)))
-    (when (yes-or-no-p (format "Link %s with %s access? " target (cdr (assoc access t3-shell-requests-access-levels))))
+                 (t3-shell-dashboard-ask #'read-passwd "Pairing code from that machine: ")))
+         (access (or (t3-shell-dashboard-ask #'t3-shell-requests--read-access nil) (user-error "Choose an access level")))
+         (target (t3-shell-access--target address)))
+    (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Link %s with %s access? " (or target "that machine")
+                                                        (cdr (assoc access t3-shell-requests-access-levels))))
       (t3-shell-dashboard-call
        "machine-link" `((address . ,address) (access . ,access) ,@(when code `((code . ,code))))
        (lambda (result)
          (setf (alist-get 'address t3-shell-access--typed) nil)
          (message "Linked %s" (alist-get 'label result))
-         (t3-shell-access--refresh))
+         (t3-shell-dashboard-reread))
        (lambda ()
          ;; Without the code: it may be used up, and is a password.
          (setf (alist-get 'address t3-shell-access--typed) target)
-         (t3-shell-access--refresh))
+         (t3-shell-dashboard-reread))
        90))))
 
 (defun t3-shell-access--pair (machine)
@@ -216,7 +229,7 @@ Give the machine's pairing link, or its address and a pairing code from it."
                           (lambda (_ failure)
                             (if failure (message "T3: Could not pair with %s: %s" label failure)
                               (message "Connected to %s" label)
-                              (when (buffer-live-p view) (with-current-buffer view (t3-shell-access--refresh))))))
+                              (when (buffer-live-p view) (with-current-buffer view (t3-shell-dashboard-reread))))))
          (message "%s  Pair with a code from %s instead: M-x t3-shell-pair%s" (alist-get 'text result) label (if url (format ", at %s" url) "")))))
    nil 90))
 

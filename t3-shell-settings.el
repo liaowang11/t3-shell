@@ -137,8 +137,9 @@ Each is (LABEL FUNCTION HELP)."
               ,(lambda ()
                  ;; It carries a code: keep it out of the history.
                  (let ((text (let ((history-add-new-input nil))
-                               (string-trim (read-string (if (equal what "code") "Code the page shows: "
-                                                           "Address of the page the browser ended on, or its code: "))))))
+                               (string-trim (t3-shell-dashboard-ask
+                                              #'read-string (if (equal what "code") "Code the page shows: "
+                                                              "Address of the page the browser ended on, or its code: "))))))
                    (when (string-empty-p text) (user-error "Nothing pasted"))
                    (t3-shell-settings--auth id "complete" `(,@(t3-shell-settings--flow state) (callbackUrl . ,text)))))
               "For a browser on another machine than the server"))))
@@ -151,7 +152,7 @@ Each is (LABEL FUNCTION HELP)."
                             (values . ,(mapcar (lambda (field)
                                                  (let ((prompt (concat (alist-get 'label field) ": ")))
                                                    (cons (intern (alist-get 'name field))
-                                                         (if (t3-shell-truthy (alist-get 'secret field)) (read-passwd prompt) (read-string prompt)))))
+                                                         (t3-shell-dashboard-ask (if (t3-shell-truthy (alist-get 'secret field)) #'read-passwd #'read-string) prompt))))
                                                (alist-get 'fields interaction)))))))
             "Answer in the minibuffer")))))))
 
@@ -199,16 +200,13 @@ Then call THEN with its state; on an error show it and call FAILED."
                                                  ,@(and method `((methodId . ,(alist-get 'id method)))))
                                                (lambda (state) (t3-shell-settings--sign-in-step provider state))))))
          (if (length< methods 2) (funcall start)
-           (let ((buffer (current-buffer)))
-             (t3-shell--continue-later
-              (lambda ()
-                (when (buffer-live-p buffer)
-                  (with-current-buffer buffer
-                    (let ((choices (mapcar (lambda (m) (cons (concat (alist-get 'name m)
-                                                                    (if-let* ((email (t3-shell-string (alist-get 'accountEmail m)))) (format " (%s)" email) ""))
-                                                             m))
-                                           methods)))
-                      (funcall start (cdr (assoc (t3-shell-read-choice "Sign in with: " choices) choices)))))))))))))))
+           (t3-shell-dashboard-later
+            (lambda ()
+              (let ((choices (mapcar (lambda (m) (cons (concat (alist-get 'name m)
+                                                               (if-let* ((email (t3-shell-string (alist-get 'accountEmail m)))) (format " (%s)" email) ""))
+                                                       m))
+                                     methods)))
+                (funcall start (cdr (assoc (t3-shell-dashboard-ask #'t3-shell-read-choice "Sign in with: " choices) choices))))))))))))
 
 (defun t3-shell-settings--sign-in-step (provider state)
   "Show STATE of the sign-in of PROVIDER and wait for the next.
@@ -253,7 +251,7 @@ A nil STATE means that the last one still holds."
     (unless (t3-shell-truthy (alist-get 'canSignIn provider))
       (user-error "%s has no sign-in here: use its own program on the server, then refresh it" name))
     (when (and (equal "authenticated" (alist-get 'auth provider))
-               (not (y-or-n-p (format "%s is signed in.  Sign in again?  Its running agents stop. " name))))
+               (not (t3-shell-dashboard-ask #'y-or-n-p (format "%s is signed in.  Sign in again?  Its running agents stop. " name))))
       (user-error "Cancelled"))
     (t3-shell-settings--start-sign-in provider)))
 
@@ -263,8 +261,8 @@ A nil STATE means that the last one still holds."
   (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
   (let* ((provider (t3-shell-settings--provider)) (name (alist-get 'displayName provider)))
     (unless (t3-shell-truthy (alist-get 'canSignOut provider)) (user-error "%s has no sign-out here" name))
-    (unless (y-or-n-p (format "Sign out of %s for all clients?  Its running agents stop; threads are kept. "
-                              name))
+    (unless (t3-shell-dashboard-ask #'y-or-n-p (format "Sign out of %s for all clients?  Its running agents stop; threads are kept. "
+                                                       name))
       (user-error "Cancelled"))
     (t3-shell-settings--auth (alist-get 'instanceId provider) "logout" nil
                              (lambda (_)
@@ -313,7 +311,7 @@ Each button is (LABEL ACTION HELP)."
        provider 'install
        (if step (t3-shell-settings--install-text step) (alist-get 'status install))
        (list "Cancel" (lambda () (t3-shell-settings--cancel-install provider)) "Stop this installation"))
-      (unless step (t3-shell-settings--watch-install provider nil)))
+      (when (and (not step) (t3-shell-dashboard-connected-p)) (t3-shell-settings--watch-install provider nil)))
      ((and install (or (t3-shell-truthy (alist-get 'failed install)) (not (t3-shell-truthy (alist-get 'installed install)))
                        (t3-shell-truthy (alist-get 'isUpdate offer))))
       (apply #'t3-shell-settings--program-line provider 'install
@@ -355,7 +353,7 @@ Each button is (LABEL ACTION HELP)."
       ("failed" (message "Could not install %s: %s" name (or (t3-shell-string (alist-get 'message step)) "it did not finish"))))
     (setq t3-shell-settings--wanted id)
     (t3-shell-settings--forget-options t3-shell-dashboard--env)
-    (t3-shell-settings--refresh)))
+    (unless (t3-shell-dashboard-reread) (t3-shell-settings--render t3-shell-settings--result))))
 
 (defun t3-shell-settings--cancel-install (provider)
   "Stop the installation of PROVIDER."
@@ -374,7 +372,7 @@ Update it, copy the command that does, or install it."
          (program (alist-get 'program provider)) (update (alist-get 'update program)) (does (alist-get 'does update))
          (offer (t3-shell-get program 'install 'offer)) (host (t3-shell-env-display-label (t3-shell-dashboard-host)))
          (confirm (lambda (label &optional note)
-                    (unless (y-or-n-p (format "%s on %s?%s " label host (if note (concat "  " note) ""))) (user-error "Cancelled")))))
+                    (unless (t3-shell-dashboard-ask #'y-or-n-p (format "%s on %s?%s " label host (if note (concat "  " note) ""))) (user-error "Cancelled")))))
     (cond
      ((or (assoc id t3-shell-settings--installs) (t3-shell-truthy (alist-get 'isUpdating update))) (user-error "%s is being changed already" name))
      ((equal "update" (alist-get 'kind does))
@@ -386,7 +384,7 @@ Update it, copy the command that does, or install it."
                                  (message "Updated %s" name)
                                  (t3-shell-settings--forget-options t3-shell-dashboard--env)
                                  (t3-shell-settings--refresh))
-                               #'t3-shell-settings--refresh 620))
+                               #'t3-shell-dashboard-reread 620))
      ((equal "copy" (alist-get 'kind does))
       (kill-new (alist-get 'command does))
       (message "Copied: %s  (run it on %s)" (alist-get 'command does) host))
@@ -394,8 +392,9 @@ Update it, copy the command that does, or install it."
       (funcall confirm (alist-get 'label offer) (t3-shell-string (alist-get 'note offer)))
       (t3-shell-dashboard-call "provider-install" `((instanceId . ,id) (action . "start"))
                                (lambda (step)
-                                 (t3-shell-settings--watch-install provider step)
-                                 (t3-shell-settings--render t3-shell-settings--result))))
+                                 (if (not (t3-shell-truthy (alist-get 'running step))) (t3-shell-settings--install-ended provider step)
+                                   (t3-shell-settings--watch-install provider step)
+                                   (t3-shell-settings--render t3-shell-settings--result)))))
      (update (user-error "%s: %s" (alist-get 'title update) (or (t3-shell-string (alist-get 'detail update)) "update it on the server")))
      (t (user-error "Nothing to update or install for %s here" name)))))
 
@@ -412,8 +411,8 @@ Where T3 cannot do it, copy the command that does."
   (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
   (let* ((provider (t3-shell-settings--provider)) (name (alist-get 'displayName provider)))
     (unless (t3-shell-truthy (t3-shell-get provider 'program 'install 'canRemove)) (user-error "T3 downloaded no program for %s" name))
-    (unless (yes-or-no-p (format "Remove the downloaded runtime of %s from %s?  Sign-in and thread history are kept. "
-                                 name (t3-shell-env-display-label (t3-shell-dashboard-host))))
+    (unless (t3-shell-dashboard-ask #'yes-or-no-p (format "Remove the downloaded runtime of %s from %s?  Sign-in and thread history are kept. "
+                                                          name (t3-shell-env-display-label (t3-shell-dashboard-host))))
       (user-error "Cancelled"))
     (t3-shell-dashboard-call "provider-install" `((instanceId . ,(alist-get 'instanceId provider)) (action . "remove"))
                              (lambda (_) (message "Removed the downloaded runtime of %s" name) (t3-shell-settings--refresh)))))
@@ -465,7 +464,7 @@ Only the agent session that reported it can: open its thread first."
                              name (alist-get 'providerThreadId target) nil
                              (lambda ()
                                (when (buffer-live-p settings)
-                                 (with-current-buffer settings (t3-shell-settings--refresh)))))))))
+                                 (with-current-buffer settings (t3-shell-dashboard-reread)))))))))
 
 (defun t3-shell-settings--refresh ()
   (t3-shell-dashboard-read "preferences" nil #'t3-shell-settings--render))
@@ -535,7 +534,7 @@ T3 checks them for some seconds after it starts, and says little until then."
         (setq t3-shell--launch-options nil t3-shell--options-requested nil)))))
 
 (defun t3-shell-settings--request (env method params)
-  (let ((buffer (current-buffer)) (host (t3-shell-env-id env)))
+  (let ((buffer (current-buffer)) (host (t3-shell-env-id env)) (same (t3-shell-dashboard--same)))
     (setq t3-shell-settings--saving t)
     (t3-shell-request
      env method params
@@ -545,11 +544,11 @@ T3 checks them for some seconds after it starts, and says little until then."
          (when (equal (alist-get 'key params) "threadGroupsEnabled") (t3-shell-refresh-rows env)))
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
-           (setq t3-shell-settings--saving nil)
-           (when-let* ((key (alist-get 'key params)))
-             (setf (alist-get key t3-shell-settings--refused nil t #'equal) (and failure (alist-get 'value params))))
-           (when (and (not failure) (eq env t3-shell-dashboard--env) (equal host (t3-shell-env-id env)))
-             (t3-shell-settings--refresh))))
+           (when (funcall same)
+             (setq t3-shell-settings--saving nil)
+             (when-let* ((key (alist-get 'key params)))
+               (setf (alist-get key t3-shell-settings--refused nil t #'equal) (and failure (alist-get 'value params))))
+             (unless failure (t3-shell-dashboard-reread)))))
        (when failure (message "T3: %s" failure))))))
 
 (defun t3-shell-settings-edit ()

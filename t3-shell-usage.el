@@ -89,14 +89,14 @@
 
 (defun t3-shell-usage--reset (account credit)
   "Spend CREDIT of ACCOUNT once confirmed."
-  (when (yes-or-no-p (format "Use a reset credit of %s?  %s " (alist-get 'name account) (alist-get 'description credit)))
+  (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Use a reset credit of %s?  %s " (alist-get 'name account) (alist-get 'description credit)))
     (t3-shell-usage--change "usage-reset" `((input . ,(alist-get 'input credit))))))
 
 (defun t3-shell-usage--allow (request)
   "Let the server read what the usage access REQUEST names, once confirmed."
   (let ((id (alist-get 'instanceId request)) (paths (alist-get 'paths request)))
-    (when (yes-or-no-p (format "Let T3 read the session history and sign-in of %s on the server%s? " id
-                               (if paths (format " (%s)" (string-join paths ", ")) "")))
+    (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Let T3 read the session history and sign-in of %s on the server%s? " id
+                                                        (if paths (format " (%s)" (string-join paths ", ")) "")))
       (t3-shell-usage--change "usage-allow" `((instanceId . ,id))))))
 
 (defun t3-shell-usage--change (method params)
