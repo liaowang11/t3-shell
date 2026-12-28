@@ -1415,9 +1415,21 @@ prompt.  When the send is refused later, take STRING out of SHELL and signal."
 
 (defun t3-shell-viewport-compose-send (&optional mode)
   "Send the compose page's prompt through the shell, independent of key profiles.
-MODE `queue' queues it behind the running turn."
+MODE `queue' queues it behind the running turn.  A lone built-in command such
+as /secret runs here instead, and you stay on the page."
   (interactive (progn (t3-shell-viewport--ensure-compose) nil) t3-shell-viewport-compose-mode)
   (t3-shell-viewport--ensure-compose)
+  (let ((builtin (t3-shell-compose-builtin-at-submit (t3-shell--input) t3-shell-viewport--session)))
+    (if (or (not builtin) (member builtin '("side" "btw"))) (t3-shell-viewport--send-draft mode)
+      (with-current-buffer (t3-shell-viewport--live-shell)
+        (t3-shell-lifecycle-check-rewind)
+        (t3-shell-viewport--check-no-edit (current-buffer)))
+      (t3-shell--set-input "")
+      (t3-shell-compose-run-builtin builtin))))
+
+(defun t3-shell-viewport--send-draft (mode)
+  "Send the compose page's prompt as `t3-shell-viewport-compose-send' does.
+MODE is as there."
   (t3-shell-compose-check-keys)
   (let ((shell (t3-shell-viewport--live-shell))
         (viewport (current-buffer))

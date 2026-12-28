@@ -224,6 +224,21 @@ as they were when sent."
               (should (equal (concat t3-secret-test--reference " ") (t3-shell--input))))
           (kill-buffer viewport))))))
 
+(ert-deftest t3-shell-secret-submitted-command-stays-on-the-compose-page ()
+  "As when completion runs it, the reference goes where /secret was typed."
+  (t3-secret-test--with "hunter2-hunter2"
+    (let ((viewport (t3-shell-viewport-compose)))
+      (unwind-protect
+          (with-current-buffer viewport
+            (insert "/secret")
+            (t3-shell-viewport-compose-submit)
+            (should (equal "store-secret" (caar t3-secret-calls)))
+            (funcall (nth 2 (car t3-secret-calls)) `((name . "API_KEY") (text . ,t3-secret-test--reference)) nil)
+            (should (derived-mode-p 't3-shell-viewport-compose-mode))
+            (should (equal (concat t3-secret-test--reference " ") (t3-shell--input)))
+            (should (equal "" (with-current-buffer shell (t3-shell--input)))))
+        (kill-buffer viewport)))))
+
 (ert-deftest t3-shell-secret-changed-while-asked-stores-nothing ()
   "Another server, or another draft, by the end of the questions."
   (dolist (change (list (lambda () (setf (t3-shell-env-id (t3-shell-session-env t3-shell--session)) "env2"))
