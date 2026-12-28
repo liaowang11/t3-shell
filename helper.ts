@@ -3443,8 +3443,9 @@ const updateThread = (session: ConnectedSession, threadId: ThreadId,
 
 /** Stock: a prompt sent after the checkout changed branch makes that branch the thread's, unless that changed since START. */
 async function adoptBranch(session: ConnectedSession, threadId: ThreadId, params: Params, start: ReturnType<typeof stayPut>) {
-  start.sameBranch();
-  if (params.branch == null) return;
+  start.sameBranch(params.branch ?? undefined);
+  // An earlier prompt, or another client, may have recorded it.
+  if (params.branch == null || knownThread(session, threadId)?.branch === params.branch) return;
   await updateThread(session, threadId, { branch: stringParam(params, "branch"), expectedBranch: start.branch });
 }
 
@@ -5496,7 +5497,6 @@ async function handle(method: unknown, params: Params) {
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
       await claiming(session, attachments, async () => {
         if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-        start.sameBranch();
         await adoptBranch(session, id, params, start);
         start.sameBranch(params.branch ?? undefined);
       });
