@@ -10,12 +10,14 @@
 //   POST /graphql IssueViewer, IssueSearch, IssueCandidates, IssueDetail, IssueComments, IssueNodeId, IssueStatuses
 //   POST /repos/OWNER/NAME/issues/N/comments, PATCH /repos/OWNER/NAME/issues/N
 //                                    → config.issues (three comments a page); writes go to FIXTURE.json
+//   POST /user/repos, /orgs/OWNER/repos → a new bare repository in config.newRepositories, a folder
 //   the pages, lists, reviews and changes of pull requests → fake-github-pulls.mjs
 // Anything else gets 404 with a GitHub-shaped error. Each request is logged as one JSON line
 // (method, host, path, GraphQL operation and variables, whether the token matched); the token
 // itself is never logged. A request without the expected token gets 401.
 // FIXTURE.json: { "login": "...", "repos": { "o/n": {...} }, "pulls": { "o/n": [ {PullRequestNode}... ] },
 //   "issues": { "o/n": [ { number, title, body, state, comments: [text...], labels: [name...], assignees: [login...], closedBy: [pull number...] }... ] } }
+import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { answerPullRest, answerPulls } from "./fake-github-pulls.mjs";
@@ -129,6 +131,20 @@ function writeIssue(method, path, body) {
     labels: (issue.labels ?? []).map(label), assignees: (issue.assignees ?? []).map(actor) };
 }
 
+/** Create the repository BODY for the account or the organization of PATH; one name is taken once. */
+function createRepository(path, body) {
+  const c = config();
+  const owner = path === "/user/repos" ? c.login : /^\/orgs\/([^/]+)\/repos$/.exec(path)?.[1];
+  if (!owner || !c.newRepositories || !body?.name) return null;
+  const name = `${owner}/${body.name}`, key = name.toLowerCase();
+  if (c.repos[key]) return [422, { message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] }];
+  const folder = `${c.newRepositories}/${owner}-${body.name}.git`;
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", folder]);
+  c.repos[key] = { full_name: name, html_url: `file://${folder}`, ssh_url: `file://${folder}`, default_branch: "main", private: body.private };
+  save(c);
+  return [201, { name: body.name, ...c.repos[key] }];
+}
+
 const server = createServer((req, res) => {
   let body = "";
   req.on("data", (chunk) => { body += chunk; });
@@ -165,6 +181,8 @@ const server = createServer((req, res) => {
     const pull = answerPullRest({ method: req.method, path, accept: req.headers.accept, body: input }, c, save);
     if (pull && typeof pull[1] === "string") return res.writeHead(pull[0], { "content-type": "text/plain; charset=utf-8" }).end(pull[1]);
     if (pull) return send(res, ...pull);
+    const created = req.method === "POST" && createRepository(path, input);
+    if (created) return send(res, ...created);
     const written = input && writeIssue(req.method, path, input);
     if (written) return send(res, req.method === "POST" ? 201 : 200, written);
     return send(res, 404, notFound);
