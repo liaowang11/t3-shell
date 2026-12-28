@@ -1,5 +1,6 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
+import { isPullRequestMethod, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
@@ -353,7 +354,7 @@ const makeClient = RpcClient.make(WsRpcGroup
     refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
     updateSettingsRpc.setSuccess(ServerSettings.mapFields(({ projectSettingsOverrides }) => ({ projectSettingsOverrides }))),
   ));
-type Client = Effect.Success<typeof makeClient>;
+export type Client = Effect.Success<typeof makeClient>;
 const Request = Schema.Struct({
   id: Schema.Int,
   method: Schema.optionalKey(Schema.Unknown),
@@ -3088,6 +3089,12 @@ function scheduledView(task: ScheduledTask) {
     threadId: task.threadId, edit: JSON.stringify(editable) };
 }
 
+function pullRequestAccess(session: ConnectedSession) {
+  if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
+  return { client: session.client, run: <A, E>(request: Effect.Effect<A, E>) => runRpc(session, request),
+    error: (text: string) => new HelperError(text) };
+}
+
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect": {
@@ -3421,8 +3428,7 @@ async function handle(method: unknown, params: Params) {
       if (method === "pr-detail") {
         const detail = await runRpc(session, session.client[WS_METHODS.pullRequestsDetail](ref), "Could not read this pull request.");
         const activity = await runRpc(session, session.client[WS_METHODS.pullRequestsActivity](ref)).catch(() => null);
-        return { ...detail, comments: activity?.comments, commentsUnavailable: !activity,
-          commentsTruncated: activity?.commentsTruncated, reviewThreads: activity?.reviewThreads };
+        return pullRequestPage(detail, activity);
       }
       if (method === "pr-comment") {
         const input = Schema.decodeUnknownSync(PullRequestCommentInput)({ ...ref, body: stringParam(params, "body") });
@@ -5323,6 +5329,7 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
       throw new HelperError("Unknown helper method.");
   }
 }

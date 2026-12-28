@@ -199,11 +199,13 @@ export function threadProjection(id, count, size = 60) {
 // HISTORY is the older-history page; READ-THREAD, when given, returns the body of a whole-thread read;
 // SETTINGS add to the server settings.  PREVIEW takes the upgrade requests of the browser stream, and
 // TICKET (PATH) the requests for a ticket other than the RPC one; it returns a body, or nothing for a 404.
-export async function startServer({ rpc, history, readThread, preview, ticket, settings = {}, descriptor = environment, port = 0 } = {}) {
+// HTTP (REQ, RES), when given, may answer a request itself and return true.
+export async function startServer({ rpc, history, readThread, preview, ticket, http: answer, settings = {}, descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
   const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
   const server = http.createServer(async (req, res) => {
+    if (await answer?.(req, res)) return;
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
       : req.url.startsWith("/api/auth/websocket-ticket") ? ticket?.(req.url)

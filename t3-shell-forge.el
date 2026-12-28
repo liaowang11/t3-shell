@@ -18,6 +18,8 @@
 (defvar-local t3-shell-forge--detail nil)
 (defvar-local t3-shell-forge--source nil)
 (defvar-local t3-shell-forge--writing nil)
+(defvar-local t3-shell-forge--unfolded nil
+  "The ids of the resolved review threads whose comments are shown.")
 
 (defun t3-shell-forge--reference (row)
   "The exact target on its original host, independent of its display label."
@@ -160,14 +162,68 @@ problems of every page: T3 reports each only with the page it met it on."
   (string-trim-right (t3-shell-markdown-align-tables (t3-shell-markdown-render (or text ""))) "\n+"))
 
 (defun t3-shell-forge--insert-comment (comment)
+  (insert "\n")
   (let ((start (point)) (age (t3-shell-age (alist-get 'createdAt comment))))
-    (insert "\n" (propertize (or (t3-shell-get comment 'author 'login) "Unknown") 'face 'bold)
+    (insert (propertize (or (t3-shell-get comment 'author 'login) "Unknown") 'face 'bold)
             (if (t3-shell-truthy (alist-get 'internal comment)) " · internal" "")
             (if age (propertize (concat " · " age) 'face 'shadow 'help-echo
                                 (format-time-string "Written %a %F %T" (t3-shell-time (alist-get 'createdAt comment))))
               "")
             "\n" (t3-shell-forge--body (alist-get 'body comment)) "\n")
     (put-text-property start (point) 't3-shell-forge-comment (or (alist-get 'id comment) (alist-get 'body comment)))))
+
+(defun t3-shell-forge--insert-checks (checks)
+  "Insert CHECKS with what each says and a link to its page."
+  (dolist (check checks)
+    (let* ((status (alist-get 'status check)) (name (alist-get 'name check)) (url (alist-get 'url check))
+           (description (t3-shell-string (alist-get 'description check))))
+      (insert "  " (propertize (format "%-15s" status) 'face
+                               (pcase status ("success" 'success) ((or "failure" "action-required") 'error) (_ 'shadow))))
+      (if (and url (string-match-p "\\`https?://" url))
+          (insert-text-button name 'follow-link t 'help-echo url 'action (lambda (_) (browse-url url)))
+        (insert name))
+      (insert (if (t3-shell-truthy (alist-get 'required check)) " · required" "")
+              (if description (concat " · " (t3-shell--one-line description)) "") "\n"))))
+
+(defun t3-shell-forge--thread-place (thread)
+  "Where in the change review THREAD is."
+  (let ((path (t3-shell-string (alist-get 'path thread))) (line (alist-get 'line thread)))
+    (cond ((null path) "Whole change") (line (format "%s:%d" path line)) (t path))))
+
+(defun t3-shell-forge--insert-thread (thread)
+  "Insert review THREAD; one that is resolved shows its comments when asked."
+  (let* ((start (point)) (id (alist-get 'id thread)) (comments (alist-get 'comments thread))
+         (resolved (t3-shell-truthy (alist-get 'isResolved thread)))
+         (count (max (or (alist-get 'commentCount thread) 0) (length comments))))
+    (insert "\n")
+    (let ((heading (point)))
+      (insert (propertize (t3-shell-forge--thread-place thread) 'face (if resolved 'shadow 'bold))
+              (if resolved " · resolved" "")
+              (if (t3-shell-truthy (alist-get 'isOutdated thread)) " · outdated" "") "\n")
+      (put-text-property heading (point) 't3-shell-forge-comment (list 'thread id)))
+    (if (and resolved (not (member id t3-shell-forge--unfolded)))
+        (progn (insert-text-button (format "Show %d comment%s" count (if (= count 1) "" "s")) 'follow-link t
+                                   'action (lambda (_)
+                                             (push id t3-shell-forge--unfolded)
+                                             (t3-shell-forge--render t3-shell-forge--detail)))
+               (insert "\n"))
+      (dolist (comment comments) (t3-shell-forge--insert-comment comment))
+      (when-let* ((cursor (t3-shell-string (alist-get 'nextCommentsCursor thread)))
+                  (more (max 1 (- count (length comments)))))
+        (insert-text-button (format "Load %d more repl%s" more (if (= more 1) "y" "ies")) 'follow-link t
+                            'action (lambda (_) (t3-shell-forge--more-replies thread cursor)))
+        (insert "\n")))
+    (put-text-property start (point) 't3-shell-forge-thread thread)))
+
+(defun t3-shell-forge--more-replies (thread cursor)
+  "Add the page of THREAD's comments at CURSOR to those shown."
+  (let ((detail t3-shell-forge--detail))
+    (t3-shell-dashboard-read
+     "pr-thread-comments" `(,@t3-shell-forge--ref (threadId . ,(alist-get 'id thread)) (cursor . ,cursor))
+     (lambda (page)
+       (setf (alist-get 'comments thread) (append (alist-get 'comments thread) (alist-get 'comments page))
+             (alist-get 'nextCommentsCursor thread) (alist-get 'nextCursor page))
+       (t3-shell-forge--render detail)))))
 
 (defun t3-shell-forge--render (detail)
   "Show DETAIL, staying on the comment or line being read."
@@ -197,16 +253,13 @@ problems of every page: T3 reports each only with the page it met it on."
   (when-let* ((labels (alist-get 'labels detail)))
     (insert "Labels  " (mapconcat (lambda (l) (alist-get 'name l)) labels ", ") "\n"))
   (when-let* ((sha (alist-get 'headSha detail))) (insert "Head  " sha "\n"))
-  (dolist (check (alist-get 'checks detail))
-    (insert (format "  %-14s %s\n" (alist-get 'status check) (alist-get 'name check))))
+  (t3-shell-forge--insert-checks (alist-get 'checks detail))
   (insert "\n" (t3-shell-forge--body (alist-get 'body detail)) "\n")
   (when (t3-shell-truthy (alist-get 'commentsUnavailable detail)) (insert "Comments unavailable.\n"))
   (when (alist-get 'commentsCursor detail)
     (t3-shell-forge--insert-more "Load older comments" #'t3-shell-forge-more-comments))
   (dolist (comment (alist-get 'comments detail)) (t3-shell-forge--insert-comment comment))
-  (dolist (thread (alist-get 'reviewThreads detail))
-    (insert "\n" (propertize (or (alist-get 'path thread) "Review") 'face 'bold) "\n")
-    (dolist (comment (alist-get 'comments thread)) (t3-shell-forge--insert-comment comment)))
+  (mapc #'t3-shell-forge--insert-thread (alist-get 'reviewThreads detail))
   (when (t3-shell-truthy (alist-get 'commentsTruncated detail)) (insert "Some comments are only available in the browser.\n")))
 
 (defun t3-shell-forge-more-comments ()
@@ -247,10 +300,15 @@ On the last line, load more items."
          (title (format "%s · %s" (alist-get 'host row) (t3-shell-forge--label row))))
     (t3-shell-dashboard-open env title #'t3-shell-forge-detail-mode #'t3-shell-forge--reload)
     (unless (equal ref t3-shell-forge--ref)
-      (setq t3-shell-forge--detail nil)
+      (setq t3-shell-forge--detail nil t3-shell-forge--unfolded nil)
       (let ((inhibit-read-only t)) (erase-buffer)))
     (setq t3-shell-forge--ref ref t3-shell-forge--kind kind t3-shell-forge--source source)
     (t3-shell-forge--reload)))
+
+(defun t3-shell-forge--ensure-page ()
+  "Signal a user error outside the page of a pull request or issue."
+  (t3-shell-dashboard-ensure "a T3 pull request or issue view" 't3-shell-forge-detail-mode)
+  (unless t3-shell-forge--detail (user-error "This page is still loading")))
 
 (defun t3-shell-forge--confirm (description detail env)
   "Ask whether to do DESCRIPTION to the item DETAIL on ENV."
@@ -271,11 +329,12 @@ Once accepted, reload the item's PAGE and its SOURCE list if they still exist."
                     60))
 
 (defun t3-shell-forge--write (method extra description)
-  "Confirm DESCRIPTION and submit METHOD with EXTRA once to this host."
+  "Confirm DESCRIPTION and submit METHOD with EXTRA once to this host.
+Without DESCRIPTION, do not ask."
   (when t3-shell-forge--writing (user-error "A change is still pending"))
   (let* ((detail t3-shell-forge--detail) (ref t3-shell-forge--ref)
          (env (t3-shell-dashboard-host)) (buffer (current-buffer)))
-    (unless (t3-shell-forge--confirm description detail env) (user-error "Cancelled"))
+    (unless (or (null description) (t3-shell-forge--confirm description detail env)) (user-error "Cancelled"))
     (unless (and (eq env (t3-shell-dashboard-host)) (eq detail t3-shell-forge--detail) (equal ref t3-shell-forge--ref))
       (user-error "The selected item changed. Review it again"))
     (setq t3-shell-forge--writing t)
@@ -307,6 +366,45 @@ The buffer keeps the text until the server accepts it."
          (t3-shell-forge--request env (format "%s-comment" kind)
                                   `(,@ref (body . ,body) ,@(when audience `((audience . ,audience))))
                                   page source done))))))
+
+(defun t3-shell-forge--compose (title verb question method extra)
+  "Write TITLE in a buffer, then VERB it by METHOD with EXTRA and its `body'.
+QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
+  (let ((detail t3-shell-forge--detail) (ref t3-shell-forge--ref) (env (t3-shell-dashboard-host))
+        (page (current-buffer)) (source t3-shell-forge--source))
+    (t3-shell-dashboard-compose
+     env (format "%s · %s · %s" title (alist-get 'host ref) (t3-shell-forge--label (append ref detail))) verb
+     (lambda (body done)
+       (unless (t3-shell-forge--confirm question detail env) (user-error "Not sent"))
+       (t3-shell-forge--request env method `(,@ref ,@extra (body . ,body)) page source done)))))
+
+(defun t3-shell-forge--thread-at-point ()
+  "The review thread at point."
+  (or (get-text-property (point) 't3-shell-forge-thread) (user-error "Move to a review thread first")))
+
+(defun t3-shell-forge-reply ()
+  "Reply to the review thread at point, in a buffer that asks before sending."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-forge--ensure-page)
+  (let* ((thread (t3-shell-forge--thread-at-point)) (place (t3-shell-forge--thread-place thread))
+         ;; Several threads can be on one line; each keeps its own draft.
+         (twins (seq-filter (lambda (other) (equal place (t3-shell-forge--thread-place other)))
+                            (alist-get 'reviewThreads t3-shell-forge--detail)))
+         (nth (1+ (or (seq-position twins thread) 0))))
+    (unless (t3-shell-truthy (alist-get 'canReply thread)) (user-error "This thread takes no replies"))
+    (t3-shell-forge--compose (format "Reply · %s%s" place (if (> nth 1) (format " (%d)" nth) ""))
+                             "reply" (format "Reply on %s" place) "pr-reply" `((threadId . ,(alist-get 'id thread))))))
+
+(defun t3-shell-forge-resolve ()
+  "Resolve the review thread at point, or open it again."
+  (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-forge--ensure-page)
+  (let ((thread (t3-shell-forge--thread-at-point)))
+    (unless (t3-shell-truthy (alist-get 'canResolve thread))
+      (user-error "This account cannot resolve or reopen this thread"))
+    (t3-shell-forge--write "pr-resolve" `((threadId . ,(alist-get 'id thread))
+                                          (resolved . ,(if (t3-shell-truthy (alist-get 'isResolved thread)) :false t)))
+                           nil)))
 
 (defun t3-shell-forge-change-state ()
   "Choose a permitted state change. Merges require a reviewed head commit."
@@ -358,12 +456,17 @@ The buffer keeps the text until the server accepts it."
 (defvar-keymap t3-shell-forge-detail-mode-map
   :parent special-mode-map
   "]" #'t3-shell-forge-more-comments
+  "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row
+  "r" #'t3-shell-forge-reply "x" #'t3-shell-forge-resolve
   "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
   "b" #'t3-shell-forge-browse)
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
-  "Review an item, post comments and change its state with confirmation."
+  "Review an item, post comments and change its state with confirmation.
+
+\\{t3-shell-forge-detail-mode-map}"
+  (setq-local t3-shell-dashboard-row-property 't3-shell-forge-comment)
   (t3-shell-wrap-lines))
-(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "c" "s" "b" "]")
+(t3-shell--evil-panel-keys t3-shell-forge-detail-mode-map "c" "s" "b" "]" "r" "x")
 
 ;;;###autoload
 (defun t3-shell-pull-requests (env)
