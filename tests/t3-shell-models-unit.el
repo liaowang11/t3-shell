@@ -83,6 +83,27 @@
     (t3-shell-set-model)
     (should (member "launch-options" (mapcar #'car calls)))))
 
+(ert-deftest t3-shell-models-favorite-stays-with-its-server ()
+  (t3-models-test--with "g1"
+    (setq t3-shell--launch-options `((models . ,t3-models-test--models)))
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (setf (t3-shell-env-id env) "env2") "codex / g3")))
+      (should-error (t3-shell-toggle-favorite-model) :type 'user-error))
+    (should-not (assoc "model-favorite" calls))))
+
+(ert-deftest t3-shell-models-a-change-during-the-request-is-not-lost ()
+  (t3-models-test--with "g1"
+    (let (answer)
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method params &optional callback _timeout)
+                   (push (cons method params) calls)
+                   (setq answer callback))))
+        (t3-shell--options #'ignore t)
+        (t3-shell--models-changed env)
+        (funcall answer `((models . ,t3-models-test--models)) nil)
+        (setq calls nil)
+        (t3-shell--options #'ignore)
+        (should (assoc "launch-options" calls))))))
+
 (ert-deftest t3-shell-models-default-model-setting-uses-the-same-picker ()
   (t3-models-test--with "g1"
     (setq t3-shell-settings--providers

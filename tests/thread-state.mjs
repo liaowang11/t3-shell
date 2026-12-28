@@ -188,6 +188,13 @@ await scenario("A queued prompt moves before another or to the end.", {
           [{ instanceId: "codex", cwd: WORKSPACE_ROOT, fresh: true }]);
       }, (frame, reply, fail) => frame.tag === "server.refreshProviders" && (fails ? fail({ _tag: "none" }) : reply({ providers: [] }), true));
   }
+  await scenario("A restart does not stop work that began after the question.", { runs: [run("r1", 1, "running")], providerSessions: [session("s1")],
+    providerThreads: [provider()] }, async ({ helper, commands }) => {
+    assert.match((await helper.request("restart-agent", { threadId: "a" })).error, /started to work/);
+    assert.deepEqual(commands, []);
+    assert.equal((await helper.request("restart-agent", { threadId: "a", busy: true })).error, undefined);
+    assert.equal(commands[0].type, "provider-session.detach");
+  }, (frame, reply) => frame.tag === "server.refreshProviders" && (reply({ providers: [] }), true));
 }
 
 await scenario("A prompt keeps the message id it is sent with.", {}, async ({ helper, commands }) => {

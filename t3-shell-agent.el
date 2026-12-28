@@ -13,9 +13,11 @@
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-ui)
+(require 't3-shell-sending)
 
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell-rerender "t3-shell" (&optional interactive))
+(declare-function t3-shell--context-viewport-draft-p "t3-shell" (shell))
 (declare-function t3-shell-compose-forget-commands "t3-shell-compose" (session))
 (declare-function t3-shell-lifecycle-check-rewind "t3-shell-lifecycle")
 (declare-function t3-shell-limit--state "t3-shell-limit" (session))
@@ -23,6 +25,10 @@
 (defvar t3-shell-compose--files)
 (defvar t3-shell-compose--editing)
 (defvar t3-shell-compose--fresh)
+(defvar t3-shell-compose--opening-edit)
+(defvar t3-shell-compose--history)
+(defvar t3-shell-compose--sending)
+(defvar t3-shell-lifecycle--changing-ref)
 
 ;;;; Goal
 
@@ -80,9 +86,11 @@
 The run stays the resumable one until T3 reports the turn that continues it.")
 
 (defun t3-shell-agent-resumable-run (session)
-  "The id of the stopped run that T3 would continue in SESSION now, or nil."
+  "The id of the stopped run that T3 would continue in SESSION now, or nil.
+There is none while a prompt is on its way: that starts the next turn."
   (when-let* ((run (t3-shell-string (alist-get 'resumableRunId (t3-shell-session-projection session)))))
     (and (not (equal run (gethash session t3-shell-agent--resuming)))
+         (not (t3-shell-sending-p session))
          (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
          run)))
 
@@ -100,14 +108,28 @@ A usage limit that resets has a notice with its own way to resume."
                      (t3-shell-ui-button "Resume turn" #'t3-shell-resume-turn "Let the agent go on where it stopped")))
             "\n\n")))
 
+(defun t3-shell-agent--nothing-to-send-p (shell)
+  "Non-nil when neither SHELL nor its viewport holds or sends a prompt."
+  (and (buffer-live-p shell)
+       (with-current-buffer shell
+         (and (save-restriction (widen) (= t3-shell--input-start (point-max)))
+              (not (or t3-shell-compose--files t3-shell-compose--history t3-shell-compose--editing
+                       t3-shell-compose--opening-edit t3-shell-compose--fresh t3-shell-lifecycle--changing-ref))
+              (zerop t3-shell-compose--sending)
+              (not (t3-shell--context-viewport-draft-p shell))))))
+
 (defun t3-shell-agent-empty-prompt-resumes-p (session)
-  "Non-nil when submitting this buffer's empty prompt resumes SESSION's turn."
-  (and session (= t3-shell--input-start (point-max)) (null t3-shell-compose--files)
-       (t3-shell-agent-resume-shown-p session)
-       (let ((shell (t3-shell-session-buffer session)))
-         (and (buffer-live-p shell)
-              (not (buffer-local-value 't3-shell-compose--editing shell))
-              (not (buffer-local-value 't3-shell-compose--fresh shell))))))
+  "Non-nil when submitting the empty prompt here resumes SESSION's turn.
+The shell and its viewport share one prompt, so neither may hold any."
+  (and session (t3-shell-agent-resume-shown-p session)
+       (not (memq (t3-shell-session-status session) '(working blocked)))
+       (t3-shell-agent--nothing-to-send-p (t3-shell-session-buffer session))))
+
+(defun t3-shell-agent--resume-failed (session run)
+  "Offer to resume RUN of SESSION again; a later run has its own request."
+  (when (equal run (gethash session t3-shell-agent--resuming))
+    (remhash session t3-shell-agent--resuming)
+    (t3-shell--emit "notices-changed" session)))
 
 ;;;###autoload
 (defun t3-shell-resume-turn ()
@@ -125,12 +147,18 @@ Prompts held in the queue behind it follow."
          (lambda (_result failure)
            (when failure
              (message "T3: %s" failure)
-             (remhash session t3-shell-agent--resuming)
-             (t3-shell--emit "notices-changed" session))))
-      ((error quit) (remhash session t3-shell-agent--resuming) (signal (car err) (cdr err))))
+             (t3-shell-agent--resume-failed session run))))
+      ((error quit) (t3-shell-agent--resume-failed session run) (signal (car err) (cdr err))))
     (t3-shell--emit "notices-changed" session)))
 
 ;;;; Restarting the agent
+
+(defun t3-shell-agent--working-p (session)
+  "Non-nil when SESSION's agent has work that a restart would stop."
+  (or (memq (t3-shell-session-status session) '(working blocked background))
+      ;; The thread can say so before its row does.
+      (seq-some (lambda (run) (member (alist-get 'status run) '("preparing" "starting" "running" "waiting")))
+                (alist-get 'runs (t3-shell-session-projection session)))))
 
 ;;;###autoload
 (defun t3-shell-restart-agent ()
@@ -139,13 +167,12 @@ A new agent session reads new skills, plugins and MCP servers.  Ask first
 when the agent is at work: that would stop."
   (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
   (interactive)
-  (let ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread"))))
-    (t3-shell--require-thread-id session)
-    (when (and (memq (t3-shell-session-status session) '(working blocked background))
-               (not (y-or-n-p "The agent is at work; restarting stops that.  Restart it? ")))
+  (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
+         (busy (progn (t3-shell--require-thread-id session) (t3-shell-agent--working-p session))))
+    (when (and busy (not (y-or-n-p "The agent is at work; restarting stops that.  Restart it? ")))
       (user-error "Cancelled"))
     (t3-shell-session-call
-     session "restart-agent" nil
+     session "restart-agent" (and busy '((busy . t)))
      (lambda (result failure)
        (if failure (message "T3: %s" failure)
          (t3-shell-compose-forget-commands session)
