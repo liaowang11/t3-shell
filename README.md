@@ -376,9 +376,9 @@ the text under it.
 | Key | Action |
 | --- | --- |
 | `RET` | Send the prompt. While a run is busy, steer it. On a fold, approval or button, act on it. |
-| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits and `d` asks before removing it. `r` resumes a held queue in order. |
+| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits, `M-<up>` and `M-<down>` move it, and `d` asks before removing it. `r` resumes a held queue in order. |
 | `C-c C-c` | Reject the permission at point. Elsewhere, stop the run. |
-| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
+| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. The model list follows T3: favorites first, hidden models on request; `M-x t3-shell-toggle-favorite-model` adds or removes a favorite. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
 | `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text, and turns a pasted T3 thread link or reference into one that brings its context along. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c C-x V` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. When the agent suggests a next prompt, it shows as gray text at the empty prompt and `M-n` takes it. |
@@ -392,7 +392,7 @@ the text under it.
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; paste a reference with its context and wait for T3's answer (`C-y` does this too). Above the prompt, `r` replies to the response at point or quotes the region. |
 | `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its server, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, quoting the selected text; `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), draft project (`t`), draft checkout (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, quoting the selected text; `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo or unarchive (`u`), delete (`d`), rewind (`w`), project (`t`), checkout or branch (`b`), new branch (`B`), new thread on this branch (`n`), next and previous open thread in the sidebar's order, past folded groups (`]`, `[`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. Choose **Copy…** there for the thread link, ID, branch or checkout path. `C-c C-x l` still copies the link directly (`C-u` copies the ID). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
 
 Settling, snoozing or archiving a thread shows the next one that is neither
 settled nor snoozed, in the sidebar's order and in the same kind of view;
@@ -417,12 +417,28 @@ offers the project checkout, a new worktree or an existing branch. Choose
 **Project checkout** to stay in the project directory even when the default
 is a worktree. You can also create a branch unless T3 will name it for a
 new worktree. A new worktree uses the base you pick and the project's
-setting for starting from origin.
+setting for starting from origin. While T3 prepares it, a notice shows the
+step and the setup script's last lines, with a button to cancel.
+
+`C-c C-x b` also works in a started thread. It lists the branches of the
+thread's checkout and a new branch. A branch that a worktree already holds
+takes the thread there; the thread changes worktrees only between turns.
+T3 Shell asks first when a thread is working in the checkout.
 
 The prompt, its `@` mentions and staged attachments stay in place. Moving
 to another project loads its checkout default and models. The draft keeps
 your model if the project offers it, otherwise it uses the project's default.
-A started thread, a side chat and a draft being sent cannot move.
+A side chat and a draft being sent cannot move.
+
+`C-c C-x t` moves a started thread to another project of its server, or to
+no project. The conversation goes along and files stay where they are. A
+thread without a project can also become one, with "Turn this thread into a
+project" in `C-c .`. Both are in the sidebar's thread menu too, and need T3
+Code 0.1.14 or later for the move.
+
+When a turn fails because the thread's folder is gone, a notice names the
+folder. Prompts wait, with their text, until you choose another folder,
+continue without the project, or put the folder back and check again.
 
 The shell and both viewport pages share one header line, fitted to the
 window. The status always shows. Short of room, these give way in turn: the
@@ -432,6 +448,8 @@ very long project name or waiting-child notice is cut to make room for them.
 If the project checkout changes branch, the header shows the change, for
 example `main (was topic)`. That warning takes priority over the settings
 and pull request, but not over a pending permission decision.
+A notice above the prompt offers to restore the thread's branch; the next
+prompt otherwise runs on the new one.
 `t3-shell-header-segments` lists the optional parts (`provider`, `model`,
 `interaction`, `access`, `progress`) and their order. A draft waits for the
 new project's models before sending. If loading fails, the next send asks
@@ -446,6 +464,12 @@ either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses one the agent does not wait for). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
+
+After you stop a turn, **Resume turn** below the transcript lets the agent go on where it stopped, and the queued prompts behind it follow. At an empty prompt `RET` (`C-c C-c` on the compose page) does the same while that notice shows. **Actions** has it too, also during a usage limit.
+
+After you install a skill, plugin or MCP server, `M-x t3-shell-restart-agent` makes the thread's agent read it with your next prompt. The conversation stays.
+
+A goal set with `/goal` shows its state, objective, tokens and time below the transcript. **Resume goal** and **Clear goal** appear where the provider takes them.
 A delegated approval names the child thread and server that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit

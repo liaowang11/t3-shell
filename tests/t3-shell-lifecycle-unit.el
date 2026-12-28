@@ -108,7 +108,7 @@
       (should (string-match-p "New side chat of \"Fix login\" in" (t3-shell--intro side)))
       (should (string-match-p "New T3 thread in" (t3-shell--intro (t3-shell-make-session env nil nil)))))))
 
-;; Branch commands are for project drafts only.
+;; Branch commands need a project draft, or a thread on a connected server.
 (ert-deftest t3-shell-lifecycle-branch-needs-project-draft ()
   (dolist (session (list (t3-shell-make-session (t3-shell-env--make :url "unit") "t1")
                          (t3-lifecycle-unit--draft '(:side-parent "parent"))
@@ -276,15 +276,18 @@
           (should (equal (list command 'user-error)
                          (list command (car (should-error (call-interactively command) :type 'user-error))))))))))
 
-;; A launched thread has no draft branch: say so before asking for a name.
+;; A side chat has no branch of its own, and a checkout changes one step at a
+;; time: say so before asking for a name.
 (ert-deftest t3-shell-lifecycle-create-branch-checks-before-asking ()
-  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit") "t1"))
-         (buffer (t3-shell--session-buffer session)))
+  (dolist (session (list (t3-lifecycle-unit--draft '(:side-parent "parent"))
+                         (t3-shell-make-session (t3-shell-env--make :url "unit") "t1")))
+   (let ((buffer (t3-shell--session-buffer session)))
     (unwind-protect
         (with-current-buffer buffer
+          (setq t3-shell-lifecycle--changing-ref t)
           (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Asked for a name"))))
             (should-error (call-interactively #'t3-shell-create-branch) :type 'user-error)))
-      (kill-buffer buffer))))
+      (kill-buffer buffer)))))
 
 (ert-deftest t3-shell-lifecycle-worktree-base-prompt-shows-the-default ()
   (let ((env (t3-shell-env--make :url "unit")) prompts)

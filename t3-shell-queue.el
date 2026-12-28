@@ -8,9 +8,9 @@
 ;; candidates, in T3's queue order, annotated with their position, held,
 ;; fresh-session and attachment marks.  Choosing one asks for an action:
 ;; edit (in the prompt, as the queue fragment's Edit button does), steer it
-;; into the running turn, start it now, view it in full, or remove it.  Two
-;; extra entries act on the whole queue: `[Resume queue]' (only while T3
-;; holds it) and `[Remove all]'.
+;; into the running turn, start it now, move it up or down in the queue, view
+;; it in full, or remove it.  Two extra entries act on the whole queue:
+;; `[Resume queue]' (only while T3 holds it) and `[Remove all]'.
 ;;
 ;; The queue moves on its own: T3 takes its head when a turn ends.  Every
 ;; action therefore looks its prompt up again in the queue as it stands, and
@@ -18,8 +18,7 @@
 ;;
 ;; Embark: candidates have category `t3-shell-queued-prompt'; with Embark
 ;; loaded, `t3-shell-queue-embark-map' binds e (edit), s (start or steer), x (start),
-;; v (view) and d (remove).  T3 has a reorder command (`queued-run.reorder'),
-;; but the helper does not expose it yet, so there is no reorder action.
+;; M-<up> and M-<down> (move), v (view) and d (remove).
 
 ;;; Code:
 
@@ -119,8 +118,8 @@
 
 (defun t3-shell-queue-act (buffer run-id action)
   "Apply ACTION to queued RUN-ID of BUFFER's shell.
-ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
-`remove-all' for the whole queue.  Removal always asks first."
+ACTION is one of edit, steer, start, up, down, view, remove; RUN-ID may be
+`resume' or `remove-all' for the whole queue.  Removal always asks first."
   (with-current-buffer buffer
     (pcase run-id
       ('resume (t3-shell-queue-action "resume" nil))
@@ -148,6 +147,13 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
                 (unless (equal (cdr entry) (cdr (t3-shell-queue--live-run buffer run-id)))
                   (user-error "The queued prompt changed; check it again"))
                 (t3-shell-queue-action "cancel" run-id))))
+           ((or 'up 'down)
+            (let ((session (t3-shell-buffer-session buffer)))
+              (t3-shell-session-call
+               session "reorder-queued-prompt"
+               `((runId . ,run-id)
+                 (beforeRunId . ,(or (t3-shell-ui-queue-before (t3-shell-queue--runs session) run-id action)
+                                     (user-error (if (eq action 'up) "It is already first" "It is already last"))))))))
            ('view (t3-shell-queue--view buffer run-id))
            (_ (error "Unknown queue action %S" action))))))))
 
@@ -166,10 +172,14 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
         (special-mode))
       (display-buffer (current-buffer)))))
 
-(defun t3-shell-queue--actions (session)
-  "Actions on a queued prompt in SESSION."
-  (let ((delivery (t3-shell-ui-queue-delivery (t3-shell-session-projection session))))
-    `(("edit" . edit) ,@(and delivery (list (cons (symbol-name delivery) delivery))) ("view" . view) ("remove" . remove))))
+(defun t3-shell-queue--actions (session run-id)
+  "Actions on the queued prompt RUN-ID in SESSION."
+  (let ((delivery (t3-shell-ui-queue-delivery (t3-shell-session-projection session)))
+        (queued (t3-shell-queue--runs session)))
+    `(("edit" . edit) ,@(and delivery (list (cons (symbol-name delivery) delivery)))
+      ,@(and (t3-shell-ui-queue-before queued run-id 'up) '(("move up" . up)))
+      ,@(and (t3-shell-ui-queue-before queued run-id 'down) '(("move down" . down)))
+      ("view" . view) ("remove" . remove))))
 
 ;;;###autoload
 (defun t3-shell-queue ()
@@ -186,7 +196,7 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
       (unless run-id (user-error "No queued prompt chosen"))
       (t3-shell-queue-act buffer run-id
                           (when (stringp run-id)
-                            (let ((actions (t3-shell-queue--actions session)))
+                            (let ((actions (t3-shell-queue--actions session run-id)))
                               (cdr (assoc (t3-shell-read-choice "Action: " actions) actions))))))))
 
 ;;;; Embark
@@ -208,6 +218,8 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
 (defalias 't3-shell-queue-embark-edit (t3-shell-queue--embark 'edit) "Edit the queued prompt.")
 (defalias 't3-shell-queue-embark-steer (t3-shell-queue--embark 'steer) "Steer the queued prompt into the running turn.")
 (defalias 't3-shell-queue-embark-start (t3-shell-queue--embark 'start) "Start the queued prompt now.")
+(defalias 't3-shell-queue-embark-up (t3-shell-queue--embark 'up) "Move the queued prompt up.")
+(defalias 't3-shell-queue-embark-down (t3-shell-queue--embark 'down) "Move the queued prompt down.")
 (defalias 't3-shell-queue-embark-view (t3-shell-queue--embark 'view) "Show the queued prompt in full.")
 (defalias 't3-shell-queue-embark-remove (t3-shell-queue--embark 'remove) "Remove the queued prompt.")
 
@@ -221,6 +233,8 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
                ('start #'t3-shell-queue-embark-start)
                ('steer #'t3-shell-queue-embark-steer)))))
   "x" #'t3-shell-queue-embark-start
+  "M-<up>" #'t3-shell-queue-embark-up
+  "M-<down>" #'t3-shell-queue-embark-down
   "v" #'t3-shell-queue-embark-view
   "d" #'t3-shell-queue-embark-remove)
 

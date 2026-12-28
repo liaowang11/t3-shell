@@ -152,9 +152,9 @@ is non-nil, replies wait in PENDING as functions of no arguments."
       (setf (t3-shell-session-draft session) (list :side-parent "t0" :project-id "p1"))
       (should (string-search "side chat" (cadr (should-error (t3-shell-set-destination) :type 'user-error))))
       (setf (t3-shell-session-draft session) (list :project-id "p1"))
-      ;; A started thread stays where it started.
+      ;; A started thread moves only on a server that can, and never to another server.
       (setf (t3-shell-session-thread-id session) "t9")
-      (should (string-search "started" (cadr (should-error (t3-shell-set-destination) :type 'user-error))))
+      (should (string-search "cannot move threads" (cadr (should-error (t3-shell-set-destination) :type 'user-error))))
       (should-error (t3-shell-retarget-draft session lab "q1") :type 'user-error))
     (should (eq env (t3-shell-session-env session)))
     (should (equal "p1" (t3-shell-session-project-id session)))

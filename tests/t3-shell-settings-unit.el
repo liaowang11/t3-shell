@@ -65,7 +65,7 @@
                      (kind . "model") (value (instanceId . "instance") (model . "model-1")) (revision . "v1"))))))
     (goto-char (point-min)) (search-forward "model-1")
     (let (writes confirm)
-      (cl-letf (((symbol-function 'completing-read) (lambda (_ choices &rest _) (caar choices)))
+      (cl-letf (((symbol-function 'completing-read) (lambda (_ choices &rest _) (car (all-completions "" choices))))
                 ((symbol-function 'y-or-n-p) (lambda (_) confirm))
                 ((symbol-function 't3-shell-request) (lambda (_ method params &rest _) (push (cons method params) writes))))
         (should-error (t3-shell-settings-edit) :type 'user-error)

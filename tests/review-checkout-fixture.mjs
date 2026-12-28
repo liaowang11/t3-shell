@@ -99,7 +99,7 @@ export function reviewCheckoutFixture(template) {
         const nested = await call("review-checkout-diff");
         assert.equal(nested.result?.folder, "worktrees/feature", "the diff's paths start at the repository's root");
         state = "dirty";
-        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature" });
+        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature", dirty: true });
         for (state of ["shared", "dirty", "unknown", "clean"]) {
           reads = [];
           const checked = await call("review-worktree-cleanup");
