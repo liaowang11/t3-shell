@@ -171,6 +171,16 @@ const filePatch = (name) => `diff --git a/${name} b/${name}\n--- a/${name}\n+++ 
 }
 
 {
+  const patch = [
+    `diff --git "a/tests/\\346\\226\\260 a.md" "b/tests/\\346\\226\\260 a.md"\n--- "a/tests/\\346\\226\\260 a.md"\n+++ "b/tests/\\346\\226\\260 a.md"\n@@ -1 +1 @@\n-1\n+2\n`,
+    "diff --git a/src/plain.ts b/src/plain.ts\n--- a/src/plain.ts\n+++ b/src/plain.ts\n@@ -1 +1 @@\n-1\n+++ b/tests/not-a-header.test.ts\n",
+    "diff --git a/old.ts b/src/new.test.ts\nsimilarity index 100%\nrename from old.ts\nrename to src/new.test.ts\n",
+    "diff --git a/src/gone.test.ts b/src/gone.test.ts\ndeleted file mode 100644\n--- a/src/gone.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-1\n",
+    `diff --git "a/tests/\\346\\226\\260.sh" "b/tests/\\346\\226\\260.sh"\nold mode 100644\nnew mode 100755\n`,
+    "diff --git a/tests/fixtures/x.png b/tests/fixtures/x.png\nBinary files a/tests/fixtures/x.png and b/tests/fixtures/x.png differ\n"].join("");
+  await scenario("A diff names its test files, however Git writes them.", reading, async ({ ok }) => {
+    assert.deepEqual((await ok("pr-diff", ref)).tests, ["tests/新 a.md", "src/new.test.ts", "src/gone.test.ts", "tests/新.sh", "tests/fixtures/x.png"]);
+  }, { http: diffRoute([], () => [200, { patch, truncated: false, nextCursor: null }]) });
   const seen = [];
   await scenario("A diff whose pages go round ends, and says it was cut short.", reading, async ({ ok }) => {
     const diff = await ok("pr-diff", ref);
@@ -275,6 +285,9 @@ async ({ ok, refused, calls }) => {
     assert.deepEqual(last(), ["pullRequests.update", { ...ref, title: "New" }]);
     await ok("pr-update", { ...ref, body: "" });
     assert.deepEqual(last(), ["pullRequests.update", { ...ref, body: "" }]);
+    calls.length = 0;
+    assert.match(await refused("pr-update", { ...ref, title: "New", was: { title: "Before" } }), /changed the title/);
+    assert.deepEqual(calls.map(([name]) => name), ["pullRequests.invalidate", "pullRequests.detail"]);
     await ok("pr-update-comment", { ...ref, commentId: "c1", kind: "issue-comment", body: "Better" });
     assert.deepEqual(last(), ["pullRequests.updateComment", { ...ref, commentId: "c1", kind: "issue-comment", body: "Better" }]);
 

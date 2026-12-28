@@ -144,6 +144,8 @@ yet, start on the first one."
 (defvar-local t3-shell-dashboard--saving nil)
 (defvar-local t3-shell-dashboard--may-be-empty nil
   "Non-nil when this editor's text can be sent empty.")
+(defvar-local t3-shell-dashboard--original nil
+  "The text this editor's draft began with, if any.")
 
 (defun t3-shell-dashboard--confirm-discard ()
   "Non-nil when this editor has no unsent edits or the user gives them up."
@@ -192,9 +194,17 @@ With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
   (let ((buffer (get-buffer-create (t3-shell-dashboard--buffer-name env title))))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-dashboard-compose-mode) (t3-shell-dashboard-compose-mode))
+      ;; A draft for the server that answered at this address before is not one for this.
+      (unless (or (null t3-shell-dashboard--id) (equal t3-shell-dashboard--id (t3-shell-env-id env)))
+        (unless (t3-shell-dashboard--confirm-discard) (user-error "Kept the draft for the server before"))
+        (let ((inhibit-read-only t)) (erase-buffer))
+        (set-buffer-modified-p nil))
       (t3-shell-dashboard--editor env title submit)
-      (when (and text (= (buffer-size) 0))
+      ;; Text that was edited stays, also when nothing is left of it.
+      (when (and text (not t3-shell-dashboard--saving) (not (buffer-modified-p)))
+        (erase-buffer)
         (insert text)
+        (setq t3-shell-dashboard--original text)
         (set-buffer-modified-p nil))
       (setq t3-shell-dashboard--may-be-empty may-be-empty
             header-line-format

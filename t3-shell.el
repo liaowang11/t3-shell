@@ -1217,6 +1217,14 @@ The state is Open, Draft, Merged or Closed; one that is watched says so."
               "")
             (if (alist-get 'watch pr) " · Watched" ""))))
 
+(defun t3-shell-issues-of (session)
+  "The issues SESSION's thread is linked to, as T3 lists them."
+  (or (alist-get 'issues (t3-shell-session-thread session)) (alist-get 'issues (t3-shell-session-row session))))
+
+(defun t3-shell-issue-label (issue)
+  "ISSUE of a thread as stock's thread panel names it."
+  (concat (alist-get 'displayKey issue) ": " (t3-shell--one-line (alist-get 'title issue))))
+
 (defun t3-shell-open-pull-request ()
   "Open the pull request this thread is linked to in the browser."
   (interactive nil t3-shell-mode)
@@ -1683,7 +1691,8 @@ At an empty prompt, take the suggested next prompt shown there."
                    ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
                    ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
                    ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
-                   ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
+                   ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u)))
+                   ,@(when-let* ((i (plist-get draft :issue))) `((issue . ,i))))))
     (setf (t3-shell-session-failure session) nil)
     (funcall
      (if (plist-get draft :side-parent)
@@ -1703,7 +1712,9 @@ At an empty prompt, take the suggested next prompt shown there."
            (t3-shell-open-session session (lambda (_s _f) (t3-shell-refresh-rows env)))
            (t3-shell--set-status session 'working nil)
            (when (t3-shell-session-live-p session)
-             (with-current-buffer buffer (t3-shell-rerender)))))))))
+             (with-current-buffer buffer (t3-shell-rerender)))
+           (when-let* ((warning (t3-shell-string (alist-get 'warning result))))
+             (message "%s  Link it from the thread's Actions" warning))))))))
 
 (defun t3-shell--json-selection (selection)
   "SELECTION with list-valued options turned into a vector for `json-serialize'."
@@ -2588,6 +2599,7 @@ the new project offers it.  Nothing is sent or checked out."
     (dolist (pair `((:project-id . ,project-id) (:workspace-strategy . ,strategy) (:directory-unmatched . nil)
                     ;; A pull request belongs to one checkout, a group to one project.
                     ,@(and elsewhere '((:pull-request-url . nil)))
+                    ,@(unless (eq env (t3-shell-session-env session)) '((:issue . nil)))
                     ,@(and moved '((:group . nil)))))
       (setq draft (plist-put draft (car pair) (cdr pair))))
     ;; Server and bound id move together: a send checks one against the other.
@@ -2736,12 +2748,16 @@ and \\[t3-shell-set-checkout] to another branch or a new worktree."
         ((derived-mode-p 't3-shell-projects-mode) (t3-shell-projects-new-thread))
         (t (t3-shell--new-here))))
 
+(defun t3-shell-project-choices (env)
+  "ENV's projects by name and folder, for completion."
+  (mapcar (lambda (p) (cons (format "%s  %s" (t3-shell-project-name env (alist-get 'id p))
+                                    (propertize (or (alist-get 'workspaceRoot p) "") 'face 't3-shell-dim))
+                            p))
+          (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env))))
+
 (defun t3-shell-read-project (env &optional default)
   "Read one of ENV's projects; DEFAULT is the id of the one offered first."
-  (let* ((choices (mapcar (lambda (p) (cons (format "%s  %s" (t3-shell-project-name env (alist-get 'id p))
-                                                   (propertize (or (alist-get 'workspaceRoot p) "") 'face 't3-shell-dim))
-                                           p))
-                         (seq-remove (lambda (p) (t3-shell-truthy (alist-get 'archived p))) (t3-shell-projects env))))
+  (let* ((choices (t3-shell-project-choices env))
          (preset (car (seq-find (lambda (choice) (equal default (alist-get 'id (cdr choice)))) choices))))
     (unless choices (user-error "%s has no project" (t3-shell-env-label env)))
     (cdr (assoc (t3-shell-read-choice (if preset (format "Project (default %s): " (t3-shell-project-name env default))

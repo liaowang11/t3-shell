@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { withTestFiles } from "./diff-files.ts";
 import type { Client } from "./helper.ts";
 
 export interface PullRequestAccess {
@@ -20,16 +21,27 @@ export interface PullRequestAccess {
   /** The folder of a checkout in its repository, where it is not the repository's root. */
   readonly folder: (cwd: string) => Promise<string | undefined>;
   /** Makes the kind of error whose message reaches the user. */
-  readonly error: (message: string) => Error;
+  readonly error: (message: string, code?: string) => Error;
 }
 
 const tagOf = (error: unknown) =>
   error !== null && typeof error === "object" && "_tag" in error ? error._tag : undefined;
 
 const OPERATION_PREFIX = /^(?:Pull request|Issue) operation \w+ failed:\s*/iu;
-const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu];
+const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu,
+  /^the source control operation could not be completed\.?$/iu];
 const MAX_DETAIL = 320;
-const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError"];
+const TRACKER_FAILURES = ["PullRequestOperationError", "PullRequestUnavailableError", "IssueOperationError", "IssueUnavailableError"];
+const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError", "SourceControlRepositoryError"];
+
+/** Refuse a change that began from the text in WAS when NOW, read since, has another. */
+export function refuseStaleText(error: PullRequestAccess["error"], now: { readonly title: string; readonly body?: string | null }, was: unknown) {
+  if (!was || typeof was !== "object") return;
+  for (const [name, text] of Object.entries(was)) {
+    if (name !== "title" && name !== "body" || (now[name] ?? "") === text) continue;
+    throw error(`Someone changed the ${name === "title" ? "title" : "description"} meanwhile. Your text is kept; send it again to replace theirs.`, "text_changed");
+  }
+}
 
 /** What T3 says went wrong, as its own pages show it; HINT when it says nothing useful. */
 export function pullRequestFailure(error: unknown, hint: string): string {
@@ -38,7 +50,7 @@ export function pullRequestFailure(error: unknown, hint: string): string {
     return `This T3 session lacks the ${(error as { requiredScope?: string }).requiredScope ?? "source-control:write"} permission.`;
   }
   const git = GIT_FAILURES.some((name) => name === tag);
-  if (!git && tag !== "PullRequestOperationError" && tag !== "PullRequestUnavailableError") return hint;
+  if (!git && !TRACKER_FAILURES.some((name) => name === tag)) return hint;
   const text = git ? (error as { detail: string }).detail : (error as Error).message;
   const detail = text.replace(OPERATION_PREFIX, "").trim();
   if (!detail || TOOL_NOISE.some((pattern) => pattern.test(detail))) return hint;
@@ -151,8 +163,8 @@ export function resolvePullRequestLink(reference: string, identity: Parameters<t
 const FINDING_LIMIT = 20;
 const FINDING_LENGTH = 1_000;
 const bounded = (text: string) => text.length <= FINDING_LENGTH ? text : `${text.slice(0, FINDING_LENGTH - 3).trimEnd()}...`;
-/** TEXT of the pull request on one line, for use inside a sentence. */
-const field = (text: string) => bounded(text.replace(/\s+/g, " ").trim());
+/** TEXT of a pull request or issue on one line, for use inside a sentence. */
+export const field = (text: string) => bounded(text.replace(/\s+/g, " ").trim());
 /** BODY without the notes that bots keep in HTML comments. */
 const readable = (body: string) => bounded(body.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trim());
 const quoted = (text: string) => text.replace(/^/gm, "> ");
@@ -242,7 +254,7 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       const { review } = detail.capabilities;
       const [diff, folder] = await Promise.all([readDiff(access, ref), access.folder(detail.workspaceRoot)]);
       const { headSha, title, url, viewer, workspaceRoot, state, mergeability, headBranch } = detail;
-      return { ...diff, headSha, title, url, viewer, workspaceRoot, state, mergeability, headBranch, folder,
+      return { ...diff, ...withTestFiles(diff.patch), headSha, title, url, viewer, workspaceRoot, state, mergeability, headBranch, folder,
         can: { verdicts: verdicts(detail), summaryRequired: summaryRequired(detail), comment: review.inlineComment, range: review.rangeComment === true } };
     }
     case "pr-review": {
@@ -278,9 +290,16 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       }
       return null;
     }
-    case "pr-update":
-      await run(client[WS_METHODS.pullRequestsUpdate](read(PullRequestUpdateInput)), unsure("Change"));
+    case "pr-update": {
+      const input = read(PullRequestUpdateInput);
+      if (params.was !== undefined) {
+        const reference = read(PullRequestRef);
+        await access.run(client[WS_METHODS.pullRequestsInvalidate]({ reference })).catch(() => null);
+        refuseStaleText(access.error, await run(client[WS_METHODS.pullRequestsDetail](reference), "Could not read this pull request."), params.was);
+      }
+      await run(client[WS_METHODS.pullRequestsUpdate](input), unsure("Change"));
       return null;
+    }
     case "pr-update-comment":
       await run(client[WS_METHODS.pullRequestsUpdateComment](read(PullRequestCommentUpdateInput)), unsure("Change"));
       return null;

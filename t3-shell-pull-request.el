@@ -121,7 +121,7 @@ On a review thread, or at mouse EVENT on one, go to its line."
          (t3-shell-request env "pr-diff" ref
                            (lambda (result failure)
                              (funcall show (or (t3-shell-string (alist-get 'patch result)) "No changes in text files.\n")
-                                      "" failure (alist-get 'folder result) result))
+                                      "" failure (alist-get 'folder result) (alist-get 'tests result) result))
                            300)))
      nil path
      :mode #'t3-shell-pull-diff-mode :shown #'t3-shell-pull-diff--shown
@@ -142,11 +142,13 @@ On a review thread, or at mouse EVENT on one, go to its line."
   "Finish showing the changes just read."
   (pcase-let ((`(,_ . ,ref) (plist-get t3-shell-diff--context :pull)))
     (setq header-line-format
-          (list (concat " " (t3-shell-mode-line-escape (t3-shell-pull-diff--title ref (plist-get t3-shell-diff--context :result))))
+          (list (concat " " (t3-shell-mode-line-escape (t3-shell-pull-diff--title ref (plist-get t3-shell-diff--context :result)))
+                        (t3-shell-diff-notes))
                 '(:eval (t3-shell-pull-diff--pending-label))
                 (substitute-command-keys
                  (concat "   \\<t3-shell-pull-diff-mode-map>\\[t3-shell-pull-diff-comment] comment  "
                          "\\[t3-shell-pull-request-review] submit review  \\[t3-shell-pull-diff-goto-source] source  "
+                         (if (t3-shell-diff--tests) "\\[t3-shell-diff-toggle-tests] tests  " "")
                          (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")))))
   (t3-shell-pull-diff--show-comments))
 
@@ -180,7 +182,10 @@ Those whose lines are no longer in this diff come before all of it."
             (overlay-put overlay 't3-shell-pull-comment t)
             (overlay-put overlay 't3-shell-comment comment)
             (overlay-put overlay 'after-string (concat "\n" (funcall text "Not submitted" comment))))
-        (push (concat (funcall text (concat "Not submitted; its line is no longer here: " (t3-shell-pull-request--comment-place comment))
+        (push (concat (funcall text (concat (if (and (t3-shell-diff--tests-hidden-p) (member (plist-get comment :path) (t3-shell-diff--tests)))
+                                                "Not submitted; its file is hidden here: "
+                                              "Not submitted; its line is no longer here: ")
+                                            (t3-shell-pull-request--comment-place comment))
                                comment)
                       "\n")
               lost)))
@@ -420,33 +425,43 @@ It must be in a checkout on this machine or one that
   "Edit TEXT, titled TITLE, in a buffer and send it as KEY by METHOD with EXTRA."
   (let ((ref t3-shell-forge--ref) (env (t3-shell-dashboard-host)) (page (current-buffer)) (source t3-shell-forge--source))
     (t3-shell-dashboard-compose
-     env (format "%s · %s · %s" title (alist-get 'host ref) (t3-shell-forge--label ref)) "save"
+     env (format "%s · %s · %s" title (alist-get 'host ref) (t3-shell-forge--label (append ref t3-shell-forge--detail))) "save"
      (lambda (new done)
        (when (eq key 'title) (setq new (string-join (split-string new) " ")))
        (when (and (string-blank-p new) (not (eq key 'body))) (user-error "Write a title first"))
-       (t3-shell-forge--request env method `(,@ref ,@extra (,key . ,new)) page source done))
+       (let ((editor (current-buffer)) (was (and (null extra) t3-shell-dashboard--original)))
+         (t3-shell-forge--request
+          env method `(,@ref ,@extra (,key . ,new) ,@(when was `((was . ((,key . ,was)))))) page source
+          (lambda (failure)
+            (when (and failure (equal "text_changed" (t3-shell-env-last-error-code env)))
+              ;; The user is told; sent again, it replaces the other text.
+              (when (buffer-live-p editor) (with-current-buffer editor (setq t3-shell-dashboard--original nil)))
+              (when (and (buffer-live-p page) (t3-shell-env-ready-p env))
+                (with-current-buffer page (ignore-error user-error (t3-shell-dashboard-refresh)))))
+            (funcall done failure)))))
      text (null extra))))
 
 (defun t3-shell-pull-request-edit ()
-  "Edit your comment at point, or this pull request's title or description.
+  "Edit your comment at point, or the title or description of this page.
+That is a pull request's or an issue's; T3 cannot edit comments of issues.
 The buffer keeps the text until the server accepts it."
   (interactive nil t3-shell-forge-detail-mode)
-  (t3-shell-pull-request--here)
-  (let* ((detail t3-shell-forge--detail) (id (get-text-property (point) 't3-shell-forge-comment))
+  (t3-shell-forge--ensure-page)
+  (let* ((update (format "%s-update" t3-shell-forge--kind)) (detail t3-shell-forge--detail) (id (get-text-property (point) 't3-shell-forge-comment))
          (comment (seq-find (lambda (comment) (equal id (alist-get 'id comment)))
                             (append (alist-get 'comments detail)
                                     (seq-mapcat (lambda (thread) (alist-get 'comments thread)) (alist-get 'reviewThreads detail))))))
     (cond ((and comment (t3-shell-truthy (alist-get 'canEdit comment)))
            (t3-shell-pull-request--edit (format "Edit comment %s" id) 'body (alist-get 'body comment) "pr-update-comment"
                                         `((commentId . ,id) (kind . ,(alist-get 'kind comment)))))
-          ((not (t3-shell-truthy (t3-shell-get detail 'can 'edit))) (user-error "This account cannot edit this pull request"))
+          ((not (t3-shell-truthy (t3-shell-get detail 'can 'edit))) (user-error "This account cannot edit this %s" (t3-shell-forge--noun)))
           ((equal "Title" (t3-shell-read-choice "Edit: " '("Title" "Description")))
-           (t3-shell-pull-request--edit "Edit title" 'title (alist-get 'title detail) "pr-update" nil))
-          (t (t3-shell-pull-request--edit "Edit description" 'body (or (alist-get 'body detail) "") "pr-update" nil)))))
+           (t3-shell-pull-request--edit "Edit title" 'title (alist-get 'title detail) update nil))
+          (t (t3-shell-pull-request--edit "Edit description" 'body (or (alist-get 'body detail) "") update nil)))))
 
 (defun t3-shell-pull-request--change-names (what read write)
-  "Edit the list of WHAT of this pull request, read by READ and changed by WRITE."
-  (t3-shell-pull-request--here)
+  "Edit the list of WHAT of this page, read by READ and changed by WRITE."
+  (t3-shell-forge--ensure-page)
   (let ((page (current-buffer)) (ref t3-shell-forge--ref))
     (t3-shell-request
      (t3-shell-dashboard-host) read ref
@@ -456,29 +471,34 @@ The buffer keeps the text until the server accepts it."
           (lambda ()
             (when (and (buffer-live-p page) (eq page (window-buffer)))
               (with-current-buffer page
+                (t3-shell-dashboard-host)
                 (when (equal ref t3-shell-forge--ref)
                   (t3-shell-pull-request--read-names what write result)))))))))))
 
 (defun t3-shell-pull-request--read-names (what write result)
   "Ask which of RESULT's names are the WHAT to be, and send the change by WRITE."
-  (let* ((plain (lambda (names) (seq-remove (lambda (name) (string-search "," name)) names)))
+  (let* ((ref t3-shell-forge--ref) (plain (lambda (names) (seq-remove (lambda (name) (string-search "," name)) names)))
          ;; A name with a comma cannot be given here, so it is neither added nor removed.
          (current (funcall plain (alist-get 'current result)))
+         ;; Logins differ by more than case: "ann" for "Ann" changes nobody.
+         (test (if (equal what "Labels") #'equal #'string-equal-ignore-case))
          (chosen (delete "" (completing-read-multiple (format "%s (comma separated): " what) (funcall plain (alist-get 'names result))
                                                       nil nil (mapconcat (lambda (name) (concat name ",")) current))))
-         (add (seq-difference chosen current)) (remove (seq-difference current chosen)))
+         (add (seq-uniq (seq-difference chosen current test) test)) (remove (seq-difference current chosen test)))
+    (unless (equal ref t3-shell-forge--ref) (user-error "This page shows something else now. Choose again"))
     (if (not (or add remove)) (message "Nothing changed")
       (t3-shell-forge--write write `((add . ,(vconcat add)) (remove . ,(vconcat remove))) nil))))
 
 (defun t3-shell-pull-request-set-reviewers ()
   "Edit who is asked to review this pull request."
   (interactive nil t3-shell-forge-detail-mode)
+  (t3-shell-pull-request--here)
   (t3-shell-pull-request--change-names "Reviewers" "pr-reviewers" "pr-set-reviewers"))
 
 (defun t3-shell-pull-request-set-labels ()
-  "Edit the labels of this pull request."
+  "Edit the labels of this pull request or issue."
   (interactive nil t3-shell-forge-detail-mode)
-  (t3-shell-pull-request--change-names "Labels" "pr-labels" "pr-set-labels"))
+  (t3-shell-pull-request--change-names "Labels" (format "%s-labels" t3-shell-forge--kind) (format "%s-set-labels" t3-shell-forge--kind)))
 
 ;;;; Working on it
 
@@ -489,6 +509,12 @@ The buffer keeps the text until the server accepts it."
     (let ((row (t3-shell-forge--row)))
       (list (t3-shell-dashboard-host) (t3-shell-forge--reference row) row))))
 
+(defun t3-shell-pull-request--thread-name (row rows)
+  "The title of ROW; two of ROWS may have one title, so their ids tell them apart."
+  (let ((title (alist-get 'title row)))
+    (concat title (when (seq-some (lambda (other) (and (not (eq row other)) (equal title (alist-get 'title other)))) rows)
+                    (format " (%s)" (alist-get 'id row))))))
+
 (defun t3-shell-pull-request--place (env ref detail task)
   "Ask where to do TASK on the pull request REF of ENV with DETAIL.
 Return `worktree' or `local' for a new thread with that checkout, nil for one
@@ -498,12 +524,7 @@ without, or the row of a thread already linked to it."
          (threads (unless (equal task "checkout")
                     (seq-remove (lambda (row) (t3-shell-string (alist-get 'archivedAt row)))
                                 (t3-shell-pull-request--threads env ref))))
-         (name (lambda (row)
-                 (let ((title (alist-get 'title row)))
-                   ;; Two threads may have one title; their ids tell them apart.
-                   (concat "In thread: " title
-                           (when (seq-some (lambda (other) (and (not (eq row other)) (equal title (alist-get 'title other)))) threads)
-                             (format " (%s)" (alist-get 'id row)))))))
+         (name (lambda (row) (concat "In thread: " (t3-shell-pull-request--thread-name row threads))))
          ;; The own checkout last: it moves the branch someone may be working on.
          (places (append (list (car new)) (mapcar (lambda (row) (cons (funcall name row) row)) threads) (cdr new)))
          (place (if (cdr places) (cdr (assoc (t3-shell-read-choice "Where: " places) places)) (cdar places))))
@@ -528,7 +549,7 @@ TASK is \"checkout\", \"ask\", \"fix\" or \"conflicts\".  Nothing is sent."
        (if failure (message "T3: %s" failure)
          (t3-shell--continue-later #'t3-shell-pull-request--deliver env id ref place result
                                    ;; By then the user may be elsewhere.
-                                   (and (window-live-p window) (eq origin (window-buffer window))))))
+                                   (and (eq window (selected-window)) (eq origin (window-buffer window))))))
      150)))
 
 (defun t3-shell-pull-request--deliver (env id ref place result show)
@@ -667,7 +688,7 @@ someone comments or it conflicts with its base branch."
   "RET" #'t3-shell-pull-diff-goto-source
   "c" #'t3-shell-pull-diff-comment
   "x" #'t3-shell-pull-diff-remove-comment
-  "b" #'t3-shell-pull-diff-browse
+  "b" #'t3-shell-pull-diff-browse "t" #'t3-shell-diff-toggle-tests
   "C-c C-c" #'t3-shell-pull-request-review "C-c ." #'t3-shell-actions
   "<remap> <t3-shell-diff-comment>" #'t3-shell-pull-diff-comment
   "<remap> <t3-shell-diff-goto-source>" #'t3-shell-pull-diff-goto-source
@@ -678,7 +699,7 @@ someone comments or it conflicts with its base branch."
 
 \\{t3-shell-pull-diff-mode-map}"
   (setq-local t3-shell-context-environment-function (lambda () (car (plist-get t3-shell-diff--context :pull)))))
-(t3-shell--evil-panel-keys t3-shell-pull-diff-mode-map "RET" "c" "x" "b")
+(t3-shell--evil-panel-keys t3-shell-pull-diff-mode-map "RET" "c" "x" "b" "t")
 (with-eval-after-load 'evil
   ;; The lines to comment on are often a visual selection.
   (evil-define-key* 'visual t3-shell-pull-diff-mode-map (kbd "c") #'t3-shell-pull-diff-comment))

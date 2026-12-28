@@ -19,6 +19,8 @@
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
 (autoload 't3-shell-pull-request-choices "t3-shell-pull-request")
 (autoload 't3-shell-thread-pull-requests "t3-shell-pull-request" nil t)
+(autoload 't3-shell-issue-choices "t3-shell-issue")
+(autoload 't3-shell-thread-issues "t3-shell-issue" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
@@ -50,6 +52,8 @@
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
+(defvar t3-shell-dashboard--env)
+(defvar t3-shell-forge--ref)
 (defvar t3-shell-browser-watch--state)
 (declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
@@ -92,7 +96,10 @@ Its shell must be open: that is where the thread's commands run."
          ((bound-and-true-p t3-shell-terminal--state)
           (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
-          (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))
+          (pcase-let ((`(,env . ,ref) (if (derived-mode-p 't3-shell-pull-diff-mode) (plist-get t3-shell-diff--context :pull)
+                                        (cons t3-shell-dashboard--env t3-shell-forge--ref))))
+            (append (list (t3-shell-env-url env) (t3-shell-env-id env) ref)
+                    (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
                       (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))
@@ -266,7 +273,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
-     t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
+     t3-shell-diff-set-base t3-shell-diff-toggle-whitespace t3-shell-diff-toggle-tests t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-undo-last t3-shell-settle t3-shell-snooze t3-shell-pin
      t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
@@ -278,10 +285,12 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
      t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
      t3-shell-pull-request-set-labels)
+    ("This issue" t3-shell-issue-work t3-shell-issue-link t3-shell-issue-set-assignees)
     ("Project and model" t3-shell-set-destination t3-shell-turn-into-project t3-shell-set-checkout t3-shell-set-model
      t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
+     t3-shell-thread-issues
      t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
@@ -297,6 +306,7 @@ Commands at point are offered in the shell and on a view page."
   (pcase (nth 3 choice)
     ('row "This thread")
     ('marked "Marked threads")
+    ('issue "This issue")
     (_ (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))))
 
 (defun t3-shell-actions--group-index (choice)
@@ -421,7 +431,8 @@ identifies the targets.
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s))
      '(("Watch the agent's browser tab" t3-shell-browser-watch)
-       ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)))
+       ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)
+       ("Issues of this thread: read, link or unlink" t3-shell-thread-issues)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
    (when-let* ((limit (and s (t3-shell-limit--state s))) ((plist-get limit :schedule)))
@@ -453,6 +464,7 @@ identifies the targets.
      '(("Change this draft's project" t3-shell-set-destination)))
    (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
+   (when (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff-choices))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
    (when (and s (t3-shell-actions--waiting-p s))
@@ -471,7 +483,8 @@ identifies the targets.
                  ("Show or hide tool calls" t3-shell-set-tool-visibility)))
              '(("Return to this thread's shell" t3-shell-viewport-toggle)
                ("Show available keys" t3-shell-viewport-help))))
-    ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode) (t3-shell-pull-request-choices))
+    ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
+     (or (t3-shell-pull-request-choices) (t3-shell-issue-choices)))
     ((t3-shell-actions--project-row-p)
      '(("Browse threads in this project" t3-shell-projects-open)
        ("New draft in this project" t3-shell-projects-new-thread)
