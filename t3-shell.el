@@ -37,6 +37,8 @@
 (require 't3-shell-requests)
 (require 't3-shell-limit)
 (require 't3-shell-workspace)
+(require 't3-shell-agent)
+(require 't3-shell-sending)
 (require 't3-shell-suggest)
 (require 't3-shell-context)
 
@@ -157,6 +159,7 @@ This is the shell's `t3-shell-context-environment-function'."
 (defvar-local t3-shell--input-ring nil "Previously sent prompts.")
 (defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
 (defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
+(defvar-local t3-shell--options-stale nil "Non-nil once the cached launch options may be out of date.")
 (defvar-local t3-shell--options-requested nil "Non-nil once launch options were requested for the header.")
 (defvar-local t3-shell--base-buffer-name nil "Last un-uniquified buffer name requested for this shell.")
 (defvar t3-shell--destination-loading) ; Defined with the draft destination code below.
@@ -562,6 +565,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
 (defun t3-shell--status-blocks (session &optional viewport)
   "Notices for SESSION.  Its VIEWPORT shares the shell's timer, not its prompt."
   (let ((env (t3-shell-session-env session)) (blocks '()))
+    (when-let* ((sending (t3-shell-sending-block session)))
+      (push (cons "sending" sending) blocks))
     (let ((idx 0)
           (active-instance (t3-shell--provider-instance-id session)))
       (dolist (banner (t3-shell-provider-banners env))
@@ -607,6 +612,10 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "setup" setup) blocks))
     (when-let* ((folder (t3-shell-workspace-folder-block session)))
       (push (cons "folder" folder) blocks))
+    (when-let* ((stopped (t3-shell-agent-resume-block session)))
+      (push (cons "stopped-turn" stopped) blocks))
+    (when-let* ((goal (t3-shell-agent-goal-block session)))
+      (push (cons "goal" goal) blocks))
     (when-let* ((shelf (t3-shell--shelf-block session)))
       (push (cons "shelf" shelf) blocks))
     (when-let* ((compose (and (not viewport) (t3-shell-compose-block))))
@@ -1346,9 +1355,18 @@ Avoid copying the draft on redisplay."
 
 (defvar-local t3-shell--busy-hint nil "Display-only overlay below the prompt.")
 
+(defun t3-shell--prompt-key-hint (actions)
+  "What the submit keys do now, for ACTIONS as `t3-shell--update-busy-hint' has it."
+  (substitute-command-keys
+   (if (consp actions)
+       (format "\\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s" (car actions) (cdr actions))
+     "\\<t3-shell-mode-map>\\[t3-shell-return]: resume the stopped turn")))
+
 (defun t3-shell--update-busy-hint ()
-  "Show the active bindings below a busy prompt, never in the editable text."
-  (if-let* ((actions (t3-shell--busy-key-actions))
+  "Show what the submit keys do below a busy prompt, or an empty one that resumes.
+It is never in the editable text."
+  (if-let* ((actions (or (t3-shell--busy-key-actions)
+                         (and (t3-shell-agent-empty-prompt-resumes-p t3-shell--session) 'resume)))
             ((t3-shell--in-input-p))
             ((not (t3-shell--slash-input-p))))
       (progn
@@ -1362,17 +1380,15 @@ Avoid copying the draft on redisplay."
                        ;; The space holds the cursor, which redisplay else draws after the hint.
                        (concat
                         (propertize " " 'cursor t)
-                        (propertize
-                         (format (substitute-command-keys
-                                  "\n  \\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s")
-                                 (car actions) (cdr actions))
-                         'face 't3-shell-dim)))))
+                        (propertize (concat "\n  " (t3-shell--prompt-key-hint actions)) 'face 't3-shell-dim)))))
     (when (overlayp t3-shell--busy-hint)
       (delete-overlay t3-shell--busy-hint)
       (setq t3-shell--busy-hint nil))))
 
 (defun t3-shell--submit-key (alternate)
-  (if (t3-shell--key-queues-p alternate) (t3-shell-queue-input) (t3-shell-send-input)))
+  (cond ((and (not alternate) (t3-shell-agent-empty-prompt-resumes-p t3-shell--session)) (t3-shell-resume-turn))
+        ((t3-shell--key-queues-p alternate) (t3-shell-queue-input))
+        (t (t3-shell-send-input))))
 
 (defun t3-shell-alternate-return ()
   "Use the alternate submit action; see `t3-shell-busy-key-profile'."
@@ -1565,7 +1581,8 @@ redirect."
 (defun t3-shell--dispatch-input (session buffer composition mode)
   "Send COMPOSITION to SESSION's thread, or launch it.
 MODE is nil, \"steer\" or \"queue\"."
-  (let ((text (plist-get composition :text)))
+  (let ((text (plist-get composition :text))
+        (composition (t3-shell-sending-begin session composition)))
         (if (t3-shell-session-thread-id session)
             (let* ((delivery (or mode (and (memq (t3-shell-session-status session) '(working blocked)) "steer")))
                    (fresh (and t3-shell-compose--fresh (t3-shell-compose-fresh-available session)))
@@ -1985,7 +2002,7 @@ answer comes after the user went elsewhere, only say that it is there."
          (command this-command)
          (env (t3-shell-session-env session))
          (project (t3-shell-session-project-id session)))
-    (if t3-shell--launch-options
+    (if (and t3-shell--launch-options (or background (not t3-shell--options-stale)))
         (funcall callback t3-shell--launch-options)
       (t3-shell-request env "launch-options" (and project `((projectId . ,project)))
                         (lambda (result failure)
@@ -2000,7 +2017,7 @@ answer comes after the user went elsewhere, only say that it is there."
                                                                (with-current-buffer buffer (t3-shell--options callback background))))))
                                 (t
                                  (with-current-buffer buffer
-                                   (setq t3-shell--launch-options result)
+                                   (setq t3-shell--launch-options result t3-shell--options-stale nil)
                                    (t3-shell--continue-later #'t3-shell--options-ready buffer callback result
                                                              (unless background (list shown command)))))))))))
 
@@ -2048,6 +2065,66 @@ through its label."
   (let ((label (car (rassoc default choices))))
     (cdr (assoc (t3-shell-read-choice (format-prompt prompt label) choices nil label) choices))))
 
+(defun t3-shell--models-changed (env)
+  "Make the next model picker of each shell on ENV ask T3 again.
+Until then the header keeps the names it knows."
+  (dolist (session t3-shell--sessions)
+    (when (and (eq env (t3-shell-session-env session)) (t3-shell-session-live-p session))
+      (with-current-buffer (t3-shell-session-buffer session) (setq t3-shell--options-stale t)))))
+
+(add-hook 't3-shell-client-event-functions
+          (defun t3-shell--on-settings-changed (env frame)
+            "Follow the model settings of ENV when FRAME says that they changed."
+            (when (equal (alist-get 'event frame) "settings-changed") (t3-shell--models-changed env))))
+
+(defun t3-shell-model= (a b)
+  "Non-nil when A and B name the same model of the same provider."
+  (and (consp a) (consp b) (equal (alist-get 'model a) (alist-get 'model b)) (equal (alist-get 'instanceId a) (alist-get 'instanceId b))))
+
+(defun t3-shell-read-model (prompt models current &optional extra)
+  "Read one of MODELS with PROMPT and return it, as T3's own picker lists them.
+MODELS have a `label'.  Favorites come first, marked with a star.  Hidden models
+stay out until asked for, except CURRENT, the default.  EXTRA, an alist (LABEL .
+VALUE), comes before the models; a VALUE equal to CURRENT is the default."
+  (let* ((models (seq-sort-by (lambda (m) (or (alist-get 'rank m) 0)) #'< (append models nil)))
+         (hidden (seq-filter (lambda (m) (and (t3-shell-truthy (alist-get 'hidden m)) (not (t3-shell-model= m current)))) models))
+         (more "Show hidden models…")
+         (read (lambda (models last)
+                 (let* ((choices (append extra (mapcar (lambda (m) (cons (alist-get 'label m) m)) models) last))
+                        (default (car (seq-find (lambda (choice)
+                                                  (or (equal (cdr choice) current) (t3-shell-model= (cdr choice) current)))
+                                                choices))))
+                   (cdr (assoc (t3-shell-read-choice
+                                (format-prompt prompt default)
+                                (t3-shell--completion-table
+                                 choices 't3-shell-model
+                                 (lambda (label)
+                                   (let ((model (cdr (assoc label choices))))
+                                     (when (and (consp model) (t3-shell-truthy (alist-get 'favorite model))) "  ★"))))
+                                nil default)
+                               choices)))))
+         (choice (funcall read (seq-difference models hidden #'eq) (and hidden (list (cons more 'hidden))))))
+    (if (eq choice 'hidden) (funcall read models nil) choice)))
+
+(defun t3-shell-toggle-favorite-model ()
+  "Make a model a favorite of this server, or no longer one.
+The current model is the default.  T3's model pickers list favorites first."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell--in-session-shell
+    (t3-shell--options
+     (lambda (options)
+       (let* ((env (t3-shell-session-env t3-shell--session))
+              (model (t3-shell-read-model "Add or remove favorite model" (alist-get 'models options)
+                                          (car (t3-shell--settings t3-shell--session))))
+              (favorite (not (t3-shell-truthy (alist-get 'favorite model)))))
+         (t3-shell-request
+          env "model-favorite" `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))
+                                 (favorite . ,(if favorite t :false)))
+          (lambda (_result failure)
+            (if failure (message "T3: %s" failure)
+              (t3-shell--models-changed env)
+              (message "%s is %s a favorite" (alist-get 'label model) (if favorite "now" "no longer"))))))))))
+
 (defun t3-shell-set-model ()
   "Choose this thread's model."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
@@ -2056,16 +2133,9 @@ through its label."
      (lambda (options)
        (let* ((models (alist-get 'models options))
               (current (car (t3-shell--settings t3-shell--session)))
-              (choices (mapcar (lambda (m) (cons (alist-get 'label m) m)) models))
-              (model (t3-shell--read-choice
-                      "Model" choices
-                      (seq-find (lambda (m) (and (equal (alist-get 'model m) (alist-get 'model current))
-                                                 (equal (alist-get 'instanceId m) (alist-get 'instanceId current))))
-                                models)))
+              (model (t3-shell-read-model "Model" models current))
               ;; As stock's picker: choosing the model shown keeps its effort and other options.
-              (selection (if (seq-every-p (lambda (key) (equal (alist-get key model) (alist-get key current)))
-                                          '(instanceId model))
-                             current
+              (selection (if (t3-shell-model= model current) current
                            `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))))))
          (t3-shell--apply-setting :model-selection selection "set-model-selection"
                                   `((modelSelection . ,(t3-shell--json-selection selection)))))))))

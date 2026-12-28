@@ -124,8 +124,8 @@ lost draft, then what takes fewer steps.
 
 ## Not taken from either
 
-These would cost more than they give in Emacs: goals, artist mode and the traffic viewer
-(agent-shell); the minimap, themes, pop-out windows, favorite models, guest links and read-aloud
+These would cost more than they give in Emacs: artist mode and the traffic viewer
+(agent-shell); the minimap, themes, pop-out windows, guest links and read-aloud
 (T3 Code). Preventing sleep is left out because the server may be another machine.
 
 ## Not checked

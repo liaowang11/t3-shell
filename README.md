@@ -376,9 +376,9 @@ the text under it.
 | Key | Action |
 | --- | --- |
 | `RET` | Send the prompt. While a run is busy, steer it. On a fold, approval or button, act on it. |
-| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits and `d` asks before removing it. `r` resumes a held queue in order. |
+| `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits, `M-<up>` and `M-<down>` move it, and `d` asks before removing it. `r` resumes a held queue in order. |
 | `C-c C-c` | Reject the permission at point. Elsewhere, stop the run. |
-| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
+| `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. The model list follows T3: favorites first, hidden models on request; `M-x t3-shell-toggle-favorite-model` adds or removes a favorite. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
 | `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files; `/` completes commands and skills; `TAB` completes there. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Set `t3-shell-voice-command` to a list of a local program and its arguments. It records and prints the transcript on stdout. Repeat to send EOF or use `C-u C-c C-x V` to cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. When the agent suggests a next prompt, it shows as gray text at the empty prompt and `M-n` takes it. |
@@ -464,6 +464,12 @@ either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses one the agent does not wait for). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
+
+After you stop a turn, **Resume turn** below the transcript lets the agent go on where it stopped, and the queued prompts behind it follow. At an empty prompt `RET` (`C-c C-c` on the compose page) does the same while that notice shows. **Actions** has it too, also during a usage limit.
+
+After you install a skill, plugin or MCP server, `M-x t3-shell-restart-agent` makes the thread's agent read it with your next prompt. The conversation stays.
+
+A goal set with `/goal` shows its state, objective, tokens and time below the transcript. **Resume goal** and **Clear goal** appear where the provider takes them.
 A delegated approval names the child thread and server that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 
 While a turn is running, a hint below the shell prompt shows what each submit

@@ -79,6 +79,7 @@ manually."
     "dpop-auth.ts"
     "helper.ts"
     "inbox-order.ts"
+    "model-preferences.ts"
     "package-lock.json"
     "package.json"
     "prompt-links.ts"
@@ -88,6 +89,7 @@ manually."
     "t3code.lock.json"
     "terminal-attach.ts"
     "thread-history.ts"
+    "thread-notices.ts"
     "thread-workspace.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
 
