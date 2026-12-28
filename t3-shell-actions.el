@@ -36,6 +36,9 @@
 (declare-function t3-shell-stash-entries "t3-shell-stash")
 (defvar t3-shell-viewport--shell)
 (defvar t3-shell-sidebar--scope)
+(defvar t3-shell-sidebar--undoable)
+(declare-function t3-shell-sidebar--undo-run "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--name-entries "t3-shell-sidebar")
 
 (defun t3-shell-actions--session ()
   (if (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
@@ -117,6 +120,27 @@ Effort and options are checked only against launch options already cached."
             '(("Change access (permission mode)" t3-shell-set-runtime-mode)
               ("Switch interaction mode: default or plan" t3-shell-set-interaction-mode)))))
 
+(defun t3-shell-actions--organize-choices (row)
+  "How to put away, keep or group the thread of ROW, as T3's thread menu offers."
+  (let ((shelf (alist-get 'shelf row)))
+    `((,(if (equal shelf "settled") "Un-settle this thread" "Settle this thread") t3-shell-settle)
+      ,@(cond ((equal shelf "snoozed") '(("Wake this thread" t3-shell-snooze)))
+              ((t3-shell-truthy (alist-get 'canSnooze row)) '(("Snooze this thread" t3-shell-snooze))))
+      (,(if (equal shelf "pinned") "Unpin this thread" "Pin this thread") t3-shell-pin)
+      ("Mark this thread unread" t3-shell-mark-unread)
+      ,@(when (t3-shell-truthy (alist-get 'canGroup row))
+          `((,(if (alist-get 'group row) "Move this thread to another group" "Add this thread to a group")
+             t3-shell-set-thread-group)))
+      ,@(when (t3-shell-truthy (alist-get 'canSetAutoSettle row))
+          '(("Choose whether this thread settles by itself" t3-shell-set-auto-settle)))
+      ("Archive this thread" t3-shell-archive))))
+
+(defun t3-shell-actions--undo-choices ()
+  "The last thread action, while T3 can undo it."
+  (when-let* (((featurep 't3-shell-sidebar)) (run (t3-shell-sidebar--undo-run)))
+    `((,(format "Undo %s %s" (cdr (assoc (car run) t3-shell-sidebar--undoable)) (t3-shell-sidebar--name-entries (cdr run)))
+       t3-shell-undo))))
+
 (defun t3-shell-actions--thread-choices (s)
   "Thread commands of `t3-shell-thread-map' whose own guards S passes here.
 Commands at point are offered only in the shell, where point is on a row."
@@ -144,8 +168,8 @@ Commands at point are offered only in the shell, where point is on a row."
          '(("Rename this thread" t3-shell-rename)
            ("Regenerate this thread's title" t3-shell-regenerate-title))
          (if (t3-shell-string (alist-get 'archivedAt thread))
-             '(("Restore this archived thread" t3-shell-unarchive))
-           '(("Archive this thread" t3-shell-archive)))
+             '(("Unarchive this thread" t3-shell-unarchive t3-shell-undo))
+           (t3-shell-actions--organize-choices (t3-shell-session-row s)))
          (when (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
            '(("Move this thread to another machine" t3-shell-move-thread)))
          '(("Delete this thread" t3-shell-delete))
@@ -190,7 +214,9 @@ Commands at point are offered only in the shell, where point is on a row."
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
-     t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive t3-shell-move-thread t3-shell-delete
+     t3-shell-rename t3-shell-regenerate-title t3-shell-undo t3-shell-settle t3-shell-snooze t3-shell-pin
+     t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
+     t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek)
     ("Destination and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-create-branch t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
@@ -215,13 +241,8 @@ Commands at point are offered only in the shell, where point is on a row."
       (length t3-shell-actions--groups)))
 
 (defun t3-shell-actions--key (command)
-  "COMMAND's key in this buffer's keymaps, or nil.
-A viewport reaches thread commands through its own thread-map prefix."
-  (or (where-is-internal command nil t)
-      (when-let* (((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
-                  (prefix (where-is-internal 't3-shell-viewport-thread-commands nil t))
-                  (key (where-is-internal command t3-shell-thread-map t)))
-        (vconcat prefix key))))
+  "COMMAND's key in this buffer's keymaps, or nil."
+  (t3-shell-thread-key command))
 
 (defun t3-shell-actions--command (command)
   "COMMAND, or in a viewport one that runs it in the shell, whose session it reads."
@@ -337,6 +358,7 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
                   t3-shell-limit-snooze)))))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's project" t3-shell-set-destination)))
+   (t3-shell-actions--undo-choices)
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))

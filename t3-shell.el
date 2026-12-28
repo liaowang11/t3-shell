@@ -480,7 +480,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
            ;; And with them the default of a draft whose model nobody chose.
            (when (and (null (t3-shell-session-thread-id session)) (plist-get (t3-shell-session-draft session) :suggested-model))
              (t3-shell--load-draft-defaults session)))
-          ((or "answers-picked" "item-detail" "notices-changed") (t3-shell-rerender))
+          ((or "answers-picked" "item-detail" "notices-changed" "shelf-changed") (t3-shell-rerender))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
            (t3-shell-rerender)
@@ -591,6 +591,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
+    (when-let* ((shelf (t3-shell--shelf-block session)))
+      (push (cons "shelf" shelf) blocks))
     (when-let* ((compose (and (not viewport) (t3-shell-compose-block))))
       (push (cons "compose" compose) blocks))
     ;; Stock keeps counting while the run waits on a request.
@@ -600,6 +602,21 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (when counting (push (cons "working" (t3-shell--working-line session)) blocks))
       (unless viewport (t3-shell--working-timer counting)))
     (nreverse blocks)))
+
+(defun t3-shell--shelf-block (session)
+  "One line saying SESSION's thread is put away, with the button to bring it back."
+  (let* ((row (t3-shell-session-row session))
+         (notice (cond ((t3-shell-lifecycle-archived-p session) '("Archived" "Unarchive" t3-shell-unarchive))
+                       ((equal "settled" (alist-get 'shelf row)) '("Settled" "Un-settle" t3-shell-settle))
+                       ;; The usage-limit notice has its own Wake.
+                       ((and (equal "snoozed" (alist-get 'shelf row)) (not (t3-shell-limit--state session)))
+                        (list (if (t3-shell-time (alist-get 'snoozedUntil row))
+                                  (concat "Snoozed until " (t3-shell-limit--clock (alist-get 'snoozedUntil row)))
+                                "Snoozed")
+                              "Wake" #'t3-shell-snooze)))))
+    (when notice
+      (concat (propertize (concat "  " (car notice)) 'face 't3-shell-dim) "  "
+              (t3-shell-ui-button (nth 1 notice) (nth 2 notice)) "\n\n"))))
 
 (defun t3-shell--background-lines (session)
   "What SESSION's thread still waits for in the background, or nil.
@@ -909,10 +926,7 @@ A caller adds its own :head, :hints, :files and :position."
           :title (t3-shell--one-line (t3-shell-session-title session))
           :settings (t3-shell--header-settings session)
           :plan (equal "plan" (nth 2 (t3-shell--settings session)))
-          :status (concat (if (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))
-                              (propertize "  archived" 'face 't3-shell-dim)
-                            "")
-                          "  " (t3-shell--header-status session)
+          :status (concat "  " (t3-shell--header-status session)
                           (if (and (memq 'progress t3-shell-header-segments) (t3-shell--context-face session))
                               (concat "  " (t3-shell--progress-label session 'context))
                             ""))
@@ -1163,6 +1177,26 @@ A launched thread that never ran shows its shelf, as stock does."
                    (bound-and-true-p t3-shell-viewport--shell))))
       (and (buffer-live-p shell) shell))))
 
+(defvar t3-shell--kept-unread nil
+  "The shell of the shown thread you marked unread, until you leave it.")
+
+(defun t3-shell-keep-unread (env thread-id)
+  "Leave THREAD-ID of ENV, just marked unread, unread while you still look at it."
+  (when-let* ((shell (t3-shell--shell-read))
+              (session (t3-shell-buffer-session shell))
+              ((and (eq env (t3-shell-session-env session)) (equal thread-id (t3-shell-session-thread-id session)))))
+    (setq t3-shell--kept-unread shell)
+    (add-hook 'window-selection-change-functions #'t3-shell--leave-unread)
+    (add-hook 'window-buffer-change-functions #'t3-shell--leave-unread)))
+
+(defun t3-shell--leave-unread (&rest _)
+  "Forget the thread kept unread once the selected window shows something else."
+  (unless (or (minibufferp (window-buffer (selected-window)))
+              (and (buffer-live-p t3-shell--kept-unread) (eq (t3-shell--shell-read) t3-shell--kept-unread)))
+    (setq t3-shell--kept-unread nil)
+    (remove-hook 'window-selection-change-functions #'t3-shell--leave-unread)
+    (remove-hook 'window-buffer-change-functions #'t3-shell--leave-unread)))
+
 (defun t3-shell--maybe-visit (&rest _)
   "Mark this shell's thread read when the selected window shows it."
   (when-let* ((session t3-shell--session)
@@ -1171,6 +1205,7 @@ A launched thread that never ran shows its shelf, as stock does."
                    ;; A woken thread is visited when shown, as stock clears Woke.
                    (and (fboundp 't3-shell-sidebar-woke-p) (t3-shell-sidebar-woke-p row)))
                (eq (t3-shell--shell-read) (current-buffer))
+               (not (eq t3-shell--kept-unread (current-buffer)))
                (not (minibufferp (window-buffer (selected-window))))
                ;; Nobody reads a thread that finishes while Emacs is in the background.
                (frame-focus-state)

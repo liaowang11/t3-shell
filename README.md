@@ -221,7 +221,7 @@ Optional integrations (opt-in):
 1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a host with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically. `M-x t3-shell` without a connected server offers the same choices and then opens the shell.
 2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the host, project and checkout in the header before sending. For parallel edits, choose a new worktree with `C-c C-x b`.
 3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
-4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current host and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR; then choose whether to settle or archive the conversation. The worktree cleanup check is read-only. Review branch/PR merge state and ignored files on the owning host before removing a checkout. Sending fork context back to a conversation does not merge Git changes.
+4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current host and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR. The worktree cleanup check is read-only. Then settle the thread with `C-c C-x e`, snooze it with `C-c C-x z` or archive it with `C-c C-x a`; the next thread in the sidebar's order takes its place. Review branch/PR merge state and ignored files on the owning host before removing a checkout. Sending fork context back to a conversation does not merge Git changes.
 
 | Command | Action |
 | --- | --- |
@@ -244,7 +244,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-connections` | Check each host, connect, retry, pair, disconnect, unpair or inspect diagnostics. `RET` lists the row's actions, `n`/`p` move, `g` refreshes. |
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`), grouped as This turn, This thread, Destination and model, Workspace, Copy and link, and Go elsewhere. Each entry shows the key it is bound to here. |
 | `M-x t3-shell-git` | Review Git status on the thread’s server. `d` or `RET` shows the diff from the file at point on, `m`, `u`, `U` and `t` mark, unmark, unmark all and toggle marks as in Dired, `b` opens the pull request in the browser, `a` chooses an action. A commit message is written in a buffer: `C-c C-c` commits, `C-c C-k` cancels. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |
-| `M-x t3-shell-review-work` | Review changes and choose a thread finishing action (`C-c C-x v`). In a diff, `n`/`p` move by hunk, `N`/`P` by file and `M-g f` to a named file, `RET` opens the changed line and `g` reads the diff again. `c` puts a comment on the line or region, with its file, lines and diff, in the thread's draft; several comments add up, and nothing is sent until you send the draft. In Evil use `TAB`/`S-TAB` for hunks. |
+| `M-x t3-shell-review-work` | Review a thread's changes (`C-c C-x v`). In a diff, `n`/`p` move by hunk, `N`/`P` by file and `M-g f` to a named file, `RET` opens the changed line and `g` reads the diff again. `c` puts a comment on the line or region, with its file, lines and diff, in the thread's draft; several comments add up, and nothing is sent until you send the draft. In Evil use `TAB`/`S-TAB` for hunks. |
 | `M-x t3-shell-reconnect-now` | Retry a disconnected server now instead of waiting for backoff. With several down, **All down servers** retries each of them, including ones you disconnected. |
 
 Prefix arguments mean the same thing across commands that act on a server: with several connected, a command uses the server of the current buffer (thread, sidebar row, project or dashboard) and `C-u` asks which one. Commands that open a thread (`t3-shell-switch`, the jump commands) show it in another window with `C-u`.
@@ -391,7 +391,15 @@ the text under it.
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. Above the prompt, `r` replies to the response at point or quotes the region. |
 | `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its host, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), draft project (`t`), draft checkout (`b`), new branch (`B`), new thread on this branch (`n`), checkpoint patch (`c`), export plan (`e`), dictation (`V`). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), settle (`e`), snooze (`z`), pin (`P`), archive (`a`), undo (`u`), delete (`d`), rewind (`w`), draft project (`t`), draft checkout (`b`), new branch (`B`), new thread on this branch (`n`), checkpoint patch (`c`), dictation (`V`). `C-c .` also marks the thread unread, groups it, sets its auto-settle and exports a plan at point. In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+
+Settling, snoozing or archiving a thread shows the next one that is neither
+settled nor snoozed, in the sidebar's order and in the same kind of view;
+archiving and deleting stay in the thread's project. When none is left, a new
+draft in that project opens. For five seconds the echo area's `C-c C-x u`
+takes the action back. In an archived thread, `C-c C-x u` unarchives it.
+A settled, snoozed or archived thread says so at its end, with a button that
+brings it back. `e`, `z` and `P` reverse what is already set.
 
 `M-x t3-shell-new-thread` opens a draft at once, in the project you are in:
 this thread's, the sidebar or project row's, or the one that holds the

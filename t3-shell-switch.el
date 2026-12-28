@@ -607,25 +607,22 @@ in another window."
     (cons (or (t3-shell-env-by-url (car target)) (user-error "Unknown T3 server %s" (car target)))
           (cdr target))))
 
-(defun t3-shell-switch--organize (candidate action verb &optional params)
+(defun t3-shell-switch--organize (candidate command &rest args)
+  "Call sidebar COMMAND with ARGS on the thread CANDIDATE names."
   (pcase-let ((`(,env . ,id) (t3-shell-switch--thread candidate)))
-    (t3-shell-thread-call env id "thread-organize" `((action . ,action) ,@params)
-                          (lambda (_result failure)
-                            (message "T3: %s" (or failure verb))))))
+    (apply #'t3-shell-organize-thread env id command args)))
 
 (defun t3-shell-switch-archive-thread (candidate)
   "Archive the thread CANDIDATE names.
 Interactively, offer the current shell's thread as the default."
   (interactive (list (t3-shell-switch--read-thread "Archive T3 thread: ")))
-  (t3-shell-switch--organize candidate "archive" "Archived"))
+  (t3-shell-switch--organize candidate #'t3-shell-sidebar-archive))
 
 (defun t3-shell-switch-settle-thread (candidate)
-  "Settle the thread CANDIDATE names, or unsettle it when it is settled.
+  "Settle the thread CANDIDATE names, or un-settle it when it is settled.
 Interactively, offer the current shell's thread as the default."
   (interactive (list (t3-shell-switch--read-thread "Settle T3 thread: ")))
-  (pcase-let* ((`(,env . ,id) (t3-shell-switch--thread candidate))
-               (settled (equal "settled" (alist-get 'shelf (t3-shell-row env id)))))
-    (t3-shell-switch--organize candidate (if settled "unsettle" "settle") (if settled "Unsettled" "Settled"))))
+  (t3-shell-switch--organize candidate #'t3-shell-sidebar-settle))
 
 (defun t3-shell-switch-rename-thread (candidate title)
   "Rename the thread CANDIDATE names to TITLE.
@@ -635,7 +632,7 @@ Interactively, offer the current shell's thread as the default."
      (list candidate (read-string "Title: " (t3-shell-switch--title
                                              (t3-shell-switch--info (t3-shell-switch--resolve candidate)))))))
   (when (string-blank-p title) (user-error "A title cannot be empty"))
-  (t3-shell-switch--organize candidate "rename" "Renamed" `((title . ,title))))
+  (t3-shell-switch--organize candidate #'t3-shell-sidebar-rename title))
 
 (defvar-keymap t3-shell-switch-embark-map
   :doc "Embark actions for `t3-shell-thread' candidates."

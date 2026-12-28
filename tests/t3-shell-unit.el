@@ -97,11 +97,7 @@
                   (options . [((id . "effort") (value . "low")) ((id . "fastMode") (value . t))])))
           (setf (alist-get 'runtimeMode (alist-get 'thread (t3-shell-session-projection session))) "full-access")
           (let ((header (substring-no-properties (t3-shell--header-line))))
-            (should (string-match-p "Opus 5.5 Low · Fast ➤ Default ➤ Full access" header))
-            (should-not (string-search "archived" header)))
-          ;; An archived thread says so.
-          (setf (alist-get 'archivedAt (alist-get 'thread (t3-shell-session-projection session))) "2026-11-24T10:00:00Z")
-          (should (string-search "  archived" (substring-no-properties (t3-shell--header-line))))
+            (should (string-match-p "Opus 5.5 Low · Fast ➤ Default ➤ Full access" header)))
           ;; A cut-off server says it is reconnecting (stock "ENV is reconnecting"), not ready.
           (setf (t3-shell-env-state (t3-shell-session-env session)) 'disconnected)
           (let ((header (substring-no-properties (t3-shell--header-line))))

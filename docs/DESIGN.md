@@ -100,7 +100,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
   project on any server or a scratch workspace. `C-c C-x b` selects a checkout, a
   branch or a new worktree.
 - **Commands:** fork (`t3-shell-fork`, `-fork-at-point` at a completed response), side chat,
-  merge back, rename, regenerate title, archive/unarchive, delete (with orphaned-worktree prompt),
+  merge back, rename, regenerate title, settle, snooze, pin, archive, undo, delete (with orphaned-worktree prompt),
   rewind, export plan, open checkpoint patch, copy thread link / reference.
 - **Environments:** several T3 servers at once; each session belongs to one; every mutation
   routes to the owning environment.

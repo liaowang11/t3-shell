@@ -28,8 +28,6 @@
                    (setq opened t)
                    ;; The header above names the server, thread and branch.
                    (should (equal "Review work: " prompt))
-                   (should (assoc "Settle thread (mark done)" options))
-                   (should (assoc "Archive thread (hide from active list)" options))
                    (should-not (rassq 'checkpoint options))
                    (should-not (rassq 'pr options))
                    (should-not (rassq 'merge-back options))
@@ -47,7 +45,7 @@
               ((symbol-function 't3-shell-request) (lambda (&rest _) (ert-fail "Unidentified host issued an RPC"))))
       (should-error (t3-shell-review-test--invoke) :type 'user-error))))
 
-(ert-deftest t3-shell-review-work-routes-inspection-and-organization-separately ()
+(ert-deftest t3-shell-review-work-routes-each-inspection ()
   (t3-shell-review-test--shell
     (setf (alist-get 'checkpoints (t3-shell-session-projection session))
           '(((status . "ready") (appRunOrdinal . 3) (runId . "run-3"))
@@ -55,9 +53,7 @@
             ((status . "pending") (appRunOrdinal . 4) (runId . "run-4"))))
     (dolist (entry '(("View uncommitted checkout diff" "review-checkout-diff" checkout "/host-only/checkout")
                      ("Check worktree cleanup (read-only)" "review-worktree-cleanup" checkout "/host-only/checkout")
-                     ("View recorded checkpoint (turn 3)" "checkpoint-diff" runId "run-3")
-                     ("Settle thread (mark done)" "thread-organize" action "settle")
-                     ("Archive thread (hide from active list)" "thread-organize" action "archive")))
+                     ("View recorded checkpoint (turn 3)" "checkpoint-diff" runId "run-3")))
       (let (sent)
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (_prompt options &rest _) (should (assoc (car entry) options)) (car entry)))
@@ -80,7 +76,7 @@
                  (lambda (_prompt options &rest _)
                    (should-not (rassq 'pr options))
                    (setf (t3-shell-env-id env) "different-host")
-                   "Archive thread (hide from active list)"))
+                   "View uncommitted checkout diff"))
                 ((symbol-function 't3-shell-request) (lambda (&rest _) (ert-fail "Stale selection made an RPC"))))
         (should-error (t3-shell-review-test--invoke) :type 'user-error)))))
 

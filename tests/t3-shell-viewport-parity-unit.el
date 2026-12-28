@@ -101,14 +101,15 @@
             (should (eq shell (t3-shell-queue--shell))))
         (kill-buffer other)))))
 
-(ert-deftest t3-shell-review-work-in-a-viewport-settles-its-thread ()
+(ert-deftest t3-shell-review-work-in-a-viewport-reviews-its-thread ()
   (t3-parity-unit--with
     (setf (t3-shell-env-id env) "machine" (t3-shell-session-env-id session) "machine")
-    (cl-letf (((symbol-function 'completing-read)
-               (lambda (_prompt choices &rest _)
-                 (car (seq-find (lambda (c) (equal "settle" (cdr c))) choices)))))
-      (call-interactively #'t3-shell-review-work))
-    (should (equal '("thread-organize" (action . "settle")) (car t3-parity-unit--calls)))
+    (let (reviewed)
+      (cl-letf (((symbol-function 't3-shell--context-workspace) (lambda (_) "/checkout"))
+                ((symbol-function 'completing-read) (lambda (_prompt choices &rest _) (car (rassq 'diff choices))))
+                ((symbol-function 't3-shell-review--checkout-diff) (lambda (s &rest _) (setq reviewed s))))
+        (call-interactively #'t3-shell-review-work))
+      (should (eq session reviewed)))
     (with-temp-buffer
       (should-error (call-interactively #'t3-shell-review-work) :type 'user-error))))
 

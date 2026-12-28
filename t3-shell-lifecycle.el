@@ -38,6 +38,17 @@
 (declare-function t3-shell-checkouts "t3-shell")
 (declare-function t3-shell--session-checkout "t3-shell")
 (declare-function t3-shell--destination-place "t3-shell")
+(declare-function t3-shell-sidebar--forward-plan "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--go-forward "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-settle "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-snooze "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-pin "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-mark-unread "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-auto-settle "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-archive "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--undo "t3-shell-sidebar")
+(declare-function t3-shell-sidebar-group-threads "t3-shell-groups")
+(defvar t3-shell-sidebar--menu-entry)
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
 (defvar t3-shell--launch-options)
@@ -354,14 +365,72 @@ The sidebar and the shell ask with the same words."
   (t3-shell-session-call (t3-shell-lifecycle--live-session) "thread-organize" '((action . "regenerate-title"))
                          (lambda (_r failure) (if failure (message "T3: %s" failure) (message "T3 is retitling the thread")))))
 
-(defun t3-shell-archive ()
-  "Archive this thread; \\[t3-shell-unarchive] brings it back."
-  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+(defun t3-shell-organize-thread (env id command &rest args)
+  "Call sidebar COMMAND with ARGS on thread ID of ENV, whatever is marked there."
+  (require 't3-shell-sidebar)
+  (let ((t3-shell-sidebar--menu-entry
+         (cons env (or (t3-shell-row env id)
+                       (let ((session (t3-shell-find-session env id)))
+                         `((id . ,id) (title . ,(and session (t3-shell-session-title session)))
+                           (projectId . ,(and session (t3-shell-session-project-id session)))))))))
+    (apply command args)))
+
+(defun t3-shell-lifecycle--organize (command)
+  "Call sidebar COMMAND on the thread of this shell or viewport."
   (let ((session (t3-shell-lifecycle--live-session)))
-    (t3-shell-session-call session "thread-organize" '((action . "archive"))
-                           (lambda (_r failure)
-                             (if failure (message "T3: %s" failure)
-                               (message "Archived “%s”" (t3-shell-session-title session)))))))
+    (t3-shell-session-check-server session)
+    (t3-shell-organize-thread (t3-shell-session-env session) (t3-shell-session-thread-id session) command)))
+
+(defun t3-shell-settle ()
+  "Settle this thread and show the next one, or un-settle it when it is settled."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-settle))
+
+(defun t3-shell-snooze ()
+  "Snooze this thread and show the next one, or wake it when it is snoozed."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-snooze))
+
+(defun t3-shell-pin ()
+  "Pin this thread, or unpin it when it is pinned."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-pin))
+
+(defun t3-shell-mark-unread ()
+  "Mark this thread unread; it stays so until you leave it and come back."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-mark-unread))
+
+(defun t3-shell-set-thread-group ()
+  "Add this thread to a named group, or move it to another."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-group-threads))
+
+(defun t3-shell-set-auto-settle ()
+  "Choose whether this thread settles by itself."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-auto-settle))
+
+(defun t3-shell-archive ()
+  "Archive this thread and show the next one in its project.
+\\[t3-shell-undo] brings it back for a few seconds, and from the archived thread
+itself at any time."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (t3-shell-lifecycle--organize #'t3-shell-sidebar-archive))
+
+(defun t3-shell-undo ()
+  "Unarchive this thread if it is archived; else undo the last thread action.
+That is the settle, snooze, unpin or archive you did in the last few seconds,
+usually on the thread before this one."
+  (interactive)
+  (require 't3-shell-sidebar)
+  (if (t3-shell-lifecycle-archived-p (ignore-errors (t3-shell-lifecycle--session)))
+      (t3-shell-unarchive)
+    (t3-shell-sidebar--undo)))
+
+(defun t3-shell-lifecycle-archived-p (session)
+  "Whether SESSION's thread is archived."
+  (and session (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))))
 
 (defun t3-shell-unarchive ()
   "Restore this archived thread."
@@ -373,18 +442,24 @@ The sidebar and the shell ask with the same words."
                                (message "Restored “%s”" (t3-shell-session-title session)))))))
 
 (defun t3-shell-delete ()
-  "Delete this thread after confirmation; offer to remove a worktree only it used."
+  "Delete this thread after confirmation; offer to remove a worktree only it used.
+Then show the next thread in its project."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-lifecycle--live-session))
-         (buffer (t3-shell-session-buffer session)))
+         (buffer (t3-shell-session-buffer session))
+         (entry (cons (t3-shell-session-env session)
+                      `((id . ,(t3-shell-session-thread-id session)) (projectId . ,(t3-shell-session-project-id session))))))
+    (require 't3-shell-sidebar)
     (unless (t3-shell-confirm-delete-threads (list (t3-shell-session-title session)))
       (user-error "Not deleted"))
-    (let ((delete (lambda (path)
+    (let* ((plan (t3-shell-sidebar--forward-plan "delete" (list entry)))
+           (delete (lambda (path)
                     (t3-shell-session-call
                      session "thread-organize" `((action . "delete") ,@(and path `((worktreePath . ,path))))
                      (lambda (result failure)
                        (if failure (message "T3: %s" failure)
                          (when-let* ((warning (alist-get 'warning result))) (message "T3: %s" warning))
+                         (t3-shell-sidebar--go-forward plan (list entry))
                          (when (buffer-live-p buffer)
                            ;; The server already dropped the thread; do not send close for it.
                            (setf (t3-shell-session-thread-id session) nil)
@@ -1036,27 +1111,47 @@ current buffer's server when it has one; with a prefix argument, choose it."
   "M" #'t3-shell-summarize-to-parent
   "r" #'t3-shell-rename
   "R" #'t3-shell-regenerate-title
+  "e" #'t3-shell-settle
+  "z" #'t3-shell-snooze
+  "P" #'t3-shell-pin
   "a" #'t3-shell-archive
-  "u" #'t3-shell-unarchive
+  "u" #'t3-shell-undo
   "d" #'t3-shell-delete
   "v" #'t3-shell-review-work
   "w" #'t3-shell-rewind-at-point
   "l" #'t3-shell-links-copy-thread-link
   "c" #'t3-shell-checkpoint-patch
-  "e" #'t3-shell-export-plan
   "o" #'t3-shell-open-row-thread
   "t" #'t3-shell-set-destination
   "b" #'t3-shell-set-checkout
   "B" #'t3-shell-create-branch
   "n" #'t3-shell-new-on-branch)
 
+(defun t3-shell-thread-key (command)
+  "The key of thread COMMAND here, or nil.
+A viewport reaches `t3-shell-thread-map' through a command, not a keymap."
+  (or (where-is-internal command nil t)
+      (when-let* (((derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
+                  (prefix (where-is-internal 't3-shell-viewport-thread-commands nil t))
+                  (key (where-is-internal command t3-shell-thread-map t)))
+        (vconcat prefix key))))
+
+(defun t3-shell-lifecycle--command-label (command)
+  "What thread COMMAND does to this buffer's thread now, in a word or two."
+  (let* ((session (ignore-errors (t3-shell-lifecycle--session)))
+         (shelf (and session (alist-get 'shelf (t3-shell-session-row session)))))
+    (cond ((and (eq command 't3-shell-settle) (equal shelf "settled")) "un-settle")
+          ((and (eq command 't3-shell-snooze) (equal shelf "snoozed")) "wake")
+          ((and (eq command 't3-shell-pin) (equal shelf "pinned")) "unpin")
+          ((and (eq command 't3-shell-undo) (t3-shell-lifecycle-archived-p session)) "unarchive")
+          (t (string-replace "-" " " (string-remove-prefix "t3-shell-" (symbol-name command)))))))
+
 (defun t3-shell-thread-commands-message ()
   "A one-line list of the keys in `t3-shell-thread-map' and what they do."
   (let (parts)
     (map-keymap (lambda (event command)
                   (when (and (symbolp command) (commandp command))
-                    (push (format "%s %s" (key-description (vector event))
-                                  (string-replace "-" " " (string-remove-prefix "t3-shell-" (symbol-name command))))
+                    (push (format "%s %s" (key-description (vector event)) (t3-shell-lifecycle--command-label command))
                           parts)))
                 t3-shell-thread-map)
     (string-replace "%" "%%" (concat "Thread: " (string-join parts ", ")))))

@@ -262,7 +262,8 @@
     commands))
 
 (ert-deftest t3-shell-lifecycle-thread-commands-refuse-other-buffers-before-asking ()
-  (let ((commands (t3-lifecycle-unit--own-thread-commands)))
+  ;; Undo is about what you just did, in whatever buffer that left you.
+  (let ((commands (remq 't3-shell-undo (t3-lifecycle-unit--own-thread-commands))))
     (should (memq 't3-shell-create-branch commands))
     (dolist (command commands)
       (dolist (mode '(t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
@@ -298,17 +299,19 @@
       (should-error (t3-shell-lifecycle--read-worktree-strategy env "p") :type 'user-error))))
 
 (ert-deftest t3-shell-lifecycle-archive-messages-name-the-thread ()
-  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit") "t1"))
+  (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit" :state 'connected) "t1"))
          (buffer (t3-shell--session-buffer session))
          said)
     (setf (t3-shell-session-projection session) '((thread (id . "t1") (title . "Old work"))))
     (unwind-protect
         (with-current-buffer buffer
           (cl-letf (((symbol-function 't3-shell-session-call) (lambda (_s _m _p callback) (funcall callback nil nil)))
+                    ((symbol-function 't3-shell-thread-call) (lambda (_e _i _m _p callback) (funcall callback nil nil)))
                     ((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
             (t3-shell-archive)
             (t3-shell-unarchive)
-            (should (equal '("Archived “Old work”" "Restored “Old work”") (reverse said)))))
+            (should (string-prefix-p "Archived “Old work”" (car (last said))))
+            (should (equal "Restored “Old work”" (car said)))))
       (kill-buffer buffer))))
 
 (ert-deftest t3-shell-lifecycle-show-archived-uses-the-buffer-server ()

@@ -58,8 +58,6 @@ Start at the changes of PATH, if given."
   "Review a thread's changes and choose one separate finishing action.
 Nothing is changed when the menu opens. Return on the default closes it."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  ;; What it opens reads the shell's session.
-  (set-buffer (t3-shell--in-session-shell (current-buffer)))
   (let* ((session (t3-shell-lifecycle--live-session))
          (thread (t3-shell-session-thread session))
          (env (t3-shell-session-env session))
@@ -71,9 +69,6 @@ Nothing is changed when the menu opens. Return on the default closes it."
          (pr (t3-shell--pull-request session))
          (url (t3-shell-string (alist-get 'url pr)))
          (fork (equal "fork" (t3-shell-get thread 'lineage 'relationshipToParent)))
-         (archived (t3-shell-string (alist-get 'archivedAt thread)))
-         (settled (or (equal "settled" (alist-get 'settledOverride thread))
-                      (equal "settled" (alist-get 'shelf (t3-shell-session-row session)))))
          (title (format "%s · %s\nCheckout: %s%s"
                         (t3-shell-env-display-label env) (t3-shell-session-title session) (or cwd "unknown")
                         (if branch (format "  [%s]" branch) "")))
@@ -83,9 +78,6 @@ Nothing is changed when the menu opens. Return on the default closes it."
                     ,@(when (and url (string-match-p "\\`https?://" url))
                         `((,(format "Open pull request %s" (t3-shell-pull-request-label pr)) . pr)))
                     ,@(when fork '(("Send fork context to source conversation (not a Git merge)" . merge-back)))
-                    ,@(unless archived
-                        `((,(if settled "Move thread back to active" "Settle thread (mark done)") . ,(if settled "unsettle" "settle"))))
-                    (,(if archived "Restore archived thread" "Archive thread (hide from active list)") . ,(if archived "restore" "archive"))
                     ,@(when (and cwd (t3-shell-string (alist-get 'worktreePath thread)))
                         '(("Check worktree cleanup (read-only)" . cleanup))))))
     (unless (and (eq (t3-shell-env-state env) 'connected) (not (t3-shell-env-handshake-in-flight env))
@@ -97,7 +89,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
                               choices))))
       (unless (or (eq choice 'close) (null choice))
         (unless (and (eq (t3-shell-env-state env) 'connected) (not (t3-shell-env-handshake-in-flight env))
-                     (eq session t3-shell--session) (equal id (t3-shell-session-thread-id session))
+                     (eq session (t3-shell-lifecycle--session)) (equal id (t3-shell-session-thread-id session))
                      (equal host (t3-shell-env-id env)) (equal cwd (t3-shell--context-workspace session)))
           (user-error "The thread or checkout changed. Reopen Review work"))
         (pcase choice
@@ -106,11 +98,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
           ('cleanup (t3-shell-review--cleanup session title cwd))
           ('checkpoint (t3-shell-lifecycle--checkpoint-diff session id (alist-get 'runId cp)))
           ('pr (browse-url url))
-          ('merge-back (t3-shell-merge-back))
-          ((pred stringp)
-           (t3-shell-session-call session "thread-organize" `((action . ,choice))
-                                  (lambda (_result failure)
-                                    (message "%s" (or failure (format "T3: %s (%s)" (t3-shell-session-title session) choice)))))))))))
+          ('merge-back (t3-shell-merge-back)))))))
 
 (provide 't3-shell-review)
 ;;; t3-shell-review.el ends here

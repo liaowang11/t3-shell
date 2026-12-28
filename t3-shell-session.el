@@ -740,7 +740,7 @@ A thread whose subagents or awaited threads do the work is not in a long step."
     (t3-shell--emit "title-changed" session (list :title (alist-get 'title after))))
   (when (and before (not (equal (alist-get 'shelf before) (alist-get 'shelf after))))
     (t3-shell--emit "shelf-changed" session (list :shelf (alist-get 'shelf after))))
-  (unless (seq-every-p (lambda (key) (equal (alist-get key before) (alist-get key after))) '(handoff linkOrigin pendingBackgroundTasks))
+  (unless (seq-every-p (lambda (key) (equal (alist-get key before) (alist-get key after))) '(handoff linkOrigin pendingBackgroundTasks snoozedUntil))
     (t3-shell--emit "notices-changed" session)))
 
 ;;;; Sessions
@@ -840,15 +840,20 @@ a message."
   (t3-shell-request env method `((threadId . ,thread-id) ,@params)
                     (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
 
-(defun t3-shell-session-call (session method &optional params callback)
-  "Call thread METHOD for SESSION with PARAMS plus its threadId."
-  (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+(defun t3-shell-session-check-server (session)
+  "Return SESSION's server; signal a `user-error' unless it can take a command."
   (let ((env (t3-shell-session-env session)))
     (unless (t3-shell-env-ready-p env)
       (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
     (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
                (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
       (user-error "This thread belongs to a different T3 environment at %s" (t3-shell-env-url env)))
+    env))
+
+(defun t3-shell-session-call (session method &optional params callback)
+  "Call thread METHOD for SESSION with PARAMS plus its threadId."
+  (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+  (let ((env (t3-shell-session-check-server session)))
     (t3-shell-request env method
                       `((threadId . ,(t3-shell-session-thread-id session)) ,@params)
                       (or callback (lambda (_result failure) (when failure (message "T3: %s" failure)))))))

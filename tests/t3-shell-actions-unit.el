@@ -334,7 +334,7 @@
                              '("Copy, quote or open a link at point" "Show or hide tool calls")))
         (should (member label labels)))
       ;; Each of these would only signal a user error here.
-      (dolist (label '("Fork from the latest response" "Fork from the response at point" "Restore this archived thread"
+      (dolist (label '("Fork from the latest response" "Fork from the response at point" "Unarchive this thread"
                        "Rewind to before the prompt at point" "Open the parent thread" "Merge this fork back into its source"
                        "Change this draft's checkout: branch or new worktree" "Create a branch for this draft"))
         (should-not (member label labels)))
@@ -346,7 +346,7 @@
           (alist-get 'lineage (alist-get 'thread (t3-shell-session-projection session)))
           '((parentThreadId . "t0") (relationshipToParent . "fork") (sideChat . t)))
     (let ((labels (t3-actions-test--labels)))
-      (dolist (label '("Fork from the latest response" "Restore this archived thread" "Open the parent thread"
+      (dolist (label '("Fork from the latest response" "Unarchive this thread" "Open the parent thread"
                        "Merge this fork back into its source"))
         (should (member label labels)))
       (should-not (member "Archive this thread" labels))
