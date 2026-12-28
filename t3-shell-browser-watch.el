@@ -224,9 +224,7 @@ Keep its last picture on show unless FORGET is non-nil."
         (directory (t3-shell-browser-watch--state-directory state))
         (process (t3-shell-env-process (t3-shell-browser-watch--state-env state))))
     (when (timerp (t3-shell-browser-watch--state-timer state)) (cancel-timer (t3-shell-browser-watch--state-timer state)))
-    (when (and directory (process-live-p process))
-      (t3-shell-request (t3-shell-browser-watch--state-env state) "browser-unwatch"
-                        `((subscriptionId . ,(t3-shell-browser-watch--state-subscription state))) #'ignore))
+    ;; Before the helper is told: it removes the file.
     (when (and source (not forget) (file-name-absolute-p source))
       (setf (t3-shell-browser-watch--state-source state)
             (ignore-errors (with-temp-buffer
@@ -234,6 +232,9 @@ Keep its last picture on show unless FORGET is non-nil."
                              (insert-file-contents-literally source)
                              (buffer-string))))
       (t3-shell-browser-watch--draw state))
+    (when (and directory (process-live-p process))
+      (t3-shell-request (t3-shell-browser-watch--state-env state) "browser-unwatch"
+                        `((subscriptionId . ,(t3-shell-browser-watch--state-subscription state))) #'ignore))
     (when directory (ignore-errors (delete-directory directory t)))
     (setf (t3-shell-browser-watch--state-subscription state) nil
           (t3-shell-browser-watch--state-directory state) nil
@@ -278,7 +279,11 @@ Keep its last picture on show unless FORGET is non-nil."
        (lambda (_ failure)
          (when (and failure (buffer-live-p buffer)
                     (equal subscription (t3-shell-browser-watch--state-subscription state)))
-           (with-current-buffer buffer (t3-shell-browser-watch--stop state 'ended failure))))))))
+           (with-current-buffer buffer
+             ;; A helper that stops fails its requests before the connection is said to be lost.
+             (if (and (process-live-p (t3-shell-env-process env)) (t3-shell-env-ready-p env))
+                 (t3-shell-browser-watch--stop state 'ended failure)
+               (t3-shell-browser-watch--stop state 'disconnected)))))))))
 
 (defun t3-shell-browser-watch--on-closed (state)
   "The tab of the current buffer's STATE closed: return to its opener, or say so."
@@ -407,7 +412,13 @@ Keep its last picture on show unless FORGET is non-nil."
   (or (append (t3-shell-request-sync env "browser-tabs" `((threadId . ,thread)) 20) nil)
       (user-error "This thread has no browser tab open")))
 
-(defun t3-shell-browser-watch--read-tab (tabs)
+(defun t3-shell-browser-watch--read-tab (session tabs)
+  "Return the one of SESSION's TABS to watch, asking if there are several."
+  (prog1 (t3-shell-browser-watch--read-tab-1 tabs)
+    ;; The server can go, or another take its place, during the question.
+    (t3-shell-tools--host session)))
+
+(defun t3-shell-browser-watch--read-tab-1 (tabs)
   "Return the one of TABS to watch, asking if there are several."
   (if (null (cdr tabs)) (car tabs)
     (let (choices)
@@ -445,7 +456,7 @@ the page in the system browser."
     (if missing
         (progn (message "%s; choose a page for the system browser" missing)
                (call-interactively #'t3-shell-browser))
-      (let ((tab (t3-shell-browser-watch--read-tab (t3-shell-browser-watch--tabs env thread))))
+      (let ((tab (t3-shell-browser-watch--read-tab session (t3-shell-browser-watch--tabs env thread))))
         (if (and (display-images-p) (image-type-available-p 'jpeg))
             (t3-shell-browser-watch--show session tab)
           (t3-shell-browser-watch--open-page session tab)
@@ -488,7 +499,7 @@ the page in the system browser."
          (id (alist-get 'tabId (t3-shell-browser-watch--state-tab state)))
          (tab (seq-find (lambda (tab) (equal id (alist-get 'tabId tab))) tabs)))
     (if tab (t3-shell-browser-watch--attach state tab)
-      (t3-shell-browser-watch--choose state (t3-shell-browser-watch--read-tab tabs)))))
+      (t3-shell-browser-watch--choose state (t3-shell-browser-watch--read-tab (t3-shell-browser-watch--state-session state) tabs)))))
 
 (defun t3-shell-browser-watch-switch-tab ()
   "Watch another of this thread's browser tabs in this buffer."
@@ -500,7 +511,7 @@ the page in the system browser."
     (if (and (null (cdr tabs)) (t3-shell-browser-watch--state-subscription state)
              (equal (alist-get 'tabId (car tabs)) (alist-get 'tabId (t3-shell-browser-watch--state-tab state))))
         (message "This is the thread's only browser tab")
-      (t3-shell-browser-watch--choose state (t3-shell-browser-watch--read-tab tabs)))))
+      (t3-shell-browser-watch--choose state (t3-shell-browser-watch--read-tab (t3-shell-browser-watch--state-session state) tabs)))))
 
 (defun t3-shell-browser-watch-open-page ()
   "Open the watched page in the system browser."
