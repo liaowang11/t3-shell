@@ -39,10 +39,11 @@ function t3Cli(...args) {
   });
 }
 
+// Its own process group: stopping `npx` alone would leave T3 running.
 const serverProc = spawn(
   t3Bin,
   [...t3PrefixArgs, "--no-browser", "--host", "127.0.0.1", "--port", String(port), "--base-dir", baseDir],
-  { env: cleanEnv, stdio: ["ignore", "pipe", "pipe"] },
+  { env: cleanEnv, detached: true, stdio: ["ignore", "pipe", "pipe"] },
 );
 
 function spawnHelper() {
@@ -203,7 +204,7 @@ try {
   console.log(`Pairing lifecycle passed (${descriptor.serverVersion}, ${t3CmdParts.join(" ")}).`);
 } finally {
   helper?.close();
-  serverProc.kill("SIGTERM");
+  process.kill(-serverProc.pid, "SIGTERM");
   await new Promise((r) => serverProc.once("exit", r)).catch(() => {});
   rmSync(workDir, { recursive: true, force: true });
 }
