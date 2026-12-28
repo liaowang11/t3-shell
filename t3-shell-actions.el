@@ -274,7 +274,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
-    ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-forge-reply t3-shell-forge-resolve
+    ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-pull-diff-remove-comment t3-shell-forge-reply t3-shell-forge-resolve
      t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
      t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
      t3-shell-pull-request-set-labels)
