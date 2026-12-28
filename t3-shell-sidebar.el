@@ -2186,8 +2186,26 @@ another server that delegated it (stock's Delegated from row)."
                 (and (or (alist-get 'forkedFrom row) (t3-shell-string (alist-get 'parentThreadId (alist-get 'lineage row)))
                          (t3-shell-row-delegator (car entry) row))
                      (cons "Open the parent thread" #'t3-shell-sidebar-open-parent))
+                (and (t3-shell-workspace-movable-p (car entry) row)
+                     (cons "Move this thread to another project" #'t3-shell-sidebar-move-to-project))
+                (and (t3-shell-workspace-promotable-p (car entry) row)
+                     (cons "Turn this thread into a project" #'t3-shell-sidebar-turn-into-project))
                 (cons "Archive this thread" #'t3-shell-sidebar-archive)
                 (cons "Delete this thread" #'t3-shell-sidebar-delete)))))
+
+(defun t3-shell-sidebar-move-to-project ()
+  "Choose the project that the thread at point belongs to, or none."
+  (interactive nil t3-shell-sidebar-mode)
+  (t3-shell-sidebar--check)
+  (let ((entry (t3-shell-sidebar--entry)))
+    (t3-shell-workspace-move-to-project (car entry) (cdr entry))))
+
+(defun t3-shell-sidebar-turn-into-project ()
+  "Make the folder of the thread at point, which has no project, a project."
+  (interactive nil t3-shell-sidebar-mode)
+  (t3-shell-sidebar--check)
+  (let ((entry (t3-shell-sidebar--entry)))
+    (t3-shell-workspace-promote (car entry) (cdr entry))))
 
 (defun t3-shell-sidebar--marked-items ()
   "What the sidebar's bulk commands do to the marked threads: (LABEL . COMMAND)."
@@ -2545,6 +2563,7 @@ While it works or waits, the prompt steers it."
     (condition-case err
         (progn
           (unless (eq session (t3-shell-sidebar--peek-session)) (user-error "The preview changed"))
+          (t3-shell-workspace-check-folder session)
           (t3-shell-sidebar--peek-call
            "send" `((text . ,text)
                     ,@(and (memq (car (t3-shell-row-status (t3-shell-session-row session))) '(working blocked))

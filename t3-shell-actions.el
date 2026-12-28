@@ -206,6 +206,12 @@ Commands at point are offered in the shell and on a view page."
                      ((member (alist-get 'type full) '("fork" "thread_created")))
                      ((t3-shell-lifecycle-row-target full (t3-shell-session-thread-id s))))
            '(("Open the thread this row names" t3-shell-open-row-thread)))
+         (unless (t3-shell-string (alist-get 'archivedAt thread))
+           '(("Change this thread's branch or checkout" t3-shell-set-checkout)))
+         (when (t3-shell-workspace-movable-p (t3-shell-session-env s) (t3-shell-workspace--row s))
+           '(("Move this thread to another project" t3-shell-set-destination)))
+         (when (t3-shell-workspace-promotable-p (t3-shell-session-env s) (t3-shell-workspace--row s))
+           '(("Turn this thread into a project" t3-shell-turn-into-project)))
          (when (t3-shell-lifecycle-thread-strategy thread)
            '(("New draft on this thread's branch" t3-shell-new-on-branch)))
          '(("Copy…" t3-shell-links-copy)))
@@ -234,6 +240,7 @@ Commands at point are offered in the shell and on a view page."
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
      t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
      t3-shell-limit-resume t3-shell-limit-snooze t3-shell-resume-turn t3-shell-goal-resume t3-shell-goal-clear
+     t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
@@ -244,10 +251,10 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
-    ("Project and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
+    ("Project and model" t3-shell-set-destination t3-shell-turn-into-project t3-shell-set-checkout t3-shell-set-model
      t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
-     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
+     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
      t3-shell-export-plan)
@@ -389,9 +396,17 @@ identifies the targets.
              (unless (plist-get limit :passed)
                `((,(if (plist-get limit :snoozed) "Wake this thread" "Snooze until the usage limit resets")
                   t3-shell-limit-snooze)))))
+   (when s (mapcar (pcase-lambda (`(,label ,command))
+                     (list (if (eq command 't3-shell-check-folder) "Check again for this thread's folder" label) command))
+                   (t3-shell-workspace-folder-choices s)))
+   (when (and s (t3-shell-truthy (alist-get 'cancellable (t3-shell-workspace-setup s))))
+     '(("Cancel setting up this thread's worktree" t3-shell-cancel-setup)))
+   (when-let* ((change (and s (t3-shell-workspace-branch-change s)))
+               ((not (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread s))))))
+     `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
    ;; The last element names what is acted on: a choice made for one goal or turn
    ;; does not go to the next.
-   (when-let* ((run (and s (t3-shell-agent-resumable-run s))))
+   (when-let* ((run (and s (not (t3-shell-workspace-missing s)) (t3-shell-agent-resumable-run s))))
      `(("Resume the stopped turn" t3-shell-resume-turn nil nil ,run)))
    (when-let* ((goal (and s (t3-shell-agent-goal s))) (objective (alist-get 'objective goal)))
      (append (when (t3-shell-agent-goal-can-p s 'canResume)

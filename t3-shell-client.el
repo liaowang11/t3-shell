@@ -89,7 +89,8 @@ manually."
     "t3code.lock.json"
     "terminal-attach.ts"
     "thread-history.ts"
-    "thread-notices.ts")
+    "thread-notices.ts"
+    "thread-workspace.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
 
 (defvar t3-shell--install-require-compatible nil

@@ -199,11 +199,14 @@ export function threadProjection(id, count, size = 60) {
 // HISTORY is the older-history page; READ-THREAD, when given, returns the body of a whole-thread read;
 // SETTINGS add to the server settings, PROVIDERS are its catalog and PERMISSIONS what the session may do.  PREVIEW takes the upgrade requests of the browser stream, and
 // TICKET (PATH) the requests for a ticket other than the RPC one; it returns a body, or nothing for a 404.
-export async function startServer({ rpc, history, readThread, preview, ticket, settings = {}, providers = [], permissions = [], descriptor = environment, port = 0 } = {}) {
+// THREADS and PROJECTS replace the listed ones.
+export async function startServer({ rpc, history, readThread, preview, ticket, http: answer, permissions = [], threads = [thread], projects = [project],
+  settings = {}, providers = [], descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, providers, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
-  const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
+  const state = { calls: [], interrupts: [], shell: undefined, config: undefined, threads: new Map() };
   const server = http.createServer(async (req, res) => {
+    if (answer?.(req, res)) return;
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
       : req.url === "/api/auth/session" ? { authenticated: true, auth: serverConfig.auth, permissions }
@@ -221,6 +224,7 @@ export async function startServer({ rpc, history, readThread, preview, ticket, s
     acceptUpgrade(req, socket);
     attachWsReader(socket, (frame) => {
       if (frame._tag === "Ping") return wsSend(socket, { _tag: "Pong" });
+      if (frame._tag === "Interrupt") state.interrupts.push(frame.requestId);
       if (frame._tag !== "Request") return;
       state.calls.push(frame);
       const send = (...values) => wsSend(socket, { _tag: "Chunk", requestId: frame.id, values });
@@ -232,7 +236,7 @@ export async function startServer({ rpc, history, readThread, preview, ticket, s
         case "orchestration.subscribeShell":
           state.shell = send;
           return send({ kind: "snapshot",
-            snapshot: { schemaVersion: 1, snapshotSequence: 1, threads: [thread], archivedThreads: [], projects: [project] } });
+            snapshot: { schemaVersion: 1, snapshotSequence: 1, threads, archivedThreads: [], projects } });
         case "subscribeServerConfig":
           state.config = send;
           return send({ version: 1, type: "snapshot", config });

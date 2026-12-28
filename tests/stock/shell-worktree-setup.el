@@ -1,0 +1,75 @@
+;;; shell-worktree-setup.el --- T3 Shell: a new worktree's setup, step by step -*- lexical-binding: t; -*-
+(eval-and-compile (load (expand-file-name "shell-lifecycle-lib" (file-name-directory (macroexp-file-name))) nil t))
+
+(defun t3-wt-notices (shell) (with-current-buffer shell (buffer-substring-no-properties (point-min) t3-shell--input-start)))
+
+(defun t3-wt-says (shell &rest texts)
+  "Wait until SHELL shows all TEXTS at once."
+  (condition-case err (t3-shell-test-wait (format "%S" texts) (lambda () (seq-every-p (lambda (text) (string-search text (t3-wt-notices shell))) texts)) 20)
+   (error (error "%s: %s" (error-message-string err) (t3-wt-notices shell)))))
+
+(defun t3-wt-trees (root) (length (split-string (t3-lc-git root "worktree" "list") "\n" t)))
+
+(t3-shell-test-run
+ (lambda ()
+   (let* ((env (t3-shell-test-connect))
+          (root (file-truename (getenv "T3_TEST_ROOT")))
+          (go (getenv "T3_TEST_GO"))
+          (project (t3-shell-test-project env root))
+          (script (lambda (async)
+                    "Have new worktrees run a script that waits for the file GO; the agent waits for it unless ASYNC."
+                    (t3-shell-request-sync
+                     env "project-scripts-save"
+                     `((projectId . ,project)
+                       (revision . ,(alist-get 'revision (t3-shell-request-sync env "project-scripts" `((projectId . ,project)) 15)))
+                       (value . [((id . "install") (name . "Install") (icon . "configure") (runOnWorktreeCreate . t) (async . ,async)
+                                  (command . ,(format "echo first step; while [ ! -e %s ]; do sleep 0.2; done; echo went wrong; exit 3" go)))]))
+                     15)))
+          (new (lambda () (t3-shell-new env project '(:runtime-mode "full-access" :workspace-strategy ((type . "worktree") (baseRef . "main") (startFromOrigin . :false))) t)))
+          (t3-shell-confirm-interrupt nil))
+     ;; The agent starts beside the script.
+     (funcall script t)
+     (let ((shell (funcall new)))
+       (t3-shell-test-type shell "setup: start at once")
+       (t3-wt-says shell "SETUP-REPLY" "Setting up the worktree: Install" "    first step")
+       (when (string-search "Cancel setup" (t3-wt-notices shell)) (error "Cancel is offered after the agent started"))
+       (write-region "" nil go)
+       (t3-wt-says shell "The worktree is ready, but its setup failed at: Install" "    went wrong")
+       (delete-file go))
+     (princ "A script that runs beside the agent was followed to its failure.\n")
+     ;; The agent waits for the script.
+     (funcall script :false)
+     (let ((shell (funcall new)))
+       (t3-shell-test-type shell "setup: make a worktree")
+       (t3-wt-says shell "Setting up the worktree: Install" "    first step" "[ Cancel setup ]")
+       (switch-to-buffer shell)
+       (t3-lc-snap "01-setting-up" :path (t3-shell-test-web-path shell))
+       (princ "The shell showed the running setup script, its output and a way to cancel it.\n")
+       (write-region "" nil go)
+       (t3-wt-says shell "Worktree setup failed at: Install" "exited with 3" "    went wrong")
+       (t3-shell-test-wait "the failed turn" (lambda () (eq 'failed (t3-shell-test-status shell))) 30)
+       (when (string-search "Cancel setup" (t3-wt-notices shell)) (error "A finished setup offers Cancel"))
+       (t3-lc-snap "02-setup-failed" :path (t3-shell-test-web-path shell))
+       (t3-shell-test-type shell "setup: go on anyway")
+       (t3-wt-says shell "SETUP-REPLY")
+       (when (string-search "Worktree setup failed at" (t3-wt-notices shell)) (error "The old failure stayed"))
+       (princ "It showed the script's failure with its last output, and the next prompt put that away.\n"))
+     ;; Cancel.
+     (delete-file go)
+     (let ((shell (funcall new)) (trees (t3-wt-trees root)))
+       (t3-shell-test-type shell "setup: never mind")
+       (t3-wt-says shell "Setting up the worktree: Install" "    first step")
+       (unless (= (1+ trees) (t3-wt-trees root)) (error "No worktree was made"))
+       (with-current-buffer shell
+         (goto-char (point-min))
+         (search-forward "[ Cancel setup")
+         (t3-shell-ui-press)
+         (goto-char (point-max)))
+       (t3-shell-test-wait "the notice to go" (lambda () (not (string-search "Setting up the worktree" (t3-wt-notices shell)))) 30)
+       (t3-shell-test-wait "the end of the turn" (lambda () (not (memq (t3-shell-test-status shell) '(working blocked)))) 30)
+       (t3-shell-test-wait "the worktree to go" (lambda () (= trees (t3-wt-trees root))) 30)
+       (switch-to-buffer shell)
+       (t3-lc-snap "03-cancelled" :path (t3-shell-test-web-path shell))
+       (when (string-search "SETUP-REPLY" (t3-wt-notices shell)) (error "The agent ran after all"))
+       (princ "Cancel ended the turn and removed the worktree.\n"))
+     (princ "PASS shell-worktree-setup\n"))))

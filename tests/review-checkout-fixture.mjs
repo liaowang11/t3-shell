@@ -18,8 +18,8 @@ export function reviewCheckoutFixture(template) {
           { kind: "snapshot", snapshotSequence: 3, projection }, { kind: "synchronized" }] });
         return true;
       }
-      // The thread's own stream, not a request about its checkout.
-      if (!state || frame.tag === "orchestration.subscribePromptSuggestion") return false;
+      // The thread's own streams, not requests about its checkout.
+      if (!state || frame.tag === "orchestration.subscribePromptSuggestion" || frame.tag === "subscribeWorktreeSetup") return false;
       reads.push(frame.tag);
       switch (frame.tag) {
         case "orchestration.getWorktreeThreadIds":
@@ -95,7 +95,7 @@ export function reviewCheckoutFixture(template) {
         assert.equal(diff.result.base, undefined);
         const range = await request("review-checkout-diff", { threadId, checkout, base: true });
         assert.deepEqual(range.result, { diff: "since main", partial: false, base: "origin/main" }, range.error);
-        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature" });
+        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature", dirty: true });
         for (state of ["shared", "dirty", "unknown", "clean"]) {
           reads = [];
           const checked = await call("review-worktree-cleanup");

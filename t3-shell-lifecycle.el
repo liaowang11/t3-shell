@@ -33,6 +33,12 @@
 (declare-function t3-shell--json-selection "t3-shell")
 (declare-function t3-shell--rename "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell-workspace-choose-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace-create-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace-read-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace-check-folder "t3-shell-workspace")
+(declare-function t3-shell-workspace-move-to-project "t3-shell-workspace")
+(declare-function t3-shell-workspace--row "t3-shell-workspace")
 (declare-function t3-shell-retarget-draft "t3-shell")
 (declare-function t3-shell-read-checkout "t3-shell")
 (declare-function t3-shell-checkouts "t3-shell")
@@ -271,6 +277,7 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
     (unless parent (user-error "Only a side chat or a fork has a source to summarize for"))
     (when (memq (t3-shell-session-status session) '(working blocked))
       (user-error "Wait until this thread has finished its turn"))
+    (t3-shell-workspace-check-folder session)
     (with-current-buffer shell
       (when t3-shell-lifecycle--summary-token (user-error "A summary is already on its way"))
       (setq t3-shell-lifecycle--summary-token
@@ -925,12 +932,18 @@ DONE receives (NAME FAILURE)."
          (funcall done name nil))))))
 
 (defun t3-shell-set-checkout (&optional callback)
-  "Choose where this unsent draft runs, from one list; nothing is sent.
+  "Choose where this draft or thread runs, from one list; nothing is sent.
 The list holds the project checkout on its current branch, a new worktree,
 which asks for its base branch, a new branch, which asks for its name, and
 every branch: that one is checked out, or used from the worktree that has
-it.  CALLBACK, when given, receives (BRANCH FAILURE)."
+it.  A started thread has only the branches: it changes worktrees between
+turns.  CALLBACK, when given, receives (BRANCH FAILURE)."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (if (t3-shell-session-thread-id (t3-shell-current-session)) (t3-shell-workspace-choose-branch callback)
+    (t3-shell-lifecycle--set-draft-checkout callback)))
+
+(defun t3-shell-lifecycle--set-draft-checkout (callback)
+  "Choose where this unsent draft runs; CALLBACK as in `t3-shell-set-checkout'."
   (let* ((session (t3-shell-lifecycle--draft-session))
          (env (t3-shell-session-env session))
          (project (plist-get (t3-shell-session-draft session) :project-id))
@@ -985,16 +998,23 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
     session))
 
 (defun t3-shell-lifecycle--read-branch ()
-  "Read a new branch name for this draft, refusing once the draft has moved."
-  (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
-    (prog1 (read-string "New branch: ")
-      (t3-shell-lifecycle--draft-session before))))
+  "Read a new branch name, refusing once a draft has moved."
+  (if (t3-shell-session-thread-id (t3-shell-current-session))
+      (t3-shell-workspace-read-branch (t3-shell-current-session))
+    (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
+      (prog1 (read-string "New branch: ")
+        (t3-shell-lifecycle--draft-session before)))))
 
 (defun t3-shell-create-branch (name &optional callback)
-  "Create branch NAME in the draft's checkout and switch to it; nothing is sent.
+  "Create branch NAME in this checkout and switch to it; nothing is sent.
 CALLBACK, when given, receives (REF FAILURE)."
   (interactive (list (t3-shell-lifecycle--read-branch))
                t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (if (t3-shell-session-thread-id (t3-shell-current-session)) (t3-shell-workspace-create-branch name callback)
+    (t3-shell-lifecycle--create-draft-branch name callback)))
+
+(defun t3-shell-lifecycle--create-draft-branch (name callback)
+  "Give this draft branch NAME; CALLBACK as in `t3-shell-create-branch'."
   (let* ((session (t3-shell-lifecycle--branchable-draft))
          (strategy (plist-get (t3-shell-session-draft session) :workspace-strategy))
          (path (alist-get 'worktreePath strategy)))
@@ -1030,7 +1050,7 @@ worktree and a planned new worktree with the worktree glyph."
   (let* ((session (t3-shell-current-session))
          (shell (t3-shell-session-buffer session)))
     (when (t3-shell-session-thread-id session)
-      (user-error "This thread has started and stays in its checkout.  Start a new thread to work elsewhere"))
+      (user-error "This draft has started"))
     (when (plist-get (t3-shell-session-draft session) :side-parent)
       (user-error "A side chat runs in its parent's checkout"))
     (unless (buffer-live-p shell) (user-error "This draft's shell is closed"))
@@ -1089,12 +1109,20 @@ They are in its shell, on its compose page or parked behind its view page."
                ""))))
 
 (defun t3-shell-set-destination ()
-  "Choose the project this unsent draft goes to, on any connected server.
-\"No project\" gives it a scratch workspace.  The typed prompt, its mentions
-and staged files stay, and models are reloaded for a new project.  In a new
-project the draft uses that project's default; \\[t3-shell-set-checkout]
-changes that.  Nothing is sent."
+  "Choose the project this draft or thread belongs to; nothing is sent.
+A draft can go to any connected server; a started thread stays on its own.
+\"No project\" gives it a scratch workspace.  The typed prompt,
+its mentions and staged files stay, and models are reloaded for a new
+project.  In a new project a draft uses that project's default checkout;
+\\[t3-shell-set-checkout] changes that."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let ((session (t3-shell-current-session)))
+    (if (t3-shell-session-thread-id session)
+        (t3-shell-workspace-move-to-project (t3-shell-session-check-server session) (t3-shell-workspace--row session) session)
+      (t3-shell-lifecycle--set-draft-destination))))
+
+(defun t3-shell-lifecycle--set-draft-destination ()
+  "Choose the project this unsent draft goes to, on any connected server."
   (let* ((session (t3-shell-lifecycle--movable-draft))
          (draft (t3-shell-session-draft session))
          (here (t3-shell--session-checkout t))

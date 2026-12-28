@@ -5,6 +5,7 @@ import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
+import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -70,6 +71,9 @@ import {
   OrchestrationV2TurnItemJson,
   TurnItemId,
   OrchestrationV2ThreadLaunchInput,
+  OrchestrationDispatchCommandError,
+  type ThreadWorkspaceDestination,
+  type VcsRef,
   WS_METHODS,
   T3_PROJECT_FILE_NAME,
   resolveProjectProviderInstanceEnabled,
@@ -137,7 +141,7 @@ import {
   ThreadContextRecord,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
-import { sanitizeNewRefName } from "@t3tools/shared/git";
+import { deriveLocalBranchNameFromRemoteRef, sanitizeNewRefName } from "@t3tools/shared/git";
 import { modelFavoriteChanges, resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import { resolveNewThreadEnvMode, resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
@@ -157,7 +161,7 @@ import { threadSearchPullRequests } from "@t3tools/shared/threadPullRequests";
 import { dedupeProviderSkillsByName, getProviderSlashCommandsForSlashMenu, isProviderSkillUserInvocable } from "@t3tools/client-runtime/providerSkills";
 import { configuredSecretSources, secretRequestLink, secretRequestReference } from "@t3tools/client-runtime/secret-request";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
-import { presentThreadShell, type PendingSubagentRequest } from "@t3tools/client-runtime/state/models";
+import { presentThreadShell, shellRuntime, threadRuntimeIsActive, type PendingSubagentRequest } from "@t3tools/client-runtime/state/models";
 import { createInboxReturnTracker, sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "@t3tools/client-runtime/state/threadInbox";
 import { canSnooze, effectiveSnoozed, resolveSnoozePresets, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { executeThreadUndo, planThreadUndo, type ThreadUndoPlan, type ThreadUndoStep } from "@t3tools/client-runtime/state/thread-undo";
@@ -401,6 +405,8 @@ interface Detail {
   suggestion?: OrchestrationV2PromptSuggestion;
   suggestionWatch?: AbortController | undefined;
   offered?: string | null;
+  // What T3 last said of a new worktree's setup while it is watched, and the preparing run it settled for.
+  setupWatch?: { readonly stop: AbortController; report: SetupReport | null | undefined; ending?: NodeJS.Timeout | undefined } | undefined;
 }
 interface SettledPageState {
   readonly project: ProjectId | undefined;
@@ -448,8 +454,12 @@ interface Session {
   olderCountsDirty?: boolean;
   settledPage?: SettledPageState;
   gitWrites?: Set<string>;
+  /** Checkouts that change branch or thread now, and those where turns are about to start: never both. */
+  readonly checkouts: { readonly changing: Set<string>; readonly starting: Map<string, number> };
   watchingClones?: boolean;
   serverBrowser?: boolean;
+  workspaceMoves?: boolean;
+  projectFromScratch?: boolean;
   cloneFrame?: object;
   client?: Client;
   connected: boolean;
@@ -546,7 +556,7 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
 function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
-      serverBrowser: session.serverBrowser } };
+      serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -842,6 +852,8 @@ async function prepareSocket(session: Session): Promise<string> {
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.serverBrowser = descriptor.capabilities.serverBrowser === true;
+  session.workspaceMoves = descriptor.capabilities.threadWorkspaceMoves === true;
+  session.projectFromScratch = descriptor.capabilities.threadProjectFromScratch === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.issues = descriptor.capabilities.issues === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
@@ -1155,7 +1167,8 @@ async function writeDetail(session: Session, detail: Detail): Promise<void> {
   // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
   const line = frame({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
     projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [], visibleTurnItems: shownTurnItems(projection.visibleTurnItems) })), turnItems: undefined,
-      ...projectedToolDisplay(projection), ...threadProgress(projection), ...threadNotices(projection) }, history: detail.history });
+      ...projectedToolDisplay(projection), ...threadProgress(projection), ...threadNotices(projection),
+      missingWorkspace: missingWorkspace(projection, threadWorkspace(session, detail.id)) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
   stdout.write(line, () => resolve());
   offerSuggestion(session, detail);
@@ -1202,6 +1215,50 @@ function watchSuggestion(session: Session, detail: Detail): void {
       // A missing suggestion is no fault of the thread.
     ), { signal: AbortSignal.any([detail.lifetime.signal, watch.signal]) }).catch(() => {});
   }
+}
+
+const SETUP_LAST_REPORT_MS = 1_000;
+
+// T3 reports a worktree's setup beside the thread and only while it lasts.  Watch it while a run
+// prepares, and once on OPENING a thread with a worktree: a setup script may outlive even the turn.
+function watchSetup(session: Session, detail: Detail, opening = false): void {
+  const isPreparing = () => detail.projection?.runs.some(({ status }) => status === "preparing") === true;
+  const preparing = isPreparing();
+  // While a run prepares, a setup that ended can be the one before it, which T3 keeps for a while.
+  const over = (report: SetupReport | null | undefined) => report !== undefined && report?.phase !== "running" && !isPreparing();
+  // The thread can hear that its preparation ended before the last report arrives.
+  const endSoon = (watch: Detail["setupWatch"]) => {
+    if (!watch || watch.ending || !over(watch.report)) return;
+    watch.ending = setTimeout(() => {
+      watch.ending = undefined;
+      if (detail.setupWatch === watch && over(watch.report)) endSetupWatch(detail);
+    }, SETUP_LAST_REPORT_MS).unref();
+  };
+  endSoon(detail.setupWatch);
+  if (detail.setupWatch !== undefined || session.client === undefined || detail.lifetime.signal.aborted) return;
+  if (!preparing && !(opening && detail.projection?.thread.worktreePath)) return;
+  const watch: NonNullable<Detail["setupWatch"]> = { stop: new AbortController(), report: undefined };
+  detail.setupWatch = watch;
+  void Effect.runPromise(session.client[WS_METHODS.subscribeWorktreeSetup]({ threadId: detail.id }).pipe(
+    // A script can print faster than anyone reads: only the newest state counts.
+    Stream.buffer({ capacity: 1, strategy: "sliding" }),
+    Stream.runForEach((snapshot) => Effect.sync(() => {
+      if (watch.stop.signal.aborted || active !== session) return;
+      const report = snapshot && setupReport(snapshot);
+      if (report || watch.report) emit({ event: "worktree-setup", threadId: detail.id, setup: report });
+      watch.report = report;
+      endSoon(watch);
+    }).pipe(Effect.andThen(Effect.sleep(100)))),
+    // The thread itself says how its preparation ended.
+  ), { signal: AbortSignal.any([detail.lifetime.signal, watch.stop.signal]) }).catch(() => {}).finally(() => {
+    if (detail.setupWatch === watch) detail.setupWatch = undefined;
+  });
+}
+
+function endSetupWatch(detail: Detail): void {
+  clearTimeout(detail.setupWatch?.ending);
+  detail.setupWatch?.stop.abort();
+  detail.setupWatch = undefined;
 }
 
 function setPromptSuggestions(session: Session, enabled: boolean): void {
@@ -1269,6 +1326,7 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
           .pipe(Effect.andThen(Effect.sync(() => {
             detail.initial.resolve();
             watchSuggestion(session, detail);
+            watchSetup(session, detail, true);
           })));
       }
       case "unknown-event":
@@ -1305,6 +1363,7 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
     // Do not wait for the reader here: later items must reach the projection meanwhile.
     if (session.connected && session.details.get(detail.id) === detail) {
       void publishDetail(session, detail).catch((error: unknown) => failDetail(session, detail, error));
+      watchSetup(session, detail);
     }
     return Effect.void;
   });
@@ -1398,6 +1457,7 @@ async function connect(origin: string, auth: SessionAuth) {
     shellReady: Promise.withResolvers(),
     shellSequence: -1,
     rows: new Map(),
+    checkouts: { changing: new Set(), starting: new Map() },
     projects: new Map(),
     openings: new Map(),
     details: new Map(),
@@ -1873,6 +1933,23 @@ const decodeFileAttachment = Schema.decodeUnknownSync(ChatFileAttachment);
 // Each upload gets the usual deadline plus time for its bytes at a slow 64 KiB/s.
 const UPLOAD_MIN_BYTES_PER_SECOND = 64 * 1024;
 
+/** Do what comes before the command that takes UPLOADS; a failure deletes them. */
+async function claiming(session: ConnectedSession, uploads: readonly { readonly id: string }[], before: () => void | Promise<void>) {
+  try { await before(); }
+  catch (error) {
+    await releaseUploads(session, uploads.map(({ id }) => id));
+    throw error;
+  }
+}
+
+/** Delete uploads that no launch or send took. */
+async function releaseUploads(session: ConnectedSession, ids: readonly string[]) {
+  // A fresh deadline: the upload's own may be what expired.
+  const signal = rpcSignal(session);
+  await Promise.allSettled(ids.map((attachmentId) => Effect.runPromise(
+    session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal })));
+}
+
 async function uploadDraftFiles(session: ConnectedSession, files: readonly unknown[]) {
   if (files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
   const ids: string[] = [];
@@ -1903,11 +1980,7 @@ async function uploadDraftFiles(session: ConnectedSession, files: readonly unkno
     }
     return attachments;
   } catch (error) {
-    // No launch or send was dispatched, so each pending upload is safe to release.
-    // A fresh deadline: the upload's own may be what expired.
-    const signal = rpcSignal(session);
-    await Promise.allSettled(ids.map((attachmentId) => Effect.runPromise(
-      session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal })));
+    await releaseUploads(session, ids);
     throw error instanceof HelperError ? error : new HelperError("T3 could not upload the selected attachment. Check its type, size and server permissions.");
   }
 }
@@ -2162,11 +2235,64 @@ function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): s
   return thread.worktreePath ?? requireProject(session, thread.projectId).workspaceRoot;
 }
 
-function threadWorkspace(session: Session, threadId: ThreadId): string | undefined {
+/** What is known now of a thread: open, listed, or on the page of older settled ones. */
+function knownThread(session: Session, threadId: ThreadId) {
   const current = session.details.get(threadId)?.projection?.thread;
-  const thread = current?.id === threadId ? current : session.rows.get(threadId)?.row;
+  return current?.id === threadId ? current : session.rows.get(threadId)?.row ?? session.settledPage?.rows.get(threadId);
+}
+
+function threadWorkspace(session: Session, threadId: ThreadId): string | undefined {
+  const thread = knownThread(session, threadId);
   if (!thread) return undefined;
   return thread.worktreePath ?? session.projects.get(thread.projectId)?.workspaceRoot;
+}
+
+const MOVED = "This thread's project or checkout changed meanwhile. Look at it, then try again.";
+
+/** Checks, for after each wait, that the thread still runs where it does now, and still belongs on this branch. */
+function stayPut(session: Session, threadId: ThreadId) {
+  const place = () => {
+    const thread = knownThread(session, threadId);
+    return [thread?.projectId, thread?.worktreePath, threadWorkspace(session, threadId)];
+  };
+  const currentBranch = () => knownThread(session, threadId)?.branch ?? null;
+  const before = place();
+  const branch = currentBranch();
+  const still = () => { if (place().some((part, index) => part !== before[index])) throw new HelperError(MOVED); };
+  // ADOPTED is the branch that this request gave the thread itself.
+  return { branch, still, sameBranch(adopted: unknown = branch) {
+    still();
+    const now = currentBranch();
+    if (now !== branch && now !== adopted) throw new HelperError("This thread's branch changed meanwhile. Look at it, then try again.");
+  } };
+}
+
+/** Keep the branch of the checkout CWD as it is while a turn is on its way there. */
+function startIn(session: Session, cwd: string): Disposable {
+  const { changing, starting } = session.checkouts;
+  const key = normalizeProjectPathForComparison(cwd);
+  if (changing.has(key)) throw new HelperError("T3 is changing this checkout now. Try again in a moment.");
+  starting.set(key, (starting.get(key) ?? 0) + 1);
+  return { [Symbol.dispose]() {
+    const left = starting.get(key)! - 1;
+    if (left) starting.set(key, left); else starting.delete(key);
+  } };
+}
+
+/** `startIn' for a turn of a thread, with a check that it is still there. */
+function startTurn(session: Session, threadId: ThreadId): Disposable & ReturnType<typeof stayPut> {
+  const cwd = threadWorkspace(session, threadId);
+  return { ...(cwd === undefined ? { [Symbol.dispose]() {} } : startIn(session, cwd)), ...stayPut(session, threadId) };
+}
+
+/** Keep turns out of the checkout CWD while its branch or its thread changes. */
+function changeCheckout(session: Session, cwd: string): Disposable {
+  const { changing, starting } = session.checkouts;
+  const key = normalizeProjectPathForComparison(cwd);
+  if (changing.has(key)) throw new HelperError("T3 is changing this checkout now. Try again in a moment.");
+  if (starting.has(key)) throw new HelperError("A prompt for this checkout is on its way to T3. Try again in a moment.");
+  changing.add(key);
+  return { [Symbol.dispose]() { changing.delete(key); } };
 }
 
 function validatedFilePathParam(params: Params): string {
@@ -2250,6 +2376,12 @@ function withFastModeDefault(models: readonly { instanceId: string; model: strin
 
 async function launchThread(session: ConnectedSession, params: Params) {
   const requestedProject = optionalProjectId(params);
+  const rootOf = (id: ProjectId) => session.projects.get(id)?.workspaceRoot;
+  const root = requestedProject && rootOf(requestedProject);
+  // Without a strategy, what the project folder has checked out decides, so it is held as for a turn there.
+  const strategy = params.workspaceStrategy;
+  const elsewhere = strategy && typeof strategy === "object" && "type" in strategy && strategy.type === "worktree";
+  using _start = requestedProject === undefined || elsewhere ? undefined : startIn(session, draftWorkspace(session, params));
   const { defaults, isRepo, refs, models } = await launchOptions(session, requestedProject);
   if (params.group != null && !session.groupsEnabled) throw new HelperError("Thread groups are disabled on this server.");
   const explicitTitle = typeof params.title === "string" ? params.title.trim() : "";
@@ -2304,8 +2436,13 @@ async function launchThread(session: ConnectedSession, params: Params) {
       "T3 could not prepare a projectless workspace.");
     input = { ...input, projectId };
   }
+  const still = () => {
+    if (requestedProject && rootOf(requestedProject) !== root) throw new HelperError("This project's folder changed meanwhile. Look at it, then try again.");
+  };
+  still();
   if (files.length && input.initialMessage) {
     const attachments = await uploadDraftFiles(session, files);
+    await claiming(session, attachments, still);
     input = { ...input, initialMessage: { ...input.initialMessage, attachments, ...messageContext(records, attachments) } };
   }
   const result = await runRpc(session, session.client[rpc.launchThread](input).pipe(
@@ -3094,6 +3231,233 @@ async function runGitAction(session: ConnectedSession, threadId: ThreadId, cwd: 
   return { branch, commit: committed, push, pr };
 }
 
+/** Run RUN while no other Git action of this client works in CWD. */
+async function gitWrite<T>(session: Session, cwd: string, run: () => Promise<T>): Promise<T> {
+  const writes = session.gitWrites ??= new Set();
+  const key = normalizeProjectPathForComparison(cwd);
+  if (writes.has(key)) throw new HelperError("A Git action is already in progress in this checkout.");
+  writes.add(key);
+  try { return await run(); }
+  finally { writes.delete(key); }
+}
+
+async function requireBranchPermission(session: ConnectedSession) {
+  const auth = await readAuthSession(session);
+  if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope) || !sessionGrantsScope(auth, AuthOrchestrationOperateScope)) {
+    throw new HelperError("The T3 session does not have permission to change branches.");
+  }
+}
+
+async function localCheckout(session: ConnectedSession, cwd: string) {
+  const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }));
+  return "isRepo" in status && status.isRepo ? { refName: status.refName, dirty: status.hasWorkingTreeChanges }
+    : { refName: null, dirty: false };
+}
+
+async function switchBranch(session: ConnectedSession, cwd: string, refName: string) {
+  const result = await runRpc(session, session.client[WS_METHODS.vcsSwitchRef]({ cwd, refName })).catch((error) => {
+    throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "Switching branches requires source-control:write."
+      : "T3 could not switch to that branch. Check the checkout for changes or another worktree using the branch.");
+  });
+  if (result.refName === null) throw new HelperError("T3 did not report a branch after switching refs.");
+  return result.refName;
+}
+
+function createBranch(session: ConnectedSession, cwd: string, name: string) {
+  const refName = sanitizeNewRefName(name);
+  if (!refName) throw new HelperError("Enter a name for the new branch.");
+  return runRpc(session, session.client[WS_METHODS.vcsCreateRef]({ cwd, refName, switchRef: true })).catch((error) => {
+    throw new HelperError(tag(error) === "EnvironmentAuthorizationError"
+      ? "Creating a branch requires source-control:write."
+      : "T3 could not create and switch to that branch. Check the ref name and current checkout.");
+  });
+}
+
+function listedRef(refs: readonly VcsRef[], refName: string, params: Params): VcsRef {
+  const ref = refs.find(({ name, isRemote }) => name === refName && !!isRemote === (params.remote === true));
+  if (!ref) throw new HelperError("This branch is no longer listed by T3.");
+  return ref;
+}
+
+/** Where REF runs for a thread or draft of the project at ROOT that is in worktree CURRENT, or null for ROOT itself. */
+async function placeRef(session: ConnectedSession, root: string, ref: VcsRef, current: string | null, keepCheckout: boolean) {
+  let reused = null;
+  if (ref.worktreePath) {
+    const claimed = await runRpc(session, session.client[WS_METHODS.vcsListRefs]({
+      cwd: ref.worktreePath, query: ref.name, refKind: "local", limit: 1,
+    })).catch(() => null);
+    if (claimed?.refs.some(({ name, current }) => name === ref.name && current)) reused = ref.worktreePath;
+  }
+  const next = reused ? (workspaceRelativeFilePath(root, reused) === null ? reused : null)
+    : ref.isDefault ? null : current;
+  if (keepCheckout && next !== current && (!next || !current || !sameFolder(next, current))) {
+    throw new HelperError("Remove workspace file mentions before changing checkouts.");
+  }
+  return { next, reused };
+}
+
+const workerIn = (session: Session, cwd: string) =>
+  workingIn(Array.from(session.rows.values(), ({ row }) => row), cwd, (row) => threadWorkspace(session, row.id));
+
+/** Who works in CWD, unless the user already agreed to change the branch under that very turn. */
+function workerToConfirm(session: Session, cwd: string, params: Params) {
+  const worker = workerIn(session, cwd);
+  const turn = worker && (worker.activeRunId ?? worker.id);
+  return worker && params.busy !== turn ? { working: worker.title, turn } : undefined;
+}
+
+/** Put a started thread on another branch, in the checkout that has it.  Answers {working} when someone works there. */
+async function switchThreadBranch(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
+  const { thread } = selectedThread(session, threadId).projection;
+  const { still, sameBranch } = stayPut(session, threadId);
+  using _here = changeCheckout(session, cwd);
+  const root = requireProject(session, thread.projectId).workspaceRoot;
+  const { refs } = await readCheckoutRefs(session, cwd);
+  const ref = listedRef(refs, stringParam(params, "refName"), params);
+  const { next, reused } = await placeRef(session, root, ref, thread.worktreePath, params.keepCheckout === true);
+  const moves = next !== thread.worktreePath;
+  const row = session.rows.get(threadId)?.row;
+  if (moves && row && threadRuntimeIsActive(shellRuntime(row))) throw new HelperError("Stop the current turn to switch worktrees.");
+  still();
+  if (reused) {
+    // Nothing changes in that worktree, and nothing may until the thread is there.
+    using _there = sameFolder(next ?? root, cwd) ? undefined : startIn(session, next ?? root);
+    await updateThread(session, threadId, { branch: ref.name, worktreePath: next, expectedBranch: thread.branch });
+    return { refName: ref.name, worktreePath: next };
+  }
+  await requireBranchPermission(session);
+  sameBranch();
+  const target = next ?? root;
+  const planned = ref.isRemote ? deriveLocalBranchNameFromRemoteRef(ref.name, ref.remoteName) : ref.name;
+  // While it moves, the thread is as it was or as planned.
+  const elsewhere = () => {
+    const now = knownThread(session, threadId);
+    return now?.projectId !== thread.projectId || !([[thread.worktreePath, thread.branch], [next, planned]] as const)
+      .some(([path, branch]) => now.worktreePath === path && (now.branch ?? null) === (branch ?? null));
+  };
+  const working = workerToConfirm(session, target, params);
+  if (working) return working;
+  using _there = sameFolder(target, cwd) ? undefined : changeCheckout(session, target);
+  return await gitWrite(session, target, async () => {
+    if (moves) {
+      await updateThread(session, threadId, { branch: planned, worktreePath: next, expectedBranch: thread.branch }).catch((error) => {
+        const reason = message(error, "T3 did not move this thread.");
+        throw new HelperError(reason.startsWith("T3 rejected")
+          ? "T3 did not move this thread. Background work keeps a thread in its worktree: wait for it, or stop it." : reason);
+      });
+    }
+    let branch;
+    try {
+      if (elsewhere() || session.projects.get(thread.projectId)?.workspaceRoot !== root) throw new HelperError(MOVED);
+      branch = await switchBranch(session, target, ref.name);
+    } catch (error) {
+      if (moves && !elsewhere()) {
+        await updateThread(session, threadId, { branch: thread.branch, worktreePath: thread.worktreePath,
+          expectedBranch: planned, expectedWorktreePath: next }).catch(() => {
+          throw new HelperError(`${message(error, "The switch failed.")} The thread now runs in ${target}.`);
+        });
+      }
+      throw error;
+    }
+    if (!moves) {
+      still();
+      await recordBranch(session, threadId, branch, thread.branch);
+    } else if (branch !== planned) await recordBranch(session, threadId, branch, planned, { expectedWorktreePath: next });
+    return { refName: branch, worktreePath: next };
+  });
+}
+
+/** Give a started thread a new branch in its own checkout.  Answers {working} when someone works there. */
+async function createThreadBranch(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
+  const { worktreePath, branch } = selectedThread(session, threadId).projection.thread;
+  const { still, sameBranch } = stayPut(session, threadId);
+  using _here = changeCheckout(session, cwd);
+  await requireBranchPermission(session);
+  sameBranch();
+  const working = workerToConfirm(session, cwd, params);
+  if (working) return working;
+  return await gitWrite(session, cwd, async () => {
+    const { refName } = await createBranch(session, cwd, stringParam(params, "refName"));
+    still();
+    await recordBranch(session, threadId, refName, branch);
+    return { refName, worktreePath };
+  });
+}
+
+function moveTarget(value: unknown): ThreadWorkspaceDestination {
+  const target = value !== null && typeof value === "object" ? value as Params : {};
+  switch (target.type) {
+    case "project": return { type: "project", projectId: ProjectId.make(stringParam(target, "projectId")) };
+    case "scratch": return { type: "scratch" };
+    case "directory":
+    case "project-directory": return { type: target.type, path: stringParam(target, "path").trim() };
+    default: throw new HelperError("Unknown destination for this thread.");
+  }
+}
+
+/** Move a thread that is still where the user saw it, while nothing else changes its checkout. */
+async function relocateThread<T>(session: ConnectedSession, params: Params, unknown: string, move: (threadId: ThreadId) => Promise<T>): Promise<T> {
+  const threadId = ThreadId.make(stringParam(params, "threadId"));
+  const thread = knownThread(session, threadId);
+  if (!thread || thread.projectId !== params.projectId || thread.worktreePath !== (params.worktreePath ?? null)) {
+    throw new HelperError(MOVED);
+  }
+  const run = () => moveWorkspace(move(threadId), unknown);
+  const cwd = threadWorkspace(session, threadId);
+  if (cwd === undefined) return run();
+  using _here = changeCheckout(session, cwd);
+  return await gitWrite(session, cwd, run);
+}
+
+/** The answer of a call that moves a thread.  T3 writes the reasons of these refusals for users. */
+const moveWorkspace = <T>(answer: Promise<T>, unknown: string): Promise<T> => answer.catch((error) => {
+  throw new HelperError(error instanceof OrchestrationDispatchCommandError ? error.message
+    : tag(error) === "EnvironmentAuthorizationError" ? "The T3 session does not have permission to move threads." : unknown);
+});
+
+/** Put a project checkout back on its thread's branch. */
+async function restoreBranch(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
+  const { thread } = selectedThread(session, threadId).projection;
+  if (!thread.branch || thread.worktreePath !== null) throw new HelperError("This thread's branch did not change.");
+  if (thread.branch !== params.branch) throw new HelperError(`This thread now belongs on ${thread.branch}. Look at it, then try again.`);
+  const { still, sameBranch } = stayPut(session, threadId);
+  using _here = changeCheckout(session, cwd);
+  await requireBranchPermission(session);
+  const { refName, dirty } = await localCheckout(session, cwd);
+  sameBranch();
+  // The question the user answered was about this branch and these changes.
+  if (refName !== (params.current ?? null)) throw new HelperError(`This checkout is now on ${refName ?? "no branch"}. Check it, then try again.`);
+  if (dirty && params.dirty !== true) throw new HelperError("This checkout now has uncommitted changes. Try again to confirm.");
+  const worker = workerIn(session, cwd);
+  if (worker) {
+    throw new HelperError(worker.id === threadId ? "Wait for this thread's turn to end, or stop it, before restoring its branch."
+      : `"${worker.title}" is working in this checkout. Wait for its turn to end, or stop it, before restoring the branch.`);
+  }
+  const branch = await switchBranch(session, cwd, thread.branch);
+  still();
+  if (branch !== thread.branch) await recordBranch(session, threadId, branch, thread.branch);
+  return { refName: branch };
+}
+
+const updateThread = (session: ConnectedSession, threadId: ThreadId,
+  fields: Partial<Extract<OrchestrationV2Command, { type: "thread.metadata.update" }>>) =>
+  dispatch(session, { type: "thread.metadata.update", commandId: CommandId.make(randomUUID()), threadId, ...fields });
+
+/** Record BRANCH, which is checked out now, as the thread's in place of WAS.  T3 does so for a worktree by itself and may be first. */
+const recordBranch = (session: ConnectedSession, threadId: ThreadId, branch: string, was: string | null, more: { expectedWorktreePath?: string | null } = {}) =>
+  updateThread(session, threadId, { branch, expectedBranch: was, ...more }).catch((error) => {
+    if (!message(error, "").startsWith("T3 rejected")) throw error;
+    return updateThread(session, threadId, { branch, expectedBranch: branch, ...more });
+  });
+
+/** Stock: a prompt sent after the checkout changed branch makes that branch the thread's, unless that changed since START. */
+async function adoptBranch(session: ConnectedSession, threadId: ThreadId, params: Params, start: ReturnType<typeof stayPut>) {
+  start.sameBranch(params.branch ?? undefined);
+  // An earlier prompt, or another client, may have recorded it.
+  if (params.branch == null || knownThread(session, threadId)?.branch === params.branch) return;
+  await recordBranch(session, threadId, stringParam(params, "branch"), start.branch);
+}
+
 async function scheduledTasks(session: ConnectedSession) {
   const snapshot = await runRpc(session, session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.runHead),
     "T3 could not list scheduled tasks. Check the server and session permissions.");
@@ -3666,13 +4030,21 @@ async function handle(method: unknown, params: Params) {
       return runRpc(session, session.client[WS_METHODS.filesystemBrowse]({ partialPath: path }),
         "T3 could not browse this folder. Check the server-side path and filesystem:read scope.");
     }
-    case "project-create":
+    case "thread-move-workspace": {
+      const session = attached();
+      const target = moveTarget(params.target);
+      return relocateThread(session, params, "T3 could not confirm the move. Check the thread's project before retrying.",
+        (threadId) => runRpc(session, session.client[WS_METHODS.threadsMoveWorkspace]({ threadId, target })));
+    }
     case "project-promote": {
       const session = attached();
-      const operation = method === "project-create"
-        ? session.client[WS_METHODS.projectsCreateNew]({ name: stringParam(params, "title").trim() })
-        : session.client[WS_METHODS.projectsCreateFromThread]({ threadId: ThreadId.make(stringParam(params, "threadId")) });
-      const result = await runRpc(session, operation,
+      const { projectId } = await relocateThread(session, params, "T3 could not confirm project creation. Refresh the project list before retrying.",
+        (threadId) => runRpc(session, session.client[WS_METHODS.projectsCreateFromThread]({ threadId })));
+      return { id: projectId };
+    }
+    case "project-create": {
+      const session = attached();
+      const result = await runRpc(session, session.client[WS_METHODS.projectsCreateNew]({ name: stringParam(params, "title").trim() }),
         "T3 could not confirm project creation. Refresh the project list before retrying.");
       return { id: result.projectId, ...("commitError" in result ? { commitError: result.commitError } : {}) };
     }
@@ -3900,45 +4272,27 @@ async function handle(method: unknown, params: Params) {
       const { refs } = await readCheckoutRefs(session, cwd);
       if (method === "draft-list-refs") return refs;
       const refName = stringParam(params, "refName");
-      const ref = refs.find(({ name, isRemote }) => name === refName && !!isRemote === (params.remote === true));
-      if (!ref) throw new HelperError("This branch is no longer listed by T3.");
+      const ref = listedRef(refs, refName, params);
+      const stillThere = () => {
+        if (session.projects.get(project.id)?.workspaceRoot !== cwd) throw new HelperError("This project's folder changed meanwhile. Look at it, then try again.");
+      };
+      stillThere();
       if (params.base === true) return { refName: ref.name };
       const current = params.worktreePath === undefined ? null : stringParam(params, "worktreePath");
-      let reused = null;
-      if (ref.worktreePath) {
-        const claimed = await runRpc(session, session.client[WS_METHODS.vcsListRefs]({
-          cwd: ref.worktreePath, query: ref.name, refKind: "local", limit: 1,
-        })).catch(() => null);
-        if (claimed?.refs.some(({ name, current }) => name === ref.name && current)) reused = ref.worktreePath;
-      }
-      const next = reused ? (workspaceRelativeFilePath(cwd, reused) === null ? reused : null)
-        : ref.isDefault ? null : current;
-      if (params.keepCheckout === true && next !== current &&
-        (!next || !current || normalizeProjectPathForComparison(next) !== normalizeProjectPathForComparison(current))) {
-        throw new HelperError("Remove workspace file mentions before changing checkouts.");
-      }
+      const { next, reused } = await placeRef(session, cwd, ref, current, params.keepCheckout === true);
+      stillThere();
       if (reused) return { refName: ref.name, worktreePath: next };
-      const result = await runRpc(session, session.client[WS_METHODS.vcsSwitchRef]({ cwd: next ?? cwd, refName })).catch((error) => {
-          throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "Switching branches requires source-control:write."
-            : "T3 could not switch to that branch. Check the checkout for changes or another worktree using the branch.");
-        });
-      if (result.refName === null) throw new HelperError("T3 did not report a branch after switching refs.");
-      return { refName: result.refName, worktreePath: next };
+      using _here = changeCheckout(session, next ?? cwd);
+      return await gitWrite(session, next ?? cwd, async () => ({ refName: await switchBranch(session, next ?? cwd, refName), worktreePath: next }));
     }
     case "draft-create-ref": {
       const session = attached();
       const project = requireProject(session, ProjectId.make(stringParam(params, "projectId")));
       if (project.archivedAt != null) throw new HelperError("Unarchive this project before creating a branch.");
       const worktreePath = params.worktreePath === undefined ? undefined : stringParam(params, "worktreePath");
-      const refName = sanitizeNewRefName(stringParam(params, "refName"));
-      if (!refName) throw new HelperError("Enter a name for the new branch.");
-      return runRpc(session, session.client[WS_METHODS.vcsCreateRef]({
-        cwd: worktreePath ?? project.workspaceRoot, refName, switchRef: true,
-      })).catch((error) => {
-        throw new HelperError(tag(error) === "EnvironmentAuthorizationError"
-          ? "Creating a branch requires source-control:write."
-          : "T3 could not create and switch to that branch. Check the ref name and current checkout.");
-      });
+      const cwd = worktreePath ?? project.workspaceRoot;
+      using _here = changeCheckout(session, cwd);
+      return await gitWrite(session, cwd, () => createBranch(session, cwd, stringParam(params, "refName")));
     }
     case "launch-options":
       return launchOptions(attached(), optionalProjectId(params));
@@ -4515,6 +4869,11 @@ async function handle(method: unknown, params: Params) {
     case "git-action":
     case "review-checkout-diff":
     case "checkout-branch":
+    case "restore-branch":
+    case "thread-list-refs":
+    case "thread-switch-ref":
+    case "thread-create-ref":
+    case "workspace-folder":
     case "review-worktree-cleanup": {
       // Resolve this on the owning server. The path from the review menu is an
       // assertion against a stale selection, never the cwd of an arbitrary query.
@@ -4522,24 +4881,33 @@ async function handle(method: unknown, params: Params) {
       const threadId = ThreadId.make(stringParam(params, "threadId"));
       // The shell can already display its cached row while the full thread opens.
       // Only read-only views may wait for that subscription to synchronize.
-      if (method !== "git-action") {
+      if (method === "git-status" || method === "review-checkout-diff" || method === "checkout-branch" ||
+          method === "review-worktree-cleanup" || method === "thread-list-refs") {
         const opening = session.openings.get(threadId);
         if (opening) await opening.initial.promise;
       }
       const cwd = selectedThreadWorkspace(session, threadId);
-      if (cwd !== params.checkout) throw new HelperError("The checkout changed. Reopen Review work.");
+      if (cwd !== params.checkout) throw new HelperError("The checkout changed. Open this again.");
       if (method === "git-status") return checkoutStatus(session, threadId, cwd);
       if (method === "git-action") {
-        const writes = session.gitWrites ??= new Set();
-        const key = normalizeProjectPathForComparison(cwd);
-        if (writes.has(key)) throw new HelperError("A Git action is already in progress in this checkout.");
-        writes.add(key);
-        try { return await runGitAction(session, threadId, cwd, params); }
-        finally { writes.delete(key); }
+        // A pull puts other files in the checkout; the other actions leave them, and may take minutes.
+        using _here = params.action === "pull" ? changeCheckout(session, cwd) : undefined;
+        return await gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
       }
-      if (method === "checkout-branch") {
-        const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }));
-        return { refName: "isRepo" in status && status.isRepo ? status.refName : null };
+      if ((method === "restore-branch" || method === "thread-switch-ref" || method === "thread-create-ref") &&
+          selectedThread(session, threadId).projection.thread.archivedAt !== null) {
+        throw new HelperError("Unarchive this thread before changing its branch.");
+      }
+      if (method === "restore-branch") return gitWrite(session, cwd, () => restoreBranch(session, threadId, cwd, params));
+      if (method === "checkout-branch") return localCheckout(session, cwd);
+      if (method === "workspace-folder") {
+        const { entries } = await runRpc(session, session.client[WS_METHODS.filesystemGetMetadata]({ paths: [cwd] }),
+          "T3 could not check this folder.");
+        return { missing: entries[0]?.kind !== "directory" };
+      }
+      if (method === "thread-list-refs") return (await readCheckoutRefs(session, cwd)).refs;
+      if (method === "thread-switch-ref" || method === "thread-create-ref") {
+        return (method === "thread-switch-ref" ? switchThreadBranch : createThreadBranch)(session, threadId, cwd, params);
       }
       if (method === "review-checkout-diff") {
         // The server picks the base, as for stock's branch changes.
@@ -4908,6 +5276,7 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const { id } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (id !== params.threadId) throw new HelperError("The parent thread is no longer open.");
+      using start = startTurn(session, id);
       const files = Array.isArray(params.files) ? params.files : [];
       let text = typeof params.text === "string" ? params.text : "";
       const paths = Array.isArray(params.mentions) ? [...new Set(params.mentions)] : [];
@@ -4931,11 +5300,14 @@ async function handle(method: unknown, params: Params) {
       // The fork takes its parent's settings; the caller sends those it chose for the side chat.
       const settings = threadSettings.filter((setting) => params[setting] !== undefined)
         .map((setting) => threadSettingCommand(threadId, setting, params[setting]));
-      await dispatch(session, { type: "thread.fork", commandId: CommandId.make(randomUUID()),
-        createdBy: "user", creationSource: "web", sourceThreadId: id, targetThreadId: threadId,
-        sourcePoint: { type: "latest_stable" }, sideChat: true, title: "Side chat" });
+      await claiming(session, attachments, async () => {
+        start.sameBranch();
+        await dispatch(session, { type: "thread.fork", commandId: CommandId.make(randomUUID()),
+          createdBy: "user", creationSource: "web", sourceThreadId: id, targetThreadId: threadId,
+          sourcePoint: { type: "latest_stable" }, sideChat: true, title: "Side chat" });
+      });
       try {
-        for (const setting of settings) await dispatch(session, setting);
+        await claiming(session, attachments, async () => { for (const setting of settings) await dispatch(session, setting); });
         await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
           threadId, messageId: newMessageId(params), text, attachments,
           ...messageContext([...mentions, ...references], attachments),
@@ -5065,6 +5437,11 @@ async function handle(method: unknown, params: Params) {
       await subscribeThread(session, id, undefined, params.keep === true, params.focus !== false);
       return { threadId: id };
     }
+    case "worktree-setup-cancel": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      return runRpc(session, session.client[WS_METHODS.worktreeSetupCancel]({ threadId }), "T3 could not cancel the worktree setup.");
+    }
     case "close": {
       const session = attached();
       const id = ThreadId.make(stringParam(params, "threadId").trim());
@@ -5091,6 +5468,7 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const { id, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      using start = startTurn(session, id);
       const fresh = params.freshContext === true;
       if (fresh && session.freshContext !== true) throw new HelperError("This T3 server cannot start a fresh session.");
       // Stock ChatView.logic: a fresh session neither steers nor restarts; it queues.
@@ -5130,8 +5508,12 @@ async function handle(method: unknown, params: Params) {
         text = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT;
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
-      if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-      return dispatch(session, {
+      await claiming(session, attachments, async () => {
+        if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+        await adoptBranch(session, id, params, start);
+        start.sameBranch(params.branch ?? undefined);
+      });
+      return await dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
         messageId: newMessageId(params),
@@ -5153,13 +5535,22 @@ async function handle(method: unknown, params: Params) {
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       const runId = resumableRun(projection);
       if (runId === undefined || runId !== params.runId) throw new HelperError("This turn can no longer be resumed.");
+      using start = startTurn(session, id);
+      // Stock useComposerResume: it goes on as a new prompt would, on this branch, in the default mode, with the model it shows.
+      const modelSelection = params.modelSelection == null ? projection.thread.modelSelection : decodeModelSelection(params.modelSelection);
+      await adoptBranch(session, id, params, start);
+      if (projection.thread.interactionMode !== "default") {
+        start.sameBranch(params.branch ?? undefined);
+        await dispatch(session, threadSettingCommand(id, "interactionMode", "default"));
+      }
+      start.sameBranch(params.branch ?? undefined);
       const result = await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
-        messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId,
+        messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId, modelSelection,
         // Only a server that cannot continue a turn itself reads the text.
         text: "Continue where you left off.", attachments: [], createdBy: "user", creationSource: "web",
         dispatchMode: { type: "start_immediately" } });
       return queueHeld(projection)
-        ? dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id }) : result;
+        ? await dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id }) : result;
     }
     case "restart-agent": {
       // As the web client's Restart agent session: the next message starts a new process for the same conversation.
@@ -5234,7 +5625,9 @@ async function handle(method: unknown, params: Params) {
       const { id, projection } = detail;
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
       if (method !== "queued-prompts" && detail.rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-      if (method === "start-queued-prompt" || method === "resume-queue") {
+      const starts = method === "start-queued-prompt" || method === "resume-queue";
+      using _start = starts ? startTurn(session, id) : undefined;
+      if (starts) {
         if (resolveActiveThreadRun(projection) !== null || projection.thread.archivedAt !== null) {
           throw new HelperError("Queued prompts can only be started here while the thread is idle and not archived.");
         }
@@ -5242,7 +5635,7 @@ async function handle(method: unknown, params: Params) {
           if (!queueHeld(projection)) {
             throw new HelperError("This T3 thread has no held queue to resume.");
           }
-          return dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id });
+          return await dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id });
         }
       }
       if (method === "promote-queued-prompt" || (method === "queued-prompts" && params.forPromotion === true)) {
@@ -5271,7 +5664,7 @@ async function handle(method: unknown, params: Params) {
         const runId = RunId.make(stringParam(params, "runId"));
         if (!queued.some((run) => run.id === runId)) throw new HelperError("That T3 prompt is no longer queued.");
         const target = { commandId: CommandId.make(randomUUID()), threadId: id, runId };
-        return dispatch(session, method === "start-queued-prompt" ? { ...target, type: "queued-run.start" }
+        return await dispatch(session, method === "start-queued-prompt" ? { ...target, type: "queued-run.start" }
           : { ...target, type: "queued-run.cancel" });
       }
       const messages = new Map(projection.messages.map((message) => [message.id, message]));
@@ -5339,6 +5732,8 @@ async function handle(method: unknown, params: Params) {
       }
       const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
       if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
+      // The turn that asked has ended: this answer starts another.
+      using start = request.responseCapability.type === "message" ? startTurn(session, id) : undefined;
       const answers = new Map<string, string | string[]>();
       const filesByQuestionId = new Map<string, readonly unknown[]>();
       const input = params.answers;
@@ -5361,13 +5756,12 @@ async function handle(method: unknown, params: Params) {
         for (const [questionId, files] of filesByQuestionId) {
           attachments.set(questionId, await uploadDraftFiles(session, files));
         }
+        start?.sameBranch();
       } catch (error) {
-        const signal = rpcSignal(session);
-        await Promise.allSettled([...attachments.values()].flatMap((entries) => entries.map(({ id: attachmentId }) =>
-          Effect.runPromise(session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal }))));
+        await releaseUploads(session, [...attachments.values()].flat().map((attachment) => attachment.id));
         throw error;
       }
-      return dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
+      return await dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
         requestId, answers: Object.fromEntries(answers),
         ...(attachments.size ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
       });

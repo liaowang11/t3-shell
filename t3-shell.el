@@ -36,6 +36,7 @@
 (require 't3-shell-lifecycle)
 (require 't3-shell-requests)
 (require 't3-shell-limit)
+(require 't3-shell-workspace)
 (require 't3-shell-agent)
 (require 't3-shell-sending)
 (require 't3-shell-suggest)
@@ -480,9 +481,14 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
         (pcase (plist-get event :event)
           ("projection"
            (t3-shell--follow-directory)
+           (t3-shell--follow-place session)
+           (t3-shell-workspace-follow session)
            (t3-shell-compose-check-edit)
            (t3-shell-schedule-render session #'t3-shell--refresh))
+          ("worktree-setup" (t3-shell-schedule-render session #'t3-shell-rerender))
           ((or "connection" "thread-deleted" "error")
+           ;; The branch can have changed while this Emacs was away.
+           (setq t3-shell--branch-checked 0)
            (t3-shell--refresh))
           ("provider-banners"
            ;; Their models may have changed too: T3 knows those of some only once it has checked them.
@@ -491,7 +497,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
            ;; And with them the default of a draft whose model nobody chose.
            (when (and (null (t3-shell-session-thread-id session)) (plist-get (t3-shell-session-draft session) :suggested-model))
              (t3-shell--load-draft-defaults session)))
-          ((or "answers-picked" "item-detail" "notices-changed" "shelf-changed") (t3-shell-rerender))
+          ((or "answers-picked" "item-detail" "notices-changed" "shelf-changed" "branch-changed") (t3-shell-rerender))
           ((or "state-changed" "title-changed")
            (t3-shell--rename)
            (t3-shell-rerender)
@@ -604,6 +610,12 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
+    (when-let* ((branch (t3-shell-workspace-branch-block session)))
+      (push (cons "branch" branch) blocks))
+    (when-let* ((setup (t3-shell-workspace-setup-block session)))
+      (push (cons "setup" setup) blocks))
+    (when-let* ((folder (t3-shell-workspace-folder-block session)))
+      (push (cons "folder" folder) blocks))
     (when-let* ((stopped (t3-shell-agent-resume-block session)))
       (push (cons "stopped-turn" stopped) blocks))
     (when-let* ((goal (t3-shell-agent-goal-block session)))
@@ -839,6 +851,21 @@ are substituted when the tooltip shows."
   "The branch the project checkout of this shell's thread is on now, if known.")
 (defvar-local t3-shell--branch-checked 0 "When `t3-shell--branch' was last asked for.")
 
+(defvar-local t3-shell--place nil
+  "The (PROJECT . CHECKOUT) whose branch and models are remembered here.")
+
+(defun t3-shell--follow-place (session)
+  "Forget the branch and models of a checkout that SESSION's thread has left.
+Another client can move the thread, or its project, as well."
+  (when-let* ((thread (t3-shell-session-thread session))
+              (place (cons (alist-get 'projectId thread) (t3-shell--context-workspace session)))
+              ((not (equal place t3-shell--place))))
+    (when t3-shell--place
+      (setq t3-shell--branch nil t3-shell--branch-checked 0)
+      (unless (equal (car place) (car t3-shell--place))
+        (setq t3-shell--launch-options nil t3-shell--options-requested nil)))
+    (setq t3-shell--place place)))
+
 (defun t3-shell--checkout-branch (session)
   "SESSION's current checkout branch, or its recorded branch if not checked."
   (let ((thread (t3-shell-session-thread session)) (buffer (t3-shell-session-buffer session)))
@@ -855,6 +882,7 @@ are substituted when the tooltip shows."
 (defun t3-shell--check-branch ()
   "Ask which branch the project checkout of the thread shown here is on.
 A thread in its own worktree does not share it.  At most every ten seconds."
+  (when t3-shell--session (t3-shell--follow-place t3-shell--session))
   (when-let* ((session t3-shell--session)
               (asked (float-time))
               ((> (- asked t3-shell--branch-checked) 10))
@@ -1428,7 +1456,7 @@ prompt, this saves the edit."
       (when (and (not builtin) bound now (not (equal bound now)))
         (user-error "This draft belongs to a different T3 server than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
-    (when (and (not builtin) t3-shell-lifecycle--changing-ref)
+    (when (and (not builtin) (t3-shell-workspace-changing-p session))
       (user-error "Still changing checkout; message not sent"))
     (when (and (not builtin) t3-shell--destination-loading (null (t3-shell-session-thread-id session)))
       (when (eq t3-shell--destination-loading 'failed)
@@ -1438,6 +1466,8 @@ prompt, this saves the edit."
         ('failed (user-error "Could not load models for the new project; message not sent"))
         ('t (user-error "Still loading models for the new project; send again in a moment"))))
     (unless builtin (t3-shell-requests-check-moved session))
+    ;; Saving the edit of a queued prompt starts no turn.
+    (unless (or builtin t3-shell-compose--editing) (t3-shell-workspace-check-folder session))
     (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing) (not (string-blank-p raw))
                            (null t3-shell-compose--files) (t3-shell-session-thread-id session)
                            (t3-shell--pending-question session)))
@@ -1582,6 +1612,7 @@ redirect."
 (defun t3-shell--dispatch-input (session buffer composition mode)
   "Send COMPOSITION to SESSION's thread, or launch it.
 MODE is nil, \"steer\" or \"queue\"."
+  (when (buffer-live-p buffer) (with-current-buffer buffer (t3-shell--follow-place session)))
   (let ((text (plist-get composition :text))
         (composition (t3-shell-sending-begin session composition)))
         (if (t3-shell-session-thread-id session)
@@ -1593,6 +1624,9 @@ MODE is nil, \"steer\" or \"queue\"."
                            (t3-shell-session-call
                             session "send" `((text . ,text) ,@(and delivery `((mode . ,delivery)))
                                              ,@(and fresh '((freshContext . t)))
+                                             ;; It runs on the branch that is checked out now.
+                                             ,@(when-let* ((change (t3-shell-workspace-branch-change session)))
+                                                 `((branch . ,(cdr change))))
                                              ,@(t3-shell-compose-params composition))
                             (lambda (_result failure)
                               (setq failure (t3-shell-sending-verdict composition failure))
@@ -1972,6 +2006,7 @@ in a sandbox)."
 (defun t3-shell-queue-action (action run-id)
   "Apply ACTION (promote, cancel, start, resume) to queued RUN-ID."
   (t3-shell-lifecycle-check-rewind)
+  (when (member action '("start" "resume")) (t3-shell-workspace-check-folder t3-shell--session))
   (let* ((session t3-shell--session)
          (method (pcase action ("promote" "promote-queued-prompt") ("cancel" "cancel-queued-prompt")
                         ("start" "start-queued-prompt") ("resume" "resume-queue"))))

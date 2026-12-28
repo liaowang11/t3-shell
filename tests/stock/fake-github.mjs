@@ -45,7 +45,7 @@ const node = (pr) => ({
   additions: pr.additions ?? 1, deletions: pr.deletions ?? 0, changedFiles: pr.changedFiles ?? 1,
   author: { __typename: "User", login: pr.author ?? "contributor", avatarUrl: "http://127.0.0.1:9/avatar.png", name: null },
   latestReviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, commits: { nodes: [{ commit: { statusCheckRollup: null } }] },
-  stack: null, stackEntry: null,
+  baseRef: null, statusCheckRollup: null, potentialMergeCommit: null, stack: null, stackEntry: null,
 });
 const pullsOf = (owner, name) => config().pulls?.[`${owner}/${name}`.toLowerCase()];
 

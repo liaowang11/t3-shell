@@ -49,7 +49,12 @@
   picks
   ;; What T3 sent on demand of tool items: item id -> (REVISION GENERATION STATE ITEM),
   ;; see `t3-shell-ui--detail'.
-  details)
+  details
+  ;; What a look at the thread's folder said after a turn failed for want of it:
+  ;; (FAILURE . STATE), see `t3-shell-workspace-missing'.
+  folder
+  ;; What T3 last said of the setup of the thread's new worktree, see `t3-shell-workspace-setup'.
+  setup)
 
 (defvar t3-shell--sessions nil "Live sessions, newest first.")
 
@@ -142,6 +147,7 @@ Thread and connection:
   \"title-changed\"        :title
   \"shelf-changed\"        :shelf
   \"branch-changed\"       :branch in the project checkout
+  \"worktree-setup\"       the setup of its new worktree went on or ended
   \"notices-changed\"      the thread moves, or its background work changed
   \"thread-deleted\"       :message
   \"clean-up\"             the session is closed
@@ -964,6 +970,12 @@ Its thread was deleted."
            (when (equal (alist-get 'event frame) "thread-deleted") (t3-shell--retire-session session))
            (t3-shell--emit (if (equal (alist-get 'event frame) "thread-deleted") "thread-deleted" "error")
                            session (list :message (t3-shell-session-failure session)))))))
+    ("worktree-setup"
+     (dolist (session t3-shell--sessions)
+       (when (and (eq (t3-shell-session-env session) env)
+                  (equal (t3-shell-session-thread-id session) (alist-get 'threadId frame)))
+         (setf (t3-shell-session-setup session) (alist-get 'setup frame))
+         (t3-shell--emit "worktree-setup" session))))
     ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
     ("provider-banners"
      (let ((banners (alist-get 'banners frame)))
@@ -1034,6 +1046,9 @@ Its thread was deleted."
          ;; The stream broke because the connection did; the connection line says so.
          ((not connected)
           (setf (t3-shell-session-reopen-generation session) nil)
+          ;; A setup that still runs is reported again after the reconnect.
+          (when (equal "running" (alist-get 'phase (t3-shell-session-setup session)))
+            (setf (t3-shell-session-setup session) nil))
           (when (t3-shell-session-lost session)
             (setf (t3-shell-session-failure session) nil))))
         (t3-shell--emit "connection" session (list :state (t3-shell-env-state env)))))))
