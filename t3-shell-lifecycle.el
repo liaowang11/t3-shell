@@ -69,7 +69,7 @@
 
 (defun t3-shell-lifecycle--live-session ()
   (let ((session (t3-shell-lifecycle--session)))
-    (unless (t3-shell-session-thread-id session) (user-error "This draft is not a thread yet.  Send its first prompt first"))
+    (t3-shell--require-thread-id session)
     session))
 
 (defvar t3-shell-row-override nil

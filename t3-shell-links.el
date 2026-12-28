@@ -83,7 +83,7 @@ That is the shell or viewport's server if connected, else the first one."
     (or (and session (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
              (t3-shell-session-env session))
         (car (t3-shell-connected-environments))
-        (user-error "%s" (t3-shell--not-connected)))))
+        (t3-shell-not-connected))))
 
 (defun t3-shell-links--prompt-env ()
   "The server to open a prompt link on.
@@ -382,7 +382,7 @@ the next send carries; nothing is sent.  CALLBACK receives (TEXT FAILURE)."
                         (unless (t3-shell-links--input-end-p) (goto-char (point-max)))
                         (point-marker)))))
     (unless (eq (t3-shell-env-state env) 'connected)
-      (user-error "%s" (t3-shell--not-connected env)))
+      (t3-shell-not-connected env))
     (t3-shell-request env "paste-thread-context"
                       `((text . ,(substring-no-properties kill)) ,@(when html `((html . ,html))))
                       (lambda (result failure)
@@ -1024,7 +1024,7 @@ Return the shell buffer."
          (query (t3-shell-links--query (match-string 2 path)))
          (env-id (or (alist-get 'env query) (user-error "The T3 Shell link names no server")))
          (env (or (t3-shell-links--env-by-id env-id)
-                  (user-error "%s" (t3-shell--not-connected env-id)))))
+                  (t3-shell-not-connected env-id))))
     (t3-shell-links--show env thread (alist-get 'message query) t)))
 
 (with-eval-after-load 'ol
@@ -1054,7 +1054,7 @@ Return the shell buffer."
          (env (or (t3-shell-links--env-by-id (bookmark-prop-get bookmark 'environment))
                   (let ((by-url (and url (t3-shell-env-by-url url))))
                     (and by-url (eq 'connected (t3-shell-env-state by-url)) by-url))
-                  (user-error "%s" (t3-shell--not-connected url)))))
+                  (t3-shell-not-connected url))))
     (set-buffer (t3-shell-links--show env (bookmark-prop-get bookmark 'thread)
                                       (bookmark-prop-get bookmark 'message) nil))))
 

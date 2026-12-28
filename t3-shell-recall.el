@@ -135,7 +135,7 @@ Never treat an unsearched or failed target as an empty result."
     (unless searched
       (if omitted
           (user-error "Search unavailable; no T3 target could be searched: %s" (string-join (nreverse omitted) ", "))
-        (user-error "%s" (t3-shell--not-connected))))
+        (t3-shell-not-connected)))
     (let ((coverage (and omitted (format "partial search: searched %s; unavailable: %s"
                                          (string-join (nreverse searched) ", ")
                                          (string-join (nreverse omitted) ", "))))

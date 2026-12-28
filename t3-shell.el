@@ -133,17 +133,6 @@ Neither preset changes an idle submission, request answer or explicit command."
   "Explain how to open a T3 buffer when a command needs one."
   (user-error "Open a T3 shell with M-x t3-shell"))
 
-(defun t3-shell--require-thread-id (session)
-  "Return SESSION's thread ID or explain how to start its unsent draft."
-  (or (t3-shell-session-thread-id session) (user-error "Send the first prompt to start this thread")))
-
-(defun t3-shell--not-connected (&optional server)
-  "Explain how to connect SERVER, a server object, ID or URL."
-  (let ((env (if (stringp server) (t3-shell-env-by-id server) server)))
-    (concat (if server (format "Server %s is not connected" (if env (t3-shell-env-display-label env) server))
-              "No T3 server is connected")
-            ". Run M-x t3-shell-connections")))
-
 (defun t3-shell-current-session ()
   "Current thread or draft in a shell or either viewport."
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)

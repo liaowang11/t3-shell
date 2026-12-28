@@ -830,10 +830,21 @@ A close queued while offline reaches the helper only after replay."
         (cl-pushnew id (gethash env t3-shell--closes-after-reconnect) :test #'equal))))
   (t3-shell--emit "clean-up" session))
 
-(defun t3-shell-not-connected (env)
-  "Signal that ENV cannot take a command now, and say what to do."
-  (user-error (substitute-command-keys "%s is not connected.  \\[t3-shell-connections] shows why and reconnects")
-              (t3-shell-env-label env)))
+(defun t3-shell--require-thread-id (session)
+  "Return SESSION's thread ID or explain how to start its unsent draft."
+  (or (t3-shell-session-thread-id session)
+      (user-error "This draft is not a thread yet.  Send its first prompt first")))
+
+(defun t3-shell--not-connected (&optional server)
+  "Explain how to connect SERVER, an environment, ID or URL, for callbacks."
+  (let ((env (if (stringp server) (t3-shell-env-by-id server) server)))
+    (concat (if server (format "%s is not connected" (if env (t3-shell-env-display-label env) server))
+              "No T3 server is connected")
+            (substitute-command-keys ".  \\[t3-shell-connections] shows why and reconnects"))))
+
+(defun t3-shell-not-connected (&optional server)
+  "Signal that SERVER cannot take a command now, and say what to do."
+  (user-error "%s" (t3-shell--not-connected server)))
 
 (defun t3-shell-thread-call (env thread-id method &optional params callback)
   "Call thread METHOD on ENV for THREAD-ID with PARAMS; no open buffer is needed.
@@ -857,7 +868,7 @@ a message."
 
 (defun t3-shell-session-call (session method &optional params callback)
   "Call thread METHOD for SESSION with PARAMS plus its threadId."
-  (unless (t3-shell-session-thread-id session) (user-error "This draft is not a thread yet.  Send its first prompt first"))
+  (t3-shell--require-thread-id session)
   (let ((env (t3-shell-session-check-server session)))
     (t3-shell-request env method
                       `((threadId . ,(t3-shell-session-thread-id session)) ,@params)

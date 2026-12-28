@@ -405,7 +405,7 @@
   (require 't3-shell-recall)
   (require 't3-shell-links)
   (let ((open "Open a T3 shell with M-x t3-shell")
-        (draft "Send the first prompt to start this thread"))
+        (draft "This draft is not a thread yet.  Send its first prompt first"))
     (t3-ergo-test--without-prompts
       (with-temp-buffer
         (dolist (command '(t3-shell-send-input t3-shell-attach-file t3-shell-stash t3-shell-recall-reader
