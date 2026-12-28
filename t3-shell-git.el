@@ -276,7 +276,8 @@ MESSAGE and DONE of `t3-shell-git--run'."
     (setq t3-shell-git--busy t mode-line-process " Git active…")
     (force-mode-line-update)
     (t3-shell-request
-     env method `(,@target (revision . ,(alist-get 'revision status)) (expectedHead . ,(alist-get 'headSha status)) ,@params)
+     env method `(,@target (revision . ,(alist-get 'revision status))
+                  ,@(when-let* ((head (alist-get 'headSha status))) `((expectedHead . ,head))) ,@params)
      (lambda (result failure)
        (when done (funcall done failure))
        (let ((summary (or failure (funcall describe result))))

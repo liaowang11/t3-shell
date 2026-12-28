@@ -353,6 +353,56 @@
                   (with-current-buffer "*T3 Agent*" (should (string-search "no record" (buffer-string)))))
               (kill-buffer "*T3 Agent*"))))))))
 
+;; T3 stops a workflow only while it runs, so only then is it offered.
+(ert-deftest t3-shell-ergo-details-waiting-workflow-cannot-stop ()
+  (t3-ergo-test--with-shell
+    (setf (t3-shell-session-projection session)
+          '((thread . ((id . "t1") (title . "Ergo")))
+            (subagents . (((id . "a1") (title . "Release") (runId . "r1") (status . "waiting") (origin . "provider_native")
+                           (driver . "claudeAgent") (workflow . ((phases) (agents . (((index . 0)))))))))))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (t3-shell-details)
+      (with-current-buffer "*T3 Details*"
+        (goto-char (point-min))
+        (search-forward "Release")
+        (backward-char)
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (ert-fail "Asked to stop it")))
+                  ((symbol-function 't3-shell-session-call) (lambda (&rest _) (ert-fail "Sent a stop"))))
+          (should-error (call-interactively #'t3-shell-details-stop-agent) :type 'user-error))))))
+
+;; The steps shown are those of the subagent asked for last, in the panel's thread.
+(ert-deftest t3-shell-ergo-details-late-steps-replace-nothing ()
+  (t3-ergo-test--with-shell
+    (setf (t3-shell-session-projection session)
+          '((thread . ((id . "t1") (title . "Ergo")))
+            (subagents . (((id . "a1") (title . "First") (runId . "r1") (status . "running") (origin . "provider_native")
+                           (driver . "antigravity") (childThreadId . "c1"))
+                          ((id . "a2") (title . "Second") (runId . "r1") (status . "running") (origin . "provider_native")
+                           (driver . "antigravity") (childThreadId . "c2"))))))
+    (save-window-excursion
+      (switch-to-buffer shell)
+      (t3-shell-details)
+      (with-current-buffer "*T3 Details*"
+        (let (replies)
+          (cl-letf (((symbol-function 't3-shell-session-call)
+                     (lambda (_s _method params callback) (push (cons (alist-get 'childThreadId params) callback) replies))))
+            (dolist (name '("First" "Second"))
+              (goto-char (point-min))
+              (search-forward name)
+              (backward-char)
+              (t3-shell-details-agent-steps)))
+          (unwind-protect
+              (progn
+                (funcall (alist-get "c2" replies nil nil #'equal) nil nil)
+                (funcall (alist-get "c1" replies nil nil #'equal) nil nil)
+                (with-current-buffer "*T3 Agent*" (should (string-prefix-p "Second" (buffer-string))))
+                (kill-buffer "*T3 Agent*")
+                (setq-local t3-shell-details--session (t3-shell-make-session (t3-shell-session-env session) "t2"))
+                (funcall (alist-get "c2" replies nil nil #'equal) nil nil)
+                (should-not (get-buffer "*T3 Agent*")))
+            (when (get-buffer "*T3 Agent*") (kill-buffer "*T3 Agent*"))))))))
+
 ;; A question card shown in a viewport keeps its option labels as data.
 (ert-deftest t3-shell-ergonomics-answer-digit-works-on-a-viewport-card ()
   (let (chosen)

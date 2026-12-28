@@ -416,7 +416,7 @@ the text under it.
 | `M-RET` | Queue the prompt behind the current run. `C-c C-q` lists the queue. On a queued prompt, `s` starts it if idle or steers the running turn, `e` edits, `M-<up>` and `M-<down>` move it, and `d` asks before removing it. `r` resumes a held queue in order. |
 | `C-c C-c` | Reject the permission at point. Elsewhere, stop the run. |
 | `C-c C-v`, `C-c C-t`, `C-c C-s`, `C-c C-r`, `C-c C-m` | Model, effort, provider option, permissions, interaction mode. The model list follows T3: favorites first, hidden models on request; `M-x t3-shell-toggle-favorite-model` adds or removes a favorite. `C-<tab>` cycles interaction mode. The same keys work on the viewport's view and compose pages. |
-| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text, and turns a pasted T3 thread link or reference into one that brings its context along. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files, threads (here and on linked machines), machines, models and projects; `#` completes the project's pull requests by number or words, the thread's own first; `/` completes commands and skills; `TAB` completes there. `/secret` (or `M-x t3-shell-add-secret`) reads a key or password without showing it: T3 stores it on its server and the prompt only names the file. Paste something that looks like a key and T3 Shell offers the same for it. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
+| `C-c C-f`, `C-c C-y`, `C-c M-p`, `C-c C-d` | Attach a file, paste an image, take and attach a screenshot, remove an attachment. `C-y` also pastes an image when the clipboard holds no text, and turns a pasted T3 thread link or reference into one that brings its context along. On macOS a screenshot needs the Screen Recording permission for Emacs (System Settings, Privacy & Security). `@` completes workspace files, threads (here and on linked machines), machines, models and projects; `#` completes the project's pull requests by number or words, the thread's own first; `/` completes commands and skills; `TAB` completes there. `/secret` (or `M-x t3-shell-add-secret`) reads a key or password without showing it: T3 stores it on its server and the prompt only names the file. Paste something that looks like a key and T3 Shell offers the same for it; no command sends the prompt until the key is stored or you choose to send it as it is. Use `/fork` alone to fork the latest completed response, or `/usage-limits` to open Usage when the selected provider reports limits. Neither runs while editing a queued prompt. |
 | `C-c C-x V` | Dictate into a shell or viewport draft. Repeat to finish or use `C-u C-c C-x V` to cancel. Emacs records with `rec` (sox), `arecord` or `ffmpeg`, whichever it finds, and the thread's T3 server transcribes the recording; the server needs a speech model, which you download in T3 Code under Settings, Voice. On macOS, Emacs needs the Microphone permission. To record another way, set `t3-shell-voice-recorder`. To transcribe on this computer, set `t3-shell-voice-command` to a list of a local program and its arguments that records until EOF and prints the transcript. A recording that the server could not transcribe is kept until you retry or cancel. Dictation never submits. If the draft changes, use `M-x t3-shell-insert-transcript`. |
 | `M-p`, `M-n`, `M-r` | Previous or next prompt of this thread; `M-n` past the newest brings back your unsent draft. `M-r` searches the prompts of all open shells and inserts one at point. When the agent suggests a next prompt, it shows as gray text at the empty prompt and `M-n` takes it. |
 | `C-c M-s` | Stash the prompt and attachments locally, or restore a stash into an empty prompt. An unsent prompt also goes to the stash when its shell or viewport is killed or Emacs exits; the thread says so when you open it again. |
@@ -459,8 +459,9 @@ step and the setup script's last lines, with a button to cancel.
 
 To compare models, write the prompt in a draft and choose **Send this prompt
 to several models** in `C-c .` (`t3-shell-send-to-models`). Each model starts
-its own thread in a new worktree, and the draft stays open. If a thread does
-not start, a message names its model and the prompt comes back.
+its own thread in a new worktree from the last commit of the draft's branch,
+and the draft stays open. If a thread does not start, a message names its model
+and the prompt comes back.
 
 `C-c C-x b` also works in a started thread. It lists the branches of the
 thread's checkout and a new branch. A branch that a worktree already holds
@@ -573,8 +574,8 @@ stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
 request on its page. `C-c ?` lists the keys. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
 feedback, or declines and sends a new message. Files you attach go with your
-answer; with several questions on the card, with the one at point. A file is
-not feedback.
+answer; with several questions on the card, with the one at point. A question that
+takes only its options takes no files. A file is not feedback.
 
 The compose page draws your Markdown as you type it, quoted replies included:
 bold, italics, code, links, headings, lists and quotes look as they do in the

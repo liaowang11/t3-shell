@@ -263,6 +263,7 @@ when following the newest page, or when the shown page cannot be found."
                 (t3-shell-session-history session) (t3-shell-session-status session)
                 (t3-shell-session-title session) (t3-shell-env-label (t3-shell-session-env session))
                 (gethash session t3-shell--child-approval-keys) (t3-shell-session-picks session)
+                (t3-shell-compose-draft-files session)
                 (t3-shell-session-details session) view
                 (t3-shell-ui--fold-settings) (t3-shell-viewport--page-style)))))))
 
@@ -310,6 +311,7 @@ page carries the queue.  Live notices are added at draw time, not cached."
              (view (t3-shell-viewport--shell-view session))
              (picks (t3-shell-session-picks session))
              (details (t3-shell-session-details session))
+             (files (t3-shell-compose-draft-files session))
              (style (t3-shell-viewport--page-style))
              (cached-key (car t3-shell-viewport--pages-cache)))
         (if (and t3-shell-viewport--pages-cache
@@ -322,6 +324,7 @@ page carries the queue.  Live notices are added at draw time, not cached."
                  (equal (nth 6 cached-key) view)
                  (eq (nth 7 cached-key) picks)
                  (eq (nth 8 cached-key) details)
+                 (equal (nth 9 cached-key) files)
                  t3-shell-ui--turn-cache
                  (catch 'stale
                    (maphash (lambda (_id turn)
@@ -331,7 +334,7 @@ page carries the queue.  Live notices are added at draw time, not cached."
                    t))
             (cdr t3-shell-viewport--pages-cache)
           (let ((pages (t3-shell-viewport--compute-pages session)))
-            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view picks details) pages))
+            (setq t3-shell-viewport--pages-cache (cons (list proj hist status folds children style view picks details files) pages))
             pages)))
     (t3-shell-viewport--compute-pages session)))
 
@@ -351,12 +354,18 @@ page carries the queue.  Live notices are added at draw time, not cached."
 
 ;;;; Rendering a page
 
+(defun t3-shell-viewport--question ()
+  "The question at point for `t3-shell-question-override'.
+The shell's point may be on another one."
+  (or t3-shell-question-override (get-text-property (point) 't3-shell-question) 'none))
+
 (defun t3-shell-viewport--in-shell (command shell)
   "A command that runs COMMAND in SHELL, where its session lives."
   (lambda ()
     (interactive)
-    (with-current-buffer shell
-      (save-excursion (call-interactively command)))))
+    (let ((t3-shell-question-override (t3-shell-viewport--question)))
+      (with-current-buffer shell
+        (save-excursion (call-interactively command))))))
 
 (defconst t3-shell-viewport--row-commands
   '(t3-shell-fork-at-point t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread)
@@ -407,8 +416,9 @@ Fold and button commands stay: the view mode remaps them to page-aware ones."
 (defun t3-shell-viewport--in-shell-fn (fn shell)
   "Wrap FN so it executes inside SHELL."
   (lambda (&rest args)
-    (with-current-buffer shell
-      (save-excursion (apply fn args)))))
+    (let ((t3-shell-question-override (t3-shell-viewport--question)))
+      (with-current-buffer shell
+        (save-excursion (apply fn args))))))
 
 (defun t3-shell-viewport--adapt (text shell)
   "TEXT with its request and queue keys acting on SHELL's session."
@@ -1018,7 +1028,8 @@ With mouse EVENT, run the button at the click."
   (let ((action (get-text-property (point) 't3-shell-action)))
     (unless action (user-error "No button here"))
     ;; The shell's point is elsewhere: hand the action the row this button is on.
-    (let ((t3-shell-row-override (t3-shell-row-at-point)))
+    (let ((t3-shell-row-override (t3-shell-row-at-point))
+          (t3-shell-question-override (t3-shell-viewport--question)))
       (with-current-buffer (t3-shell-viewport--live-shell)
         (save-excursion (if (commandp action) (call-interactively action) (funcall action)))))))
 
@@ -1404,9 +1415,22 @@ prompt.  When the send is refused later, take STRING out of SHELL and signal."
 
 (defun t3-shell-viewport-compose-send (&optional mode)
   "Send the compose page's prompt through the shell, independent of key profiles.
-MODE `queue' queues it behind the running turn."
+MODE `queue' queues it behind the running turn.  A lone built-in command such
+as /secret runs here instead, and you stay on the page."
   (interactive (progn (t3-shell-viewport--ensure-compose) nil) t3-shell-viewport-compose-mode)
   (t3-shell-viewport--ensure-compose)
+  (let ((builtin (t3-shell-compose-builtin-at-submit (t3-shell--input) t3-shell-viewport--session)))
+    (if (or (not builtin) (member builtin '("side" "btw"))) (t3-shell-viewport--send-draft mode)
+      (with-current-buffer (t3-shell-viewport--live-shell)
+        (t3-shell-lifecycle-check-rewind)
+        (t3-shell-viewport--check-no-edit (current-buffer)))
+      (t3-shell--set-input "")
+      (t3-shell-compose-run-builtin builtin))))
+
+(defun t3-shell-viewport--send-draft (mode)
+  "Send the compose page's prompt as `t3-shell-viewport-compose-send' does.
+MODE is as there."
+  (t3-shell-compose-check-keys)
   (let ((shell (t3-shell-viewport--live-shell))
         (viewport (current-buffer))
         (string (t3-shell-prompt-text))

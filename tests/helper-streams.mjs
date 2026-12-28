@@ -518,7 +518,9 @@ await scenario("Half an emoji does not make a frame unreadable.", {
     },
   }, async ({ helper }) => {
     await helper.request("open", { threadId: "a", keep: true });
-    const stop = (subagentId) => helper.request("stop-workflow", { threadId: "a", subagentId });
+    const stop = (subagentId, runId = "a-run-1") => helper.request("stop-workflow", { threadId: "a", subagentId, runId });
+    assert.equal((await stop("flow", "a-run-0")).error, "This workflow is no longer running.", "a later run of it goes on");
+    assert.deepEqual(asked, []);
     assert.equal((await stop("flow")).error, undefined);
     assert.deepEqual(asked, [{ threadId: "a", subagentId: "flow" }]);
     assert.equal((await stop("flow")).error, "This workflow has no live provider task.");

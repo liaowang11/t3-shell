@@ -21,6 +21,17 @@
         (should (equal "answer" (alist-get 'itemId (aref (alist-get 'threadReferences params) 0))))
         (should (= 1 (length (alist-get 'threadReferences params))))))))
 
+;; A rewound prompt sends every kind of reference it had, not only its text.
+(ert-deftest t3-shell-protocol-rewind-recalls-pull-requests-and-machines ()
+  (let* ((review '((kind . "review-comment") (contextId . "pr-9") (label . "#9")))
+         (machine '((kind . "environment") (contextId . "box") (label . "Box")))
+         (text (t3-shell-lifecycle-recalled-text
+                "See [#9](t3-context://v1/review-comment/pr-9) on [Box](t3-context://v1/environment/box)"
+                (list review machine '((kind . "mention") (contextId . "f"))) "/widget"))
+         (params (t3-shell-links--references-params (list :string text))))
+    (should (equal '("pr-9" "box") (mapcar (lambda (record) (alist-get 'contextId record))
+                                           (alist-get 'threadReferences params))))))
+
 (ert-deftest t3-shell-protocol-rewind-draft-precedes-single-commit ()
   (with-temp-buffer
     (let ((session (t3-shell-make-session (t3-shell-env--make :url "fixture") "th"))

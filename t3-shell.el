@@ -1501,6 +1501,7 @@ prompt, this saves the edit."
       (pcase (downcase (string-trim-left raw))
         ("/fork" (user-error "Cannot fork now.  Wait for a completed response and answer pending requests"))
         ("/usage-limits" (user-error "No usage limits reported for this provider"))))
+    (unless builtin (t3-shell-compose-check-keys))
     ;; T3 sets no limit to an answer.
     (unless (or builtin (and (not mode) (t3-shell-session-thread-id session) (t3-shell--pending-question session)))
       (t3-shell-compose-check-length))
@@ -1834,28 +1835,41 @@ Return the window that shows it."
   (when-let* ((sent (alist-get 'files (t3-shell-compose-params (list :files files)))))
     `((files . ((,(intern (alist-get 'id question)) . ,sent))))))
 
+(defvar t3-shell-question-override nil
+  "When non-nil, the id of the question the user points at, or `none'.
+The viewport binds it while it runs a card's command in the shell buffer,
+whose point is elsewhere.")
+
 (defun t3-shell--answer-files-question (questions files)
-  "The one of QUESTIONS that FILES go with: the one at point, or ask."
-  (when files
+  "The one of QUESTIONS that FILES go with: the one at point, or ask.
+As in the web client, a question that takes only its options takes no files."
+  (when-let* ((questions (and files (seq-remove #'t3-shell-ui-question-closed-p questions))))
     (or (and (null (cdr questions)) (car questions))
-        (let ((id (get-text-property (point) 't3-shell-question)))
+        (let ((id (or t3-shell-question-override (get-text-property (point) 't3-shell-question))))
           (seq-find (lambda (question) (equal id (alist-get 'id question))) questions))
         (let ((choices (mapcar (lambda (question) (cons (alist-get 'question question) question)) questions)))
           (cdr (assoc (completing-read (format "%s goes with the answer to: " (t3-shell-compose-file-names files)) choices nil t)
                       choices))))))
 
 (defun t3-shell--send-answers (request-id answers &optional files question)
-  "Send ANSWERS to REQUEST-ID, and the staged FILES with the one to QUESTION."
-  (let ((session t3-shell--session) (buffer (current-buffer)))
-    (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers)
-                                                        ,@(and files (t3-shell--answer-files question files)))
-                           (lambda (_result failure)
-                             (if failure (message "T3: %s" failure)
-                               (when files (t3-shell-compose-unstage buffer files))
-                               (setf (t3-shell-session-picks session)
-                                     (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session))))
-                               (t3-shell--emit "question-response" session)
-                               (t3-shell--hint-next-request session request-id))))
+  "Send ANSWERS to REQUEST-ID, and the staged FILES with the one to QUESTION.
+Until T3 has them, the files are in no draft: another send cannot take them."
+  (let* ((session t3-shell--session)
+         (composition (and files question (t3-shell-compose-take-files session files)))
+         (settle (lambda (failure) (when composition (t3-shell-compose-settle-files session composition failure)))))
+    (condition-case err
+        (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers)
+                                                            ,@(and composition (t3-shell--answer-files question files)))
+                               (lambda (_result failure)
+                                 (funcall settle failure)
+                                 (if failure (message "T3: %s" failure)
+                                   (setf (t3-shell-session-picks session)
+                                         (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session))))
+                                   (t3-shell--emit "question-response" session)
+                                   (t3-shell--hint-next-request session request-id))))
+      ((error quit)
+       (unless (plist-get composition :settled) (funcall settle (error-message-string err)))
+       (signal (car err) (cdr err))))
     (goto-char (point-max))))
 
 (defun t3-shell-answer-digit (request-id n)
@@ -1865,7 +1879,8 @@ Return the window that shows it."
     (unless option (user-error "No option %d" n))
     (t3-shell--send-answers request-id
                             `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option))))
-                            t3-shell-compose--files question)))
+                            (t3-shell-compose-draft-files t3-shell--session)
+                            (unless (t3-shell-ui-question-closed-p question) question))))
 
 (defun t3-shell-pick-answer (request-id question-id n)
   "Choose option N of QUESTION-ID on the card of REQUEST-ID, to send later.
@@ -1970,7 +1985,7 @@ an answer you choose: a stray RET must not give it."
 Read those not chosen on its card in the minibuffer.  Staged attachments go
 with the answer to the question at point."
   (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
-         (files t3-shell-compose--files)
+         (files (t3-shell-compose-draft-files t3-shell--session))
          (target (t3-shell--answer-files-question questions files))
          (picks (cdr (assoc request-id (t3-shell-session-picks t3-shell--session))))
          (answers
@@ -1981,6 +1996,8 @@ with the answer to the question at point."
                               questions))))
     (when (and target (not (assq (intern (alist-get 'id target)) answers)))
       (push (cons (intern (alist-get 'id target)) "") answers))
+    (when (and target (seq-difference files (t3-shell-compose-draft-files t3-shell--session) #'eq))
+      (user-error "The attachments changed meanwhile; nothing was sent"))
     (t3-shell--send-answers request-id answers files target)))
 
 (defvar t3-shell--html-render-dirs nil
