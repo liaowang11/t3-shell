@@ -1,21 +1,24 @@
 // What T3 added after v0.1.11, the oldest server T3 Shell supports.  An old server can
 // answer an unknown method by ending every request of the connection, so the helper
-// refuses such a call itself.  `scripts/new-server-methods.mjs OLD NEW` prints a new entry.
+// refuses such a call itself.  `scripts/new-server-methods.mjs OLD NEW` prints a new entry;
+// OLD and NEW must be releases that follow each other, or a server in between is refused too much.
 const ADDED: Readonly<Record<string, readonly string[]>> = {
-  "0.1.14": `agentFeedback.answerRequest command:run.output-submitted command:run.output.submit
-    command:thread.handoff.update command:thread.link-origin.adopt command:thread.tool-overrides.set
+  "0.1.12": `agentFeedback.answerRequest command:run.output-submitted command:run.output.submit
+    peerLinks.names peerLinks.pairClient peerLinks.pairLink peerLinks.subscribeThread
+    peerLinks.threadHistoryPage peerLinks.threadItem provider.mcpSignIn.complete provider.mcpSignIn.start
+    workflows.answer workflows.cancel workflows.counts workflows.deleteDefinition workflows.get
+    workflows.getDefinition workflows.resume workflows.saveDefinition workflows.subscribe
+    workspace.addTaskFolderRepository workspace.approveLayoutCommands workspace.layoutCommands
+    workspace.listFolders workspace.scanFolders workspace.taskFolder`.split(/\s+/),
+  "0.1.13": ["server.getProviderRuntimeModeLimits", "workflows.about"],
+  "0.1.14": `command:thread.handoff.update command:thread.link-origin.adopt command:thread.tool-overrides.set
     command:thread.workspace.move mcpGateway.serverIcons mcpGateway.servers mcpGateway.signIn.complete
-    mcpGateway.signIn.start mcpGateway.signOut peerLinks.names peerLinks.pairClient peerLinks.pairLink
-    peerLinks.subscribeThread peerLinks.threadHistoryPage peerLinks.threadItem provider.mcpSignIn.complete
-    provider.mcpSignIn.start server.getProviderRuntimeModeLimits subscribeHtmlPreviewTheme
-    threadHandoff.adopt threadHandoff.cancel threadHandoff.options threadHandoff.start
-    threads.moveWorkspace tools.agentMcpServers tools.list workflows.about workflows.answer
-    workflows.cancel workflows.counts workflows.deleteDefinition workflows.get workflows.getDefinition
-    workflows.resume workflows.saveDefinition workflows.subscribe workspace.addTaskFolderRepository
-    workspace.approveLayoutCommands workspace.layoutCommands workspace.listFolders workspace.scanFolders
-    workspace.taskFolder`.split(/\s+/),
-  "0.1.17": `command:thread.group.set homeWidgets.applyEdits homeWidgets.delete homeWidgets.subscribe
-    issues.summaries pullRequests.artifacts secrets.storePasted sourceControl.publishHost`.split(/\s+/),
+    mcpGateway.signIn.start mcpGateway.signOut subscribeHtmlPreviewTheme threadHandoff.adopt
+    threadHandoff.cancel threadHandoff.options threadHandoff.start threads.moveWorkspace
+    tools.agentMcpServers tools.list`.split(/\s+/),
+  "0.1.16": ["command:thread.group.set"],
+  "0.1.17": `homeWidgets.applyEdits homeWidgets.delete homeWidgets.subscribe issues.summaries
+    pullRequests.artifacts secrets.storePasted sourceControl.publishHost`.split(/\s+/),
   "0.1.18": "server.getWrappedHistory server.reportClientError server.setTelemetryTier".split(" "),
   "0.1.19": ["guestShare.list"],
 };

@@ -98,8 +98,16 @@ async function scenario(name, projection, body, other) {
     assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1" })).error, undefined);
     assert.deepEqual(commands.map(({ type, manualContinuationOfRunId, text, dispatchMode }) => [type, manualContinuationOfRunId, text, dispatchMode?.type]),
       [["message.dispatch", "r1", "Continue where you left off.", "start_immediately"], ["queue.resume", undefined, undefined, undefined]]);
+    assert.deepEqual(commands[0].modelSelection, thread.modelSelection);
     const mark = change("run.created", run("r3", 3, "running", { manualContinuationOfRunId: "r1" }));
     assert.equal((await shown(mark)).resumableRunId, undefined);
+  });
+  await scenario("A resumed turn goes on like a new prompt: on this branch and in the default mode.", { providerThreads: [provider()],
+    thread: { ...thread, branch: "topic", interactionMode: "plan" }, runs: [run("r1", 1, "interrupted")] },
+  async ({ helper, commands }) => {
+    assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1", branch: "main" })).error, undefined);
+    assert.deepEqual(commands.map(({ type, branch, interactionMode }) => [type, branch ?? interactionMode]),
+      [["thread.metadata.update", "main"], ["thread.interaction-mode.set", "default"], ["message.dispatch", undefined]]);
   });
   for (const [name, projection] of [
     ["A finished turn has nothing to resume.", { runs: [run("r1", 1, "completed")] }],
@@ -188,6 +196,13 @@ await scenario("A queued prompt moves before another or to the end.", {
           [{ instanceId: "codex", cwd: WORKSPACE_ROOT, fresh: true }]);
       }, (frame, reply, fail) => frame.tag === "server.refreshProviders" && (fails ? fail({ _tag: "none" }) : reply({ providers: [] }), true));
   }
+  await scenario("A restart does not stop work that began after the question.", { runs: [run("r1", 1, "running")], providerSessions: [session("s1")],
+    providerThreads: [provider()] }, async ({ helper, commands }) => {
+    assert.match((await helper.request("restart-agent", { threadId: "a" })).error, /started to work/);
+    assert.deepEqual(commands, []);
+    assert.equal((await helper.request("restart-agent", { threadId: "a", busy: true })).error, undefined);
+    assert.equal(commands[0].type, "provider-session.detach");
+  }, (frame, reply) => frame.tag === "server.refreshProviders" && (reply({ providers: [] }), true));
 }
 
 await scenario("A prompt keeps the message id it is sent with.", {}, async ({ helper, commands }) => {

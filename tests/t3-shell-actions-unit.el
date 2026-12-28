@@ -35,6 +35,13 @@
                label)))
     (t3-shell-actions)))
 
+(ert-deftest t3-shell-actions-offer-only-what-the-server-has ()
+  (t3-actions-test--with-shell
+    (let ((offered (lambda () (assoc "Move this thread to another machine" (t3-shell-actions--choices)))))
+      (should (funcall offered))
+      (setf (t3-shell-env-missing-methods env) '("threadHandoff.options"))
+      (should-not (funcall offered)))))
+
 (ert-deftest t3-shell-actions-five-surfaces-keep-existing-keys ()
   (dolist (map (list t3-shell-mode-map t3-shell-sidebar-mode-map t3-shell-projects-mode-map
                      t3-shell-viewport-view-mode-map t3-shell-viewport-compose-mode-map))
