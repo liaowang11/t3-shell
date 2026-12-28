@@ -176,28 +176,73 @@ That is its thread, a side chat draft's parent, or its draft project."
              ,@(when-let* ((strategy (plist-get draft :workspace-strategy)))
                  `((workspaceStrategy . ,strategy))))))))
 
+(defun t3-shell-compose-place (session)
+  "What a draft of SESSION is written for.
+That is its server, its thread or draft project, and the checkout."
+  (let ((env (t3-shell-session-env session)) (thread (t3-shell-session-thread session)))
+    (list (t3-shell-env-url env) (t3-shell-env-id env) (t3-shell-session-env-id session)
+          (t3-shell-compose--scope session) (t3-shell-session-project-id session)
+          (alist-get 'worktreePath thread) (alist-get 'branch thread))))
+
+(defun t3-shell-compose--same-text-p (a b)
+  "Whether the prompts A and B are equal, with what their text stands for."
+  (and (string= a b)
+       (seq-every-p (lambda (property)
+                      (let ((pos 0) (same t))
+                        (while (and same pos (< pos (length a)))
+                          (setq same (equal (get-text-property pos property a) (get-text-property pos property b))
+                                pos (when same
+                                      (min (next-single-property-change pos property a (length a))
+                                           (next-single-property-change pos property b (length b))))))
+                        same))
+                    '(t3-shell-mention t3-shell-mention-cwd t3-shell-links-records t3-shell-pasted-key))))
+
+(defun t3-shell-compose-same-draft (session)
+  "A function telling whether this composer still holds this draft of SESSION.
+Get it before a question or a request, and call it after the answer: the
+draft may have been edited, sent or moved to another place meanwhile."
+  (let ((buffer (current-buffer)) (place (t3-shell-compose-place session))
+        (text (t3-shell-prompt-text)) (files t3-shell-compose--files))
+    (lambda ()
+      (and (buffer-live-p buffer)
+           (with-current-buffer buffer
+             (and (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
+                  (equal place (t3-shell-compose-place session))
+                  (equal files t3-shell-compose--files)
+                  (t3-shell-compose--same-text-p text (t3-shell-prompt-text))))))))
+
 (defun t3-shell-compose--sync-cache-checkout (session)
   "Discard cached paths and commands when SESSION changes checkout."
-  (let* ((thread (t3-shell-session-thread session))
-         (scope (list (t3-shell-compose--scope session)
-                      (alist-get 'worktreePath thread) (alist-get 'branch thread))))
+  (let ((scope (t3-shell-compose-place session)))
     (when (and t3-shell-compose--cache-checkout
                (not (equal scope t3-shell-compose--cache-checkout)))
       (setq t3-shell-compose--file-cache nil t3-shell-compose--commands nil
             t3-shell-compose--item-cache nil))
     (setq t3-shell-compose--cache-checkout scope)))
 
+(defvar t3-shell-compose--deadline nil
+  "When the completion in progress stops waiting for T3, or nil.
+It is 0 once a key ended that completion.")
+
+(defun t3-shell-compose--wait-left ()
+  "Seconds the completion in progress may still wait for T3."
+  (if t3-shell-compose--deadline (max 0 (- t3-shell-compose--deadline (float-time))) t3-shell-completion-timeout))
+
 (defun t3-shell-compose--ask (env method params)
   "Call METHOD with PARAMS on ENV and wait briefly.
 Return nil when that is not possible now."
-  (when (eq (t3-shell-env-state env) 'connected)
+  (when-let* (((eq (t3-shell-env-state env) 'connected))
+              (left (t3-shell-compose--wait-left))
+              ((> left 0)))
     (let ((call (lambda ()
                   (condition-case nil
-                      (t3-shell-request-sync env method params t3-shell-completion-timeout)
+                      (t3-shell-request-sync env method params left)
                     (error nil)))))
       (if non-essential
           (let ((value (while-no-input (list (funcall call)))))
-            (and (consp value) (car value)))
+            (if (consp value) (car value)
+              (when t3-shell-compose--deadline (setq t3-shell-compose--deadline 0))
+              nil))
         (funcall call)))))
 
 (defun t3-shell-compose--call (session method params)
@@ -217,10 +262,12 @@ They are kept for `t3-shell-compose--file-cache-seconds'."
   (or (when-let* ((entry (gethash query t3-shell-compose--file-cache))
                   ((< (- (float-time) (or (nth 3 entry) (float-time))) t3-shell-compose--file-cache-seconds)))
         entry)
-      (when-let* ((result (t3-shell-compose--call session "draft-search-files" `((query . ,query)))))
+      ;; The thread may move while this waits; the answer belongs to the old place.
+      (when-let* ((cache t3-shell-compose--file-cache)
+                  (result (t3-shell-compose--call session "draft-search-files" `((query . ,query)))))
         (puthash query (list (alist-get 'cwd result) (append (alist-get 'paths result) nil)
                              (t3-shell-truthy (alist-get 'truncated result)) (float-time))
-                 t3-shell-compose--file-cache))))
+                 cache))))
 
 ;;;; Threads, machines, models, projects and pull requests
 
@@ -229,12 +276,12 @@ They are kept for `t3-shell-compose--file-cache-seconds'."
 READ returns (KEEP . ITEMS).  With nil KEEP the answer is not final."
   (unless t3-shell-compose--item-cache
     (setq t3-shell-compose--item-cache (make-hash-table :test #'equal)))
-  (let* ((key (cons kind query))
-         (entry (gethash key t3-shell-compose--item-cache)))
+  (let* ((key (cons kind query)) (cache t3-shell-compose--item-cache)
+         (entry (gethash key cache)))
     (if (and entry (< (- (float-time) (car entry)) t3-shell-compose--file-cache-seconds))
         (cdr entry)
       (pcase-let ((`(,keep . ,items) (funcall read)))
-        (when keep (puthash key (cons (float-time) items) t3-shell-compose--item-cache))
+        (when keep (puthash key (cons (float-time) items) cache))
         items))))
 
 (defun t3-shell-compose--mention-items (session query)
@@ -254,17 +301,18 @@ READ returns (KEEP . ITEMS).  With nil KEEP the answer is not final."
                        `(,@(when-let* ((id (or (t3-shell-session-thread-id session)
                                                (plist-get (t3-shell-session-draft session) :side-parent))))
                              `((threadId . ,id)))
-                         (query . ,query) (machines . ,(vconcat machines))))))
-         (cons result
-               (append (alist-get 'items result)
-                       ;; The threads of a linked machine come from its own server, when it is connected.
-                       (cl-loop for link in (alist-get 'linked result)
-                                for other = (t3-shell-env-by-id (alist-get 'environmentId link))
-                                when other append
-                                (alist-get 'items (t3-shell-compose--ask
-                                                   other "composer-linked-threads"
-                                                   `((query . ,query) (home . ,(t3-shell-env-id env))
-                                                     (machine . ,(alist-get 'label link)))))))))))))
+                         (query . ,query) (machines . ,(vconcat machines)))))
+              ;; The threads of a linked machine come from its own server, when it is connected.
+              (linked (cl-loop for link in (alist-get 'linked result)
+                               for other = (t3-shell-env-by-id (alist-get 'environmentId link))
+                               when other append
+                               (alist-get 'items (t3-shell-compose--ask
+                                                  other "composer-linked-threads"
+                                                  `((query . ,query) (home . ,(t3-shell-env-id env))
+                                                    (machine . ,(alist-get 'label link))))))))
+         ;; Without time left, a machine may be missing.
+         (cons (and result (> (t3-shell-compose--wait-left) 0))
+               (append (alist-get 'items result) linked)))))))
 
 (defun t3-shell-compose--pull-request-items (session query)
   "Pull requests of SESSION's project that T3 matches to QUERY."
@@ -310,9 +358,11 @@ They are cached per provider and checkout."
     (when instance
       (if (equal instance (car t3-shell-compose--commands))
           (cdr t3-shell-compose--commands)
-        (when-let* ((result (t3-shell-compose--call session "composer-commands" `((instanceId . ,instance)))))
+        (when-let* ((place t3-shell-compose--cache-checkout)
+                    (result (t3-shell-compose--call session "composer-commands" `((instanceId . ,instance)))))
           ;; Keep asking while the provider is still discovering its commands.
-          (unless (t3-shell-truthy (alist-get 'pending result))
+          (unless (or (t3-shell-truthy (alist-get 'pending result))
+                      (not (equal place (t3-shell-compose-place session))))
             (setq t3-shell-compose--commands (cons instance result)))
           result)))))
 
@@ -368,10 +418,22 @@ They are cached per provider and checkout."
           ('slash (t3-shell-compose--slash-capf session start))
           ('skill (t3-shell-compose--skill-capf session start)))))))
 
+(defun t3-shell-compose--completed-p (session start)
+  "A function telling whether a completion for SESSION still ends where it began.
+Call it with the text that completion put at START.  The prompt may have been
+replaced or have moved to another place since."
+  (let ((buffer (current-buffer)) (place (t3-shell-compose-place session)))
+    (lambda (text)
+      (and (eq buffer (current-buffer))
+           (equal place (t3-shell-compose-place session))
+           (<= t3-shell--input-start start (+ start (length text)) (point-max))
+           (equal text (buffer-substring-no-properties start (+ start (length text))))))))
+
 (defun t3-shell-compose--server-table (matches)
   "A completion table of what MATCHES returns for a string, unfiltered.
-T3 already matched the string, fuzzily, so every match is listed as is."
-  (let (offered)
+T3 already matched the string, fuzzily, so every match is listed as is.
+MATCHES waits no longer than `t3-shell-completion-timeout' in all."
+  (let (offered asked late)
     (lambda (string pred action)
       (cond
        ((eq action 'metadata)
@@ -381,7 +443,14 @@ T3 already matched the string, fuzzily, so every match is listed as is."
        ;; for that name, and might not find it.
        ((and (eq action 'lambda) (member string offered)) t)
        ((and (null action) (equal (list string) offered)) t)
-       (t (let ((all (funcall matches string)))
+       (t (let ((all (if (and late (equal string asked) (< (- (float-time) late) t3-shell-completion-timeout))
+                         ;; One key looks here several times: wait once.
+                         offered
+                       (let ((t3-shell-compose--deadline (+ (float-time) t3-shell-completion-timeout)))
+                         (prog1 (funcall matches string)
+                           (setq asked string
+                                 late (and (> t3-shell-compose--deadline 0) (<= t3-shell-compose--deadline (float-time))
+                                           (float-time))))))))
             (setq offered all)
             (pcase action
               ('t (if pred (seq-filter pred all) (copy-sequence all)))
@@ -393,6 +462,7 @@ T3 already matched the string, fuzzily, so every match is listed as is."
   "Complete the @ word at START for SESSION: files, and what else T3 can name.
 Files come first in a word that looks like a path, the others otherwise."
   (let* ((buffer (current-buffer))
+         (completed (t3-shell-compose--completed-p session start))
          (labelled nil)
          (matches (lambda (string)
                     (with-current-buffer buffer
@@ -411,16 +481,16 @@ Files come first in a word that looks like a path, the others otherwise."
                             ('nil 'file) ("project" 'folder) (_ 'reference)))
           :exit-function
           (lambda (name status)
-            (when (memq status '(finished exact sole))
+            (when (and (memq status '(finished exact sole)) (funcall completed (concat "@" name)))
               (let ((item (cdr (assoc name labelled))) (end (+ start 1 (length name))))
                 (cond ((not item) (t3-shell-compose--mark-mention session start name (eq status 'exact)))
-                      ((and (not (eq status 'exact)) (<= end (point-max)))
-                       (t3-shell-compose--insert-item start end item)))))))))
+                      ((not (eq status 'exact)) (t3-shell-compose--insert-item start end item)))))))))
 
 (defun t3-shell-compose--pull-request-capf (session start)
   "Complete the # word at START with the pull requests of SESSION's project."
   (when (t3-shell-compose--scope session)
     (let* ((buffer (current-buffer))
+           (completed (t3-shell-compose--completed-p session start))
            (labelled nil)
            (matches (lambda (string)
                       (with-current-buffer buffer
@@ -434,7 +504,7 @@ Files come first in a word that looks like a path, the others otherwise."
             :exit-function
             (lambda (name status)
               (let ((item (cdr (assoc name labelled))) (end (+ start (length name))))
-                (when (and item (memq status '(finished sole)) (<= end (point-max)))
+                (when (and item (memq status '(finished sole)) (funcall completed name))
                   (t3-shell-compose--insert-item start end item))))))))
 
 (defun t3-shell-compose--mark-mention (session start path &optional open)
@@ -526,7 +596,8 @@ T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
                           :test #'equal :from-end t)))
 
 (defun t3-shell-compose--slash-capf (session start)
-  (let* ((entries (t3-shell-compose--slash-entries session start)))
+  (let* ((completed (t3-shell-compose--completed-p session start))
+         (entries (t3-shell-compose--slash-entries session start)))
     (list (1+ start) (point) (mapcar #'car entries)
           :exclusive 'no
           :annotation-function
@@ -538,7 +609,7 @@ T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
           :exit-function
           (lambda (name status)
             ;; `exact' says that a longer name begins with this one.
-            (when (memq status '(finished sole))
+            (when (and (memq status '(finished sole)) (funcall completed (concat "/" name)))
               (let ((entry (assoc name entries)) (end (+ start 1 (length name))))
                 (pcase (nth 2 entry)
                   ('skill (t3-shell-compose--replace-token start end (concat "$" name " ")))
@@ -555,7 +626,8 @@ T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
                   (_ (t3-shell-compose--replace-token start end (concat "/" name " "))))))))))
 
 (defun t3-shell-compose--skill-capf (session start)
-  (let ((skills (alist-get 'skills (t3-shell-compose--provider-commands session))))
+  (let ((completed (t3-shell-compose--completed-p session start))
+        (skills (alist-get 'skills (t3-shell-compose--provider-commands session))))
     (list (1+ start) (point) (mapcar (lambda (s) (alist-get 'name s)) skills)
           :exclusive 'no
           :annotation-function
@@ -565,17 +637,17 @@ T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
               (concat "  " (propertize description 'face 'completions-annotations))))
           :exit-function
           (lambda (name status)
-            (when (memq status '(finished sole))
+            (when (and (memq status '(finished sole)) (funcall completed (concat "$" name)))
               (t3-shell-compose--replace-token start (+ start 1 (length name)) (concat "$" name " ")))))))
 
 (defun t3-shell-compose--replace-token (start end replacement)
-  (when (<= end (point-max))
-    (delete-region start end)
-    (goto-char start)
-    (insert (if (string-empty-p replacement) replacement
-              (propertize replacement 'face 't3-shell-command-token 'font-lock-face 't3-shell-command-token)))
-    ;; Avoid a double space when the replacement ends in one.
-    (when (and (string-suffix-p " " replacement) (eq (char-after) ?\s)) (delete-char 1))))
+  "Put REPLACEMENT in place of the completed text from START to END."
+  (delete-region start end)
+  (goto-char start)
+  (insert (if (string-empty-p replacement) replacement
+            (propertize replacement 'face 't3-shell-command-token 'font-lock-face 't3-shell-command-token)))
+  ;; Avoid a double space when the replacement ends in one.
+  (when (and (string-suffix-p " " replacement) (eq (char-after) ?\s)) (delete-char 1)))
 
 (defun t3-shell-compose-run-builtin (name)
   "Run built-in slash command NAME on the current thread or draft."
@@ -731,12 +803,14 @@ Offer to attach it as a text file, which leaves room to say what it is."
       (let ((problem (format "The prompt is %s characters over T3's limit of 120,000"
                              (replace-regexp-in-string "\\([0-9]\\)\\(\\(?:[0-9]\\{3\\}\\)+\\)\\'" "\\1,\\2" (number-to-string excess)))))
         (unless (and (not t3-shell-compose--editing)
-                     (y-or-n-p (concat problem ".  Attach its text as a file? ")))
+                     (let ((same (t3-shell-compose-same-draft (t3-shell-current-session))))
+                       (prog1 (y-or-n-p (concat problem ".  Attach its text as a file? "))
+                         (unless (funcall same) (user-error "The draft changed meanwhile; nothing was attached or sent")))))
           (user-error "%s; not sent" problem))
         (let ((file (t3-shell-compose--temp-file ".txt" "prompt-")) (coding-system-for-write 'utf-8-unix))
-          (write-region text nil file nil 'silent)
-          (delete-region t3-shell--input-start (point-max))
+          (write-region (substring-no-properties (t3-shell-prompt-text)) nil file nil 'silent)
           (t3-shell-compose--stage file t)
+          (save-restriction (widen) (delete-region t3-shell--input-start (point-max)))
           (user-error "Attached the prompt as %s.  Say what to do with it, then send" (file-name-nondirectory file)))))))
 
 (defun t3-shell-paste-image ()
