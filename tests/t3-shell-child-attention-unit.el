@@ -96,7 +96,7 @@
     (should-not (string-search "Which one?" (buffer-string))) ; no form borrowed from another server
     (let ((view (t3-shell-viewport-compose)))
       (with-current-buffer view
-        (insert "viewport draft")
+        (should (equal "parent draft" (buffer-string)))
         (should (string-search "Question: Review @ Worker (https://beta.invalid)" (t3-shell-viewport--header-line)))
         (cl-letf (((symbol-function 'completing-read)
                    (lambda (prompt table &rest _)
@@ -106,8 +106,7 @@
                        choice))))
           (call-interactively (key-binding (kbd "C-c .")))))
       (should (eq sb (t3-shell-buffer-session (window-buffer (selected-window)))))
-      (should (equal "viewport draft" (with-current-buffer view (buffer-string))))
-      (should (equal "parent draft" (with-current-buffer shell (t3-shell--input))))
+      (should (equal "parent draft" (with-current-buffer view (buffer-string))))
       (with-current-buffer (window-buffer (selected-window))
         (should (string-search "Answer goes to: Review @ Worker (https://beta.invalid)\n" (buffer-string)))
         (should-not calls)

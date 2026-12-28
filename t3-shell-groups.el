@@ -100,7 +100,7 @@ same way they are done."
                                           ((seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
                                            "Snooze group")))))
            (name (alist-get 'name group))
-           (choice (t3-shell-read-choice (format "%s (%d threads): " name (length targets)) choices))
+           (choice (t3-shell-read-choice "Group action: " choices))
            (rename (and (equal choice "Rename group") (t3-shell-sidebar--group-name name)))
            (until (and (equal choice "Snooze group") (t3-shell-sidebar--read-wake (caar targets))))
            (affected (pcase choice
@@ -110,8 +110,7 @@ same way they are done."
            ;; An explicit group action leaves unrelated marks and their scope alone.
            (t3-shell-sidebar--menu-entry (car targets)))
       (when (and (equal choice "Ungroup threads")
-                 (not (y-or-n-p (format "Ungroup the %d threads of “%s” across connected servers? "
-                                        (length affected) name))))
+                 (not (y-or-n-p (format "Ungroup the %d threads of “%s”? " (length affected) name))))
         (user-error "Group unchanged"))
       (unless (equal hosts (mapcar (lambda (e) (t3-shell-env-id (car e))) targets))
         (user-error "A target server changed. Reopen the group"))

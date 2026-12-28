@@ -147,7 +147,7 @@ With a prefix argument (MANUAL), enter a URL instead of choosing a preview."
                                           ,@(when project `((projectId . ,project)))) 20)))
          (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'name row) (alist-get 'url row))
                                               (alist-get 'url row))) rows))
-         (choice (and choices (t3-shell-read-choice (format "Preview on %s: " (t3-shell-env-label env))
+         (choice (and choices (t3-shell-read-choice "Preview: "
                                                      (append (mapcar #'car choices) '("Enter URL…")))))
          (url (or (cdr (assoc choice choices)) (read-string "Preview URL: "))))
     (browse-url-default-browser (t3-shell-tools--preview-url session url))))

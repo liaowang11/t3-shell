@@ -273,7 +273,7 @@ A signal from SUBMIT leaves the text as it was.  Return the buffer."
                (buffer (current-buffer)) (tick (buffer-chars-modified-tick))
                (env (t3-shell-dashboard-host))
                (value (t3-shell-dashboard--json)))
-    (unless (yes-or-no-p (format "Save the displayed %s on %s? " title (t3-shell-env-display-label env t)))
+    (unless (yes-or-no-p (format "Save %s? " title))
       (user-error "Not saved"))
     (unless (and (= tick (buffer-chars-modified-tick)) (eq env (t3-shell-dashboard-host)))
       (user-error "The editor changed. Review it again"))

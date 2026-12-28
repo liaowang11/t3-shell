@@ -25,7 +25,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 | Workflow | Checks | Behavior and limits |
 | --- | --- | --- |
-| Inbox, named groups and Working | Sidebar ERT, helper fixture | Groups sync when enabled on T3. Group actions can span hosts; Ungroup asks first. Switch to separate Needs input and Completed sections with `V`. |
+| Inbox, named groups and Working | Sidebar ERT, helper fixture | Pinned threads come first. Snoozed and Settled start folded. Jump by key restores a side window it borrowed. Groups sync when enabled on T3. Group actions can span hosts. Ungroup asks first. Switch to separate Needs input and Completed sections with `V`. |
 | Settled and project counts | Sidebar and projects ERT, `shell-projects` | Counts include unloaded history. Settled combines hosts by settlement time and pages by parent, first ten and then 25 at a time. |
 | Child rows and subagents | Sidebar and child attention ERT, `shell-subagent-attention`, `shell-delegated-attention` | Children start hidden. `TAB` toggles one family. The details panel can inspect children on their own hosts and stop an individual running agent. |
 | Thread details and usage | Shell and usage ERT, helper fixture | `C-c C-i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
@@ -37,9 +37,9 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 | Usage limit | Limit ERT, `shell-limit` | A card shows the reset time and resumes or snoozes the thread. |
 | Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
-| Launch defaults and project list | `shell-server-config` | A draft starts with the server's model and access defaults. |
+| Launch defaults and project list | Destination ERT, `shell-server-config`, `shell-lifecycle-branches` | A draft follows T3's model, access, checkout and origin defaults. An explicit project checkout overrides a worktree default. A branch change finishes before the first send. |
 | Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |
-| Reading in the viewport | Viewport ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. |
+| Reading in the viewport | Viewport and kept-draft ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. Steers stay with their turn. Switching editors keeps the whole prompt, attachments and hidden draft. A refused follow-up leaves the shell draft intact. |
 | Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Emacs-only. Desktop notifications were not sent in a test. |
 
 ## Shell buffer (M2)

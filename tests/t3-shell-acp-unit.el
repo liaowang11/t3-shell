@@ -106,7 +106,7 @@
     (should-error (t3-shell-acp-sessions t) :type 'user-error)))
 
 (ert-deftest t3-shell-acp-target-is-the-shell-project-else-read-with-the-context-default ()
-  "From a shell with a project, that project; elsewhere the server (the context one offered) and a project."
+  "From a shell with a project, that project; elsewhere one from the list of every server's."
   (let ((one (t3-shell-env--make :url "u1" :name "One" :id "one" :state 'connected))
         (two (t3-shell-env--make :url "u2" :name "Two" :id "two" :state 'connected)))
     (cl-letf (((symbol-function 't3-shell-recall--current-project) (lambda () (cons two "p2")))
@@ -115,16 +115,19 @@
       (let ((target (t3-shell-acp--read-target)))
         (should (eq two (car target)))
         (should (equal "p2" (alist-get 'id (cdr target))))))
-    (let (default read-on)
+    (let (asked)
       (cl-letf (((symbol-function 't3-shell-recall--current-project) #'ignore)
-                ((symbol-function 't3-shell-read-environment)
-                 (lambda (_prompt _connected _envs preset &rest _) (setq default preset) one))
-                ((symbol-function 't3-shell-read-project) (lambda (env &rest _) (setq read-on env) '((id . "p1")))))
+                ((symbol-function 't3-shell-checkouts) (lambda (&optional _) (list (cons one "p1") (cons two "p2"))))
+                ((symbol-function 't3-shell-project) (lambda (_env id) `((id . ,id) (title . ,(concat "Project " id)))))
+                ((symbol-function 'completing-read)
+                 (lambda (prompt table &rest _)
+                   (push prompt asked)
+                   (car (all-completions "Project p2" table)))))
         (with-temp-buffer
-          (setq-local t3-shell-context-environment-function (lambda () two))
-          (should (equal (cons one '((id . "p1"))) (t3-shell-acp--read-target))))
-        (should (eq two default))
-        (should (eq one read-on))))))
+          (let ((target (t3-shell-acp--read-target)))
+            (should (eq two (car target)))
+            (should (equal "p2" (alist-get 'id (cdr target))))))
+        (should (equal '("ACP sessions in: ") asked))))))
 
 (ert-deftest t3-shell-acp-declined-delete-is-cancelled ()
   (cl-letf (((symbol-function 't3-shell-acp--read-target) (lambda () (cons 'env '((id . "p1")))))

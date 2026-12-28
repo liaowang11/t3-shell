@@ -90,7 +90,7 @@ Nothing is changed when the menu opens. Return on the default closes it."
                  (t3-shell-string host) (equal (t3-shell-session-env-id session) host) thread)
       (user-error "Reconnect to the thread's own server and reopen it to review"))
     (let ((choice (cdr (assoc (completing-read
-                               (format "Review work · %s\nGit merging is separate; settle/archive organize the conversation.\nAction: " title)
+                               "Review work: "
                                choices nil t nil nil (caar choices))
                               choices))))
       (unless (or (eq choice 'close) (null choice))

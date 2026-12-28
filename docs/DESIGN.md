@@ -93,10 +93,10 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 - **New sessions are T3 drafts:** a new shell has no T3 thread until the first submit, which
   launches the thread with the header's launch options (project/worktree/branch, model, modes,
   attachments). This keeps T3's "drafts stay local until launch" rule with agent-shell's flow.
-- **Picker (`prompt`):** New thread / New thread in a new worktree… / New thread in another
-  project… / New scratch thread (no project) / Switch to a shell buffer… / Show archived threads…,
-  then threads of this project as aligned columns (title, shelf, status,
-  model, age). Backed by T3 thread search and paged older settled threads.
+- **Picker (`prompt`).** `New thread` and `Switch to a shell buffer…` come first, then the
+  project's threads and `Show archived threads…`. In a new draft, `C-c C-x t` selects a
+  project on any server or a scratch workspace. `C-c C-x b` selects a checkout, a
+  branch or a new worktree.
 - **Commands:** fork (`t3-shell-fork`, `-fork-at-point` at a completed response), side chat,
   merge back, rename, regenerate title, archive/unarchive, delete (with orphaned-worktree prompt),
   rewind, export plan, open checkpoint patch, copy thread link / reference.

@@ -88,8 +88,7 @@
                (with-current-buffer shell
                  (not (or t3-shell-compose--editing t3-shell-compose--opening-edit
                           t3-shell-lifecycle--rewind-pending t3-shell-compose--fresh
-                          (and (not (t3-shell-session-thread-id session)) (> t3-shell-compose--sending 0))
-                          (and viewport (or t3-shell-compose--files (not (string-blank-p (t3-shell--input)))))))))
+                          (and (not (t3-shell-session-thread-id session)) (> t3-shell-compose--sending 0))))))
       (if-let* ((busy (with-current-buffer shell (t3-shell--busy-key-actions))))
           (list (list "Steer running turn now" send (if (eq 'steer (car busy)) primary alt))
                 (list "Queue prompt after this turn" queue (if (eq 'queue (car busy)) primary alt)))
@@ -175,7 +174,7 @@ Commands at point are offered only in the shell, where point is on a row."
          '(("Copy this thread's link" t3-shell-links-copy-thread-link)))
       (when (and (not (plist-get draft :side-parent)) (plist-get draft :project-id))
         (append '(("Change this draft's checkout: branch or new worktree" t3-shell-set-checkout))
-                (unless (equal "worktree" (alist-get 'type (plist-get draft :workspace-strategy)))
+                (unless (equal "worktree" (alist-get 'type (t3-shell-lifecycle-draft-strategy s)))
                   '(("Create a branch for this draft" t3-shell-create-branch))))))))
 
 (defun t3-shell-actions--shell-only-choices (s)
@@ -409,13 +408,11 @@ A prefix argument is passed on to the chosen command; for example,
   (interactive)
   (let* ((buffer (current-buffer)) (target (t3-shell-actions--target))
          (choices (t3-shell-actions--choices))
-         (session (t3-shell-actions--session))
          ;; Do not send a different draft that arrived during completion.
          ;; Check only the composer, not streamed changes to the transcript.
          (draft (when (seq-some #'caddr choices)
                   (cons (t3-shell-prompt-text)
                         (copy-tree t3-shell-compose--files))))
-         (prompt (if session (format "T3 Actions (%s): " (t3-shell--destination-label session)) "T3 Actions: "))
          (table (t3-shell-actions--table
                  choices
                  (lambda (item)
@@ -423,7 +420,7 @@ A prefix argument is passed on to the chosen command; for example,
                           (key (and action (buffer-live-p buffer) (with-current-buffer buffer
                                              (t3-shell-actions--key (or (nth 2 action) (cadr action)))))))
                      (if key (concat "  " (key-description key)) "")))))
-         (selected (assoc (completing-read prompt table nil t) choices)))
+         (selected (assoc (completing-read "T3 Actions: " table nil t) choices)))
     (when selected
       (unless (and (eq (current-buffer) buffer) (equal target (t3-shell-actions--target))
                    (member selected (t3-shell-actions--choices))

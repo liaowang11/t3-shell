@@ -253,8 +253,8 @@ A nil STATE means that the last one still holds."
   (t3-shell-dashboard-ensure "a T3 settings view" 't3-shell-settings-mode)
   (let* ((provider (t3-shell-settings--provider)) (name (alist-get 'displayName provider)))
     (unless (t3-shell-truthy (alist-get 'canSignOut provider)) (user-error "%s has no sign-out here" name))
-    (unless (y-or-n-p (format "Sign out of %s on %s for all clients?  Its running agents stop; threads are kept. "
-                              name (t3-shell-env-display-label (t3-shell-dashboard-host) t)))
+    (unless (y-or-n-p (format "Sign out of %s for all clients?  Its running agents stop; threads are kept. "
+                              name))
       (user-error "Cancelled"))
     (t3-shell-settings--auth (alist-get 'instanceId provider) "logout" nil
                              (lambda (_)
@@ -390,9 +390,8 @@ On an MCP server or provider that needs a sign-in, sign in."
     (when t3-shell-settings--saving (user-error "Wait for the previous change"))
     (let ((new (if id (if (t3-shell-truthy old) :false t) (t3-shell-settings--read row))))
       (when (equal (t3-shell-settings--value old) (t3-shell-settings--value new)) (user-error "No change"))
-      (unless (y-or-n-p (format "Change %s on %s from %s to %s for all clients? "
+      (unless (y-or-n-p (format "Change %s from %s to %s for all clients? "
                                    (if id (format "provider %s" id) (alist-get 'label row))
-                                   (t3-shell-env-display-label env t)
                                    (t3-shell-settings--value old) (t3-shell-settings--value new)))
         (user-error "Cancelled"))
       (unless (and (eq env (t3-shell-dashboard-host)) (eq row (get-text-property (point) 't3-shell-setting)))

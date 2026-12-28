@@ -80,6 +80,7 @@
 (declare-function t3-shell-sidebar-jump-by-key "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-dispatch "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-new "t3-shell-sidebar")
+(declare-function t3-shell-projects-new-thread "t3-shell-projects")
 (declare-function t3-shell-sidebar-search "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-filter "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-undo "t3-shell-sidebar")
@@ -803,11 +804,6 @@ are substituted when the tooltip shows."
                   (or (t3-shell--workspace-label session) (t3-shell--context-workspace session)
                       "checkout unknown")))))
 
-(defun t3-shell--destination-label (session)
-  "Describe SESSION's destination without consulting the editor directory."
-  (string-join (append (t3-shell--destination-place session) (list (t3-shell--one-line (t3-shell-session-title session))))
-               " · "))
-
 (defun t3-shell--movable-draft-p (session)
   "Non-nil when SESSION is an unsent draft whose destination may still change."
   (and (null (t3-shell-session-thread-id session))
@@ -1272,6 +1268,8 @@ prompt, this saves the edit."
       (when (and (not builtin) bound now (not (equal bound now)))
         (user-error "This draft belongs to a different T3 environment than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
+    (when (and (not builtin) t3-shell-lifecycle--changing-ref)
+      (user-error "Still changing checkout; message not sent"))
     (when (and (not builtin) t3-shell--destination-loading (null (t3-shell-session-thread-id session)))
       (when (eq t3-shell--destination-loading 'failed)
         (setq t3-shell--destination-loading t)
@@ -1466,7 +1464,7 @@ At an empty prompt, take the suggested next prompt shown there."
                    ,@(when-let* ((r (plist-get draft :runtime-mode))) `((runtimeMode . ,r)))
                    ,@(when-let* ((i (plist-get draft :interaction-mode))) `((interactionMode . ,i)))
                    ,@(when-let* ((g (plist-get draft :group))) `((group . ,g)))
-                   ,@(when-let* ((w (plist-get draft :workspace-strategy))) `((workspaceStrategy . ,w)))
+                   ,@(when-let* ((w (t3-shell-lifecycle-draft-strategy session))) `((workspaceStrategy . ,w)))
                    ,@(when-let* ((u (plist-get draft :pull-request-url))) `((pullRequestUrl . ,u))))))
     (setf (t3-shell-session-failure session) nil)
     (funcall
@@ -2346,9 +2344,20 @@ and says when DRAFT's directory is in no project."
   "(ENV . PROJECT-ID), with nil for T3's scratch project."
   (cons env (unless (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project-id))) project-id)))
 
-(defun t3-shell--session-checkout ()
-  "(ENV . PROJECT-ID) of this shell or viewport, or nil elsewhere."
+(defun t3-shell--project-session (&optional preset)
+  "Return the session whose project can be reused here, or nil elsewhere.
+With PRESET, omit a stale default instead of refusing a new choice."
   (when-let* ((session (ignore-errors (t3-shell-current-session))))
+    (if (and (t3-shell-session-env-id session)
+             (not (equal (t3-shell-session-env-id session)
+                         (t3-shell-env-id (t3-shell-session-env session)))))
+        (unless preset (user-error "This thread's server changed. Choose a project again"))
+      session)))
+
+(defun t3-shell--session-checkout (&optional preset)
+  "(ENV . PROJECT-ID) of this shell or viewport, or nil elsewhere.
+PRESET is as in `t3-shell--project-session'."
+  (when-let* ((session (t3-shell--project-session preset)))
     (t3-shell--checkout (t3-shell-session-env session) (t3-shell-session-project-id session))))
 
 (defun t3-shell-checkouts (&optional scratch)
@@ -2372,7 +2381,9 @@ With SCRATCH, end with (ENV . nil), no project, for each server."
   "Read one of CHECKOUTS with PROMPT; a single one is returned directly.
 Each is (ENV . PROJECT-ID), where a nil PROJECT-ID means no project.
 DEFAULT is the one offered first.  Servers are named when there are several."
-  (let* ((several (cdr (seq-uniq (mapcar #'car checkouts) #'eq)))
+  (let* ((envs (seq-uniq (mapcar #'car checkouts) #'eq))
+         (ids (mapcar (lambda (env) (cons env (t3-shell-env-id env))) envs))
+         (several (cdr envs))
          (labels (mapcar (pcase-lambda (`(,env . ,id))
                            (concat (if id (t3-shell-project-name env id) "No project (scratch)")
                                    (and several (concat " · " (t3-shell-env-label env)))
@@ -2389,7 +2400,12 @@ DEFAULT is the one offered first.  Servers are named when there are several."
          (preset (car (rassoc default choices))))
     (cond ((null checkouts) (user-error "No project on a connected T3 server"))
           ((null (cdr checkouts)) (car checkouts))
-          (t (cdr (assoc (t3-shell-read-choice prompt (t3-shell-table-in-order choices) nil preset) choices))))))
+          (t (let* ((choice (t3-shell-read-choice prompt (t3-shell-table-in-order choices) nil preset))
+                    (target (cdr (assoc choice choices)))
+                    (env (car target)))
+               (unless (and (t3-shell-env-ready-p env) (equal (alist-get env ids) (t3-shell-env-id env)))
+                 (user-error "The selected server changed. Choose the project again"))
+               target)))))
 
 (defun t3-shell--new-chosen (&optional outside default unavailable)
   "Read a project of any connected server, or none, and open a new draft there.
@@ -2407,13 +2423,10 @@ project holds the directory OUTSIDE, and names the servers UNAVAILABLE."
 (defun t3-shell--new-here (&optional choose)
   "Open a draft in the project of this thread or directory.
 With CHOOSE, or without such a project, ask for one."
-  (let ((here (t3-shell--session-checkout)))
+  (let ((here (t3-shell--session-checkout choose)))
     (cond (choose (t3-shell 'choose t))
           (here (t3-shell-new (car here) (cdr here) nil t))
           (t (t3-shell '(4) t)))))
-
-(declare-function t3-shell-sidebar-new "t3-shell-sidebar")
-(declare-function t3-shell-projects-new-thread "t3-shell-projects")
 
 ;;;###autoload
 (defun t3-shell-new-thread (&optional choose)
@@ -2421,8 +2434,8 @@ With CHOOSE, or without such a project, ask for one."
 That is the project of this thread, of the sidebar or project row at point,
 or the one that holds the current directory.  Without any, or with a prefix
 argument (CHOOSE), pick one from every connected server's projects.  Until
-you send it, \[t3-shell-set-destination] moves the draft to another project
-and \[t3-shell-set-checkout] to another branch or a new worktree."
+you send it, \\[t3-shell-set-destination] moves the draft to another project
+and \\[t3-shell-set-checkout] to another branch or a new worktree."
   (interactive "P")
   (cond (choose (t3-shell--new-here t))
         ((derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-new))
@@ -2541,7 +2554,7 @@ When no server is connected, offer the ways to reach one, but only when
 INTERACTIVE."
   (interactive "P\np")
   (let ((directory default-directory)
-        (here (t3-shell--session-checkout))
+        (here (t3-shell--session-checkout t))
         (candidates (seq-filter (lambda (env) (memq (t3-shell-env-state env) '(connected connecting)))
                                 (t3-shell-environments)))
         (strategy (pcase arg ('(4) 'new) ('(16) 'prompt) (_ t3-shell-session-strategy))))
@@ -2706,7 +2719,7 @@ INTERACTIVE."
          (parent (plist-get draft :side-parent))
          (thread (or (t3-shell-session-thread session)
                      (and parent (t3-shell-row env parent))))
-         (strategy (and (not thread) (plist-get draft :workspace-strategy)))
+         (strategy (and (not thread) (t3-shell-lifecycle-draft-strategy session)))
          (project (or (alist-get 'projectId thread) (t3-shell-session-project-id session))))
     (cond ((t3-shell-string (alist-get 'worktreePath thread)))
           ((equal (alist-get 'type strategy) "existing_worktree")
@@ -2717,19 +2730,27 @@ INTERACTIVE."
                (not (member (alist-get 'type strategy) '(nil "root")))) nil)
           (project (t3-shell-string (alist-get 'workspaceRoot (t3-shell-project env project)))))))
 
-(defun t3-shell--context-choice (buffer)
-  "Return a host, project, checkout and thread completion entry for BUFFER."
-  (let* ((session (t3-shell-buffer-session buffer))
-         (env (t3-shell-session-env session))
-         (workspace (t3-shell--context-workspace session))
-         (branch (or (t3-shell-string (alist-get 'branch (t3-shell-session-thread session)))
-                     (t3-shell-lifecycle-draft-workspace-label session))))
-    (cons (format "%s · %s · %s%s · %s  [%s]"
-                  (t3-shell-env-label env)
-                  (t3-shell-project-name env (t3-shell-session-project-id session))
-                  (or workspace "unknown checkout") (if branch (concat " (" branch ")") "")
-                  (t3-shell-session-title session) (buffer-name buffer))
-          buffer)))
+(defun t3-shell--context-choices (buffers)
+  "Completion entries (LABEL . BUFFER) for the shells BUFFERS.
+A label names the thread, its project and its branch, the server when there
+are several, and the buffer when nothing else tells two apart."
+  (let* ((sessions (mapcar #'t3-shell-buffer-session buffers))
+         (several (cdr (seq-uniq (mapcar (lambda (session) (t3-shell-env-url (t3-shell-session-env session))) sessions))))
+         (labels (mapcar (lambda (session)
+                           (let ((env (t3-shell-session-env session)))
+                             (string-join
+                              (delq nil (list (t3-shell--one-line (t3-shell-session-title session))
+                                              (t3-shell-project-name env (t3-shell-session-project-id session))
+                                              (t3-shell--workspace-label session)
+                                              (and several (t3-shell-env-label env))))
+                              " · ")))
+                         sessions)))
+    (cl-mapcar (lambda (label buffer)
+                 (cons (if (> (cl-count label labels :test #'equal) 1)
+                           (format "%s  [%s]" label (buffer-name buffer))
+                         label)
+                       buffer))
+               labels buffers)))
 
 (defun t3-shell--target-shell (&optional target create)
   "Use TARGET, this shell, or the only exact local editor checkout match.
@@ -2765,7 +2786,7 @@ holds this directory is a choice too, and the one used when no shell is open."
             ((and (= (length matches) 1)
                   (t3-shell-env-local-p (t3-shell-session-env (t3-shell-buffer-session (car matches)))))
              (car matches))
-            (t (let* ((choices (append (mapcar #'t3-shell--context-choice (append matches (seq-difference shells matches)))
+            (t (let* ((choices (append (t3-shell--context-choices (append matches (seq-difference shells matches)))
                                        (and home
                                             (list (cons (format "New thread · %s · %s" (t3-shell-env-label (car home))
                                                                 (alist-get 'title (cdr home)))
@@ -2775,6 +2796,7 @@ holds this directory is a choice too, and the one used when no shell is open."
                  (if (functionp picked) (funcall picked) picked))))))))
 
 (declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
+(declare-function t3-shell-viewport--give-draft "t3-shell-viewport" (shell))
 
 (defun t3-shell--context-viewport-draft-p (shell)
   "Whether SHELL's existing viewport has an active or parked draft."
@@ -2800,15 +2822,23 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
          (text (or (let ((t3-shell-context-mapped-root (t3-shell--mapped-root (t3-shell-buffer-session shell))))
                      (funcall context (t3-shell--context-workspace (t3-shell-buffer-session shell))))
                    (user-error "Nothing here to put in a prompt"))))
-    (t3-shell--stage-text shell text send prompt)
-    (t3-shell--display-buffer shell)
-    ;; The window has its own point: go on typing after the context.
-    (dolist (window (get-buffer-window-list shell nil t))
-      (set-window-point window (with-current-buffer shell (point-max))))
+    (t3-shell--stage-text shell text send prompt t)
     shell))
 
-(defun t3-shell--stage-text (shell text &optional send prompt)
-  "Append TEXT to SHELL's draft without showing it, or SEND it after PROMPT."
+(defun t3-shell--stage-composer (shell show)
+  "Return the composer for SHELL's draft, moving it to SHELL for SHOW.
+Leave an open compose page in place for background additions."
+  (if-let* (((featurep 't3-shell-viewport)) (view (t3-shell-viewport-buffer shell t)))
+      (with-current-buffer view
+        (if (and (not show) (derived-mode-p 't3-shell-viewport-compose-mode))
+            view
+          (t3-shell-viewport--give-draft shell)
+          shell))
+    shell))
+
+(defun t3-shell--stage-text (shell text &optional send prompt show)
+  "Append TEXT to SHELL's draft, or SEND it after PROMPT.
+With SHOW, display SHELL at the end of the prompt afterwards."
   (when (and send (not (t3-shell-env-ready-p (t3-shell-session-env (t3-shell-buffer-session shell)))))
     (user-error "This server is not connected; nothing sent"))
   (with-current-buffer shell
@@ -2823,7 +2853,8 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
       (user-error "Target already has a draft; use t3-shell-stage-region to append without sending"))
     (when (and send (or (t3-shell--pending-question t3-shell--session)
                         (t3-shell--pending-approvals t3-shell--session)))
-      (user-error "Resolve the pending request first; nothing sent"))
+      (user-error "Resolve the pending request first; nothing sent")))
+  (with-current-buffer (if send shell (t3-shell--stage-composer shell show))
     (save-restriction
       (widen)
       (goto-char (point-max))
@@ -2833,7 +2864,12 @@ CONTEXT is called here with the target's checkout, or nil if unknown."
       ;; The next words must not end up on a closing fence.
       (unless (or send (string-suffix-p "\n" text))
         (insert (if (string-search "\n" text) "\n" " "))))
-    (when send (t3-shell-send-input))))
+    (when send (t3-shell-send-input)))
+  (when show
+    (t3-shell--display-buffer shell)
+    ;; The window has its own point: go on typing after the context.
+    (dolist (window (get-buffer-window-list shell nil t))
+      (set-window-point window (with-current-buffer shell (point-max))))))
 
 ;;;###autoload
 (defun t3-shell-insert-context (&optional target)

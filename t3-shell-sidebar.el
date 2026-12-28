@@ -1086,9 +1086,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   (add-hook 'window-buffer-change-functions #'t3-shell-sidebar--follow)
   (t3-shell-sidebar--schedule-wake))
 
-(defun t3-shell-sidebar--show ()
+(defun t3-shell-sidebar--show (&optional temporary)
   "Show the T3 sidebar in its side window and return that window, not selected.
-Point goes to the thread you are in, if the sidebar lists it."
+Point goes to the thread you are in, if the sidebar lists it.
+For a TEMPORARY jump, leave a reused window's size and deletion policy alone."
   (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
@@ -1096,8 +1097,9 @@ Point goes to the thread you are in, if the sidebar lists it."
     (t3-shell-sidebar--follow (selected-frame))
     (let ((window (or (display-buffer-in-side-window
                        buffer `((side . ,t3-shell-sidebar-side) (slot . 0) (window-width . ,t3-shell-sidebar-width)
-                                (preserve-size . (t . nil))
-                                (window-parameters . ((no-delete-other-windows . t)))))
+                                ,@(unless temporary
+                                    '((preserve-size . (t . nil))
+                                      (window-parameters . ((no-delete-other-windows . t)))))))
                       (user-error "No room for the T3 sidebar"))))
       (with-selected-window window
         (t3-shell-sidebar-render)
@@ -1826,7 +1828,7 @@ five seconds."
          (current (if (t3-shell-string (alist-get 'autoSettleDisabledAt row)) "Never" "Follow settings")))
     (unless (t3-shell-truthy (alist-get 'canSetAutoSettle row))
       (user-error "This T3 server cannot change one thread's auto-settle behavior"))
-    (let ((choice (completing-read (format "Auto-settle behavior (now %s): " current)
+    (let ((choice (completing-read (format-prompt "Auto-settle" current)
                                    '("Follow settings" "Never") nil t nil nil current)))
       (t3-shell-sidebar--apply (if (equal choice "Never") "Never auto-settles" "Auto-settle follows settings for")
                                "auto-settle" (list entry)
@@ -1869,7 +1871,7 @@ Open the thread at the first match. History pages in as needed (stock's Find in
 thread)."
   (interactive (progn (t3-shell-sidebar--check)
                       (let ((entry (t3-shell-sidebar--entry)))
-                        (list (read-string (format "Find in %s: " (t3-shell-sidebar--title (cdr entry)))) entry)))
+                        (list (read-string "Find in thread: ") entry)))
                t3-shell-sidebar-mode)
   (t3-shell-sidebar--check)
   (when (< (length (string-trim query)) 2) (user-error "Type at least two characters"))
@@ -2251,7 +2253,7 @@ While it works or waits, the prompt steers it."
   (interactive nil t3-shell-sidebar-peek-mode)
   (t3-shell-sidebar--check-peek)
   (let* ((session (t3-shell-sidebar--peek-session))
-         (text (string-trim (read-string (format "Reply to %s: " (t3-shell-session-title session))))))
+         (text (string-trim (read-string "Reply: "))))
     (when (string-empty-p text) (user-error "Nothing to send"))
     (t3-shell-sidebar--peek-call "send" `((text . ,text)
                                           ,@(and (memq (car (t3-shell-row-status (t3-shell-session-row session)))
@@ -2418,22 +2420,25 @@ for the read and goes again after it."
   (interactive "P")
   (let* ((here (and (derived-mode-p 't3-shell-sidebar-mode) (current-buffer)))
          (open (get-buffer-window (or here t3-shell-sidebar--buffer-name)))
-         (window (if here open (or open (t3-shell-sidebar--show))))
-         (entry (unwind-protect
-                    (with-current-buffer (or here (window-buffer window))
+         (entry (if (or here open)
+                    (with-current-buffer (or here (window-buffer open))
                       (when (and (not here) t3-shell-sidebar--stale) (t3-shell-sidebar-render))
-                      (t3-shell-sidebar--read-jump window))
-                  (unless (or open here) (when (window-live-p window) (delete-window window))))))
+                      (t3-shell-sidebar--read-jump open))
+                  ;; The side window may already belong to another buffer.
+                  (save-window-excursion
+                    (let ((window (t3-shell-sidebar--show t)))
+                      (with-current-buffer (window-buffer window)
+                        (t3-shell-sidebar--read-jump window)))))))
     (t3-shell-sidebar--open-entry entry (and other-window t))))
 
 ;;;; Dispatch
 
-(defun t3-shell-sidebar--dispatch-here ()
-  "(ENV . PROJECT-ID) of the sidebar row at point or of this T3 shell, or nil."
+(defun t3-shell-sidebar--dispatch-here (&optional preset)
+  "Project of this row or shell, or nil.  PRESET allows a new choice."
   (if (derived-mode-p 't3-shell-sidebar-mode)
       (when-let* ((entry (t3-shell-sidebar--entry-at-point)))
         (cons (car entry) (alist-get 'projectId (cdr entry))))
-    (when-let* ((session (ignore-errors (t3-shell-current-session)))
+    (when-let* ((session (t3-shell--project-session preset))
                 (project (t3-shell-session-project-id session)))
       (cons (t3-shell-session-env session) project))))
 
@@ -2441,30 +2446,33 @@ for the read and goes again after it."
   "(ENV . PROJECT-ID) for a dispatched prompt.
 That is the sidebar row's or the shell's, else one of the scope's checkouts,
 else one read.  With CHOOSE, read it, offering the row's or shell's first."
-  (let ((here (t3-shell-sidebar--dispatch-here)))
+  (let ((here (t3-shell-sidebar--dispatch-here choose)))
     (cond ((and here (not choose)) here)
           ((and (not choose) (derived-mode-p 't3-shell-sidebar-mode) t3-shell-sidebar--scope)
            (t3-shell-sidebar--read-checkout))
           (t (t3-shell-read-checkout "Dispatch to: " (t3-shell-checkouts) here)))))
 
 ;;;###autoload
-(defun t3-shell-sidebar-dispatch (prompt &optional choose target)
+(defun t3-shell-sidebar-dispatch (prompt &optional choose target server-id)
   "Start a new thread with PROMPT in the project of the row or shell here.
 No shell is opened for it. The thread runs hidden and shows up in the sidebar;
 RET there opens it.  Elsewhere, or with a prefix argument (CHOOSE), read the
 server and project; the row's or shell's are the defaults.
-TARGET is an (ENV . PROJECT-ID) already chosen."
+TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
   ;; The project is settled first: rows move while the prompt is typed.
-  (interactive (let ((target (t3-shell-sidebar--dispatch-project current-prefix-arg)))
-                 (list (read-string (format "Dispatch to a new thread in %s: "
+  (interactive (let* ((target (t3-shell-sidebar--dispatch-project current-prefix-arg))
+                      (id (t3-shell-env-id (car target))))
+                 (list (read-string (format "Dispatch to %s: "
                                             (t3-shell-project-name (car target) (cdr target))))
-                       nil target)))
+                       nil target id)))
   (when (string-blank-p prompt) (user-error "Type a prompt first"))
   (pcase-let ((`(,env . ,project) (or target (t3-shell-sidebar--dispatch-project choose))))
-    (t3-shell-request env "launch" `((projectId . ,project) (text . ,(string-trim prompt)))
-                      (lambda (_result failure)
-                        (if failure (t3-shell-sidebar--not-sent failure prompt)
-                          (message "T3: dispatched to a new thread in %s" (t3-shell-project-name env project)))))))
+    (if (and server-id (or (not (t3-shell-env-ready-p env)) (not (equal server-id (t3-shell-env-id env)))))
+        (t3-shell-sidebar--not-sent "The selected server changed" prompt)
+      (t3-shell-request env "launch" `((projectId . ,project) (text . ,(string-trim prompt)))
+                        (lambda (_result failure)
+                          (if failure (t3-shell-sidebar--not-sent failure prompt)
+                            (message "T3: dispatched to a new thread in %s" (t3-shell-project-name env project))))))))
 
 ;;;; Mode-line count
 

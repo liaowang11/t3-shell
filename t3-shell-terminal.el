@@ -190,7 +190,7 @@ Considers server metadata, LIVE-BUFFERS, and whether FRESH is non-nil."
                         (open-tag (if (member tid live-ids) " · open" "")))
                    (cons (format "%s [%s%s] (%s)" label status open-tag tid) tid)))
                all-ids))
-             (picked (t3-shell-read-choice (format "T3 terminal on %s: " (t3-shell-env-label env))
+             (picked (t3-shell-read-choice "Terminal: "
                                            (append (mapcar #'car choices) (list new-choice)))))
         (if (equal picked new-choice)
             (t3-shell-terminal--allocate-id all-ids server-ok)
@@ -493,7 +493,7 @@ with code 0."
                (tid (t3-shell-terminal--state-terminal-id state)))
     (unless (t3-shell-env-ready-p env)
       (user-error "Reconnect to %s first" (t3-shell-env-label env)))
-    (when (yes-or-no-p (format "Close T3 terminal %s on %s? " tid (t3-shell-env-label env)))
+    (when (yes-or-no-p "Close this terminal on the server? ")
       (t3-shell-request env "terminal-close"
                         `((threadId . ,(t3-shell-terminal--state-thread-id state))
                           (terminalId . ,tid)

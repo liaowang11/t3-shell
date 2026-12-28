@@ -52,24 +52,25 @@
                    (should (member "Send prompt" (all-completions "" table)))
                    (signal 'quit nil))))
         (should (eq 'quit (condition-case nil (t3-shell-actions) (quit 'quit)))))
-      ;; Short enough for one line: neither the server's address nor the checkout's path.
-      (should (equal "T3 Actions (PN50 · Demo · ⑂ topic · Fix tests): " read-prompt)))
+      ;; The header above already names the server, project, branch and thread.
+      (should (equal "T3 Actions: " read-prompt)))
     (should (equal "do not send" (t3-shell--input)))
     (should-not calls)))
 
 (ert-deftest t3-shell-actions-same-destination-in-both-composers ()
   (t3-actions-test--with-shell
-    (let ((label (t3-shell--destination-label session)))
-      (dolist (part '("PN50" "Demo" "⑂ topic" "Fix tests")) (should (string-search part label)))
+    (let ((label (string-join (t3-shell--destination-place session) " · ")))
+      (dolist (part '("PN50" "Demo" "⑂ topic")) (should (string-search part label)))
+      (should (string-search "Fix tests" (t3-shell--header-line)))
       (should (string-search (concat "To: " label) (t3-shell--header-line)))
       (with-current-buffer (t3-shell-viewport-compose)
         (should (string-search (concat "To: " label) (t3-shell-viewport--header-line))))
       (puthash "https://second.invalid" (t3-shell-env--make :url "https://second.invalid" :name "PN50")
                t3-shell--environments)
-      (should (string-search "https://pn50.invalid" (t3-shell--destination-label session))))
+      (should (string-search "https://pn50.invalid" (string-join (t3-shell--destination-place session) " · "))))
     (setf (t3-shell-session-projection session) nil)
-    (should (string-search "checkout unknown" (t3-shell--destination-label session)))
-    (should-not (string-search default-directory (t3-shell--destination-label session)))))
+    (should (string-search "checkout unknown" (string-join (t3-shell--destination-place session) " · ")))
+    (should-not (string-search default-directory (string-join (t3-shell--destination-place session) " · ")))))
 
 (ert-deftest t3-shell-actions-explicit-send-steer-queue-ignore-key-preset ()
   (t3-actions-test--with-shell
@@ -109,7 +110,7 @@
     (should (equal "my staged text" (t3-shell--input)))
     (should-not calls)))
 
-(ert-deftest t3-shell-actions-does-not-submit-a-special-or-parked-composition ()
+(ert-deftest t3-shell-actions-does-not-submit-a-special-composition ()
   (t3-actions-test--with-shell
     (dolist (special '(t3-shell-compose--editing t3-shell-compose--opening-edit
                        t3-shell-lifecycle--rewind-pending t3-shell-compose--fresh))
@@ -119,11 +120,14 @@
     (should-not (t3-shell-actions--submission session))
     (t3-shell--set-input "")
     (with-current-buffer (t3-shell-viewport-compose)
-      (insert "do not combine")
-      (with-current-buffer shell (t3-shell--set-input "parked"))
+      (insert "/model")
       (should-not (t3-shell-actions--submission session))
-      (should (equal "do not combine" (buffer-string))))
-    (should (equal "parked" (t3-shell--input)))
+      ;; Text in the shell does not keep the page from sending its own.
+      (erase-buffer)
+      (insert "do not combine")
+      (with-current-buffer shell (t3-shell--set-input "in the shell"))
+      (should (t3-shell-actions--submission session)))
+    (should (equal "in the shell" (t3-shell--input)))
     (should-not calls)))
 
 (ert-deftest t3-shell-actions-refuses-a-new-row-under-the-menu ()
@@ -228,7 +232,7 @@
                     "Review work in this thread"
                     (lambda (prompt _table) (setq review-prompt prompt) "Close without changes"))))
           (t3-shell-actions)))
-      (should (string-search "PN50 · Fix tests\nCheckout: /trees/x" review-prompt)))))
+      (should (equal "Review work: " review-prompt)))))
 
 (ert-deftest t3-shell-actions-viewport-find-shows-the-match-page ()
   (t3-actions-test--with-shell
