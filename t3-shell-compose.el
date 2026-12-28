@@ -921,7 +921,8 @@ VERB is as in `t3-shell-secret-check-prompt'."
 (defun t3-shell-compose--show-files ()
   "Show this draft's attachments, also on the card of a question they answer."
   (t3-shell-rerender)
-  (when-let* ((session (and (not t3-shell--session) (t3-shell-current-session)))) (t3-shell--emit "answers-picked" session))
+  ;; A page has no card of its own: its shell draws it.
+  (when-let* ((session (bound-and-true-p t3-shell-viewport--session))) (t3-shell--emit "answers-picked" session))
   (force-mode-line-update))
 
 (defun t3-shell-compose--viewport (shell)
