@@ -100,7 +100,9 @@ when the thread has been opened again.")
 It covers every thread of a connected server, with or without a buffer, but
 not the first sight of a thread.  Functions get (ENV ROW OLD NEW), where OLD
 and NEW are statuses as `t3-shell-row-status' names them, except that a thread
-is also `blocked' while one of its subagents or tasks waits for the user.
+is also `blocked' while one of its subagents or tasks, or a guest's message,
+waits for the user.  Going back to a turn that ended before the guest's
+message was answered is not reported.
 OLD and NEW are the same when one request, or one turn, directly followed
 another.  What happened while a server was away is reported once, on the
 first refresh after it is back.")
@@ -339,20 +341,31 @@ Stock's sidebar setting does the same."
     (run-hooks 't3-shell-rows-changed-hook)
     (t3-shell--report-thread-statuses)))
 
+(defun t3-shell-row-guest-p (row)
+  "Whether a guest's message waits for the user in shared thread ROW."
+  (let ((count (alist-get 'pendingGuestMessageCount row)))
+    (and (natnump count) (> count 0))))
+
 (defun t3-shell--thread-status (row)
   "What `t3-shell-thread-status-functions' compares of ROW.
-The value is (STATUS KIND REQUEST-ID COMPLETED-AT)."
+The value is (STATUS KIND REQUEST-ID COMPLETED-AT).  KIND is `guest' while
+only a guest's message waits."
   (pcase-let ((`(,status . ,kind) (t3-shell-row-status row))
               (attention (t3-shell--present (alist-get 'attention row))))
     (when (and attention (not (eq status 'blocked)))
       (setq status 'blocked kind (if (equal attention "approval") 'permission 'question)))
+    (when (and (t3-shell-row-guest-p row) (not (eq status 'blocked)))
+      (setq status 'blocked kind 'guest))
     (list status kind (and (eq status 'blocked) (alist-get 'id (alist-get 'pendingRuntimeRequest row)))
           (t3-shell-string (alist-get 'latestRunCompletedAt row)))))
 
 (defun t3-shell--thread-status-changed-p (old new)
   "Whether NEW, a `t3-shell--thread-status', is news after OLD."
   (pcase-let ((`(,status ,kind ,request ,completed) old))
-    (or (not (equal (list status kind request) (take 3 new)))
+    (or (and (not (equal (list status kind request) (take 3 new)))
+             ;; Once a guest is answered, a turn that ended before that is no news.
+             (not (and (eq kind 'guest) (equal completed (nth 3 new))
+                       (not (memq (car new) '(blocked working))))))
         ;; Another turn ran and ended between two refreshes.
         (and (memq status '(done failed limited stopped background))
              (nth 3 new) (or (null completed) (string< completed (nth 3 new)))))))

@@ -57,6 +57,22 @@ SAID collects what is reported when (flush) ends a burst."
     (rows home (t3-notify--row "a" "running") (t3-notify--row "b" "running"))
     (should-not (flush))))
 
+(ert-deftest t3-shell-notify-says-that-a-guest-wrote ()
+  (t3-notify--with
+    (let ((ended '(latestRunCompletedAt . "2026-12-08T01:00:00.000Z")) (asks '(pendingGuestMessageCount . 1)))
+      (rows home (t3-notify--row "a" "completed" ended) (t3-notify--row "b" "running"))
+      (rows home (t3-notify--row "a" "completed" ended asks) (t3-notify--row "b" "running" asks))
+      (should (equal '("T3: Thread a has a message from a guest · Thread b has a message from a guest") (flush)))
+      ;; Its turn ended before: dismissing the message is no news.
+      (rows home (t3-notify--row "a" "completed" ended) (t3-notify--row "b" 'approval asks))
+      (should (equal '("T3: Thread b needs approval") (flush)))
+      ;; Sent: the turn that answers the guest is reported as any other.
+      (rows home (t3-notify--row "a" "completed" ended asks))
+      (flush)
+      (rows home (t3-notify--row "a" "running" ended))
+      (rows home (t3-notify--row "a" "completed" '(latestRunCompletedAt . "2026-12-08T02:00:00.000Z")))
+      (should (equal '("T3: Thread a finished") (flush))))))
+
 (ert-deftest t3-shell-notify-reports-a-directly-following-request-or-turn ()
   (t3-notify--with
     (rows home (t3-notify--row "a" 'approval) (t3-notify--row "b" "completed" '(latestRunCompletedAt . "2026-01-01T00:00:01.000Z")))

@@ -92,7 +92,8 @@ CHANGES is a list (ENV ROW OLD NEW) as in `t3-shell-thread-status-functions'."
              (t3-shell--one-line (or (t3-shell-string (alist-get 'title row)) "Untitled")) 40 nil nil "…")
             (if (cdr (t3-shell-connected-environments)) (concat " @ " (t3-shell-env-display-label env)) "")
             (pcase new
-              ('blocked (if (eq 'permission (nth 1 (t3-shell--thread-status row))) "needs approval" "needs an answer"))
+              ('blocked (pcase (nth 1 (t3-shell--thread-status row))
+                          ('permission "needs approval") ('guest "has a message from a guest") (_ "needs an answer")))
               ('failed "failed")
               ('limited "hit its usage limit")
               ('background (if (seq-some (lambda (task) (t3-shell-truthy (alist-get 'needsUserAction task)))

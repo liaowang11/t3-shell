@@ -270,7 +270,8 @@ keeps only that project's threads.  CURRENT defaults to
                  (fields (delq nil
                                (list (concat (t3-shell-status-glyph status kind unread) " "
                                              (propertize (t3-shell-switch--status-label info)
-                                                         'face (if (or (eq status 'blocked) (t3-shell-row-long-step (plist-get info :row)))
+                                                         'face (if (or (eq status 'blocked) (t3-shell-row-guest-p (plist-get info :row))
+                                                                       (t3-shell-row-long-step (plist-get info :row)))
                                                                    'warning 't3-shell-dim)))
                                      (when-let* ((model (t3-shell-switch--model info))) (propertize model 'face 't3-shell-dim))
                                      (when-let* ((project (t3-shell-switch--project-label info))) (propertize project 'face 't3-shell-dim))
@@ -316,7 +317,7 @@ A nil KEY is no narrowing; a key standing for nothing selects nothing."
       (let* ((info (t3-shell-switch--info target))
              (status (car (t3-shell-switch--status info))))
         (pcase key
-          (?! (eq status 'blocked))
+          (?! (or (eq status 'blocked) (t3-shell-row-guest-p (plist-get info :row))))
           (?w (memq status '(working background)))
           (?r (eq status 'done))
           (?f (memq status '(failed limited)))

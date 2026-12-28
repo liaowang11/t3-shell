@@ -208,6 +208,34 @@
     (should-not (funcall label 'wokeAt "2026-01-02T00:00:00Z" 'lastVisitedAt "2026-01-03T00:00:00Z"))
     (should-not (funcall label))))
 
+;; What the agent asks comes before a guest's message, which comes before the rest.
+(ert-deftest t3-shell-sidebar-says-that-a-guest-waits ()
+  (let ((row (lambda (&rest fields)
+               (apply #'t3-shell-sidebar-unit--row "t" "T" 'pendingGuestMessageCount 1 fields)))
+        (reason "A guest's message waits for you"))
+    (dolist (fields '(() (activityRunStatus "running") (status "failed") (unread t)))
+      (let ((row (apply row fields)))
+        (should (equal "Request" (t3-shell-sidebar-status-label row)))
+        (should (equal reason (t3-shell-sidebar-detail row)))
+        (should (eq 'attention (t3-shell-sidebar-section row)))))
+    (let ((asks (funcall row 'pendingRuntimeRequest '((kind . "command_approval")))))
+      (should (equal "Approval" (t3-shell-sidebar-status-label asks)))
+      (should-not (equal reason (t3-shell-sidebar-detail asks))))
+    (should (equal "Input" (t3-shell-sidebar-status-label (funcall row 'attention "user_input"))))
+    (dolist (none '(0 nil :null))
+      (let ((row (t3-shell-sidebar-unit--row "t" "T" 'pendingGuestMessageCount none)))
+        (should-not (t3-shell-sidebar-status-label row))
+        (should (eq 'idle (t3-shell-sidebar-section row)))))))
+
+(ert-deftest t3-shell-sidebar-goes-to-a-thread-with-a-guests-message ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Quiet") (t3-shell-sidebar-unit--row "b" "Shared" 'pendingGuestMessageCount 2))
+    (t3-shell-sidebar-render)
+    (should (= 1 (t3-shell-sidebar-need-you-count)))
+    (goto-char (point-min))
+    (t3-shell-sidebar-next-attention)
+    (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))))
+
 ;; Stock's list: Pinned, the active threads, the Working shelf below them, Snoozed, Settled.
 (ert-deftest t3-shell-sidebar-working-shelf-sits-below-the-active-threads ()
   (t3-shell-sidebar-unit--with-rows

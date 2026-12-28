@@ -1602,6 +1602,8 @@ function threadSettingCommand(threadId: ThreadId, setting: typeof threadSettings
   return { type: "thread.model-selection.set", ...target, modelSelection };
 }
 
+const GUEST_MESSAGE_ANSWERED = "This guest's message was answered already, or the guest link ended.";
+
 async function dispatch(session: ConnectedSession, command: OrchestrationV2Command, rewindOwner?: symbol) {
   const targets = "threadId" in command ? [command.threadId] :
     "sourceThreadId" in command && "targetThreadId" in command ? [command.sourceThreadId, command.targetThreadId] : [];
@@ -1622,6 +1624,9 @@ async function dispatch(session: ConnectedSession, command: OrchestrationV2Comma
           case "OrchestrationV2DispatchCommandError":
             return new HelperError(command.type === "runtime-request.respond"
               ? "T3 rejected the approval response. The request may no longer be pending."
+              : command.type === "thread.guest-message.dismiss" ||
+                  (command.type === "message.dispatch" && command.guestMessageId !== undefined)
+                ? GUEST_MESSAGE_ANSWERED
               : command.type === "message.dispatch"
                 ? "T3 rejected this message. Check the thread state."
                 : command.type === "thread.stop" || command.type === "run.interrupt"
@@ -5849,6 +5854,24 @@ async function handle(method: unknown, params: Params) {
         decision,
         ...(feedback ? { feedback } : {}),
       });
+    }
+    case "answer-guest-message": {
+      // As the web client's Send and Dismiss: the server supplies the guest's words and files.
+      const session = attached();
+      const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { decision } = params;
+      if (decision !== "send" && decision !== "dismiss") throw new HelperError("Unknown answer to a guest's message.");
+      const waiting = projection.thread.guestShare?.messages.find((entry) =>
+        entry.id === params.guestMessageId && entry.status === "pending");
+      if (waiting === undefined) throw new HelperError(GUEST_MESSAGE_ANSWERED);
+      if (waiting.text !== params.text ||
+          !isDeepStrictEqual((waiting.attachments ?? []).map((file) => file.id), params.attachmentIds)) {
+        throw new HelperError("This guest's message changed. Read it again before you answer it.");
+      }
+      const target = { commandId: CommandId.make(randomUUID()), threadId: id, guestMessageId: waiting.id };
+      return dispatch(session, decision === "dismiss" ? { type: "thread.guest-message.dismiss", ...target } :
+        { type: "message.dispatch", ...target, messageId: MessageId.make(randomUUID()), text: "", attachments: [],
+          dispatchMode: { type: "queue_after_active" }, createdBy: "user", creationSource: "web" });
     }
     default:
       if (isConnectMethod(method)) return connectRequest(method, params, (text, code) => new HelperError(text, code));
