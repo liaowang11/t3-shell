@@ -353,3 +353,21 @@ CODE]) replies to the oldest open one.  `shown' lists the messages."
       (t3-shell-connections))
     (should (string-search "T3 Connect · Cannot run node" (buffer-string)))
     (should-not asked)))
+
+(ert-deftest t3-shell-t3-connect-drops-what-waited-for-a-helper-update ()
+  "All but a sign-out, whose sign-in must not outlive it."
+  (dolist (case '((cancel "cancel") (sign-out "sign-out") (sign-out-and-in "sign-out" "sign-in")))
+    (t3-shell-t3-connect-test t
+      (let (waiting)
+        (cl-letf (((symbol-function 't3-shell--start-helper) (lambda (_env ready) (push ready waiting) 'updating)))
+          (t3-shell-t3-connect-refresh)
+          (pcase (car case)
+            ('cancel (t3-shell-t3-connect-sign-in) (t3-shell-t3-connect-cancel-sign-in))
+            ('sign-out (t3-shell-t3-connect-sign-out))
+            ('sign-out-and-in (t3-shell-t3-connect-sign-out) (t3-shell-t3-connect-sign-in)))
+          (should-not asked)
+          (dolist (ready (nreverse waiting)) (funcall ready 'process nil)))
+        ;; Asking again for the list after a cancelled sign-in is right.
+        (should (equal (cdr case) (delete "machines" (nreverse (mapcar #'car asked)))))
+        (when (eq 'sign-out (car case)) (should-not (assoc "machines" asked)))
+        (should (> stops 0))))))

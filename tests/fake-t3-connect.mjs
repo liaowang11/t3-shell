@@ -47,9 +47,10 @@ export async function startFakeConnect(options = {}) {
     if (form.client_id !== CLIENT_ID) return json(401, { error: "invalid_client", error_description: "PRIVATE detail" });
     if (path === "POST /oauth/device_authorization") {
       if (form.scope !== SCOPE) return json(400, { error: "invalid_scope" });
-      device = secret("dc");
+      const code = device = secret("dc");
+      await state.hold?.("device");
       const page = `${state.issuer}/activate`;
-      return json(200, { device_code: device, user_code: "WDJB-MJHT", verification_uri: page,
+      return json(200, { device_code: code, user_code: "WDJB-MJHT", verification_uri: page,
         verification_uri_complete: `${page}?user_code=WDJB-MJHT`, expires_in: state.expiresIn, interval: state.interval });
     }
     if (path !== "POST /oauth/token") return json(404, {});

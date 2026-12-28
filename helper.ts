@@ -11,7 +11,7 @@ import { compactOnReturn, tokensToCompact } from "./idle-compaction.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
-import { connectRequest, isConnectMethod } from "./t3-connect.ts";
+import { connectRequest, endConnectSignIn, isConnectMethod } from "./t3-connect.ts";
 import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods, serverAtLeast } from "./server-methods.ts";
 import { editRefusal, findFiles, saveDownload, saveFile, searchFiles } from "./workspace-files.ts";
@@ -3573,7 +3573,7 @@ async function switchThreadBranch(session: ConnectedSession, threadId: ThreadId,
   still();
   if (reused) {
     // Nothing changes in that worktree, and nothing may until the thread is there.
-    using _there = startIn(session, next ?? root);
+    using _there = sameFolder(next ?? root, cwd) ? undefined : startIn(session, next ?? root);
     await updateThread(session, threadId, { branch: ref.name, worktreePath: next, expectedBranch: thread.branch });
     return { refName: ref.name, worktreePath: next };
   }
@@ -6396,6 +6396,7 @@ function shutdown(): void {
   if (session !== undefined) closeSession(session, "The T3 helper closed.");
   for (const subscriptionId of [...browserWatches.keys()]) removeBrowserWatch(subscriptionId);
   reaching?.abort();
+  endConnectSignIn();
   closeTunnel();
   input.close();
   stdin.pause();

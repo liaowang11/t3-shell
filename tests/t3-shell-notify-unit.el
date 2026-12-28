@@ -73,6 +73,14 @@ SAID collects what is reported when (flush) ends a burst."
       (rows home (t3-notify--row "a" "completed" '(latestRunCompletedAt . "2026-12-08T02:00:00.000Z")))
       (should (equal '("T3: Thread a finished") (flush))))))
 
+(ert-deftest t3-shell-notify-says-that-a-guest-wrote-again ()
+  (t3-notify--with
+    (cl-flet ((wait (count) (rows home (t3-notify--row "a" "running" `(pendingGuestMessageCount . ,count))) (flush)))
+      (wait 0)
+      (should (wait 1))
+      (should (equal '("T3: Thread a has a message from a guest") (wait 2)))
+      (dolist (count '(2 1 0)) (should-not (wait count))))))
+
 (ert-deftest t3-shell-notify-tells-a-turn-from-a-guest ()
   (t3-notify--with
     (let ((ended '(latestRunCompletedAt . "2026-12-08T01:00:00.000Z")) (asks '(pendingGuestMessageCount . 1)))
