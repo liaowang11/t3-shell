@@ -487,6 +487,111 @@ const NOW = "2026-12-08T01:00:00.000Z";
 const run = (id, ordinal, status, more = {}) => ({ id, threadId: "a", ordinal, providerInstanceId: "codex", modelSelection: thread.modelSelection,
   providerThreadId: null, userMessageId: `${id}-m`, rootNodeId: null, activeAttemptId: null, status, requestedAt: NOW,
   startedAt: NOW, completedAt: status === "failed" || status === "completed" ? NOW : null, checkpointId: null, contextHandoffId: null, ...more });
+const request = (type) => ({ id: "q", nodeId: "n", providerTurnId: null, nativeRequestRef: null, kind: "user_input", status: "pending",
+  responseCapability: type === "live" ? { type, providerSessionId: "s" } : { type }, createdAt: "2026-12-08T00:00:00.000Z", resolvedAt: null });
+const asked = (type) => {
+  const whole = threadProjection("a", 2);
+  const item = { ...whole.turnItems[0], id: "i", type: "user_input_request", requestId: "q", status: "completed", questions: [{ id: "one", header: "One", question: "One?", options: [], required: true }] };
+  return { turnItems: [item], visibleTurnItems: [{ ...whole.visibleTurnItems[0], item }], runtimeRequests: [request(type)] };
+};
+const answer = (helper, more = {}) => helper.request("answer-questions", { threadId: "a", requestId: "q", answers: { one: "A" }, ...more });
+
+for (const [what, projection, change, reason] of [
+  ["An answer that starts a turn is not sent when the thread moved during its upload.", asked("message"), { branch: "in-tree", worktreePath: TREE }, /checkout changed meanwhile/],
+  ["An answer to a turn that waits goes out all the same.", asked("live"), { branch: "newer" }],
+]) {
+  await uploading(what, { projection }, async ({ helper, world, sent, updates, held }) => {
+    const answering = answer(helper, { files: { one: files } });
+    await until("the upload", () => held.length === 1);
+    if (reason) assert.match((await draftCreate(helper)).error, /on its way/);
+    await elsewhere(helper, world, change);
+    held[0]();
+    const { error } = await answering;
+    if (reason) assert.match(error, reason); else assert.equal(error, undefined);
+    assert.deepEqual(updates().map(({ type }) => type), reason ? [] : ["runtime-request.respond"]);
+    assert.deepEqual(sent("attachments.delete"), reason ? [{ attachmentId: "up1" }] : []);
+  });
+}
+
+await uploading("A later answer does not overtake one whose file is on its way.", { projection: asked("live") }, async ({ helper, updates, held }) => {
+  const answering = answer(helper, { files: { one: files } });
+  await until("the upload", () => held.length === 1);
+  assert.match((await answer(helper, { answers: { one: "B" } })).error, /still on its way/);
+  assert.match((await helper.request("dismiss-question", { threadId: "a", requestId: "q" })).error, /still on its way/);
+  held[0]();
+  assert.equal((await answering).error, undefined);
+  assert.deepEqual(updates().map(({ answers }) => answers), [{ one: "A" }]);
+  // One that failed can be sent again.
+  const { error } = await answer(helper, { files: { one: [{ path: "/no/such/file", mimeType: "text/plain" }] } });
+  assert.ok(error);
+  assert.equal((await answer(helper)).error, undefined);
+});
+
+{
+  const { held, rpc } = hold("vcs.switchRef");
+  await scenario("An answer starts no turn in a checkout while its branch changes.", { fields: { branch: "topic" }, projection: asked("message"), rpc }, async ({ helper, updates }) => {
+    const restoring = restore(helper);
+    await until("the switch", () => held.length === 1);
+    assert.match((await answer(helper)).error, /changing this checkout/);
+    assert.deepEqual(updates(), []);
+    held[0]();
+    assert.equal((await restoring).error, undefined);
+    assert.equal((await answer(helper)).error, undefined);
+  });
+}
+
+const git = { isRepo: true, hasPrimaryRemote: true, isDefaultRef: false, refName: "main", hasUpstream: true, aheadCount: 0, pr: null };
+for (const [action, status, tag, blocks] of [
+  ["pull", { behindCount: 1, hasWorkingTreeChanges: false, workingTree: { rootPath: ROOT, files: [], insertions: 0, deletions: 0 } }, "vcs.pull", true],
+  ["push", { behindCount: 0, aheadCount: 1, hasWorkingTreeChanges: false, workingTree: { rootPath: ROOT, files: [], insertions: 0, deletions: 0 } }, "git.runStackedAction", false],
+]) {
+  const held = [];
+  await scenario(`A ${action} ${blocks ? "keeps turns out of the checkout" : "lets a turn start"}, and no branch changes meanwhile.`, { fields: { branch: "main" }, git: { refs },
+    rpc(frame, _send, reply, fail) {
+      if (frame.tag === tag) { held.push(() => blocks ? reply({ status: "pulled", refName: "main", upstreamRef: null }) : fail({ _tag: "GitManagerError", operation: "push", detail: "no" })); return true; }
+      if (frame.tag !== "vcs.refreshStatus") return false;
+      reply({ ...git, ...status });
+      return true;
+    } }, async ({ helper, sent }) => {
+    const { result } = await helper.request("git-status", { threadId: "a", checkout: ROOT });
+    const acting = helper.request("git-action", { threadId: "a", checkout: ROOT, action, revision: result.revision, expectedBranch: "main" });
+    await until("the action", () => held.length === 1);
+    const { error } = await helper.request("send", { threadId: "a", text: "go" });
+    if (blocks) assert.match(error, /changing this checkout/); else assert.equal(error, undefined);
+    for (const change of [draftSwitch, draftCreate]) assert.match((await change(helper)).error, /changing this checkout|Git action is already in progress/);
+    assert.deepEqual([sent("vcs.switchRef"), sent("vcs.createRef")], [[], []]);
+    held[0]();
+    assert.equal(Boolean((await acting).error), !blocks);
+  });
+}
+
+{
+  const { held, rpc } = hold("orchestration.dispatchCommand");
+  await scenario("A turn is not resumed, nor its mode changed, when the thread moved while its branch was recorded.", { fields: { branch: "topic", interactionMode: "plan" },
+    projection: { runs: [run("r1", 1, "interrupted")], providerThreads: [{ id: "p1", driver: "codex", providerInstanceId: "codex", providerSessionId: null, appThreadId: "a", ownerNodeId: null,
+      nativeThreadRef: { driver: "codex", nativeId: "x", strength: "strong" }, nativeConversationHeadRef: null, status: "idle", firstRunOrdinal: 1, lastRunOrdinal: 1, handoffIds: [], forkedFrom: null,
+      createdAt: NOW, updatedAt: NOW }] }, rpc }, async ({ helper, world, sent }) => {
+    const resuming = helper.request("resume-turn", { threadId: "a", runId: "r1", branch: "main" });
+    await until("the branch", () => held.length === 1);
+    await elsewhere(helper, world, { branch: "in-tree", worktreePath: TREE, interactionMode: "plan" });
+    held[0]();
+    assert.match((await resuming).error, /checkout changed meanwhile/);
+    assert.deepEqual(sent("orchestration.dispatchCommand").map(({ type }) => type), ["thread.metadata.update"]);
+  });
+}
+
+{
+  const { held, rpc } = hold("vcs.switchRef");
+  await scenario("No thread moves to a worktree whose branch changes.", { fields: { branch: "main" }, git: { refs, heads: { ...trees } }, rpc }, async ({ helper, updates }) => {
+    const changing = draftSwitch(helper, { worktreePath: TREE });
+    await until("the switch", () => held.length === 1);
+    assert.match((await pick(helper, "in-tree")).error, /changing this checkout/);
+    assert.deepEqual(updates(), []);
+    held[0]();
+    await changing;
+  });
+}
+
 const failedFor = (path) => {
   const error = { createdBy: "agent", creationSource: "provider", id: "e1", threadId: "a", runId: "r1", nodeId: null, providerThreadId: null,
     providerTurnId: null, nativeItemRef: null, parentItemId: null, ordinal: 1, status: "failed", title: null, startedAt: NOW, completedAt: NOW, updatedAt: NOW,

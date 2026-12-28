@@ -323,7 +323,9 @@ refresh the page or the changes you started from and submit it again."
                (allowed (t3-shell-get detail 'can 'verdicts))
                (offered (seq-filter (lambda (verdict) (member (cdr verdict) allowed)) t3-shell-pull-request--verdicts))
                (_ (unless offered (user-error "This account cannot review this pull request")))
-               (verdict (assoc (t3-shell-read-choice "Review: " offered) offered)))
+               (verdict (assoc (t3-shell-read-choice "Review: " offered) offered))
+               ;; The server may be another one by now.
+               (_ (t3-shell-pull-request--here)))
     (t3-shell-dashboard-compose
      env (format "Review · %s · %s" (alist-get 'host ref) (t3-shell-forge--label ref))
      (concat (downcase (car verdict)) " with " (t3-shell-pull-request--count (t3-shell-pull-request--pending env ref)))
