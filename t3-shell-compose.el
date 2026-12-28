@@ -41,6 +41,7 @@
 (declare-function t3-shell--shell-read "t3-shell")
 (declare-function t3-shell--selected-viewport "t3-shell")
 (declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
+(declare-function t3-shell--emit "t3-shell-session" (event session &optional data))
 (declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-sending-end "t3-shell-sending" (composition failure))
@@ -61,6 +62,7 @@
 (defvar t3-shell--session)
 (defvar t3-shell--input-start)
 (defvar t3-shell--input-ring)
+(defvar t3-shell-viewport--compose-snapshot)
 
 (defgroup t3-shell-compose nil
   "Prompt composition in T3 Shell."
@@ -752,8 +754,7 @@ After an empty item, end the list instead.  Pasted text is left alone."
             (append t3-shell-compose--files
                     (list (list :path path :temp temp
                                 :mime (or (mailcap-file-name-to-mime-type path) "application/octet-stream"))))))
-    (t3-shell-rerender)
-    (force-mode-line-update)
+    (t3-shell-compose--show-files)
     (message "Attached %s" (file-name-nondirectory path))))
 
 (defun t3-shell-compose--require-composer ()
@@ -917,14 +918,68 @@ VERB is as in `t3-shell-secret-check-prompt'."
   "The names of staged FILES, for a sentence."
   (mapconcat (lambda (file) (file-name-nondirectory (plist-get file :path))) files ", "))
 
-(defun t3-shell-compose-unstage (buffer files)
-  "Forget FILES staged in BUFFER, once they were delivered."
-  (when (buffer-live-p buffer)
-    (with-current-buffer buffer
-      (setq t3-shell-compose--files (seq-difference t3-shell-compose--files files #'eq))
-      (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))
-      (t3-shell-rerender)
-      (force-mode-line-update))))
+(defun t3-shell-compose--show-files ()
+  "Show this draft's attachments, also on the card of a question they answer."
+  (t3-shell-rerender)
+  (when-let* ((session (and (not t3-shell--session) (t3-shell-current-session)))) (t3-shell--emit "answers-picked" session))
+  (force-mode-line-update))
+
+(defun t3-shell-compose--viewport (shell)
+  "The viewport of SHELL if it has one."
+  (and (buffer-live-p shell) (fboundp 't3-shell-viewport-buffer) (t3-shell-viewport-buffer shell t)))
+
+(defun t3-shell-compose-draft-files (session)
+  "The files staged in SESSION's draft: at its prompt or on its compose page.
+Those of a queued prompt that is edited at the prompt are no part of it."
+  (when-let* ((shell (t3-shell-session-buffer session)) ((buffer-live-p shell)))
+    (let ((viewport (t3-shell-compose--viewport shell)))
+      (append (unless (buffer-local-value 't3-shell-compose--editing shell) (buffer-local-value 't3-shell-compose--files shell))
+              (when viewport
+                (append (buffer-local-value 't3-shell-compose--files viewport)
+                        (plist-get (buffer-local-value 't3-shell-viewport--compose-snapshot viewport) :files)))))))
+
+(defun t3-shell-compose-take-files (session files)
+  "Take FILES out of SESSION's draft and return them as a composition.
+They belong to one request then: `t3-shell-compose-settle-files' ends it."
+  (let* ((shell (t3-shell-session-buffer session)) (viewport (t3-shell-compose--viewport shell)))
+    (dolist (buffer (delq nil (list shell viewport)))
+      (with-current-buffer buffer
+        (setq t3-shell-compose--files (seq-difference t3-shell-compose--files files #'eq))))
+    (when viewport
+      (with-current-buffer viewport
+        (when-let* ((parked t3-shell-viewport--compose-snapshot))
+          (let ((left (seq-difference (plist-get parked :files) files #'eq)))
+            (setq t3-shell-viewport--compose-snapshot
+                  (and (or left (not (string-blank-p (or (plist-get parked :string) ""))))
+                       (plist-put (copy-sequence parked) :files left)))))))
+    (with-current-buffer shell
+      (cl-incf t3-shell-compose--sending)
+      (prog1 (list :string "" :text "" :files files :thread (t3-shell-session-thread-id session)
+                   :buffer-temp-dir t3-shell-compose--temp-dir)
+        (t3-shell--emit "answers-picked" session)))))
+
+(defun t3-shell-compose-settle-files (session composition failure)
+  "End the request that took COMPOSITION's files from SESSION's draft.
+With FAILURE they go back to it, wherever it is by now."
+  (let ((shell (t3-shell-session-buffer session)) (files (plist-get composition :files)))
+    (if (not (and failure (buffer-live-p shell))) (t3-shell-compose-settle shell composition failure)
+      (let ((viewport (t3-shell-compose--viewport shell)))
+        (plist-put composition :settled t)
+        (with-current-buffer shell
+          (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending))))
+        (cond
+         ((and viewport (with-current-buffer viewport (derived-mode-p 't3-shell-viewport-compose-mode)))
+          (with-current-buffer viewport (setq t3-shell-compose--files (append files t3-shell-compose--files))))
+         ((and viewport (buffer-local-value 't3-shell-viewport--compose-snapshot viewport))
+          (with-current-buffer viewport
+            (setq t3-shell-viewport--compose-snapshot
+                  (plist-put (copy-sequence t3-shell-viewport--compose-snapshot) :files
+                             (append files (plist-get t3-shell-viewport--compose-snapshot :files))))))
+         (t (with-current-buffer shell
+              (if-let* ((editing t3-shell-compose--editing))
+                  (plist-put editing :stash-files (append files (plist-get editing :stash-files)))
+                (setq t3-shell-compose--files (append files t3-shell-compose--files)))))))
+      (t3-shell--emit "answers-picked" session))))
 
 (defun t3-shell-compose--staged-choices (files)
   "Build unique (LABEL . FILE) choices for staged FILES."
@@ -964,8 +1019,7 @@ A lone attachment goes without asking; with several, one choice removes all."
             (progn (setq t3-shell-compose--files (delq item t3-shell-compose--files))
                    (t3-shell-compose--cleanup-temp-file item t3-shell-compose--files))
           (plist-put t3-shell-compose--editing :stored (delq item (plist-get t3-shell-compose--editing :stored)))))
-      (t3-shell-rerender)
-      (force-mode-line-update)
+      (t3-shell-compose--show-files)
       (message (if (cdr chosen) "Removed %d attachments" "Removed %s")
                (if (cdr chosen) (length chosen) (car (rassq (car chosen) all)))))))
 
@@ -1238,9 +1292,13 @@ These are BUFFER, COMPOSITION, FAILURE and SAVING."
     (with-current-buffer buffer
       (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))
   (when (or (not failure) (t3-shell-compose-recover buffer composition saving))
-    (dolist (file (plist-get composition :files))
-      (t3-shell-compose--cleanup-temp-file file (and (buffer-live-p buffer)
-                                                    (buffer-local-value 't3-shell-compose--files buffer)))))
+    (let* ((viewport (t3-shell-compose--viewport buffer))
+           ;; The user may have attached the same file again, on either page.
+           (kept (append (and (buffer-live-p buffer) (buffer-local-value 't3-shell-compose--files buffer))
+                         (and viewport (buffer-local-value 't3-shell-compose--files viewport))
+                         (and viewport (plist-get (buffer-local-value 't3-shell-viewport--compose-snapshot viewport) :files)))))
+      (dolist (file (plist-get composition :files))
+        (t3-shell-compose--cleanup-temp-file file kept))))
   (unless (buffer-live-p buffer)
     (t3-shell-compose--release-dead-temp-dir (plist-get composition :buffer-temp-dir))))
 
