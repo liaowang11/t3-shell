@@ -151,7 +151,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | --- | --- | --- | --- | --- |
 | Recall across servers, prompt recall, reader view | shell-recall, shell-recall-servers | shell-recall-servers 01, 02 | done | reader: whole server transcript, clean view, n/p N/P ] [, Markdown export on demand; `C-c /` finds a message in a shell or view page, with next and previous match commands |
 | Queue picker | shell-recall, shell-queue-held, ERT | shell-queue-held 01, 02 | done | Start when idle, Steer during a turn. Removing one or all asks first. Resume queue starts a held queue in order. |
-| Queue reorder | — | — | gap | The 0.1.18 nightly web client offers moves in `QueuedRunsControl.tsx`. The helper has no reorder action. |
+| Queue reorder | ERT, helper fixture `thread-state` | — | done-unpaired | `M-<up>` and `M-<down>` or the arrow buttons on a queued prompt, and move up / move down in the queue picker, as `QueuedRunsControl.tsx`. Point stays on the prompt. |
 | Program status (OSC 7501) | shell-recall, shell-recall-status | shell-recall-status 01, 02 | done | blocked (permission) and error on stock; question-blocked untested (fake provider); Rex terminal itself not run |
 | Resume annotations in the `t3-shell` picker | shell-switch-resume, ERT | shell-switch-resume 01 | done | Live/Resumable · provider · model · first message · age; archived threads inline |
 

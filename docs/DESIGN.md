@@ -74,7 +74,8 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 - **Input:** `RET` submits; by default while busy `RET` steers and `M-RET` queues (T3
   `message.dispatch` delivery modes). The optional `agent-shell` busy-key profile swaps these
   two actions in the shell and viewport composers. A queued row offers Start (`s`) when idle
-  or Steer (`s`) during a turn, Edit (`e`) and Remove (`d`, with confirmation). Resume queue
+  or Steer (`s`) during a turn, Edit (`e`), arrows to move it (`M-<up>`, `M-<down>`) and Remove
+  (`d`, with confirmation). Resume queue
   (`r`) starts a held queue in order. At the shell prompt `C-c C-c` stops the run (confirm),
   `M-p`/`M-n` navigate history and `@` completes workspace files
   (T3 filesystem search, sent as mention records), `/` completes provider commands/skills,
@@ -121,7 +122,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 | `t3-shell-tools` and `t3-shell-voice` | Checkout shells, project scripts, browser previews and dictation into a draft | workspace mapping, project configuration and local tools |
 | `t3-shell-resume` | Thread picker annotations: Live/Resumable, provider, model, first message; narrowing | `threads`, search |
 | `t3-shell-recall` | Transcript recall without local Markdown files: browse/search all projects' threads through T3 `searchThreads`, open at the hit (pages in), reader view with clean mode (hide tools/thoughts) and `n/p N/P ] [` keys; optional Markdown export | T3 search, history pages |
-| `t3-shell-queue` | Pick a prompt to edit, start or steer, view or remove. `[Resume queue]` and `[Remove all]` act on the queue. | T3 queued runs |
+| `t3-shell-queue` | Pick a prompt to edit, start or steer, move, view or remove. `[Resume queue]` and `[Remove all]` act on the queue. | T3 queued runs |
 | `t3-shell-program-status` | Rex OSC 7501 reports (working/blocked/done/error, subagent records, 0.5 s detail merge) | session events |
 
 Evil bindings follow agent-shell-vertico (g-prefixed where Evil owns the key). Doom: optional

@@ -5224,6 +5224,18 @@ async function handle(method: unknown, params: Params) {
             ? [] : [queuedPromptChoice(run.id, message)];
         });
     }
+    case "reorder-queued-prompt": {
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const queued = new Set(getUserQueuedThreadRuns(projection).map((run) => run.id));
+      const runId = RunId.make(stringParam(params, "runId"));
+      if (!queued.has(runId)) throw new HelperError("That T3 prompt is no longer queued.");
+      // Null moves the prompt to the end.
+      const beforeRunId = params.beforeRunId === null ? null : RunId.make(stringParam(params, "beforeRunId"));
+      if (beforeRunId !== null && !queued.has(beforeRunId)) throw new HelperError("The queue changed; check it again.");
+      return dispatch(session, { type: "queued-run.reorder", commandId: CommandId.make(randomUUID()), threadId: id, runId, beforeRunId });
+    }
     case "stop-subagent": {
       const session = attached();
       const { id, projection } = selectedThread(session, stringParam(params, "threadId"));

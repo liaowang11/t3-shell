@@ -1689,6 +1689,30 @@ that run and its provider can accept the particular prompt."
         (cond ((not active) 'start)
               ((not (equal (alist-get 'status active) "waiting")) 'steer))))))
 
+(defun t3-shell-ui-queue-before (queued run-id direction)
+  "The run that RUN-ID of QUEUED goes before when it moves `up' or `down'.
+DIRECTION says which.  `:null' is the end of the queue; nil means that it is
+already first or last."
+  (let* ((ids (mapcar (lambda (entry) (alist-get 'id (car entry))) queued))
+         (index (seq-position ids run-id)))
+    (cond ((null index) nil)
+          ((eq direction 'up) (and (> index 0) (nth (1- index) ids)))
+          ((< (1+ index) (length ids)) (or (nth (+ 2 index) ids) :null)))))
+
+(defun t3-shell-ui--queue-place (pos)
+  "The (RUN-ID . OFFSET) of the queued prompt that POS is on, or nil."
+  (when-let* (((< pos (point-max))) (run-id (get-text-property pos 't3-shell-queue)) ((stringp run-id)))
+    (cons run-id (- pos (if (t3-shell-ui--run-start-p pos 't3-shell-queue) pos
+                          (previous-single-property-change pos 't3-shell-queue nil (point-min)))))))
+
+(defun t3-shell-ui--queue-position (place)
+  "Where PLACE, a `t3-shell-ui--queue-place', is now, or nil when it is gone."
+  (when place
+    (save-excursion
+      (goto-char (point-min))
+      (when-let* ((match (text-property-search-forward 't3-shell-queue (car place) #'equal)))
+        (min (+ (prop-match-beginning match) (cdr place)) (1- (prop-match-end match)))))))
+
 (defun t3-shell-ui--queue-block (projection)
   (let* ((queued (t3-shell--queued-entries projection))
          (delivery (and queued (t3-shell-ui-queue-delivery projection)))
@@ -1708,17 +1732,26 @@ that run and its provider can accept the particular prompt."
                               (map (make-sparse-keymap))
                               (send (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id delivery)))
                               (remove (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id 'remove)))
+                              (up (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id 'up)))
+                              (down (lambda () (interactive) (t3-shell-queue-act (current-buffer) run-id 'down)))
                               (line (concat "    "
                                             (propertize (format "%d. " n) 'face 't3-shell-markdown-bullet)
                                             (t3-shell-ui--first-line (alist-get 'text message) 70) "  "
                                             (when delivery
                                               (concat (t3-shell-ui-button (if (eq delivery 'start) "Start (s)" "Steer (s)") send) " "))
                                             (t3-shell-ui-button "Edit (e)" (lambda () (t3-shell-queue-edit run-id))) " "
-                                            (t3-shell-ui-button "Remove (d)" remove) "\n")))
+                                            (t3-shell-ui-button "Remove (d)" remove)
+                                            (if (t3-shell-ui-queue-before queued run-id 'up)
+                                                (concat " " (t3-shell-ui-button "↑" up "Move up (M-<up>)")) "")
+                                            (if (t3-shell-ui-queue-before queued run-id 'down)
+                                                (concat " " (t3-shell-ui-button "↓" down "Move down (M-<down>)")) "")
+                                            "\n")))
                          (set-keymap-parent map t3-shell-ui-button-map)
                          (when delivery (define-key map (kbd "s") send))
                          (define-key map (kbd "e") (lambda () (interactive) (t3-shell-queue-edit run-id)))
                          (define-key map (kbd "d") remove)
+                         (define-key map (kbd "M-<up>") up)
+                         (define-key map (kbd "M-<down>") down)
                          (when held
                            (define-key map (kbd "r") (lambda () (interactive) (t3-shell-queue-action "resume" nil))))
                          (add-text-properties 0 (length line) (list 't3-shell-queue run-id 'keymap map) line)
@@ -2640,7 +2673,8 @@ Return the new value of `t3-shell-ui--blocks'."
 (defun t3-shell-ui-update (blocks)
   "Show BLOCKS, a list of (KEY . STRING), above the prompt.
 Rewrite only the text that differs, so point, the region and every window
-stay on the text they are on; one after the last line stays there."
+stay on the text they are on; one after the last line stays there.
+One on a queued prompt stays on that prompt when the queue changes."
   (save-restriction
     (widen)
     (t3-shell-ui--update blocks)))
@@ -2660,22 +2694,24 @@ stay on the text they are on; one after the last line stays there."
              (size (buffer-size))
              (end (marker-position t3-shell-ui--end))
              (point (point-marker))
+             (queued (t3-shell-ui--queue-place point))
              (mark (and (mark t) (copy-marker (mark t))))
              (windows (mapcar (lambda (window)
                                 (list window (copy-marker (window-start window)) (copy-marker (window-point window))
-                                      (< (window-start window) end)))
+                                      (< (window-start window) end)
+                                      (t3-shell-ui--queue-place (window-point window))))
                               (get-buffer-window-list nil nil t)))
              (t3-shell-ui--places (delq nil (append (list point mark) (mapcan (lambda (entry) (seq-take (cdr entry) 2))
                                                                               windows)))))
         (with-silent-modifications
           (setq t3-shell-ui--blocks (t3-shell-ui--apply-blocks old new first)))
         (t3-shell-ui--shift-undo (- (buffer-size) size))
-        (goto-char point)
+        (goto-char (or (t3-shell-ui--queue-position queued) point))
         (when mark (set-marker (mark-marker) mark))
-        (pcase-dolist (`(,window ,start ,window-point ,in-transcript) windows)
+        (pcase-dolist (`(,window ,start ,window-point ,in-transcript ,queued) windows)
           (unless (= start (window-start window))
             (set-window-start window (save-excursion (goto-char start) (line-beginning-position)) t))
-          (set-window-point window window-point)
+          (set-window-point window (or (t3-shell-ui--queue-position queued) window-point))
           (when (and in-transcript (>= (window-start window) t3-shell-ui--end))
             (t3-shell-ui-fill-window window)))
         (dolist (place t3-shell-ui--places) (set-marker place nil))))

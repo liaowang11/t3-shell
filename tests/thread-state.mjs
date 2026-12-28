@@ -89,3 +89,17 @@ async function scenario(name, projection, body) {
     await scenario(name, projection, async ({ shown }) => assert.equal((await shown()).resumableRunId, undefined));
   }
 }
+
+await scenario("A queued prompt moves before another or to the end.", {
+  runs: [run("r1", 1, "running"), ...["r2", "r3", "r4"].map((id, i) => run(id, i + 2, "queued", { queuePosition: i + 1 }))],
+}, async ({ helper, commands }) => {
+  const move = (runId, beforeRunId) => helper.request("reorder-queued-prompt", { threadId: "a", runId, beforeRunId });
+  assert.equal((await move("r4", "r2")).error, undefined);
+  assert.equal((await move("r2", null)).error, undefined);
+  assert.deepEqual(commands.map(({ type, runId, beforeRunId }) => [type, runId, beforeRunId]),
+    [["queued-run.reorder", "r4", "r2"], ["queued-run.reorder", "r2", null]]);
+  // A prompt that started meanwhile is neither moved nor a place to move to.
+  assert.match((await move("r1", "r2")).error, /no longer queued/);
+  assert.match((await move("r2", "r1")).error, /queue changed/);
+  assert.equal(commands.length, 2);
+});

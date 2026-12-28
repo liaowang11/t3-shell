@@ -148,5 +148,69 @@
       (t3-shell-resume-turn)
       (should (equal "resume-turn" (caar calls))))))
 
+;;;; Order of the queue
+
+(defun t3-agent-test--queue (&rest texts)
+  "Projection fields of a busy thread with TEXTS queued in this order."
+  (let ((ids (mapcar (lambda (text) (concat "run-" text)) texts)))
+    `((runs . ,(cl-loop for id in ids for n from 1
+                        collect `((id . ,id) (status . "queued") (ordinal . ,(+ 10 (length id))) (queuePosition . ,n)
+                                  (userMessageId . ,(concat id "-m")))))
+      (messages . ,(cl-loop for id in ids for text in texts
+                            collect `((id . ,(concat id "-m")) (text . ,text)))))))
+
+(defun t3-agent-test--on-card (text)
+  (goto-char (point-min))
+  (search-forward (concat ". " text))
+  (goto-char (match-beginning 0)))
+
+(ert-deftest t3-shell-queue-card-moves-a-prompt ()
+  (t3-agent-test--with (t3-agent-test--queue "one" "two" "three")
+    (t3-agent-test--on-card "two")
+    (t3-agent-test--key "M-<up>")
+    (should (equal '("reorder-queued-prompt" (threadId . "t1") (runId . "run-two") (beforeRunId . "run-one")) (car calls)))
+    (t3-agent-test--key "M-<down>")
+    (should (equal '((runId . "run-two") (beforeRunId . :null)) (last (car calls) 2)))
+    (t3-agent-test--on-card "one")
+    (t3-agent-test--key "M-<down>")
+    (should (equal '((runId . "run-one") (beforeRunId . "run-three")) (last (car calls) 2)))
+    ;; The ends of the queue have nowhere to go.
+    (setq calls nil)
+    (should-error (t3-agent-test--key "M-<up>") :type 'user-error)
+    (should-not calls)
+    (should (= 2 (how-many (regexp-quote "[ ↑ ]") (point-min) (point-max))))
+    (should (= 2 (how-many (regexp-quote "[ ↓ ]") (point-min) (point-max))))
+    (goto-char (point-min))
+    (t3-agent-test--press "↓")
+    (should (equal "run-one" (alist-get 'runId (cdar calls))))))
+
+(ert-deftest t3-shell-queue-point-stays-on-the-moved-prompt ()
+  (t3-agent-test--with (t3-agent-test--queue "one" "two" "three")
+    (dolist (buffer (list shell (t3-agent-test--viewport shell)))
+      (with-current-buffer buffer
+        (setf (t3-shell-session-projection session) (append (t3-agent-test--queue "one" "two" "three") '((thread . ((id . "t1"))))))
+        (if (eq buffer shell) (t3-shell-rerender) (t3-shell-viewport--render))
+        (t3-agent-test--on-card "three")
+        (let ((column (current-column)))
+          (setf (t3-shell-session-projection session) (append (t3-agent-test--queue "three" "one" "two") '((thread . ((id . "t1"))))))
+          (if (eq buffer shell) (t3-shell-rerender) (t3-shell-viewport--render))
+          (should (equal "run-three" (get-text-property (point) 't3-shell-queue)))
+          (should (= column (current-column))))))))
+
+(ert-deftest t3-shell-queue-single-prompt-has-no-moves ()
+  (t3-agent-test--with (t3-agent-test--queue "one")
+    (should-not (string-search "↑" (buffer-string)))
+    (should-not (string-search "↓" (buffer-string)))
+    (require 't3-shell-queue)
+    (should-not (rassq 'up (t3-shell-queue--actions session "run-one")))))
+
+(ert-deftest t3-shell-queue-picker-offers-the-moves-a-prompt-has ()
+  (require 't3-shell-queue)
+  (t3-agent-test--with (t3-agent-test--queue "one" "two")
+    (should (equal '(down) (seq-intersection '(up down) (mapcar #'cdr (t3-shell-queue--actions session "run-one")))))
+    (should (equal '(up) (seq-intersection '(up down) (mapcar #'cdr (t3-shell-queue--actions session "run-two")))))
+    (t3-shell-queue-act shell "run-two" 'up)
+    (should (equal '((runId . "run-two") (beforeRunId . "run-one")) (last (car calls) 2)))))
+
 (provide 't3-shell-agent-unit)
 ;;; t3-shell-agent-unit.el ends here
