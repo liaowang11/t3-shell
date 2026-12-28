@@ -7,6 +7,7 @@ import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods, serverAtLeast } from "./server-methods.ts";
 import { editRefusal, findFiles, saveDownload, saveFile, searchFiles } from "./workspace-files.ts";
+import { type Forward, forwardPort, reachServer, SshError, sshAddress, sshHost, stopRemoteServer } from "./ssh-host.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
@@ -239,7 +240,7 @@ declare const __T3_CODE_REV__: string | undefined;
 
 function helperMeta() {
   return {
-    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true, browserWatch: true },
+    helperCapabilities: { renewablePairing: true, preparedRewind: true, terminalBridge: true, remoteFileAccess: true, browserWatch: true, sshHosts: true },
     helperVersion: typeof __T3_SHELL_VERSION__ === "string" ? __T3_SHELL_VERSION__ : null,
     helperProtocol: typeof __T3_HELPER_PROTOCOL__ === "number" ? __T3_HELPER_PROTOCOL__ : 1,
     helperSourceHash: typeof __T3_HELPER_SOURCE_HASH__ === "string" ? __T3_HELPER_SOURCE_HASH__ : null,
@@ -1521,6 +1522,117 @@ async function connect(origin: string, auth: SessionAuth) {
   } finally {
     clearTimeout(timeout);
   }
+}
+
+/** The way to a server that only SSH reaches; it outlives a session, so that a reconnect can use it again. */
+let tunnel: Forward & { readonly address: string } | undefined;
+let reaching: AbortController | undefined;
+/** Ports of that host that a preview needs, by "host:port" as the host names them. */
+const previewForwards = new Map<string, Promise<Forward>>();
+const localOrigin = (port: number) => `http://127.0.0.1:${port}`;
+const sshError = (error: unknown) => error instanceof SshError ? new HelperError(error.message, error.code) : error;
+
+function closeTunnel(): void {
+  tunnel?.close();
+  tunnel = undefined;
+  for (const forward of previewForwards.values()) void forward.then((opened) => opened.close(), () => {});
+  previewForwards.clear();
+}
+
+async function answersAsT3(port: number): Promise<boolean> {
+  try {
+    const response = await fetch(`${localOrigin(port)}/.well-known/t3/environment`, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+    const descriptor: unknown = await response.json();
+    return response.ok && typeof (descriptor as { environmentId?: unknown } | null)?.environmentId === "string";
+  } catch {
+    return false;
+  }
+}
+
+/** Connect to the T3 server of the host that URL (ssh://HOST) names; whoever may log in there may pair with it. */
+async function connectOverSsh(url: string, params: Params) {
+  const host = sshHost(url);
+  if (!host) throw new HelperError("Name the host as ssh does, such as ssh://build-box or ssh://me@build-box:2222.");
+  const authDir = stringParam(params, "authDir").trim();
+  if (!authDir) throw new HelperError("Enter an auth storage directory.");
+  const address = sshAddress(host);
+  reaching?.abort();
+  const attempt = reaching = new AbortController();
+  if (active) {
+    const superseded = active;
+    active = undefined;
+    closeSession(superseded, "The connection attempt was superseded.");
+  }
+  let record = await readAuthRecord(authDir, address);
+  if (attempt.signal.aborted) throw new HelperError("The connection attempt was superseded.");
+  const pair = params.pair === true || record === null;
+  if (!pair && record!.accessToken === null) {
+    throw new HelperError("The paired T3 session expired or was revoked. Re-pair with M-x t3-shell-pair.", "re-pair");
+  }
+  if (tunnel?.address !== address) closeTunnel();
+  const previous = tunnel;
+  let code: string | undefined;
+  if (pair || !previous?.open() || !await answersAsT3(previous.port)) {
+    previous?.close();
+    const reached = await reachServer(host, {
+      pair,
+      install: params.install === true,
+      version: typeof __T3_CODE_TAG__ === "string" ? __T3_CODE_TAG__.replace(/^v/, "") : "",
+      ...(previous ? { preferredPort: previous.port } : {}),
+      signal: attempt.signal,
+      progress: (text) => connection("connecting", text),
+      answers: answersAsT3,
+    }).catch((error) => { throw sshError(error); });
+    if (attempt.signal.aborted) {
+      reached.close();
+      throw new HelperError("The connection attempt was superseded.");
+    }
+    tunnel = { ...reached, address };
+    code = reached.code;
+  }
+  const origin = localOrigin(tunnel!.port);
+  if (previous) savedThreads = savedThreads.map((cursor) => cursor.origin === localOrigin(previous.port) ? { ...cursor, origin } : cursor);
+  if (code !== undefined) {
+    record = await pairServer({ origin, address, credential: code, authDir, ...(typeof params.clientLabel === "string" ? { clientLabel: params.clientLabel.trim() } : {}) });
+    savedThreads = [];
+  }
+  return { ...await connect(origin, { kind: "dpop", authDir, record: record!, privateKey: createPrivateKey(record!.privateKeyPem) }), webOrigin: origin };
+}
+
+/** Exchange CREDENTIAL at ORIGIN for a session of our own, and keep it under ADDRESS. */
+async function pairServer(input: { origin: string; address: string; credential: string; authDir: string; clientLabel?: string }): Promise<PairedAuthRecord> {
+  const { origin, address, credential, authDir, clientLabel } = input;
+  const descriptor = await fetchDescriptor(origin, AbortSignal.timeout(15_000));
+  if (descriptor.capabilities.accessTokenRenewal !== true) {
+    throw new DpopAuthError(
+      "This T3 server does not support renewable pairing (requires T3 Code v0.1.11+). Use :auth bearer instead.",
+      "unsupported_server",
+    );
+  }
+  const keyPair = generateDpopKeyPair();
+  const issued = await exchangePairingCredential({
+    origin,
+    credential,
+    privateKey: keyPair.privateKey,
+    publicJwk: keyPair.publicJwk,
+    ...(clientLabel ? { clientLabel } : {}),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const nowIso = new Date().toISOString();
+  const record: PairedAuthRecord = {
+    version: 1,
+    origin: address,
+    environmentId: descriptor.environmentId,
+    thumbprint: keyPair.thumbprint,
+    privateKeyPem: keyPair.privateKeyPem,
+    publicJwk: keyPair.publicJwk,
+    accessToken: issued.accessToken,
+    expiresAtEpochMs: issued.expiresAtEpochMs,
+    pairedAt: nowIso,
+    lastRenewedAt: nowIso,
+  };
+  await writeAuthRecord(authDir, record);
+  return record;
 }
 
 type ConnectedSession = Session & { client: Client };
@@ -3367,6 +3479,7 @@ const fileAccess = (session: ConnectedSession) => ({ client: session.client,
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect": {
+      if (stringParam(params, "url").startsWith("ssh:")) return connectOverSsh(stringParam(params, "url"), params);
       const origin = endpoint(stringParam(params, "url"), params.allowHttp === true);
       const authMode = params.authMode === "pairing" ? "pairing" : "bearer";
       if (authMode === "pairing") {
@@ -3398,56 +3511,53 @@ async function handle(method: unknown, params: Params) {
       if (!authDir) throw new HelperError("Enter an auth storage directory.");
       const clientLabel = typeof params.clientLabel === "string" ? params.clientLabel.trim() : undefined;
 
-      const descriptor = await fetchDescriptor(safeOrigin, AbortSignal.timeout(15_000));
-      if (descriptor.capabilities.accessTokenRenewal !== true) {
-        throw new DpopAuthError(
-          "This T3 server does not support renewable pairing (requires T3 Code v0.1.11+). Use :auth bearer instead.",
-          "unsupported_server",
-        );
-      }
-      const keyPair = generateDpopKeyPair();
-      const issued = await exchangePairingCredential({
-        origin: safeOrigin,
-        credential,
-        privateKey: keyPair.privateKey,
-        publicJwk: keyPair.publicJwk,
-        ...(clientLabel ? { clientLabel } : {}),
-        signal: AbortSignal.timeout(15_000),
-      });
-      const nowIso = new Date().toISOString();
-      await writeAuthRecord(authDir, {
-        version: 1,
-        origin: safeOrigin,
-        environmentId: descriptor.environmentId,
-        thumbprint: keyPair.thumbprint,
-        privateKeyPem: keyPair.privateKeyPem,
-        publicJwk: keyPair.publicJwk,
-        accessToken: issued.accessToken,
-        expiresAtEpochMs: issued.expiresAtEpochMs,
-        pairedAt: nowIso,
-        lastRenewedAt: nowIso,
-      });
+      const record = await pairServer({ origin: safeOrigin, address: safeOrigin, credential, authDir, ...(clientLabel ? { clientLabel } : {}) });
       // New authorization need not grant access to the old threads, even on
       // the same environment. Do not restore old projection/replay cursors.
       if (active?.origin === safeOrigin) disconnect(active, "T3 pairing replaced.");
       savedThreads = savedThreads.filter((cursor) => cursor.origin !== safeOrigin);
       return {
         origin: safeOrigin,
-        environmentId: descriptor.environmentId,
-        expiresAtEpochMs: issued.expiresAtEpochMs,
-        thumbprint: keyPair.thumbprint,
+        environmentId: record.environmentId,
+        expiresAtEpochMs: record.expiresAtEpochMs,
+        thumbprint: record.thumbprint,
       };
     }
     case "unpair": {
-      const origin = endpoint(stringParam(params, "url"), true);
+      const host = sshHost(stringParam(params, "url"));
+      const origin = host ? sshAddress(host) : endpoint(stringParam(params, "url"), true);
       const authDir = stringParam(params, "authDir").trim();
       if (!authDir) throw new HelperError("Enter an auth storage directory.");
-      const session = active?.origin === origin ? active : undefined;
+      const session = active && (active.auth.kind === "dpop" ? active.auth.record.origin : active.origin) === origin ? active : undefined;
       const thumbprint = session?.auth.kind === "dpop" ? session.auth.record.thumbprint : undefined;
       const removed = await deleteAuthRecord(authDir, origin, thumbprint);
       if (session) disconnect(session, "Unpaired from T3.", "unpaired");
       savedThreads = savedThreads.filter((cursor) => cursor.origin !== origin);
       return { origin, removed };
+    }
+    case "ssh-stop": {
+      const host = sshHost(stringParam(params, "url"));
+      if (!host) throw new HelperError("T3 Shell reaches this server without SSH.");
+      await stopRemoteServer(host, AbortSignal.timeout(60_000)).catch((error) => { throw sshError(error); });
+      return null;
+    }
+    case "ssh-forward": {
+      // A page the host serves only to itself, such as a development server.
+      const host = sshHost(stringParam(params, "url"));
+      const page = new URL(stringParam(params, "page"));
+      if (!host || !tunnel?.open()) throw new HelperError("Not connected over SSH.");
+      const port = Number(page.port || (page.protocol === "https:" ? 443 : 80));
+      const target = page.hostname === "0.0.0.0" ? "127.0.0.1" : page.hostname === "[::]" ? "[::1]" : page.hostname;
+      const key = `${target}:${port}`;
+      let forward = await previewForwards.get(key)?.catch(() => undefined);
+      if (!forward?.open()) {
+        const opening = forwardPort(host, target, port, AbortSignal.timeout(60_000), port);
+        previewForwards.set(key, opening);
+        forward = await opening.catch((error) => { throw sshError(error); });
+      }
+      page.hostname = page.hostname === "localhost" ? "localhost" : "127.0.0.1";
+      page.port = String(forward.port);
+      return { url: page.toString() };
     }
     case "renew-auth": {
       const session = attached();
@@ -5729,6 +5839,8 @@ function shutdown(): void {
   active = undefined;
   if (session !== undefined) closeSession(session, "The T3 helper closed.");
   for (const subscriptionId of [...browserWatches.keys()]) removeBrowserWatch(subscriptionId);
+  reaching?.abort();
+  closeTunnel();
   input.close();
   stdin.pause();
 }

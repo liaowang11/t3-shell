@@ -10,6 +10,7 @@ on:
       - "protocol-state.ts"
       - "pull-requests.ts"
       - "server-methods.ts"
+      - "ssh-host.ts"
       - "thread-history.ts"
       - "thread-workspace.ts"
       - "workspace-files.ts"
