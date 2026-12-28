@@ -91,7 +91,7 @@ function issueNode(issue, repo, before) {
     viewerCanUpdate: true, viewerCanClose: true, viewerCanReopen: true, viewerCanSetStatus: false, reactionGroups: [],
     comments: { totalCount: comments.length, pageInfo: { hasPreviousPage: start > 0, startCursor: String(start) },
       nodes: comments.slice(start, end).map((body, i) => ({ id: `C_${start + i}`, author: actor("contributor"), body,
-        createdAt: `2026-11-20T10:${String(start + i).padStart(2, "0")}:00Z`, url: `${url}#c${start + i}`, reactionGroups: [] })) } };
+        createdAt: `2026-11-20T10:${String(start + i).padStart(2, "0")}:00Z`, url: `${url}#c${start + i}`, isMinimized: false, reactionGroups: [] })) } };
 }
 function answerIssues(operation, variables) {
   const { login, issues = {} } = config(), viewer = { login };
