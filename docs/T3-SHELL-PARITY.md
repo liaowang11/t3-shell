@@ -31,6 +31,9 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Child rows and subagents | Sidebar and child attention ERT, `shell-subagent-attention`, `shell-delegated-attention` | Children start hidden. `TAB` toggles one family. The details panel can inspect children on their own hosts and stop an individual running agent. |
 | Thread details and usage | Shell and usage ERT, helper fixture | `C-c C-i` follows the selected thread’s tasks and context. The usage dashboard separates historical costs from account limits and flags missing prices. |
 | Pull requests and issues | Forge ERT, helper fixture, `shell-issues` | Browse, filter, comment and change state. Merges require the reviewed head. Available actions depend on the tracker and server permissions. |
+| Pull request review | `t3-shell-pull-request-unit.el`, `pull-requests.mjs`, `shell-pull-review` | Review threads with replies and resolving, the files changed, comments on lines kept until submitted, and one review pinned to the head that was read. Viewed files, reactions, commits and the review guide stay in T3 Code. |
+| Work on a pull request | `t3-shell-pull-request-unit.el`, `pull-requests.mjs`, `shell-pull-work` | Check out, ask, fix and resolve conflicts, each in an unsent draft with the web client's prompt; what the web attaches is quoted in the text. Auto-merge, update, revert, branch deletion, workflow approval, reviewers, labels and texts, as T3 allows for that pull request. |
+| Pull requests of a thread | `t3-shell-pull-request-unit.el`, `pull-requests.mjs`, `shell-pull-work` | List, link by URL or number, unlink, and watch where the server can. The header says when the shown one is watched. |
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. |
 | Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp`, `shell-browser-watch` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
@@ -162,7 +165,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 ## Outside T3 Shell's scope
 
 T3's own workflow runs (their page, definitions and questions) are off by default in T3 and have no
-view here. A paged pull request review (reviewers, labels, viewed files) stays in T3 Code or forge.
+view here. Which files of a pull request were viewed stays in T3 Code.
 
 Emacs manages appearance and keybindings. T3 Code handles provider installation,
 secret stores, devices, guest links, mobile notifications, background service and updates.
