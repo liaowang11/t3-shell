@@ -58,9 +58,7 @@
 
 (defun t3-shell-file--check-host (env owner-id)
   "Signal, saying what to do, unless ENV is ready and still server OWNER-ID."
-  (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
-  (unless (t3-shell-file--same-host-p env owner-id)
-    (user-error "A different T3 server now answers at %s.  Open the file from its thread again" (t3-shell-env-url env))))
+  (t3-shell-check-server env owner-id "Open the file from its thread again"))
 
 (defun t3-shell-file--host-identity (env owner-id)
   "Return host identity string for ENV and OWNER-ID without secrets."
@@ -111,6 +109,8 @@ Includes optional WORKSPACE, SOURCE thread id, PATH and SUFFIX."
 Re-verifies OWNER-ID on reply; SOURCE and WORKSPACE scope the T3 lookup
 and INSIDE-WORKSPACE selects workspace-file lookup first.  Call
 ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
+  ;; ON-FALLBACK can do without the server.
+  (unless on-fallback (t3-shell-file--check-host env owner-id))
   (let ((params `((path . ,path)
                   (insideWorkspace . ,(if inside-workspace t :false))
                   ,@(when (t3-shell-string source) `((threadId . ,source)))
@@ -142,18 +142,21 @@ ON-FALLBACK on error if provided; pass DOWNLOAD when downloading."
   "Reload the current remote T3 file buffer from its server.
 Ask before that drops changes you did not save."
   (interactive nil t3-shell-remote-file-mode t3-shell-remote-file-edit-mode)
-  (let* ((ctx (t3-shell-file--context))
-         (env (plist-get ctx :env))
-         (owner-id (plist-get ctx :owner-id))
-         (discard (and t3-shell-remote-file-edit-mode (buffer-modified-p))))
-    (t3-shell-file--check-host env owner-id)
-    (when (or (not discard)
+  (let ((ctx (t3-shell-file--context)))
+    (t3-shell-file--check-host (plist-get ctx :env) (plist-get ctx :owner-id))
+    (when (or (not (and t3-shell-remote-file-edit-mode (buffer-modified-p)))
               (yes-or-no-p (format "Drop your unsaved changes to %s? " (plist-get ctx :display-path))))
-      (t3-shell-file--view-remote
-       env owner-id (plist-get ctx :source) (plist-get ctx :workspace)
-       (plist-get ctx :path) (plist-get ctx :display-path)
-       (plist-get ctx :inside-workspace) (or (plist-get ctx :suffix) "")
-       (line-number-at-pos nil t) (1+ (current-column)) nil nil discard))))
+      (t3-shell-file--read-again))))
+
+(defun t3-shell-file--read-again ()
+  "Read this buffer's file from its server, in place of the text here.
+That text goes only when the server's has come, and not if it changed again."
+  (let ((ctx (t3-shell-file--context)))
+    (t3-shell-file--view-remote
+     (plist-get ctx :env) (plist-get ctx :owner-id) (plist-get ctx :source) (plist-get ctx :workspace)
+     (plist-get ctx :path) (plist-get ctx :display-path)
+     (plist-get ctx :inside-workspace) (or (plist-get ctx :suffix) "")
+     (line-number-at-pos nil t) (1+ (current-column)) nil nil (buffer-chars-modified-tick))))
 
 (defun t3-shell-remote-file-preview ()
   "Open the current remote T3 file via a signed asset URL in the browser."
@@ -231,8 +234,8 @@ With REPLACE, also when the file changed there.  Return t; the buffer
 counts as saved once the server says so."
   (let* ((ctx (t3-shell-file--context)) (env (plist-get ctx :env)) (buffer (current-buffer))
          (name (plist-get ctx :display-path)))
-    (unless (and (t3-shell-env-ready-p env) (t3-shell-file--same-host-p env (plist-get ctx :owner-id)))
-      (user-error "%s is not saved: %s is not connected.  Your changes stay in this buffer" name (t3-shell-env-label env)))
+    (condition-case err (t3-shell-file--check-host env (plist-get ctx :owner-id))
+      (user-error (user-error "%s is not saved.  %s.  Your changes stay in this buffer" name (cadr err))))
     (if (plist-get ctx :saving)
         (message "Still saving %s; save again when that is done" name)
       (let* ((text (save-restriction (widen) (buffer-substring-no-properties (point-min) (point-max))))
@@ -270,16 +273,18 @@ counts as saved once the server says so."
                                 nil t nil nil "Show the difference")
           ("Show the difference" (t3-shell-file--diff-with-server))
           ("Save my text over it" (t3-shell-file--save t))
-          ("Read the server's text and drop mine" (let ((inhibit-message t)) (set-buffer-modified-p nil)) (t3-shell-remote-file-refresh))
+          ("Read the server's text and drop mine" (t3-shell-file--read-again))
           (_ (message "Not saved.  Save again to choose")))))))
 
 (defun t3-shell-file--diff-with-server ()
   "Show how this buffer's text differs from the server's file."
-  (let* ((ctx (t3-shell-file--context)) (mine (current-buffer)))
+  (let* ((ctx (t3-shell-file--context)) (mine (current-buffer)) (env (plist-get ctx :env)) (owner-id (plist-get ctx :owner-id)))
+    (t3-shell-file--check-host env owner-id)
     (t3-shell-request
-     (plist-get ctx :env) "file-read" `((path . ,(plist-get ctx :path)) (cwd . ,(plist-get ctx :workspace)))
+     env "file-read" `((path . ,(plist-get ctx :path)) (cwd . ,(plist-get ctx :workspace)))
      (lambda (result failure)
        (cond (failure (message "T3: %s" failure))
+             ((not (t3-shell-file--same-host-p env owner-id)) (message "Ignored stale T3 file read reply"))
              ((buffer-live-p mine)
               (let ((theirs (generate-new-buffer (format "%s on the server" (buffer-name mine)))))
                 (with-current-buffer theirs
@@ -292,12 +297,14 @@ counts as saved once the server says so."
 
 (defun t3-shell-file--comment-shell (ctx)
   "The shell whose draft takes comments on the file CTX describes."
-  (let ((env (plist-get ctx :env)) (source (t3-shell-string (plist-get ctx :source))))
+  (let* ((env (plist-get ctx :env)) (source (t3-shell-string (plist-get ctx :source)))
+         ;; Another server may have had this address before, or have it now.
+         (own-p (lambda (session) (and (equal (plist-get ctx :owner-id) (t3-shell-session-env-id session)) (t3-shell-session-live-p session)))))
     (if source
-        (if-let* ((session (t3-shell-find-session env source))) (t3-shell-session-buffer session)
+        (if-let* ((session (t3-shell-find-session env source)) ((funcall own-p session))) (t3-shell-session-buffer session)
           (user-error "Reopen the thread of this file first"))
       (let* ((sessions (seq-filter (lambda (session)
-                                     (and (eq env (t3-shell-session-env session)) (t3-shell-session-live-p session)
+                                     (and (eq env (t3-shell-session-env session)) (funcall own-p session)
                                           (equal (plist-get ctx :workspace) (t3-shell--context-workspace session))))
                                    t3-shell--sessions))
              (choices (mapcar (lambda (session) (cons (buffer-name (t3-shell-session-buffer session)) session)) sessions)))
@@ -318,21 +325,28 @@ comments can go to the agent as one message."
          (end (save-excursion (goto-char (if (> end beg) (max beg (1- end)) end)) (pos-eol)))
          (first (line-number-at-pos beg t)) (last (line-number-at-pos end t))
          (place (format "@%s:L%d%s" (plist-get ctx :display-path) first (if (> last first) (format "-L%d" last) "")))
-         (comment (string-trim (read-string (format "Comment on %s: " (substring place 1))))))
+         (code (buffer-substring-no-properties beg end))
+         (comment (string-trim (read-string (format "Comment on %s: " (substring place 1)))))
+         (text (concat place "\n" (t3-shell-context--fence code) "\n" comment "\n")))
     (when (string-empty-p comment) (user-error "Write a comment; nothing was added"))
-    (t3-shell--stage-text shell (concat place "\n" (t3-shell-context--fence (buffer-substring-no-properties beg end)) "\n" comment "\n"))
+    (unless (buffer-live-p shell)
+      (kill-new text)
+      (user-error "The thread was closed meanwhile.  Your comment is in the kill ring"))
+    (t3-shell--stage-text shell text)
     (deactivate-mark)
     (message "Added to the draft of %s; send it from there" (t3-shell-session-title (t3-shell-buffer-session shell)))))
 
-(defun t3-shell-file--download (env source workspace path inside-workspace)
+(defun t3-shell-file--download (env owner-id source workspace path inside-workspace)
   "Copy PATH of ENV to a file on this machine that the user names.
-SOURCE, WORKSPACE and INSIDE-WORKSPACE are as for `t3-shell-file--view-remote'."
+OWNER-ID, SOURCE, WORKSPACE and INSIDE-WORKSPACE are as for
+`t3-shell-file--view-remote'."
   (let* ((name (file-name-nondirectory (subst-char-in-string ?\\ ?/ path)))
          (directory (if (file-directory-p "~/Downloads/") "~/Downloads/" "~/"))
          (target (expand-file-name (read-file-name "Download to: " directory (expand-file-name name directory) nil name)))
          (target (if (file-directory-p target) (expand-file-name name target) target)))
     (when (file-remote-p target) (user-error "Choose a file on this machine"))
     (when (or (not (file-exists-p target)) (yes-or-no-p (format "Replace %s? " (abbreviate-file-name target))))
+      (t3-shell-file--check-host env owner-id)
       (message "Downloading %s…" name)
       (t3-shell-request
        env "file-download"
@@ -352,7 +366,7 @@ shows only its start."
   (interactive nil t3-shell-remote-file-mode t3-shell-remote-file-edit-mode)
   (let* ((ctx (t3-shell-file--context)) (env (plist-get ctx :env)))
     (t3-shell-file--check-host env (plist-get ctx :owner-id))
-    (t3-shell-file--download env (plist-get ctx :source) (plist-get ctx :workspace)
+    (t3-shell-file--download env (plist-get ctx :owner-id) (plist-get ctx :source) (plist-get ctx :workspace)
                              (plist-get ctx :path) (plist-get ctx :inside-workspace))))
 
 ;;;; Buffers
@@ -482,7 +496,7 @@ INSIDE-WORKSPACE and SUFFIX across actions."
      ((equal choice "Preview in browser")
       (t3-shell-file--preview-in-browser env owner-id source workspace path inside-workspace))
      ((equal choice "Download")
-      (t3-shell-file--download env source workspace path inside-workspace))
+      (t3-shell-file--download env owner-id source workspace path inside-workspace))
      ((equal choice "Copy location")
       (t3-shell-file--copy-location env owner-id workspace source display-path suffix)))))
 
@@ -492,19 +506,25 @@ Verify OWNER-ID before showing results; SOURCE and WORKSPACE scope the
 RPC, DISPLAY-PATH and INSIDE-WORKSPACE feed buffer metadata, SUFFIX
 supports location copy, LINE/COLUMN/END jump to the linked span, and
 ON-BINARY overrides the default binary_file handler.
-A buffer with unsaved changes to PATH is shown as it is, unless DISCARD."
-  (if-let* ((edited (and (not discard) (t3-shell-file--edited-buffer owner-id (t3-shell-env-url env) workspace path))))
+A buffer with unsaved changes to PATH is shown as it is, unless the user
+gave them up: DISCARD is the modification tick it had then."
+  (if-let* ((edited (t3-shell-file--edited-buffer owner-id (t3-shell-env-url env) workspace path discard)))
       (progn (t3-shell-file--show edited line column end)
              (message "%s has changes that are not saved yet" display-path))
     (t3-shell-file--read-remote env owner-id source workspace path display-path inside-workspace suffix line column end on-binary discard)))
 
-(defun t3-shell-file--edited-buffer (owner-id url workspace path)
+(defun t3-shell-file--edited-buffer (owner-id url workspace path &optional discard)
   "The buffer with unsaved changes to PATH, or nil.
-The arguments are those of `t3-shell-file--find-buffer'."
-  (when-let* ((buffer (t3-shell-file--find-buffer owner-id url workspace path)) ((buffer-modified-p buffer))) buffer))
+Changes that the user gave up at modification tick DISCARD do not count.
+The other arguments are those of `t3-shell-file--find-buffer'."
+  (when-let* ((buffer (t3-shell-file--find-buffer owner-id url workspace path))
+              ((buffer-modified-p buffer))
+              ((not (eql discard (buffer-chars-modified-tick buffer)))))
+    buffer))
 
 (defun t3-shell-file--read-remote (env owner-id source workspace path display-path inside-workspace suffix line column end on-binary discard)
   "Do the work of `t3-shell-file--view-remote', whose arguments these are."
+  (t3-shell-file--check-host env owner-id)
   (let ((params `((path . ,path)
                   ,@(when (t3-shell-string source) `((threadId . ,source)))
                   ,@(when (t3-shell-string workspace) `((cwd . ,workspace))))))
@@ -515,7 +535,7 @@ The arguments are those of `t3-shell-file--find-buffer'."
         ((not (t3-shell-file--same-host-p env owner-id))
          (message "Ignored stale T3 file read reply"))
         ;; Editing may have begun while the reply was on its way.
-        ((and (not discard) (not failure) (t3-shell-file--edited-buffer owner-id (t3-shell-env-url env) workspace path))
+        ((and (not failure) (t3-shell-file--edited-buffer owner-id (t3-shell-env-url env) workspace path discard))
          (message "%s has changes that are not saved yet" display-path))
         (t
          (if failure

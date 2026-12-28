@@ -140,6 +140,16 @@ real answer.  PREDICATE, DEFAULT and HISTORY are as in `completing-read'."
          (choice (completing-read prompt collection predicate t nil history default)))
     (if (member choice '(nil "")) (user-error "Nothing chosen") choice)))
 
+(defun t3-shell-distinct-choices (choices more)
+  "CHOICES, an alist, with labels that repeat told apart.
+MORE says of such a choice's value what follows its label."
+  (let ((counts (make-hash-table :test #'equal)))
+    (dolist (choice choices) (cl-incf (gethash (car choice) counts 0)))
+    (mapcar (lambda (choice)
+              (if (= 1 (gethash (car choice) counts)) choice
+                (cons (format "%s (%s)" (car choice) (funcall more (cdr choice))) (cdr choice))))
+            choices)))
+
 (defun t3-shell-table-in-order (collection &optional category)
   "A completion table of COLLECTION that keeps its order.
 CATEGORY, a symbol, names the kind of its candidates."

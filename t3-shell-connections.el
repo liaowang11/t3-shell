@@ -20,28 +20,37 @@
 
 (defvar t3-shell-connections--updates (make-hash-table :test #'equal)
   "What is known of newer T3 releases: server URL -> plist.
-:for is the version of T3 that was asked about, :release the answer, and
-:stage and :target describe an update under way.")
+:id is the server that answered there, :for the version of T3 that was asked
+about, :release the answer, and :stage and :target describe an update under
+way.")
+
+(defun t3-shell-connections--known (url)
+  "What is known of T3 releases for the server that answers at URL now."
+  (let ((env (t3-shell-env-by-url url)) (known (gethash url t3-shell-connections--updates)))
+    (and env (equal (plist-get known :id) (t3-shell-env-id env)) known)))
 
 (defun t3-shell-connections--update-put (env &rest plist)
   "Record PLIST for ENV and draw the page again."
-  (let ((known (gethash (t3-shell-env-url env) t3-shell-connections--updates)))
+  (let ((known (or (t3-shell-connections--known (t3-shell-env-url env)) (list :id (t3-shell-env-id env)))))
     (while plist (setq known (plist-put known (pop plist) (pop plist))))
     (puthash (t3-shell-env-url env) known t3-shell-connections--updates)
     (t3-shell-connections--draw)))
 
 (defun t3-shell-connections--update-get (url key)
   "What is known as KEY of the T3 release for the server at URL."
-  (plist-get (gethash url t3-shell-connections--updates) key))
+  (plist-get (t3-shell-connections--known url) key))
 
 (defun t3-shell-connections--ask-release (env then)
   "Ask ENV which T3 release is newer; call THEN with an error text or nil."
-  (let ((version (t3-shell-env-server-version env)))
-    (t3-shell-connections--update-put env :for version)
+  (let ((version (t3-shell-env-server-version env)) (id (t3-shell-env-id env)))
+    (unless (equal version (t3-shell-connections--update-get (t3-shell-env-url env) :for))
+      (t3-shell-connections--update-put env :for version :release nil))
     (t3-shell-request env "server-release" nil
                       (lambda (release failure)
-                        (t3-shell-connections--update-put env :release release)
-                        (funcall then failure))
+                        (if (not (equal id (t3-shell-env-id env)))
+                            (funcall then (format "A different T3 server now answers at %s" (t3-shell-env-url env)))
+                          (t3-shell-connections--update-put env :release release)
+                          (funcall then failure)))
                       30)))
 
 (defun t3-shell-connections--check-releases (&optional again)
@@ -58,19 +67,22 @@ With AGAIN, ask every ready server."
 (defun t3-shell-connections--version (url)
   "Say which T3 the server at URL runs, and what is newer or under way."
   (let* ((env (t3-shell-env-by-url url)) (version (and env (t3-shell-env-server-version env)))
-         (known (gethash url t3-shell-connections--updates))
-         (new (alist-get 'version (plist-get known :release))))
+         (known (t3-shell-connections--known url))
+         (new (alist-get 'version (t3-shell-connections--release url))))
     (concat (when version (format " · T3 %s" version))
             (pcase (plist-get known :stage)
               ("downloading" (format " · Downloading %s…" (plist-get known :target)))
               ("installing" (format " · Installing %s…" (plist-get known :target)))
               ("restarting" " · Restarting…")
               ("asked" (format " · Updating to %s…" (plist-get known :target)))
-              (_ (when (and new version (equal version (plist-get known :for))) (format " · %s available" new)))))))
+              (_ (when new (format " · %s available" new)))))))
 
 (defun t3-shell-connections--release (url)
   "The newer release known for the server at URL, unless one is on its way."
-  (and (not (t3-shell-connections--update-get url :stage)) (t3-shell-connections--update-get url :release)))
+  (let ((known (t3-shell-connections--known url)))
+    (and known (not (plist-get known :stage))
+         (equal (plist-get known :for) (t3-shell-env-server-version (t3-shell-env-by-url url)))
+         (plist-get known :release))))
 
 (defun t3-shell-connections--interrupts (env resumes)
   "Say what an update does to the running threads of ENV.
@@ -82,8 +94,15 @@ RESUMES says that they go on after the restart."
       (format "%d running thread%s will be interrupted%s. " running (if (= running 1) "" "s")
               (if resumes " and can resume after the restart" "")))))
 
-(defun t3-shell-connections--update (env release)
-  "Bring ENV to RELEASE as the server allows, asking before it restarts."
+(defun t3-shell-connections--check (env id release)
+  "Signal a user error unless ENV is still server ID and can go to RELEASE."
+  (unless (and release (t3-shell-env-ready-p env) (equal id (t3-shell-env-id env))
+               (equal release (t3-shell-connections--release (t3-shell-env-url env))))
+    (user-error "The T3 server at %s changed meanwhile; look at it again" (t3-shell-env-url env))))
+
+(defun t3-shell-connections--update (env id release)
+  "Bring ENV, server ID, to RELEASE as it allows, asking before it restarts."
+  (t3-shell-connections--check env id release)
   (let ((name (t3-shell-env-display-label env)) (new (alist-get 'version release))
         (resumes (t3-shell-truthy (alist-get 'resumes release))))
     (pcase (alist-get 'how release)
@@ -96,14 +115,16 @@ RESUMES says that they go on after the restart."
                           (format "Update the T3 Code desktop app that runs %s to %s?  It will close and relaunch on that machine.  " name new)
                         (format "Update %s from T3 %s to %s?  The server restarts.  " name (t3-shell-env-server-version env) new))
                       (t3-shell-connections--interrupts env resumes)))
+         (t3-shell-connections--check env id release)
          (t3-shell-connections--update-put env :stage "asked" :target new)
          (add-hook 't3-shell-client-event-functions #'t3-shell-connections--on-event)
          (add-hook 't3-shell-client-state-functions #'t3-shell-connections--on-restart)
          (t3-shell-request
           env "server-update" `((version . ,new))
           (lambda (result failure)
-            (t3-shell-connections--update-put env :stage (unless failure "restarting")
-                                              :target (or (alist-get 'version result) new))
+            (when (equal id (t3-shell-env-id env))
+              (t3-shell-connections--update-put env :stage (unless failure "restarting")
+                                                :target (or (alist-get 'version result) new)))
             (when failure (message "T3: %s" failure)))
           700))))))
 
@@ -133,7 +154,7 @@ update itself, get the command to run on its machine."
    env (lambda (failure)
          (let ((release (t3-shell-connections--update-get (t3-shell-env-url env) :release)))
            (cond (failure (message "T3: %s" failure))
-                 (release (t3-shell--continue-later #'t3-shell-connections--update env release))
+                 (release (t3-shell--continue-later #'t3-shell-connections--update env (t3-shell-env-id env) release))
                  (t (message "%s knows of no newer T3 release" (t3-shell-env-display-label env))))))))
 
 ;;;; The page
@@ -183,12 +204,13 @@ URL is nil to connect or pair another server, or `ssh' for an SSH host."
            (server (t3-shell--configured-server url))
            (state (t3-shell-connections--state url))
            (ssh (t3-shell--ssh-address url))
+           (id (and env (t3-shell-env-id env))) (release (and (equal state "Ready") (t3-shell-connections--release url)))
            (pairing (or ssh (eq (plist-get server :auth) 'pairing) (and env (eq (t3-shell-env-auth-mode env) 'pairing))))
            (actions (append (when retry-projects '("Retry projects"))
                             (when (and pairing (equal state "Needs pairing")) '("Pair"))
                             (unless (member state '("Ready" "Loading")) (list (if env "Retry" "Connect")))
                             (when (and pairing (not (member state '("Needs pairing" "Ready" "Loading")))) '("Pair"))
-                            (when-let* ((release (and (equal state "Ready") (t3-shell-connections--release url))))
+                            (when release
                               (list (if (equal (alist-get 'how release) "copy") "Copy update command" "Update")))
                             '("Diagnostics")
                             (when (and env (memq env (t3-shell--environments-on))) '("Disconnect"))
@@ -201,7 +223,7 @@ URL is nil to connect or pair another server, or `ssh' for an SSH host."
       (pcase choice
         ("Retry projects" (funcall retry-projects))
         ("Diagnostics" (t3-shell-connections--diagnose url detail))
-        ((or "Update" "Copy update command") (t3-shell-connections--update env (t3-shell-connections--release url)))
+        ((or "Update" "Copy update command") (t3-shell-connections--update env id release))
         ("Disconnect" (t3-shell-disconnect env))
         ("Unpair"
          ;; Reuse the command's confirmation, aimed at this row's server.

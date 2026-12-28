@@ -360,3 +360,150 @@ Later work runs at once; every buffer BODY makes is killed."
     (t3-files-test--in-shell
       (should (assoc "Find a file in this checkout" (t3-shell-actions--choices)))
       (should (assoc "Search the files of this checkout" (t3-shell-actions--choices))))))
+
+;;;; Another server behind the same address
+
+(ert-deftest t3-shell-files-keeps-my-text-until-the-servers-is-here ()
+  "Choosing the server's text drops mine only when that text has come."
+  (dolist (trouble '(disconnected replaced failed typed))
+    (t3-files-test--with '(("a.txt" . "one\n"))
+      (with-current-buffer (t3-files-test--open env "a.txt")
+        (t3-files-test--edit (current-buffer) "mine ")
+        (setf (cdr (assoc "a.txt" t3-files-test--files)) "theirs\n")
+        (let ((buffer (current-buffer)))
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (&rest _)
+                       (pcase trouble
+                         ('disconnected (setf (t3-shell-env-state env) 'disconnected))
+                         ('replaced (setf (t3-shell-env-id env) "env2"))
+                         ('failed (setq t3-files-test--answer (lambda (method _) (and (equal method "file-read") '(nil "T3 could not read this file.")))))
+                         ('typed (setq t3-files-test--answer (lambda (method _) (and (equal method "file-read") 'later)))))
+                       "Read the server's text and drop mine"))
+                    ;; As the real one does with a refusal.
+                    ((symbol-function 't3-shell--continue-later)
+                     (lambda (function &rest args) (condition-case nil (apply function args) (user-error nil)))))
+            (save-buffer))
+          (when (eq trouble 'typed)
+            (goto-char (point-min))
+            (insert "more ")
+            (funcall t3-files-test--reply '((contents . "theirs\n") (truncated . :false) (revision . "r") (refusal))))
+          (ert-info ((format "%s" trouble))
+            (should (string-suffix-p "mine one\n" (with-current-buffer buffer (buffer-string))))
+            (should (buffer-modified-p buffer))))))))
+
+(defun t3-files-test--asked (method)
+  "Whether METHOD was sent since the calls were last cleared."
+  (assoc method t3-files-test--calls))
+
+(ert-deftest t3-shell-files-prompts-do-not-lead-to-another-server ()
+  "While a prompt was open another server took over the address: it is asked nothing."
+  (let ((target (make-temp-file "t3-download")))
+    (unwind-protect
+        (dolist (case `(("file-read" . "Show the difference") ("file-read" . "Read the server's text and drop mine")
+                        ("file-write" . "Save my text over it")
+                        ("file-download" . read-file-name) ("file-download" . yes-or-no-p)
+                        ("file-download" . "Download") ("file-asset-url" . "Preview in browser") ("file-read" . "View from T3")
+                        ("file-read" . find)))
+          (t3-files-test--with '(("a.txt" . "one\n"))
+            (ert-info ((format "%S" case))
+              (let* ((step (cdr case)) refused
+                     (replace (lambda (now) (when (equal now step) (setf (t3-shell-env-id env) "env2")
+                                                  (setq t3-files-test--calls nil))))
+                     (session (t3-shell-make-session env "t1")))
+                (setf (t3-shell-session-projection session) '((thread . ((id . "t1") (worktreePath . "/ws")))))
+                (with-current-buffer (t3-files-test--open env "a.txt")
+                  (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (funcall replace step) (if (eq step 'find) "b.txt" step)))
+                            ((symbol-function 'read-file-name) (lambda (&rest _) (funcall replace 'read-file-name) target))
+                            ((symbol-function 'yes-or-no-p) (lambda (&rest _) (funcall replace 'yes-or-no-p) t))
+                            ((symbol-function 't3-shell-files--directory) #'ignore))
+                    (condition-case err
+                        (pcase step
+                          ((or 'read-file-name 'yes-or-no-p) (t3-shell-remote-file-download))
+                          ('find (t3-shell-find-file))
+                          ("View from T3" (t3-shell-file--prompt-action env "env1" "t1" "/ws" "b.txt" "b.txt" t "" nil nil nil nil))
+                          ((or "Download" "Preview in browser")
+                           (t3-shell-file--handle-binary env "env1" "t1" "/ws" "a.bin" "a.bin" t ""))
+                          (_ (t3-files-test--edit (current-buffer) "mine ")
+                             (t3-shell-file--resolve-change (current-buffer))))
+                      (user-error (setq refused (cadr err))))))
+                (should (string-search "different T3 server" refused))
+                (should-not (t3-files-test--asked (car case)))))))
+      (delete-file target))))
+
+(ert-deftest t3-shell-files-mapped-page-opens-without-its-server ()
+  "A page that Emacs can reach needs no connection."
+  (let ((page (make-temp-file "t3-page" nil ".html")) opened)
+    (unwind-protect
+        (t3-files-test--with nil
+          (setf (t3-shell-env-state env) 'disconnected)
+          (setq t3-shell-remote-file-name-function (lambda (&rest _) page)
+                t3-files-test--answer (lambda (_ _) '(nil "The T3 helper is not running")))
+          (cl-letf (((symbol-function 't3-shell-file--open-mapped) (lambda (file &rest _) (setq opened file))))
+            (t3-shell-file-follow-remote "docs/a.html" env "env1" "t1" "/ws"))
+          (should (equal page opened)))
+      (delete-file page))))
+
+(ert-deftest t3-shell-files-completion-does-not-ask-another-server ()
+  (t3-files-test--with nil
+    (let ((table (t3-shell-files--table (list :env env :owner-id "env1" :workspace "/ws"))) asked)
+      (cl-letf (((symbol-function 't3-shell-request-sync) (lambda (&rest _) (setq asked t) '((paths . ("secret.txt"))))))
+        (setf (t3-shell-env-id env) "env2")
+        (should-not (all-completions "secret" table))
+        (should-not asked)))))
+
+(ert-deftest t3-shell-files-difference-with-another-servers-file-is-not-shown ()
+  (t3-files-test--with '(("a.txt" . "one\n"))
+    (with-current-buffer (t3-files-test--open env "a.txt")
+      (t3-files-test--edit (current-buffer) "mine ")
+      (setq t3-files-test--answer (lambda (_ _) 'later))
+      (t3-shell-file--diff-with-server)
+      (setf (t3-shell-env-id env) "env2")
+      (cl-letf (((symbol-function 'diff-buffers) (lambda (&rest _) (ert-fail "Compared with another server's file"))))
+        (funcall t3-files-test--reply '((contents . "theirs\n")))))))
+
+(ert-deftest t3-shell-files-comment-stays-with-its-server ()
+  (dolist (source '(nil "t1"))
+    (t3-files-test--with '(("a.txt" . "one\n"))
+      ;; A thread of the server that had this address before.
+      (let ((session (t3-shell-make-session env "t1")))
+        (setf (t3-shell-session-env-id session) "env0"
+              (t3-shell-session-projection session) '((thread . ((id . "t1") (worktreePath . "/ws")))))
+        (t3-shell--session-buffer session)
+        (t3-shell-file--view-remote env "env1" source "/ws" "a.txt" "a.txt" t "" nil nil nil)
+        (with-current-buffer (window-buffer)
+          (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (ert-fail "Asked for a comment nobody can take"))))
+            (should-error (call-interactively (key-binding (kbd "c"))) :type 'user-error)))))))
+
+(ert-deftest t3-shell-files-comment-survives-its-thread ()
+  "A shell killed while the comment is written does not take the comment along."
+  (t3-files-test--with '(("a.txt" . "one\n"))
+    (let* ((session (t3-shell-make-session env "t1")) (shell (t3-shell--session-buffer session)) kill-ring)
+      (with-current-buffer (t3-files-test--open env "a.txt")
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) (let (kill-buffer-query-functions) (kill-buffer shell)) "Why one?")))
+          (should (string-search "kill ring" (cadr (should-error (call-interactively (key-binding (kbd "c"))) :type 'user-error)))))
+        (should (string-search "Why one?" (current-kill 0)))))))
+
+(ert-deftest t3-shell-files-actions-notice-a-changed-file-or-server ()
+  (t3-files-test--with '(("a.txt" . "one\nneedle\nneedle\n"))
+    (with-current-buffer (t3-files-test--open env "a.txt")
+      (let ((target (t3-shell-actions--target)))
+        (setf (t3-shell-env-id env) "env2")
+        (should-not (equal target (t3-shell-actions--target)))
+        (setf (t3-shell-env-id env) "env1")
+        (should (equal target (t3-shell-actions--target)))
+        (setq t3-shell-file--remote-context (plist-put (copy-sequence t3-shell-file--remote-context) :path "b.txt"))
+        (should-not (equal target (t3-shell-actions--target)))))
+    (with-temp-buffer
+      (t3-shell-file-search-mode)
+      (setq t3-shell-files--search (list :query "needle" :generation 1 :env env :owner-id "env1" :workspace "/ws"))
+      (t3-shell-files--show-matches '((matches . (((path . "a.txt") (line . 2) (text . "needle")) ((path . "a.txt") (line . 3) (text . "needle"))))))
+      (goto-char (point-min))
+      (let ((target (t3-shell-actions--target)))
+        ;; The same search again changes nothing.
+        (cl-incf (plist-get t3-shell-files--search :generation))
+        (should (equal target (t3-shell-actions--target)))
+        (setf (t3-shell-env-id env) "env2")
+        (should-not (equal target (t3-shell-actions--target)))
+        (setf (t3-shell-env-id env) "env1")
+        (forward-line 1)
+        (should-not (equal target (t3-shell-actions--target)))))))

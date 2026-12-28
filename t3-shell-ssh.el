@@ -10,6 +10,7 @@
 
 (require 'seq)
 (require 't3-shell-client)
+(require 't3-shell-session)
 
 (declare-function tramp-parse-sconfig "tramp" (filename))
 (defvar t3-shell-context-environment-function)
@@ -92,17 +93,22 @@ else started, such as a service or the desktop app, is left alone."
            (t3-shell-read-context-environment "Stop the T3 server on: " current-prefix-arg t envs))))
   (unless (and (t3-shell-env-ssh-p env) (t3-shell-env-ready-p env))
     (user-error "Connect to %s over SSH first" (t3-shell-env-label env)))
-  (when (yes-or-no-p (format "Stop the T3 server on %s and every agent at work there? " (t3-shell-env-label env)))
-    ;; Its end must not count as a lost connection.
-    (setf (t3-shell-env-wanted env) nil)
-    (t3-shell-request
-     env "ssh-stop" `((url . ,(t3-shell-env-url env)))
-     (lambda (_ failure)
-       (if (not failure)
-           (progn (t3-shell--go-offline env)
-                  (message "Stopped the T3 server on %s" (t3-shell-env-label env)))
-         (setf (t3-shell-env-wanted env) t)
-         (message "T3: %s" failure))))))
+  (let ((id (t3-shell-env-id env)))
+    (when (yes-or-no-p (format "Stop the T3 server on %s and every agent at work there? " (t3-shell-env-label env)))
+      (t3-shell-check-server env id "Nothing was stopped")
+      ;; Its end must not count as a lost connection.
+      (setf (t3-shell-env-wanted env) nil)
+      (let ((helper (t3-shell-env-process env)))
+        (t3-shell-request
+         env "ssh-stop" `((url . ,(t3-shell-env-url env)))
+         (lambda (_ failure)
+           (if (not failure)
+               (progn (t3-shell--go-offline env)
+                      (message "Stopped the T3 server on %s" (t3-shell-env-label env)))
+             ;; Not when the user disconnected meanwhile, which ends the helper.
+             (when (and (t3-shell-env-ready-p env) (eq helper (t3-shell-env-process env)))
+               (setf (t3-shell-env-wanted env) t))
+             (message "T3: %s" failure))))))))
 
 (defun t3-shell-ssh-page-p (env address)
   "Non-nil when ADDRESS is a page that the SSH host of ENV serves only to itself."

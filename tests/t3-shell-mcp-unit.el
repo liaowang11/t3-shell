@@ -17,7 +17,7 @@
 (defmacro t3-shell-mcp-test (&rest body)
   "Run BODY on the page.
 `requests' lists what was sent, `answer' the reply to each other method and
-`answers' what the user types, by prompt start."
+`answers' what the user types, by prompt start, or a function that returns it."
   `(with-temp-buffer
      (t3-shell-mcp-mode)
      (let* (requests answer answers shown
@@ -26,8 +26,8 @@
                     (let ((entry (seq-find (lambda (entry) (string-prefix-p (car entry) prompt)) answers)))
                       (unless entry (ert-fail (list "Asked" prompt)))
                       (setq answers (remq entry answers))
-                      (cdr entry)))))
-       (setq t3-shell-dashboard--env env t3-shell-dashboard--id "host")
+                      (if (functionp (cdr entry)) (funcall (cdr entry)) (cdr entry))))))
+       (setq t3-shell-dashboard--env env t3-shell-dashboard--id "host" t3-shell-dashboard--refresh #'t3-shell-mcp--refresh)
        (cl-letf (((symbol-function 't3-shell-request)
                   (lambda (_ method params callback &rest _)
                     (if (equal method "mcp-servers") (funcall callback t3-shell-mcp-test-list nil)
@@ -113,3 +113,93 @@
      (should (equal opened "https://linear.invalid/authorize")))
    (should (equal (car requests) '("mcp-server-sign-in-complete" (name . "linear") (callbackUrl . "http://localhost/?code=1"))))
    (should (member "Signed in to linear" shown))))
+
+(defun t3-shell-mcp-test-replace (env)
+  "Another server answers at ENV, and the user opens the page on it."
+  (setf (t3-shell-env-id env) "other")
+  (t3-shell-mcp-mode)
+  (setq t3-shell-dashboard--env env t3-shell-dashboard--id "other" t3-shell-dashboard--refresh #'t3-shell-mcp--refresh)
+  (t3-shell-mcp--refresh)
+  "x")
+
+(ert-deftest t3-shell-mcp-a-refusal-does-not-carry-secrets-to-another-server ()
+  (t3-shell-mcp-test
+   (let ((request (symbol-function 't3-shell-request)))
+     (cl-letf (((symbol-function 't3-shell-request)
+                (lambda (env method &rest args)
+                  (when (equal method "mcp-server-save") (t3-shell-mcp-test-replace env))
+                  (apply request env method args))))
+       (setq answer '(nil "T3 is away"))
+       (t3-shell-mcp--save '((name . "web") (changes (oauth (clientSecret . "hush")))))))
+   (should (member "T3: T3 is away" shown))
+   (should-not t3-shell-mcp--unsaved)
+   (should-not (string-search "Send again" (buffer-string)))))
+
+(ert-deftest t3-shell-mcp-keeps-what-was-typed-when-the-connection-goes ()
+  (t3-shell-mcp-test
+   (cl-letf (((symbol-function 't3-shell-request)
+              (lambda (env _method _params callback &rest _)
+                (setf (t3-shell-env-state env) 'disconnected)
+                (funcall callback nil "Connection lost"))))
+     (t3-shell-mcp--save '((name . "web") (changes (url . "https://web.invalid")))))
+   (should (equal "T3: Connection lost" (car shown)))
+   (should (string-search "Not saved: web.  Connection lost  [ Send again ]" (buffer-string)))
+   (should (string-search "linear" (buffer-string)))))
+
+(ert-deftest t3-shell-mcp-a-sign-in-stays-with-its-server ()
+  ;; Another server came before the browser opened: it does not open.
+  (t3-shell-mcp-test
+   (t3-shell-mcp-test-at "linear")
+   (setq answer '(((url . "https://linear.invalid/authorize")) nil))
+   (let (later)
+     (cl-letf (((symbol-function 'browse-url) (lambda (&rest _) (ert-fail "Opened")))
+               ((symbol-function 't3-shell--continue-later) (lambda (&rest call) (setq later call))))
+       (t3-shell-mcp-sign-in)
+       (t3-shell-mcp-test-replace env)
+       (should-error (apply later) :type 'user-error)))
+   (should (length= requests 1)))
+  ;; It came while the user approved there.
+  (t3-shell-mcp-test
+   (t3-shell-mcp-test-at "linear")
+   (setq answer '(((url . "https://linear.invalid/authorize")) nil)
+         answers `(("Approve in the browser" . ,(lambda () (t3-shell-mcp-test-replace env) "http://localhost/?code=1"))))
+   (cl-letf (((symbol-function 'browse-url) #'ignore) ((symbol-function 't3-shell--continue-later) #'funcall))
+     (should-error (t3-shell-mcp-sign-in) :type 'user-error))
+   (should (equal '("mcp-server-sign-in") (mapcar #'car requests)))))
+
+(ert-deftest t3-shell-mcp-an-answer-does-not-reach-another-server ()
+  (pcase-dolist (`(,at ,command . ,typed)
+                 '(("files" t3-shell-mcp-remove ("Remove files" . replace))
+                   ("linear" t3-shell-mcp-sign-out ("Sign out of" . replace))
+                   ("files" t3-shell-mcp-act ("files: " . replace))
+                   ("files" t3-shell-mcp-act ("files: " . "Remove variable TOKEN (secret)") ("Remove TOKEN" . replace))
+                   ("files" t3-shell-mcp-act ("files: " . "Change the command") ("Command" . replace))
+                   ("files" t3-shell-mcp-act ("files: " . "Change variable TOKEN (secret)") ("Keep the value" . t) ("Value of TOKEN" . replace))
+                   ("files" t3-shell-mcp-act ("files: " . "Add a variable") ("Environment variable" . "A") ("Keep the value" . t) ("Value of A" . replace))
+                   ("linear" t3-shell-mcp-act ("linear: " . "Change the address") ("Address" . replace))
+                   ("linear" t3-shell-mcp-act ("linear: " . "Set a client that you registered") ("Client ID" . "me") ("Client secret" . "hush")
+                    ("Issuer" . "") ("Token address" . replace))
+                   ("My Browser" t3-shell-mcp-act ("Name for agents" . "browser") ("Keep the value" . t) ("Value of KEY" . replace))
+                   ("files" t3-shell-mcp-add ("Name for agents" . "web") ("Reach it by" . "Command") ("Command" . "x")
+                    ("Environment variable" . "A") ("Keep the value" . t) ("Value of A" . replace) ("Environment variable" . ""))))
+    (t3-shell-mcp-test
+     (t3-shell-mcp-test-at at)
+     (setq answers (mapcar (pcase-lambda (`(,prompt . ,answer))
+                             (cons prompt (if (eq answer 'replace) (lambda () (t3-shell-mcp-test-replace env)) answer)))
+                           typed))
+     (should-error (funcall command) :type 'user-error)
+     (should-not requests))))
+
+(ert-deftest t3-shell-mcp-forgets-a-registered-client-only-once-confirmed ()
+  (t3-shell-mcp-test
+   (let ((server (append '((oauth (clientId . "me") (secret . t))) (seq-find (lambda (server) (equal "linear" (alist-get 'name server)))
+                                                                              (alist-get 'servers t3-shell-mcp-test-list))))
+         confirmed)
+     (cl-flet ((forget () (setq answers `(("Forget the client me" . ,confirmed)))
+                 (funcall (alist-get "Forget the client registered by you" (t3-shell-mcp--actions server) nil nil #'equal))
+                 (should-not answers)))
+       (forget)
+       (should-not requests)
+       (setq confirmed t)
+       (forget)
+       (should (equal '("mcp-server-save" (name . "linear") (changes (oauth . :null))) (car requests)))))))

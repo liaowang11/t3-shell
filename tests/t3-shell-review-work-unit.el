@@ -431,6 +431,10 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
         (should-not sent)               ; the user said no
         (should (string-search "example.invalid" asked))
         (should (string-search "/host-only/checkout" asked))
+        ;; The view shows another state by the time of the answer.
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_) (setq t3-shell-git--status (copy-sequence t3-shell-git--status)) t)))
+          (should-error (t3-shell-git-action) :type 'user-error))
+        (should-not sent)
         (setq answer t)
         (t3-shell-git-action)
         (should (equal "git-init" (car sent)))
@@ -440,12 +444,13 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
         (should (string-search "Git repository created" (buffer-string)))
         (should (string-search "Working tree" (buffer-string)))))))
 
-(defun t3-shell-review-test--publish (hosts answers)
-  "Publish from the Git view with HOSTS, reading ANSWERS; return what was asked and sent."
+(defun t3-shell-review-test--publish (hosts answers &optional before)
+  "Publish from the Git view with HOSTS, reading ANSWERS; return what was asked and sent.
+BEFORE is called with each prompt."
   (let ((status `((isRepo . t) (hasPrimaryRemote . :false) (actions . ("publish")) ,@(t3-shell-review-test--status "r1" nil))) sent asked)
     (t3-shell-review-test--git status
       (should (string-search "publish this repository" (buffer-string)))
-      (cl-flet ((next (prompt) (push prompt asked) (pop answers)))
+      (cl-flet ((next (prompt) (when before (funcall before prompt)) (push prompt asked) (pop answers)))
         (cl-letf (((symbol-function 't3-shell-request)
                    (lambda (_e method params callback &rest _)
                      (pcase method
@@ -468,8 +473,8 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
     (list (nreverse asked) (mapcar #'cadr sent))))
 
 (ert-deftest t3-shell-git-publishes-after-asking-name-visibility-and-yes ()
-  (pcase-let* ((github '((provider . "github") (label . "GitHub") (host . "github.com") (owner . "ann")))
-               (gitlab '((provider . "gitlab") (label . "GitLab") (host . "git.example.test") (owner) (expectedHost . "git.example.test")))
+  (pcase-let* ((github '((provider . "github") (label . "GitHub") (host . "github.com") (owner . "ann") (path . "owner/repo") (nested . :false) (visibilities "private" "public")))
+               (gitlab '((provider . "gitlab") (label . "GitLab") (host . "git.example.test") (owner) (path . "group/project") (nested . t) (visibilities "private" "public") (expectedHost . "git.example.test")))
                (`(,asked (,sent)) (t3-shell-review-test--publish (list github) '("team/app" "Private" t))))
     ;; The one host is not asked; the name starts from the account and the folder.
     (should (equal "ann/checkout" (cdr (car asked))))
@@ -487,6 +492,34 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
       (should (equal "public" (alist-get 'visibility sent))))
     ;; A name without its owner is asked again, as it was typed.
     (let ((asked (car (t3-shell-review-test--publish (list github) '("app" "team/app" "Private" nil)))))
-      (should (equal "app" (cdr (nth 1 asked)))))))
+      (should (equal "app" (cdr (nth 1 asked)))))
+    ;; So is one with a host in it, which T3 would follow; a group can be nested in GitLab.
+    (let ((asked (car (t3-shell-review-test--publish (list github) '("ghe.example.test/group/app" "team/app" "Private" nil)))))
+      (should (equal "ghe.example.test/group/app" (cdr (nth 1 asked)))))
+    (should (equal "group/part/app"
+                   (alist-get 'repository (caadr (t3-shell-review-test--publish (list gitlab) '("group/part/app" "Private" t))))))))
+
+(ert-deftest t3-shell-git-publish-promises-only-what-the-host-does ()
+  (let ((azure '((provider . "azure-devops") (label . "Azure DevOps") (host . "dev.azure.com") (owner) (path . "project/repository") (visibilities)))
+        (origin '((provider . "cursor-origin") (label . "Cursor Origin") (host . "origin.example.test") (owner . "ann") (visibilities "private")))
+        (gitlab '((provider . "gitlab") (label . "GitLab") (host) (owner) (nested . t) (visibilities "private" "public"))))
+    (pcase-let ((`((,name ,confirm) ,sent) (t3-shell-review-test--publish (list azure) '("team/app" t))))
+      (should (string-search "project/repository" (car name)))
+      (should (string-search "permissions of its project" confirm))
+      (should-not (string-search "private" confirm))
+      (should sent))
+    (pcase-let ((`((,_ ,confirm) (,sent)) (t3-shell-review-test--publish (list origin) '("team/app" t))))
+      (should (string-search "private repository" confirm))
+      (should (equal "private" (alist-get 'visibility sent))))
+    ;; Where it would go is not known, so nothing is asked.
+    (should-error (t3-shell-review-test--publish (list gitlab) nil) :type 'user-error)))
+
+(ert-deftest t3-shell-git-publishes-what-was-looked-at ()
+  (let ((github '((provider . "github") (label . "GitHub") (host . "github.com") (owner . "ann") (visibilities "private" "public"))))
+    (should-error (t3-shell-review-test--publish (list github) '("team/app" "Private" t)
+                                                 (lambda (prompt)
+                                                   (when (and (stringp prompt) (string-search "Create" prompt))
+                                                     (setq t3-shell-git--status (copy-sequence t3-shell-git--status)))))
+                  :type 'user-error)))
 
 (provide 't3-shell-review-work-unit)

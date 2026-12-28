@@ -212,6 +212,41 @@ async function pairingCode(host: SshHost, program: string, signal: AbortSignal):
   return credential.trim();
 }
 
+// T3's own test of a server it started, which @t3tools/ssh does not export: the process belongs to
+// this account, really and effectively, is no zombie, and runs the serve command.  Where ps cannot
+// show the command T3 goes without; here /proc has to.
+const RUNNING_SCRIPT = `pid_ours() {
+  [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+  OWN_UID="$(id -u 2>/dev/null || true)"
+  [ -n "$OWN_UID" ] || return 1
+  if OWNER_STAT="$(ps -o stat= -p "$1" 2>/dev/null)" &&
+    OWNER_UID="$(ps -o ruid= -o uid= -p "$1" 2>/dev/null)"; then
+    case "$OWNER_STAT" in
+      "" | *Z*) return 1 ;;
+    esac
+  elif [ -r "/proc/$1/status" ]; then
+    OWNER_STAT="$(sed -n 's/^State:[[:space:]]*\\([A-Za-z]\\).*/\\1/p' "/proc/$1/status" 2>/dev/null || true)"
+    OWNER_UID="$(sed -n 's/^Uid:[[:space:]]*\\([0-9]*\\)[[:space:]]*\\([0-9]*\\).*/\\1 \\2/p' "/proc/$1/status" 2>/dev/null || true)"
+    # A thread has a status file too, under its process's Tgid.
+    [ "$(sed -n 's/^Tgid:[[:space:]]*//p' "/proc/$1/status" 2>/dev/null || true)" = "$1" ] || return 1
+    case "$OWNER_STAT" in
+      "" | Z | X) return 1 ;;
+    esac
+  else
+    return 1
+  fi
+  [ "$(printf '%s' "$OWNER_UID" | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//')" = "$OWN_UID $OWN_UID" ]
+}
+managed_server_running() {
+  pid_ours "$1" || return 1
+  MANAGED_ARGS="$(ps -ww -o args= -p "$1" 2>/dev/null)" ||
+    MANAGED_ARGS="$(tr '\\0' ' ' 2>/dev/null <"/proc/$1/cmdline" || true)"
+  case "$MANAGED_ARGS" in
+    *" serve --host 127.0.0.1 --port "[0-9]*) return 0 ;;
+  esac
+  return 1
+}`;
+
 /** Stop the server that T3 Shell started on HOST; one that somebody else started stays. */
 const STOP_SCRIPT = `set -eu
 STATE_DIR="$HOME/.t3/ssh-launch/$1"
@@ -220,20 +255,26 @@ if [ -z "$SERVER_PID" ] || [ "$(cat "$STATE_DIR/managed" 2>/dev/null || true)" !
   printf 'T3 Shell did not start the server that runs there, so it does not stop it.\\n' >&2
   exit 1
 fi
-ours() {
-  case "$(ps -ww -o args= -p "$SERVER_PID" 2>/dev/null || true)" in *" serve --host 127.0.0.1 --port "*) return 0 ;; esac
-  return 1
-}
-if ours; then
+${RUNNING_SCRIPT}
+if managed_server_running "$SERVER_PID"; then
   kill "$SERVER_PID" 2>/dev/null || true
   WAITED=0
-  while ours && [ "$WAITED" -lt 100 ]; do WAITED=$((WAITED + 1)); sleep 0.1; done
-  if ours; then
+  while managed_server_running "$SERVER_PID" && [ "$WAITED" -lt 100 ]; do WAITED=$((WAITED + 1)); sleep 0.1; done
+  if managed_server_running "$SERVER_PID"; then
     printf 'The server is still shutting down. Try again in a moment.\\n' >&2
     exit 1
   fi
+elif kill -0 "$SERVER_PID" 2>/dev/null; then
+  printf 'The server that T3 Shell started could not be told from other processes, so process %s was left alone.\\n' "$SERVER_PID" >&2
+  exit 1
+elif pid_ours "$(cat "$HOME/.t3/userdata/server-runtime.json" 2>/dev/null | tr -d '\\n' | sed -n 's/.*"pid"[: ]*\\([0-9][0-9]*\\).*/\\1/p')"; then
+  printf 'The server that runs there is not the one that T3 Shell started, so it was left alone.\\n' >&2
+  exit 1
 fi
-rm -f "$STATE_DIR/pid" "$STATE_DIR/port" "$STATE_DIR/managed"
+# A connection made meanwhile may have started another.
+if [ "$(cat "$STATE_DIR/pid" 2>/dev/null || true)" = "$SERVER_PID" ]; then
+  rm -f "$STATE_DIR/pid" "$STATE_DIR/port" "$STATE_DIR/managed"
+fi
 `;
 
 export async function stopRemoteServer(host: SshHost, signal: AbortSignal): Promise<void> {
@@ -286,8 +327,9 @@ async function openForward(host: SshHost, target: string, port: number, signal: 
   const forward = ["-L", `127.0.0.1:${local}:${target}:${port}`];
   let failure: SshError | undefined, stderr = "";
   // The session reads its input until this process ends, however that comes about, and the forward ends with it.
+  // Not every login shell takes this redirection, so sh runs it.
   const child = start([...baseArgs(host), ...(master.length ? master : ["-o", "ControlPath=none", "-o", "ControlPersist=no"]), "-o", "ControlMaster=no",
-    "-T", ...forward, "--", destination(host), "exec cat >/dev/null"], (error) => { failure = error; });
+    "-T", ...forward, "--", destination(host), "sh -c 'exec cat >/dev/null'"], (error) => { failure = error; });
   child.stdout!.resume();
   child.stderr!.setEncoding("utf8").on("data", (chunk) => { stderr = (stderr + chunk).slice(-16_384); });
   const open = () => !failure && child.exitCode === null && child.signalCode === null;

@@ -2,7 +2,7 @@
 // through the built helper against an in-process stand-in for T3 (no T3 daemon).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environment, project, startHelper, startServer, TOKEN } from "./fixture-server.mjs";
@@ -153,5 +153,27 @@ try {
       assert.equal(readFileSync(target, "utf8"), "kept");
     }
     assert.match((await helper.request("file-download", { cwd, path: "a.bin", destination: "copy.bin" })).error, /absolute/);
+  });
+
+  const waiting = [];
+  await scenario("Two downloads to one file do not break each other.", {
+    rpc({ tag }, reply) {
+      if (tag !== "assets.createUrl") return false;
+      reply({ relativeUrl: "/api/assets/token/a.bin", expiresAt: Date.now() + 60_000 });
+      return true;
+    },
+    http(req, res) {
+      if (!req.url.startsWith("/api/assets/")) return false;
+      res.writeHead(200, { "Content-Length": 5 }).write("wh");
+      waiting.push(res);
+      // Each is under way before either ends.
+      if (waiting.length === 2) setTimeout(() => { for (const each of waiting) each.end("ole"); }, 100);
+      return true;
+    },
+  }, async ({ helper }) => {
+    const get = () => helper.request("file-download", { cwd, path: "a.bin", destination: target });
+    for (const reply of await Promise.all([get(), get()])) assert.deepEqual(reply.result, { path: target }, reply.error);
+    assert.equal(readFileSync(target, "utf8"), "whole");
+    assert.deepEqual(readdirSync(directory), ["copy.bin"]);
   });
 } finally { rmSync(directory, { recursive: true, force: true }); }

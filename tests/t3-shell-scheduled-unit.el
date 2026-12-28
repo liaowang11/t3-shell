@@ -253,3 +253,23 @@
               (dolist (text '("No run was started for this request." "x-event: push" "Body (truncated)\n{\"ref\":1}" "body.ref"))
                 (should (string-search text (buffer-string))))))
         (mapc #'kill-buffer buffers)))))
+
+(ert-deftest t3-shell-scheduled-a-reply-or-answer-stays-with-its-server ()
+  (with-temp-buffer
+    (t3-shell-scheduled-mode)
+    (let ((env (t3-shell-env--make :url "unit" :name "Builder" :id "host" :state 'connected)) replace requests)
+      (setq t3-shell-dashboard--env env t3-shell-dashboard--id "host")
+      (cl-letf* (((symbol-function 'message) #'ignore)
+                 ((symbol-function 'yes-or-no-p)
+                  (lambda (_) (when replace (setf (t3-shell-env-id env) "other") (setq t3-shell-dashboard--id "other")) t))
+                 ((symbol-function 't3-shell-request) (lambda (_ method _params callback &rest _) (push (cons method callback) requests))))
+        (t3-shell-scheduled--render '((tasks . (((id . "b") (title . "Hook") (enabled . t) (webhook . t) (schedule (type . "webhook")))))))
+        (goto-char (point-min)) (search-forward "Hook")
+        (t3-shell-scheduled-run)
+        (setq replace t)
+        (should-error (t3-shell-scheduled-renew-url) :type 'user-error)
+        (should (length= requests 1))
+        ;; What the first server says does not free a change of the second.
+        (should (eq t t3-shell-scheduled--busy))
+        (funcall (cdar requests) nil "Busy")
+        (should (eq t t3-shell-scheduled--busy))))))

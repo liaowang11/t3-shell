@@ -195,7 +195,7 @@ structures (backtraces, inspectors) never show a token.")
   handshake-in-flight (connect-generation 0) auth-failed
   ;; Authentication method (`bearer' or `pairing') and optional client label.
   (auth-mode 'bearer) client-label
-  ;; Error code carried by the most recent failed helper RPC reply.
+  ;; While a request's callback runs, the error code of its failure, or nil.
   last-error-code
   ;; Plist (:token-file ... :token ...) used to refresh short-lived tokens on reconnect.
   token-source
@@ -1101,11 +1101,17 @@ timer's error."
                            (apply function args)
                          (user-error (message "%s" (error-message-string err)))))))
 
-(defun t3-shell--finish (env entry result failure)
+(defun t3-shell--call-back (env callback result failure &optional code)
+  "Call CALLBACK of a request to ENV with RESULT and FAILURE.
+CODE is the server's code for that failure; one of T3 Shell's own has none."
+  (cl-letf (((t3-shell-env-last-error-code env) code))
+    (funcall callback result failure)))
+
+(defun t3-shell--finish (env entry result failure &optional code)
   (cancel-timer (car entry))
   (when-let* ((callback (cdr entry)))
     (condition-case err
-        (funcall callback result (t3-shell--redact env failure))
+        (t3-shell--call-back env callback result (t3-shell--redact env failure) code)
       (error (message "T3 Shell callback error: %s" (error-message-string err))))))
 
 (defun t3-shell--fail-pending (env failure)
@@ -1132,9 +1138,8 @@ timer's error."
              (entry (gethash id (t3-shell-env-pending env))))
         (when entry
           (remhash id (t3-shell-env-pending env))
-          (setf (t3-shell-env-last-error-code env)
-                (when (alist-get 'error frame) (alist-get 'errorCode frame)))
-          (t3-shell--finish env entry (alist-get 'result frame) (alist-get 'error frame))))))))
+          (t3-shell--finish env entry (alist-get 'result frame) (alist-get 'error frame)
+                            (when (alist-get 'error frame) (alist-get 'errorCode frame)))))))))
 
 (defun t3-shell--filter (process chunk)
   "Decode newline-delimited helper output without rescanning partial lines.
@@ -1371,7 +1376,7 @@ PARAMS is an alist (or nil).  Returns the request id."
   (let* ((process (t3-shell-env-process env))
          (id (cl-incf (t3-shell-env-next-id env))))
     (unless (process-live-p process)
-      (if callback (funcall callback nil "The T3 helper is not running")
+      (if callback (t3-shell--call-back env callback nil "The T3 helper is not running")
         (user-error "T3 server %s is not connected" (t3-shell-env-label env))))
     (when (process-live-p process)
       (let ((timer (run-at-time (or timeout (t3-shell--request-seconds env method params)) nil

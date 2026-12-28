@@ -108,6 +108,10 @@ async function scenario(name, projection, body, other) {
     assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1", branch: "main" })).error, undefined);
     assert.deepEqual(commands.map(({ type, branch, interactionMode }) => [type, branch ?? interactionMode]),
       [["thread.metadata.update", "main"], ["thread.interaction-mode.set", "default"], ["message.dispatch", undefined]]);
+    // The model that shows, when the stored one is gone.
+    const shown = { instanceId: "codex", model: "newer" };
+    assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1", modelSelection: shown })).error, undefined);
+    assert.deepEqual(commands.at(-1).modelSelection, shown);
   });
   for (const [name, projection] of [
     ["A finished turn has nothing to resume.", { runs: [run("r1", 1, "completed")] }],
@@ -200,7 +204,9 @@ await scenario("A queued prompt moves before another or to the end.", {
     providerThreads: [provider()] }, async ({ helper, commands }) => {
     assert.match((await helper.request("restart-agent", { threadId: "a" })).error, /started to work/);
     assert.deepEqual(commands, []);
-    assert.equal((await helper.request("restart-agent", { threadId: "a", busy: true })).error, undefined);
+    assert.equal((await helper.request("restart-agent", { threadId: "a", runs: ["r0"] })).error !== undefined, true);
+    assert.deepEqual(commands, []);
+    assert.equal((await helper.request("restart-agent", { threadId: "a", runs: ["r1"] })).error, undefined);
     assert.equal(commands[0].type, "provider-session.detach");
   }, (frame, reply) => frame.tag === "server.refreshProviders" && (reply({ providers: [] }), true));
 }

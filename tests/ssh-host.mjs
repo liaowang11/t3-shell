@@ -1,7 +1,7 @@
 // The helper reaches a T3 server over SSH: a fake `ssh` runs the remote commands on this machine,
 // a fake `t3` stands for the one installed there, and the fixture server answers the forwarded port.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +35,13 @@ const runtimeFile = join(home, ".t3/userdata/server-runtime.json");
 const running = (version = "0.1.18", port = server.port) => writeFileSync(runtimeFile, `${JSON.stringify({ version: 1, pid: process.pid,
   port, origin: `http://127.0.0.1:${port}`, startedAt: "2026-12-08T00:00:00.000Z", serverVersion: version })}\n`);
 const calls = () => (existsSync(join(home, "calls")) ? readFileSync(join(home, "calls"), "utf8").trim().split("\n") : []);
+/** The process that forwarded a port last, and whether it ends soon. */
+const forwarder = () => Number(readFileSync(join(dir, "tunnel"), "utf8"));
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function ends(pid) {
+  for (let waited = 0; waited < 100 && alive(pid); waited += 1) await new Promise((resolve) => setTimeout(resolve, 50));
+  return !alive(pid);
+}
 const logins = () => readFileSync(join(dir, "log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 /** The program the host has: it notes what it is asked and answers as t3 does. */
 function install(version = "0.1.18") {
@@ -128,6 +135,13 @@ try {
   assert.equal(await (await fetch(preview.url)).text(), "dev page");
   const second = await helper.request("ssh-forward", { url, page: `http://127.0.0.1:${page.address().port}/other` });
   assert.equal(new URL(second.result.url).port, new URL(preview.url).port);
+
+  // With a new tunnel its other ports are opened anew: those of the lost connection may hang.
+  const oldPreview = forwarder();
+  await connect({ pair: true });
+  assert.ok(await ends(oldPreview), "a preview kept the port of the connection before");
+  const third = await helper.request("ssh-forward", { url, page: `http://127.0.0.1:${page.address().port}/again` });
+  assert.equal(await (await fetch(third.result.url)).text(), "dev page");
   page.closeAllConnections();
   await new Promise((resolve) => page.close(resolve));
   console.log("A page of the host opens through a forwarded port.");
@@ -144,7 +158,31 @@ try {
   assert.ok(calls().some((call) => /^serve --host 127\.0\.0\.1 --port \d+ --base-dir/.test(call)), calls().join("\n"));
   assert.ok(helper.events.some((event) => event.event === "connection" && event.message === "Starting T3 on build-box"));
 
-  assert.equal((await helper.request("ssh-stop", { url: other })).error, undefined);
+  // Only what is surely that server is stopped, and "stopped" is said only then.
+  const [state] = readdirSync(join(home, ".t3/ssh-launch")).map((name) => join(home, ".t3/ssh-launch", name)).filter((path) => existsSync(join(path, "pid")));
+  const pidFile = join(state, "pid"), started = Number(readFileSync(pidFile, "utf8")), ps = join(home, "bin/ps");
+  const stop = () => helper.request("ssh-stop", { url: other });
+  const kept = async (what, pattern) => {
+    assert.match((await stop()).error ?? "stopped", pattern, what);
+    assert.ok(alive(started), `${what}: the process was stopped`);
+    assert.ok(existsSync(pidFile), `${what}: the record is gone`);
+  };
+  writeFileSync(ps, `#!/bin/sh\ncase "$*" in *ruid*) echo "$(($(id -u) + 1)) $(id -u)" ;; *) exec /bin/ps "$@" ;; esac\n`, { mode: 0o755 });
+  await kept("the process of another user", /left alone/);
+  rmSync(ps);
+  writeFileSync(pidFile, `${process.pid}\n`);
+  await kept("a process that is no server", /left alone/);
+  writeFileSync(pidFile, "99999999\n");
+  writeFileSync(runtimeFile, JSON.stringify({ pid: started, port: server.port }));
+  await kept("a server that another process runs now", /not the one that T3 Shell started/);
+  noServer();
+  writeFileSync(pidFile, `${started}\n`);
+  // A ps that cannot name a process, as BusyBox's: /proc may tell, or nothing does.
+  writeFileSync(ps, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  assert.equal((await stop()).error === undefined, !alive(started));
+  rmSync(ps);
+  if (alive(started)) assert.equal((await stop()).error, undefined);
+  assert.ok(await ends(started), "the server goes on");
   console.log("A server is started where none runs, and stopped when asked.");
 
   // A login that needs a second factor goes through the session the user opened.
@@ -162,7 +200,13 @@ try {
   await connect();
   reply = await helper.request("unpair", { url, authDir });
   assert.deepEqual(reply.result, { origin: url, removed: true });
+  assert.ok(await ends(forwarder()), "the tunnel stayed open");
   console.log("Unpairing removes the host's credentials.");
+
+  // The login shell may read no POSIX syntax, as Nushell: only sh gets any.
+  for (const command of logins().map((args) => args.slice(args.indexOf("--") + 2)).filter((rest) => rest.length)) {
+    assert.match(command.join(" "), /^sh -c '/);
+  }
 
   for (const bad of ["ssh://", "ssh://-oProxyCommand=x", "ssh://a b", "ssh://host/path", "ssh://-x@host"]) {
     assert.match((await helper.request("connect", { url: bad, authDir })).error, /Name the host as ssh does/, bad);

@@ -189,5 +189,31 @@ Its `helper-info' answers at once."
           (should (equal '("me@known" "build-box") (t3-shell-ssh--hosts))))
       (delete-directory home t))))
 
+(ert-deftest t3-shell-ssh-stop-leaves-a-changed-connection-alone ()
+  (t3-ssh-test--with
+    (let ((env (t3-shell-env--make :url "ssh://build-box" :auth-mode 'pairing :id "e" :state 'connected :wanted t :process 'one)))
+      (puthash "ssh://build-box" env t3-shell--environments)
+      ;; Disconnected, or connected to another server, while the question was open.
+      (dolist (change (list (lambda () (t3-shell--go-offline env)) (lambda () (setf (t3-shell-env-id env) "other"))))
+        (setf (t3-shell-env-id env) "e" (t3-shell-env-state env) 'connected (t3-shell-env-wanted env) t)
+        (cl-letf (((symbol-function 'yes-or-no-p) (lambda (&rest _) (funcall change) t)))
+          (let ((wanted (progn (should-error (t3-shell-ssh-stop-server env) :type 'user-error) (t3-shell-env-wanted env))))
+            (should-not t3-ssh-test--requests)
+            (should (eq wanted (eq 'connected (t3-shell-env-state env)))))))
+      ;; The user disconnects before the answer: the helper is gone when its requests fail.
+      (setf (t3-shell-env-id env) "e")
+      (cl-letf (((symbol-function 'yes-or-no-p) #'always)) (t3-shell-ssh-stop-server env))
+      (setf (t3-shell-env-process env) nil)
+      (t3-ssh-test--answer env nil "The T3 helper stopped")
+      (should-not (t3-shell-env-wanted env)))))
+
+(ert-deftest t3-shell-ssh-preview-refuses-an-address-with-credentials ()
+  (t3-ssh-test--with
+    (let* ((env (t3-shell-env--make :url "ssh://build-box" :id "e" :state 'connected))
+           (session (t3-shell-session--make :env env :env-id "e" :thread-id "th" :projection '((thread (worktreePath . "/w"))))))
+      (dolist (address '("http://user:secret@localhost:5173/" "http://localhost:5173/a b"))
+        (should-error (t3-shell-tools--open-preview session address) :type 'user-error))
+      (should-not t3-ssh-test--requests))))
+
 (provide 't3-shell-ssh-unit)
 ;;; t3-shell-ssh-unit.el ends here

@@ -817,3 +817,32 @@
           (should (equal (list (cons buffer "/repo/a.txt")) opened)))
       (when (buffer-live-p output) (cl-letf (((symbol-function 't3-shell-request) #'ignore)) (kill-buffer output)))
       (let ((kill-buffer-query-functions nil)) (kill-buffer buffer)))))
+
+(ert-deftest t3-shell-request-code-belongs-to-its-own-failure ()
+  "A failure that no server reply caused has no error code."
+  (let* ((process (make-pipe-process :name "t3-code-test" :noquery t))
+         (env (t3-shell-env--make :url "https://one.invalid" :state 'connected :process process)) codes)
+    (unwind-protect
+        (cl-letf (((symbol-function 'process-send-string) #'ignore))
+          (cl-flet ((ask (&optional params timeout)
+                      (t3-shell-request env "file-write" params
+                                        (lambda (_ failure) (should failure) (push (t3-shell-env-last-error-code env) codes)) timeout)))
+            (dolist (fail (list (lambda () (ask) (t3-shell--fail-pending env "The T3 helper stopped"))
+                                (lambda () (ask nil 0) (let ((pending (t3-shell-env-pending env)))
+                                                        (while (> (hash-table-count pending) 0) (accept-process-output nil 0.01))))
+                                (lambda () (ask `((contents . ,(string 200000 #x3fffff)))))
+                                (lambda () (cl-letf (((symbol-function 'process-live-p) #'ignore)) (ask)))))
+              (setq codes nil)
+              ;; The server refused the first save, and the next one is sent from that very answer.
+              (let ((id (t3-shell-request env "file-write" nil
+                                          (lambda (&rest _)
+                                            (push (t3-shell-env-last-error-code env) codes)
+                                            (funcall fail)
+                                            ;; This answer still has its own.
+                                            (push (t3-shell-env-last-error-code env) codes)))))
+                (t3-shell--dispatch env `((id . ,id) (error . "Changed") (errorCode . "changed_on_disk"))))
+              (should (equal '("changed_on_disk" nil "changed_on_disk") codes))
+              (setq codes nil)
+              (funcall fail)
+              (should (equal '(nil) codes)))))
+      (delete-process process))))

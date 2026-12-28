@@ -119,3 +119,15 @@
     ;; Without the permission there is nothing to press.
     (t3-shell-usage--render '((pricing (status . "cached")) (manage . :false) (accessRequests . (((instanceId . "claudeAgent"))))))
     (should-not (string-search "[ " (buffer-string)))))
+
+(ert-deftest t3-shell-usage-a-confirmation-does-not-reach-another-server ()
+  (dolist (spend (list (lambda () (t3-shell-usage--reset '((name . "me")) '((description . "Once.") (input (sourceId . "hub")))))
+                       (lambda () (t3-shell-usage--allow '((instanceId . "claudeAgent"))))))
+    (with-temp-buffer
+      (t3-shell-usage-mode)
+      (let ((env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)))
+        (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one")
+        (cl-letf (((symbol-function 't3-shell-request) (lambda (&rest _) (ert-fail "Sent")))
+                  ((symbol-function 'message) #'ignore)
+                  ((symbol-function 'yes-or-no-p) (lambda (_) (setf (t3-shell-env-id env) "two") (setq t3-shell-dashboard--id "two") t)))
+          (should-error (funcall spend) :type 'user-error))))))
