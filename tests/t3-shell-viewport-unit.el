@@ -1260,22 +1260,26 @@
         (t3-shell-viewport-compose-next-input 1)
         (should (equal "private draft" (buffer-string)))))))
 
-(ert-deftest t3-shell-viewport-compose-recall-searches-and-keeps-the-draft ()
+(ert-deftest t3-shell-viewport-compose-recall-searches-every-shell-and-inserts-at-point ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1") '(2 "second prompt" "r2")))
     (let ((viewport (with-current-buffer shell (t3-shell-viewport-compose))))
       (with-current-buffer viewport
-        (insert "unsent")
-        (should (eq #'t3-shell-viewport-compose-recall (key-binding (kbd "M-r"))))
-        (cl-letf (((symbol-function 'completing-read)
-                   (lambda (_prompt table &rest _)
-                     (seq-find (lambda (c) (string-prefix-p "first" c)) (all-completions "" table)))))
-          (t3-shell-viewport-compose-recall))
-        (should (derived-mode-p 't3-shell-viewport-compose-mode))
-        (should (equal "first prompt" (buffer-string)))
-        (t3-shell-viewport-compose-next-input 1)
-        (should (equal "second prompt" (buffer-string)))
-        (t3-shell-viewport-compose-next-input 1)
-        (should (equal "unsent" (buffer-string)))))))
+        (insert "un sent")
+        (goto-char 4)
+        (let ((other (t3-shell--session-buffer (t3-shell-make-session (t3-shell-session-env session) "other"))) offered)
+          (t3-viewport-unit--project (t3-shell-buffer-session other) (t3-viewport-unit--items '(1 "elsewhere" "r")))
+          (unwind-protect
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt table &rest _)
+                           (setq offered (all-completions "" table))
+                           (seq-find (lambda (c) (string-prefix-p "elsewhere" c)) offered))))
+                (with-current-buffer shell (ring-insert t3-shell--input-ring "just typed"))
+                (call-interactively (key-binding (kbd "M-r")))
+                (should (equal '("just typed" "second prompt" "first prompt" "elsewhere")
+                               (mapcar (lambda (c) (substring-no-properties c 0 -1)) offered)))
+                (should (derived-mode-p 't3-shell-viewport-compose-mode))
+                (should (equal "un elsewheresent" (buffer-string))))
+            (kill-buffer other)))))))
 
 (ert-deftest t3-shell-viewport-reply-quotes-the-active-region ()
   (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "the first reply")))
@@ -1633,7 +1637,7 @@
                          t3-shell-viewport-last-page t3-shell-viewport-refresh t3-shell-viewport-compose-submit
                          t3-shell-viewport-compose-alternate-submit t3-shell-viewport-compose-queue
                          t3-shell-viewport-compose-send t3-shell-viewport-compose-previous-input
-                         t3-shell-viewport-compose-next-input t3-shell-viewport-compose-recall
+                         t3-shell-viewport-compose-next-input
                          t3-shell-viewport-follow-up t3-shell-viewport-interrupt t3-shell-viewport-thread-commands
                          t3-shell-viewport-toggle-fold t3-shell-viewport-press t3-shell-viewport-return
                          t3-shell-viewport-help

@@ -489,8 +489,9 @@ Link commands work from a view page too: `t3-shell-links-quote`, `-reply` and
 
 On the compose page, `C-c C-c` and `M-RET` submit, `C-c C-q` queues, `C-c C-k`
 discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
-`M-n` cycle this thread's earlier prompts and `M-r` searches them; the unsent
-draft is kept, and `M-n` past the newest prompt brings it back. `C-c M-s`
+`M-n` cycle this thread's earlier prompts; the unsent draft is kept, and `M-n`
+past the newest prompt brings it back. `M-r` searches the prompts of all open
+shells and inserts one at point. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
 request on its page. `C-c ?` lists the keys. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
