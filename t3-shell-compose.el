@@ -42,6 +42,10 @@
 (declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
+(declare-function t3-shell-fork "t3-shell-lifecycle")
+(declare-function t3-shell-lifecycle--completed-response-p "t3-shell-lifecycle")
+(autoload 't3-shell-usage "t3-shell-usage" nil t)
+(defvar t3-shell--launch-options)
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
 (declare-function t3-shell-stash-entries "t3-shell-stash")
 (autoload 't3-shell-stash-entry-for-thread "t3-shell-stash")
@@ -234,6 +238,7 @@ They are cached per provider and checkout."
 
 (defconst t3-shell-compose-builtin-commands
   '(("model" . "Choose the model") ("clear" . "Start a fresh session with the next message")
+    ("fork" . "Fork from the latest response") ("usage-limits" . "Show usage and account limits")
     ("side" . "Ask a side question in a new side chat") ("btw" . "Ask a side question in a new side chat"))
   "Slash commands T3 Shell handles itself, as the stock composer does.")
 
@@ -297,28 +302,46 @@ may wait for an answer."
        (> (length (alist-get 'messages (t3-shell-session-projection session))) 0)
        (not (memq (t3-shell-session-status session) '(blocked)))))
 
+(defun t3-shell-compose--local-command-p (session name)
+  "Whether SESSION can run NAME, either fork or usage-limits, locally."
+  (let ((shell (t3-shell-session-buffer session)) (env (t3-shell-session-env session)))
+    (and (buffer-live-p shell) (not (buffer-local-value 't3-shell-compose--editing shell))
+         (not t3-shell-compose--files) (t3-shell-env-ready-p env)
+         (or (not (t3-shell-session-env-id session)) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
+         (pcase name
+           ("fork" (and (t3-shell-session-thread-id session)
+                        (not (eq 'blocked (t3-shell-session-status session)))
+                        (not (seq-some (lambda (r) (equal "pending" (alist-get 'status r)))
+                                       (alist-get 'runtimeRequests (t3-shell-session-projection session))))
+                        (seq-some #'t3-shell-lifecycle--completed-response-p
+                                  (alist-get 'visibleTurnItems (t3-shell-session-projection session)))))
+           ("usage-limits" (seq-contains-p (alist-get 'usageLimitInstances (buffer-local-value 't3-shell--launch-options shell))
+                                           (t3-shell-compose--instance session) #'equal))))))
+
 (defun t3-shell-compose-available-builtins (session)
-  "Built-in commands SESSION offers now.
-/side and /btw need a launched thread; /clear needs
-`t3-shell-compose-fresh-available'."
+  "Built-in commands SESSION offers now, without making a server request."
   (seq-remove (lambda (c)
                 (pcase (car c)
                   ((or "side" "btw") (not (t3-shell-session-thread-id session)))
+                  ((or "fork" "usage-limits") (not (t3-shell-compose--local-command-p session (car c))))
                   ("clear" (not (t3-shell-compose-fresh-available session)))))
               t3-shell-compose-builtin-commands))
 
 (defun t3-shell-compose--slash-entries (session start)
   "Slash menu entries (NAME DESCRIPTION KIND) for a `/' token at START.
-They follow stock's rules. Provider commands, /side, /btw and /clear work only
-at the prompt start; T3's /clear replaces the provider's; the provider's
-/compact needs an otherwise empty prompt."
+Provider commands, /side, /btw and /clear work only at the prompt start;
+T3's /clear replaces the provider's.  /fork, /usage-limits and the provider's
+/compact need an otherwise empty prompt."
   (let* ((provider (t3-shell-compose--provider-commands session))
          (at-start (string-blank-p (buffer-substring-no-properties t3-shell--input-start start)))
          (alone (and at-start (null t3-shell-compose--files)
                      (string-blank-p (buffer-substring-no-properties
                                       (save-excursion (goto-char start) (skip-chars-forward "^ \t\n") (point))
                                       (point-max)))))
-         (builtins (seq-filter (lambda (c) (or at-start (not (member (car c) '("side" "btw" "clear")))))
+         (builtins (seq-filter (lambda (c) (pcase (car c)
+                                            ((or "side" "btw" "clear") at-start)
+                                            ((or "fork" "usage-limits") alone)
+                                            (_ t)))
                                (t3-shell-compose-available-builtins session)))
          (entries (append
                    (mapcar (lambda (c) (list (car c) (cdr c) 'builtin)) builtins)
@@ -326,7 +349,8 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
                      (delq nil
                            (mapcar (lambda (c)
                                      (let ((name (alist-get 'name c)))
-                                       (unless (or (and (equal name "clear") (assoc "clear" builtins))
+                                       (unless (or (member name '("fork" "usage-limits"))
+                                                   (and (equal name "clear") (assoc "clear" builtins))
                                                    (and (equal name "compact") (not alone)))
                                          (list name (t3-shell-string (or (alist-get 'description c) (alist-get 'hint c)))
                                                'provider))))
@@ -391,9 +415,13 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
     (when (and (string-suffix-p " " replacement) (eq (char-after) ?\s)) (delete-char 1))))
 
 (defun t3-shell-compose-run-builtin (name)
-  "Run built-in slash command NAME (model or clear)."
+  "Run built-in slash command NAME on the current thread or draft."
   (pcase name
     ("model" (call-interactively #'t3-shell-set-model))
+    ((or "fork" "usage-limits")
+     (let ((session (t3-shell-current-session)))
+       (unless (t3-shell-compose--local-command-p session name) (user-error "/%s is no longer available" name))
+       (if (equal name "fork") (t3-shell-fork) (t3-shell-usage (t3-shell-session-env session)))))
     ;; A compose page completes these too; the session is the shell's.
     ("clear" (with-current-buffer (t3-shell-session-buffer (t3-shell-current-session))
                (setq t3-shell-compose--fresh t)
@@ -407,9 +435,10 @@ at the prompt start; T3's /clear replaces the provider's; the provider's
 (defun t3-shell-compose-builtin-at-submit (text &optional session)
   "The built-in command name when TEXT is exactly one SESSION offers, else nil."
   (let ((text (string-trim text)))
-    (when (string-match "\\`/\\([a-z]+\\)\\'" text)
-      (car (assoc (match-string 1 text)
-                  (if session (t3-shell-compose-available-builtins session) t3-shell-compose-builtin-commands))))))
+    (when (string-match "\\`/\\([a-z-]+\\)\\'" text)
+      (let ((name (match-string 1 text)))
+        (when (member (downcase name) '("fork" "usage-limits")) (setq name (downcase name)))
+        (car (assoc name (if session (t3-shell-compose-available-builtins session) t3-shell-compose-builtin-commands)))))))
 
 ;;;; Mentions in the prompt
 

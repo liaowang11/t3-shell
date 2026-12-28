@@ -125,6 +125,7 @@ function buildProviders(legacy = legacyRolesOnly) {
       installed: true,
       status: "ready",
       auth: { status: "authenticated" },
+      usageLimits: { checkedAt: NOW, windows: [{ id: "day", kind: "other", label: "Daily", usedPercent: 20 }] },
       models: [{
         slug: "claude-opus-5-5",
         name: "Claude Opus 5.5",
@@ -776,6 +777,7 @@ try {
   assert.equal(options.result.defaults.runtimeMode, "approval-required");
   assert.equal(options.result.defaults.workspaceMode, "worktree");
   assert.equal(options.result.defaults.startFromOrigin, false);
+  assert.deepEqual(options.result.usageLimitInstances, ["claudeAgent"]);
   const antigravityModel = options.result.models.find(
     (entry) => entry.instanceId === "antigravity" && entry.model === "gemini-4-carbon",
   );

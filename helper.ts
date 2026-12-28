@@ -142,7 +142,7 @@ import { parseThreadLinkHref, threadLinkCandidates } from "@t3tools/shared/threa
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { normalizeProjectPathForComparison, workspaceRelativeFilePath } from "@t3tools/shared/path";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { hasProviderUsageLimits, resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { foldSearchQuery, PALETTE_THREAD_LIMIT, rankMessageMatches, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { proposedPlanTitle } from "@t3tools/shared/proposedPlanText";
@@ -1693,6 +1693,9 @@ async function launchOptions(
   }).selection;
   return {
     ...refs, models,
+    // The Usage dashboard reads provider limits, not external limit sources.
+    usageLimitInstances: catalog.filter(({ driver }) =>
+      hasProviderUsageLimits(driver, config.providers as readonly ServerProvider[], [])).map(({ instanceId }) => instanceId),
     ...(modelHint === undefined || linkedModel?.exact ? {} : { promptLinkNotice: linkedModel === null
       ? "The linked provider is unavailable; using the configured model."
       : "The linked model is unavailable; using the provider’s default model." }),

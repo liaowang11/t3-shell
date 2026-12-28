@@ -1383,6 +1383,11 @@ prompt, this saves the edit."
     (when (and (null (t3-shell-session-thread-id session))
                (> t3-shell-compose--sending 0))
       (user-error "Thread is starting; your next prompt has not been sent"))
+    ;; Do not send a local command as a prompt when its target is unavailable.
+    (when (and (not builtin) (not t3-shell-compose--editing) (not t3-shell-compose--files) (t3-shell--slash-input-p))
+      (pcase (downcase (string-trim-left raw))
+        ("/fork" (user-error "Cannot fork now.  Wait for a completed response and answer pending requests"))
+        ("/usage-limits" (user-error "No usage limits reported for this provider"))))
     ;; Stock: /side where side chats are unavailable is refused, not sent as text.
     (unless t3-shell-compose--editing (t3-shell-lifecycle-check-side-command session raw))
     (cond
