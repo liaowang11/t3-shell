@@ -28,7 +28,7 @@
   (with-temp-buffer
     (t3-shell-settings-mode)
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((providers . (((instanceId . "a") (displayName . "A") (enabled . t) (installed . t) (version . "1.2") (status . "ready") (auth . "authenticated"))
                      ((instanceId . "b") (displayName . "B") (enabled . t) (installed . t) (version . "1.3") (status . "ready") (auth . "unknown"))
@@ -44,7 +44,7 @@
         (other (t3-shell-env--make :url "https://two.invalid" :name "Two" :id "two" :state 'connected)) (reads 0))
     (with-temp-buffer
       (t3-shell-settings-mode)
-      (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one")
+      (setq t3-shell-dashboard--env env t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
       (cl-letf (((symbol-function 't3-shell-request) (lambda (_env method &rest _) (when (equal method "preferences") (cl-incf reads)))))
         (t3-shell--emit "provider-banners" nil (list :env other))
         (should (= 0 reads))
@@ -59,7 +59,7 @@
   (with-temp-buffer
     (t3-shell-settings-mode)
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((settings . (((key . "defaultModelSelection") (label . "Default model") (section . "New threads")
                      (kind . "model") (value (instanceId . "instance") (model . "model-1")) (revision . "v1"))))))
@@ -80,7 +80,7 @@
   (with-temp-buffer
     (t3-shell-settings-mode)
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((settings . (((key . "autoSettleDays") (label . "Auto-settle") (section . "Threads")
                      (kind . "days") (minimum . 1) (maximum . 90) (value . 7) (revision . "v3"))))))
@@ -115,7 +115,7 @@
     (should (eq 't3-shell-dashboard-next-row (key-binding "n")))
     (should (eq 't3-shell-dashboard-previous-row (key-binding "p")))
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((providers . (((instanceId . "inst") (displayName . "Codex") (enabled . t)
                       (models . (((model . "m-1") (name . "Model one")) ((model . "m-2") (name . "Model two")))))))
@@ -146,7 +146,7 @@
       (switch-to-buffer (current-buffer))
       (t3-shell-settings-mode)
       (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-            t3-shell-dashboard--id "one")
+            t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
       (let ((result '((providers . (((instanceId . "inst") (displayName . "Codex") (enabled . t))))
                       (settings . (((key . "model") (label . "Default model") (section . "New threads")
                                     (kind . "model") (value (instanceId . "gone") (model . "m")) (revision . "v1")))))))
@@ -163,7 +163,7 @@
   (with-temp-buffer
     (t3-shell-settings-mode)
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((providers . (((instanceId . "claude") (displayName . "Claude") (enabled . t)
                       (mcpFailures . (((name . "wiki") (signIn (threadId . "th-1") (providerThreadId . "pt-1")))
@@ -199,7 +199,7 @@ oldest one that waits, and `row' is the text below the provider."
   `(with-temp-buffer
      (t3-shell-settings-mode)
      (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-           t3-shell-dashboard--id "one")
+           t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
      (let (calls waiting refreshed opened)
        (cl-letf* (((symbol-function 't3-shell-request)
                    (lambda (_env method params &optional callback _timeout)
@@ -337,7 +337,7 @@ oldest one that waits, and `row' is the text below the provider."
   `(with-temp-buffer
      (t3-shell-settings-mode)
      (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-           t3-shell-dashboard--id "one")
+           t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
      (let (calls (kill-ring nil) (interprogram-cut-function nil) (confirm t) said)
        (cl-letf (((symbol-function 't3-shell-request)
                   (lambda (_env method params &optional callback _timeout) (push (list method params callback) calls)))
@@ -416,7 +416,7 @@ oldest one that waits, and `row' is the text below the provider."
   (with-temp-buffer
     (t3-shell-settings-mode)
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((settings . (((key . "auto") (label . "Automatically update") (section . "Providers") (kind . "toggle") (value . :false))
                     ((key . "naming") (label . "Branch naming") (section . "Worktrees") (kind . "choice")
@@ -461,7 +461,7 @@ oldest one that waits, and `row' is the text below the provider."
   (with-temp-buffer
     (t3-shell-settings-mode)
     (setq t3-shell-dashboard--env (t3-shell-env--make :url "https://one.invalid" :name "One" :id "one" :state 'connected)
-          t3-shell-dashboard--id "one")
+          t3-shell-dashboard--id "one" t3-shell-dashboard--refresh #'t3-shell-settings--refresh)
     (t3-shell-settings--render
      '((settings . (((key . "location") (label . "Location") (section . "Worktrees") (kind . "text") (value . "old") (revision . "v"))))))
     (goto-char (point-min)) (search-forward "Location")
@@ -474,3 +474,75 @@ oldest one that waits, and `row' is the text below the provider."
         (funcall reply nil "Refused")
         (t3-shell-settings-edit)
         (should (equal '("a long new text" "old") offered))))))
+
+(ert-deftest t3-shell-settings-an-installation-that-ended-at-once-is-not-awaited ()
+  (dolist (end '("failed" "succeeded"))
+    (t3-shell-settings-test-programs
+        '(("agy" (install (status . "50 MB download.") (running . :false) (installed . :false) (offer (label . "Install Agy") (isUpdate . :false)))))
+      (search-forward "Agy")
+      (t3-shell-settings-update-provider)
+      (funcall (nth 2 (car calls)) `((phase . ,end) (running . :false) (message . "No space left") (seen . "s")) nil)
+      (should (equal "preferences" (caar calls)))
+      (should-not (string-search "Starting" (buffer-string)))
+      (should (string-search (if (equal end "failed") "Could not install Agy: No space left" "Installed Agy") (car said))))))
+
+(ert-deftest t3-shell-settings-a-lost-connection-ends-the-progress-of-an-installation ()
+  (dolist (running '(:false t))
+    (t3-shell-settings-test-programs
+        `(("agy" (install (status . "50 MB download.") (running . ,running) (installed . :false) (offer (label . "Install Agy") (isUpdate . :false)))))
+      (when (eq running :false)
+        (search-forward "Agy")
+        (t3-shell-settings-update-provider)
+        (funcall (nth 2 (car calls)) '((phase . "downloading") (running . t) (percent . 50) (seen . "s1")) nil)
+        (should (string-search "Downloading" (buffer-string))))
+      (should (equal "wait" (alist-get 'action (nth 1 (car calls)))))
+      (setf (t3-shell-env-state t3-shell-dashboard--env) 'disconnected)
+      (setq said nil)
+      (funcall (nth 2 (car calls)) nil "Connection lost")
+      (should (equal '("T3: Connection lost") said))
+      (should-not (string-match-p "Downloading\\|Starting" (buffer-string)))
+      (should (string-search "50 MB download." (buffer-string))))))
+
+(ert-deftest t3-shell-settings-an-answer-does-not-reach-another-server ()
+  (cl-flet ((replace () (setf (t3-shell-env-id t3-shell-dashboard--env) "two") (setq t3-shell-dashboard--id "two") "hush"))
+    ;; A key typed for one server, and the address that carries a code.
+    (pcase-dolist (`(,button . ,interaction)
+                   '(("[ Enter" (type . "credentials") (id . "i") (fields . (((name . "key") (label . "Key") (secret . t)))))
+                     ("[ Paste" (type . "browser") (id . "b") (acceptsCallback . t))))
+      (t3-shell-settings-test-sign-in
+       (t3-shell-settings-sign-in)
+       (reply '((phase . "idle") (revision . "0")))
+       (reply `((phase . "waiting") (flowId . "f") (revision . "1") (url . "https://accounts.invalid") (interaction . ,interaction)))
+       (let ((before (length calls)))
+         (cl-letf (((symbol-function 'read-passwd) (lambda (&rest _) (replace))) ((symbol-function 'read-string) (lambda (&rest _) (replace))))
+           (goto-char (point-min)) (search-forward button)
+           (should-error (t3-shell-ui-press) :type 'user-error))
+         (should (= before (length calls))))))
+    ;; The way to sign in, chosen after the reply.
+    (t3-shell-settings-test-sign-in
+     (t3-shell-settings-sign-in)
+     (cl-letf (((symbol-function 't3-shell-read-choice) (lambda (&rest _) (replace) "Google")))
+       (should-error (reply '((phase . "idle") (methods . (((id . "google") (name . "Google")) ((id . "key") (name . "API key"))))))
+                     :type 'user-error))
+     (should (length= calls 1)))
+    (t3-shell-settings-test-sign-in
+     (goto-char (point-min)) (search-forward "Codex [codex]")
+     (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (replace) t)))
+       (should-error (t3-shell-settings-sign-out) :type 'user-error)
+       (should-not calls)))
+    (dolist (command '(t3-shell-settings-update-provider t3-shell-settings-remove-provider))
+      (t3-shell-settings-test-programs
+          '(("agy" (install (status . "x") (running . :false) (installed . t) (canRemove . t) (offer (label . "Install Agy") (isUpdate . t)))))
+        (search-forward "Agy")
+        (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) (replace) t)) ((symbol-function 'yes-or-no-p) (lambda (_) (replace) t)))
+          (should-error (funcall command) :type 'user-error))
+        (should-not calls)))))
+
+(ert-deftest t3-shell-settings-a-late-refusal-is-not-offered-on-another-server ()
+  (t3-shell-settings-test-programs nil
+    (t3-shell-settings--request t3-shell-dashboard--env "preference-save" '((key . "location") (value . "typed")))
+    (setf (t3-shell-env-id t3-shell-dashboard--env) "two")
+    (setq t3-shell-dashboard--id "two")
+    (funcall (nth 2 (car calls)) nil "Refused")
+    (should-not t3-shell-settings--refused)
+    (should t3-shell-settings--saving)))

@@ -244,6 +244,10 @@ const providers = [catalog("codex", behind(true)), catalog("grok", behind(false)
     assert.deepEqual(calls.slice(-2), [["mcpGateway.signOut", { server: "linear", removingFrom: null }],
       ["server.updateSettings", { patch: { mcpServers: { linear: null } } }]]);
   }, { settings });
+  // T3 has servers of its own since 0.1.14: before, an empty list would offer to add what the server ignores.
+  await scenario("MCP servers are refused on a T3 without them.", {}, async ({ helper }) => {
+    assert.match((await helper.request("mcp-servers", {})).error, /runs T3 Code 0\.1\.13.*needs 0\.1\.14 or later/);
+  }, { descriptor: { ...environment, serverVersion: "0.1.13" } });
 }
 
 {

@@ -259,12 +259,16 @@ so several comments can go to the agent as one message."
   (setf (plist-get t3-shell-diff--context :ignore-whitespace) nil)
   (t3-shell-diff--read))
 
+(defun t3-shell-diff--tests-hidden-p ()
+  "Non-nil when test files are taken out of this very diff."
+  (> (or (plist-get t3-shell-diff--context :tests-hidden) 0) 0))
+
 (defun t3-shell-diff-toggle-tests ()
   "Hide test files, mocks and fixtures in diffs, or show them again."
   (interactive nil t3-shell-diff-mode)
   (unless (derived-mode-p 't3-shell-diff-mode) (user-error "Not in a T3 diff"))
   (unless (plist-get t3-shell-diff--context :tests) (user-error "This diff has no test files"))
-  (setq t3-shell-diff-hide-tests (not t3-shell-diff-hide-tests))
+  (setq t3-shell-diff-hide-tests (not (t3-shell-diff--tests-hidden-p)))
   (t3-shell-diff--show (plist-get t3-shell-diff--context :text) (plist-get t3-shell-diff--context :header)))
 
 (defun t3-shell-diff-set-base ()
@@ -298,7 +302,7 @@ The file that was asked for stays."
     ,@(when (plist-get t3-shell-diff--context :whitespace)
         `((,(if (plist-get t3-shell-diff--context :whitespace-hidden) "Show whitespace changes" "Hide whitespace changes") t3-shell-diff-toggle-whitespace)))
     ,@(when (plist-get t3-shell-diff--context :tests)
-        `((,(if t3-shell-diff-hide-tests "Show test files" "Hide test files") t3-shell-diff-toggle-tests)))))
+        `((,(if (t3-shell-diff--tests-hidden-p) "Show test files" "Hide test files") t3-shell-diff-toggle-tests)))))
 
 ;;;; Mode
 

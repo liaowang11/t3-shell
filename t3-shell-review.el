@@ -58,27 +58,39 @@ branch left its base, and with COMMIT, as T3 lists it, those of that commit."
    nil path :whitespace t
    :base (when (and base (not commit)) (lambda () (t3-shell-review--choose-base session title cwd)))))
 
-(defun t3-shell-review--ask (session method params callback)
-  "Call METHOD of SESSION with PARAMS, then CALLBACK, which may prompt.
+(defun t3-shell-review--check-checkout (session cwd)
+  "Signal a user error unless SESSION still works in CWD on its server."
+  (t3-shell-session-check-server session)
+  (unless (and (t3-shell-session-live-p session) (equal cwd (t3-shell--context-workspace session)))
+    (user-error "The thread or checkout changed. Reopen Review work")))
+
+(defun t3-shell-review--ask (session cwd method params callback)
+  "Call METHOD of SESSION in CWD with PARAMS, then CALLBACK, which may prompt.
 It gets the result, unless the user has left this buffer by then."
   (let ((origin (current-buffer)))
     (t3-shell-session-call
-     session method params
+     session method `((checkout . ,cwd) ,@params)
      (lambda (result failure)
        (if failure (message "T3 review: %s" failure)
          (t3-shell--continue-later
-          (lambda () (when (eq origin (window-buffer)) (funcall callback result)))))))))
+          (lambda ()
+            (when (eq origin (window-buffer))
+              (t3-shell-review--check-checkout session cwd)
+              (funcall callback result)))))))))
 
 (defun t3-shell-review--choose-base (session title cwd)
   "Ask what the changes of SESSION in CWD, labeled TITLE, are against; show them."
   (t3-shell-review--ask
-   session "thread-list-refs" `((checkout . ,cwd))
+   session cwd "thread-list-refs" nil
    (lambda (refs)
      (let* ((others (seq-remove (lambda (ref) (t3-shell-truthy (alist-get 'current ref))) refs))
-            (choices `(("Automatic") ,@(mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) (alist-get 'name ref))) others)))
+            (choices (t3-shell-distinct-choices
+                      `(("Automatic") ,@(mapcar (lambda (ref) (cons (t3-shell-lifecycle-ref-label ref) (alist-get 'name ref))) others))
+                      (lambda (name) (if name "branch" "let T3 choose"))))
             (chosen (car (rassoc (t3-shell-review--base session cwd) choices)))
             (ref (cdr (assoc (t3-shell-read-choice (format-prompt "Base branch" chosen) (t3-shell-table-in-order choices) nil chosen) choices)))
             (shell (t3-shell-session-buffer session)))
+       (t3-shell-review--check-checkout session cwd)
        (when (buffer-live-p shell)
          (with-current-buffer shell (setq t3-shell-review--chosen-base (cons cwd ref))))
        (t3-shell-review--checkout-diff session title cwd nil t)))))
@@ -90,21 +102,23 @@ It gets the result, unless the user has left this buffer by then."
 (defun t3-shell-review--commits (session title cwd)
   "Ask for a commit of the branch of SESSION in CWD, labeled TITLE; show it."
   (t3-shell-review--ask
-   session "review-commits" `((checkout . ,cwd) ,@(when-let* ((ref (t3-shell-review--base session cwd))) `((baseRef . ,ref))))
+   session cwd "review-commits" (when-let* ((ref (t3-shell-review--base session cwd))) `((baseRef . ,ref)))
    (lambda (result)
      (let* ((commits (alist-get 'commits result))
-            (choices (mapcar (lambda (commit)
-                               (cons (concat (t3-shell-review--commit-name commit)
-                                             (when-let* ((age (t3-shell-age (alist-get 'committedAt commit)))) (concat " · " age)))
-                                     commit))
-                             commits)))
+            (choices (t3-shell-distinct-choices
+                      (mapcar (lambda (commit)
+                                (cons (concat (t3-shell-review--commit-name commit)
+                                              (when-let* ((age (t3-shell-age (alist-get 'committedAt commit)))) (concat " · " age)))
+                                      commit))
+                              commits)
+                      (lambda (commit) (alist-get 'sha commit)))))
        (if (null choices) (message "No commits since the base branch")
-         (t3-shell-review--checkout-diff
-          session title cwd nil nil
-          (cdr (assoc (t3-shell-read-choice (if (t3-shell-truthy (alist-get 'truncated result))
-                                                (format "Commit (newest %d): " (length commits)) "Commit: ")
-                                            (t3-shell-table-in-order choices))
-                      choices))))))))
+         (let ((commit (cdr (assoc (t3-shell-read-choice (if (t3-shell-truthy (alist-get 'truncated result))
+                                                             (format "Commit (newest %d): " (length commits)) "Commit: ")
+                                                         (t3-shell-table-in-order choices))
+                                   choices))))
+           (t3-shell-review--check-checkout session cwd)
+           (t3-shell-review--checkout-diff session title cwd nil nil commit)))))))
 
 (defun t3-shell-review--cleanup (session title cwd)
   "Ask SESSION whether its worktree CWD, labeled TITLE, is safe to remove."

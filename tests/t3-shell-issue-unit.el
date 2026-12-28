@@ -2,6 +2,7 @@
 ;; emacs -Q --batch -L . -l tests/t3-shell-issue-unit.el -f ert-run-tests-batch-and-exit
 (require 'ert)
 (require 't3-shell-issue)
+(require 't3-shell-actions)
 (require 't3-shell-details)
 
 (defconst t3-issue-unit--ref '((projectId . "p") (host . "h") (tracker . "github") (scope . "o/r") (key . "7")))
@@ -11,7 +12,7 @@
     (displayKey . "#7") (title . "Crash") (url . "https://h.invalid/o/r/issues/7") (body . "It crashes") (viewer . "bo") (writable . t)
     (state (name . "Open") (category . "open")) (states ((name . "Open")) ((name . "Completed"))) (author (login . "ann"))
     (createdAt . "2026-12-01T00:00:00Z") (updatedAt . "2026-12-01T00:00:00Z")
-    (capabilities (comment . t)) (viewerPermissions (comment . t) (setState . t)) (can (edit . t) (labels . t) (assignees . t))
+    (capabilities (comment . t)) (viewerPermissions (comment . t) (setState . t)) (can (edit . t) (labels . t) (assignees . t) (comment . t) (state . t))
     (assignees ((login . "ann"))) (labels ((name . "bug")))
     (comments ((id . "c1") (body . "Me too") (author (login . "bo"))))
     (linkedPullRequests ((host . "h") (repository . "o/r") (number . 8) (title . "Fix it") (url . "https://h.invalid/o/r/pull/8")
@@ -94,7 +95,7 @@
     (goto-char (point-max)) (insert " often")
     (let ((editor (current-buffer)))
       (t3-shell-dashboard-send)
-      (should (equal `(,@t3-issue-unit--ref (body . "It crashes often")) (t3-issue-unit--sent "issue-update")))
+      (should (equal `(,@t3-issue-unit--ref (body . "It crashes often") (was (body . "It crashes"))) (t3-issue-unit--sent "issue-update")))
       (t3-issue-unit--answer "issue-update" nil "No.")
       (should (equal "It crashes often" (with-current-buffer editor (buffer-string)))))
     (switch-to-buffer page)
@@ -110,12 +111,123 @@
 (ert-deftest t3-issue-offers-only-what-the-account-may-change ()
   (t3-issue-unit--with-page
     (let ((detail (copy-tree t3-issue-unit--detail)))
-      (setf (alist-get 'can detail) '((edit . :false) (labels . :false) (assignees . :false)))
+      (setf (alist-get 'can detail) '((edit . :false) (labels . :false) (assignees . :false) (comment . :false) (state . :false)))
       (t3-shell-forge--render detail)
       (should-error (call-interactively (key-binding "e")) :type 'user-error)
       (let ((offered (mapcar #'car (t3-shell-issue-choices))))
         (should (member "Work on this issue" offered))
-        (should-not (seq-some (lambda (label) (string-prefix-p "Edit" label)) offered))))))
+        (should-not (seq-some (lambda (label) (string-match-p "\\`Edit\\|Comment\\|state" label)) offered))))))
+
+(ert-deftest t3-issue-actions-are-under-the-heading-of-the-issue ()
+  (t3-issue-unit--with-page
+    (dolist (label '("Work on this issue" "Change state" "Comment on this issue" "Edit the title or description" "Edit the labels"))
+      (should (equal "This issue" (t3-shell-actions--group (assoc label (t3-shell-issue-choices))))))))
+
+(defun t3-issue-unit--edit (page &rest key)
+  "On PAGE, showing the issue with KEY if given, edit the description; return the editor."
+  (switch-to-buffer page)
+  (when key
+    (setq t3-shell-forge--ref `(,@(butlast t3-issue-unit--ref) (key . ,(car key)))
+          t3-shell-forge--detail `((key . ,(car key)) (displayKey . ,(concat "#" (car key))) (body . "Another") ,@t3-issue-unit--detail)))
+  (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Description"))) (call-interactively #'t3-shell-pull-request-edit))
+  (current-buffer))
+
+(ert-deftest t3-issue-each-issue-has-its-own-draft ()
+  (t3-issue-unit--with-page
+    (let ((seven (t3-issue-unit--edit page)))
+      (goto-char (point-max)) (insert " for 7")
+      (let ((eight (t3-issue-unit--edit page "8")))
+        (should-not (eq seven eight))
+        (should (equal "Another" (buffer-string)))
+        (should (string-search "#8" (buffer-name))))
+      (switch-to-buffer seven)
+      (t3-shell-dashboard-send)
+      (should (equal "7" (alist-get 'key (t3-issue-unit--sent "issue-update")))))))
+
+(ert-deftest t3-issue-text-changed-elsewhere-is-replaced-only-when-sent-again ()
+  (t3-issue-unit--with-page
+    (let ((editor (t3-issue-unit--edit page)))
+      (goto-char (point-max)) (insert " often")
+      (t3-shell-dashboard-send)
+      (setf (t3-shell-env-last-error-code env) "text_changed")
+      (t3-issue-unit--answer "issue-update" nil "Someone changed it.")
+      ;; The page shows the other text; the draft and what it replaces stay apart.
+      (should (assoc "issue-detail" t3-issue-unit--requests))
+      (should (equal "It crashes often" (with-current-buffer editor (buffer-string))))
+      (switch-to-buffer editor)
+      (t3-shell-dashboard-send)
+      (should-not (assq 'was (t3-issue-unit--sent "issue-update"))))
+    ;; A draft that was kept still says what it began with, however new the page is.
+    (t3-issue-unit--answer "issue-update" nil "No.")
+    (let ((editor (t3-issue-unit--edit page "9")))
+      (goto-char (point-max)) (insert "!")
+      (switch-to-buffer page)
+      (setf (alist-get 'body t3-shell-forge--detail) "Newer")
+      (should (eq editor (t3-issue-unit--edit page)))
+      (t3-shell-dashboard-send)
+      (should (equal '((body . "Another")) (alist-get 'was (t3-issue-unit--sent "issue-update")))))))
+
+(ert-deftest t3-issue-draft-for-another-server-at-the-address-is-not-reused ()
+  (t3-issue-unit--with-page
+    (let ((editor (t3-issue-unit--edit page)))
+      (goto-char (point-max)) (insert " there")
+      (setf (t3-shell-env-id env) "two")
+      (with-current-buffer page (setq t3-shell-dashboard--id "two"))
+      (cl-letf (((symbol-function 'y-or-n-p) #'ignore)) (should-error (t3-issue-unit--edit page) :type 'user-error))
+      (should (equal "It crashes there" (with-current-buffer editor (buffer-string))))
+      (cl-letf (((symbol-function 'y-or-n-p) #'always)) (t3-issue-unit--edit page))
+      (should (equal "It crashes" (buffer-string))))))
+
+(ert-deftest t3-issue-that-changed-during-a-question-gets-nothing ()
+  (dolist (change '(server page))
+    (t3-issue-unit--with-page
+      (cl-flet ((change () (if (eq change 'server) (setf (t3-shell-env-id env) "two")
+                             (with-current-buffer page (setq t3-shell-forge--ref `(,@(butlast t3-issue-unit--ref) (key . "8")))))))
+        (cl-letf (((symbol-function 't3-shell-row-list) (lambda (_) `(((id . "a") (title . "Mine") (issues ,t3-issue-unit--ref)))))
+                  ((symbol-function 'completing-read) (lambda (_ table &rest _) (change) (car (last (all-completions "" table)))))
+                  ((symbol-function 'completing-read-multiple) (lambda (&rest _) (change) '("docs"))))
+          (should-error (t3-shell-issue-link) :type 'user-error)
+          (setf (t3-shell-env-id env) "one")
+          (with-current-buffer page (setq t3-shell-forge--ref t3-issue-unit--ref))
+          (should-error (t3-shell-issue-work) :type 'user-error)
+          (setf (t3-shell-env-id env) "one")
+          (with-current-buffer page (setq t3-shell-forge--ref t3-issue-unit--ref))
+          (t3-shell-pull-request-set-labels)
+          (should-error (t3-issue-unit--answer "issue-labels" '((names "bug" "docs") (current "bug"))) :type 'user-error)))
+      (dolist (method '("thread-issue-link" "thread-issue-unlink" "issue-work" "issue-set-labels"))
+        (should-not (assoc method t3-issue-unit--requests))))))
+
+(ert-deftest t3-issue-work-drafts-nothing-on-another-server-and-takes-no-focus ()
+  (t3-issue-unit--with-page
+    (cl-letf (((symbol-function 't3-shell-row-list) #'ignore))
+      (t3-shell-issue-work)
+      (setf (t3-shell-env-id env) "two")
+      (should-error (t3-issue-unit--answer "issue-work" '((prompt . "Work on #7."))) :type 'user-error)
+      (should-not (seq-some (lambda (buffer) (with-current-buffer buffer (derived-mode-p 't3-shell-mode))) (buffer-list)))
+      (setf (t3-shell-env-id env) "one")
+      (t3-shell-issue-work)
+      ;; The page is still visible, but the user went on in another window.
+      (let ((other (split-window)))
+        (select-window other) (switch-to-buffer "*scratch*")
+        (t3-issue-unit--answer "issue-work" '((prompt . "Work on #7.")))
+        (should (eq other (selected-window)))
+        (should (equal "*scratch*" (buffer-name (window-buffer other))))
+        (should-not (seq-some (lambda (window) (with-current-buffer (window-buffer window) (derived-mode-p 't3-shell-mode))) (window-list)))))))
+
+(ert-deftest t3-issue-choices-that-look-alike-are-told-apart ()
+  (t3-issue-unit--with-page
+    (cl-letf (((symbol-function 't3-shell-row-list)
+               (lambda (_) `(((id . "a") (title . "Unlink: task")) ((id . "b") (title . "task") (issues ,t3-issue-unit--ref))))))
+      (t3-issue-unit--act "Link this issue to a thread, or unlink it" "Unlink: task (b)")
+      (should (equal "b" (alist-get 'threadId (t3-issue-unit--sent "thread-issue-unlink")))))
+    (let* ((issue (lambda (scope) `((projectId . "p") (host . "h") (tracker . "github") (scope . ,scope) (key . "7") (displayKey . "#7") (title . "Crash"))))
+           (session (t3-shell-make-session env "thread")) (picks '("#7: Crash (h/o/two)" "Unlink it from this thread")))
+      (with-temp-buffer
+        (setq-local t3-shell--session session major-mode 't3-shell-mode)
+        (cl-letf (((symbol-function 't3-shell-session-row) (lambda (_) `((id . "thread") (issues ,(funcall issue "o/one") ,(funcall issue "o/two")))))
+                  ((symbol-function 'completing-read) (lambda (&rest _) (pop picks))))
+          (t3-shell-thread-issues)))
+      (should (equal "o/two" (alist-get 'scope (t3-issue-unit--sent "thread-issue-unlink")))))))
 
 (ert-deftest t3-issue-work-is-an-unsent-draft-with-the-issue-linked ()
   (t3-issue-unit--with-page
@@ -133,7 +245,11 @@
       (should (equal "p" (plist-get (t3-shell-session-draft session) :project-id)))
       (should-not (assoc "launch" t3-issue-unit--requests))
       (t3-shell--launch session '(:text "Work on #7."))
-      (should (equal t3-issue-unit--ref (alist-get 'issue (t3-issue-unit--sent "launch")))))))
+      (should (equal t3-issue-unit--ref (alist-get 'issue (t3-issue-unit--sent "launch"))))
+      (let (said)
+        (cl-letf (((symbol-function 'message) (lambda (format &rest args) (when format (push (apply #'format format args) said)))))
+          (t3-issue-unit--answer "launch" '((threadId . "th-new") (warning . "T3 did not confirm the issue link."))))
+        (should (seq-some (lambda (text) (string-search "did not confirm the issue link.  Link it" text)) said))))))
 
 (ert-deftest t3-issue-draft-keeps-its-issue-on-its-server-only ()
   (t3-issue-unit--with
