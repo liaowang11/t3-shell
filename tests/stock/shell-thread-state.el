@@ -22,10 +22,10 @@
   (princ (format "%s: \"Sending…\" gave way to T3's row, never both.\n" what)))
 
 (defun t3-state-test-agents ()
-  "T3's own record of the agent sessions in this fixture, as (ID STATUS)."
+  "The status of each agent session in this fixture, from T3's own database."
   (let ((db (sqlite-open (car (directory-files-recursively (expand-file-name "t3-home" (getenv "FIXTURE")) "\\`statev2\\.sqlite\\'")))))
     (unwind-protect
-        (sqlite-select db "SELECT provider_session_id, status FROM orchestration_v2_projection_provider_sessions ORDER BY updated_at")
+        (mapcar #'car (sqlite-select db "SELECT status FROM orchestration_v2_projection_provider_sessions"))
       (sqlite-close db))))
 
 (defun t3-state-test-watch (text)
@@ -95,8 +95,8 @@
          (when (string-search "Resume turn" text) (error "The notice of the stopped turn is still there"))))
      (princ "RET at the empty prompt resumed the turn; STATE two and STATE one followed.\n")
      ;; Restart the agent: its session ends, and the thread goes on.
-     (let ((before (t3-state-test-agents)) said)
-       (princ (format "DEBUG before %S\n" before))
+     (let (said)
+       (unless (equal '("ready") (t3-state-test-agents)) (error "Before the restart: %S" (t3-state-test-agents)))
        (cl-letf* ((real (symbol-function 'message))
                   ((symbol-function 'message)
                    (lambda (format &rest args)
@@ -106,10 +106,10 @@
          (with-current-buffer shell (t3-shell-restart-agent))
          (t3-shell-test-wait "the restart" (lambda () said) 60))
        (unless (equal said "The agent restarts with your next prompt; this conversation stays") (error "Restart: %s" said))
-       (princ (format "DEBUG after %S\n" (t3-state-test-agents))))
+       (unless (equal '("stopped") (t3-state-test-agents)) (error "The old agent is still there: %S" (t3-state-test-agents))))
      (t3-shell-test-type shell "After the restart")
      (t3-shell-test-wait "an answer after the restart"
                          (lambda () (and (t3-shell-test-text shell "RESTART-DONE") (eq 'done (t3-shell-test-status shell)))) 90)
-       (princ (format "DEBUG later %S\n" (t3-state-test-agents)))
-     (princ "The restarted agent answered in the same thread.\n")
+     (unless (equal '("ready") (t3-state-test-agents)) (error "No new agent: %S" (t3-state-test-agents)))
+     (princ "The old agent stopped; a new one answered in the same thread.\n")
      (princ "PASS shell-thread-state\n"))))
