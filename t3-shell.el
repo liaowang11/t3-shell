@@ -2023,6 +2023,7 @@ in a sandbox)."
 (defun t3-shell-queue-action (action run-id)
   "Apply ACTION (promote, cancel, start, resume) to queued RUN-ID."
   (t3-shell-lifecycle-check-rewind)
+  (when (member action '("start" "resume")) (t3-shell-workspace-check-folder t3-shell--session))
   (let* ((session t3-shell--session)
          (method (pcase action ("promote" "promote-queued-prompt") ("cancel" "cancel-queued-prompt")
                         ("start" "start-queued-prompt") ("resume" "resume-queue"))))
