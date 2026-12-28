@@ -1,7 +1,8 @@
 // A stand-in for T3 Connect: its OAuth sign-in server and its relay, as T3's CliTokenManager.ts and
 // the relay's Api.ts expect and answer.  Made-up accounts only; nothing here talks to T3.
-// As a program it prints its addresses as JSON and takes the machines as JSON in T3_FAKE_MACHINES:
-//   node tests/fake-t3-connect.mjs
+// As a program it prints its addresses as JSON and reads the machines from a JSON file at each request:
+//   node tests/fake-t3-connect.mjs MACHINES.json
+import { readFileSync } from "node:fs";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 
@@ -99,7 +100,7 @@ export async function startFakeConnect(options = {}) {
 }
 
 if (import.meta.main) {
-  const { settings } = await startFakeConnect({ interval: 1, answers: ["authorization_pending", "approved"],
-    machines: JSON.parse(process.env.T3_FAKE_MACHINES ?? "[]") });
-  console.log(JSON.stringify(settings));
+  const fake = await startFakeConnect({ interval: 1, answers: ["authorization_pending", "approved"] });
+  Object.defineProperty(fake, "machines", { get: () => JSON.parse(readFileSync(process.argv[2], "utf8")) });
+  console.log(JSON.stringify(fake.settings));
 }
