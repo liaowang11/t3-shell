@@ -137,7 +137,7 @@
         (should (equal "main is not connected.  M-x t3-shell-connections shows why and reconnects"
                        (cadr (should-error (funcall try) :type 'user-error))))))
     (setf (t3-shell-env-id env) "other")
-    (should (equal "A different T3 server now answers at main.  Connect to this thread's own server"
+    (should (equal (format-message "A different T3 server now answers at main.  Connect to this thread's own server")
                    (cadr (should-error (t3-shell-settle) :type 'user-error))))))
 
 ;;;; Going on to the next thread
