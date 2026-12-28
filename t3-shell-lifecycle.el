@@ -943,6 +943,15 @@ worktree and a planned new worktree with the worktree glyph."
         (plist-get (t3-shell-session-draft session) :project-id)
         (plist-get (t3-shell-session-draft session) :workspace-strategy)))
 
+(defun t3-shell-lifecycle--checkout-directory (checkout)
+  "What of CHECKOUT, a `t3-shell-lifecycle--draft-checkout', names its directory.
+Switching branches in place changes the checkout but not the directory."
+  (pcase-let ((`(,env ,id ,project ,strategy) checkout))
+    (list env id project
+          (pcase (alist-get 'type strategy)
+            ("existing_worktree" (alist-get 'worktreePath strategy))
+            ("worktree" 'new)))))
+
 (defun t3-shell-lifecycle--mention-count (session)
   "How many `@' mentions SESSION's drafts hold.
 They are in its shell, on its compose page or parked behind its view page."
@@ -963,7 +972,9 @@ They are in its shell, on its compose page or parked behind its view page."
 
 (defun t3-shell-lifecycle--destination-message (session before)
   "Say where SESSION's draft goes now; BEFORE is its checkout before the change."
-  (let ((mentions (if (equal before (t3-shell-lifecycle--draft-checkout session)) 0
+  (let ((mentions (if (equal (t3-shell-lifecycle--checkout-directory before)
+                             (t3-shell-lifecycle--checkout-directory (t3-shell-lifecycle--draft-checkout session)))
+                      0
                     (t3-shell-lifecycle--mention-count session))))
     (message "Draft goes to %s%s" (string-join (t3-shell--destination-place session) " · ")
              (if (> mentions 0)
