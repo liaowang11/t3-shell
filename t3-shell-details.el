@@ -248,7 +248,7 @@ On a workflow, stop all its agents."
           (when pr (t3-shell-details--button (t3-shell-pull-request-label pr) #'t3-shell-open-pull-request))
           (dolist (issue issues)
             (t3-shell-details--button (t3-shell-issue-label issue)
-                                      (lambda () (interactive) (t3-shell-forge-open-issue env issue))))
+                                      (lambda () (interactive) (t3-shell-session-check-server session) (t3-shell-forge-open-issue env issue))))
           (when (t3-shell-session-thread-id session)
             (t3-shell-details--button "Review changes" #'t3-shell-review-work))
           (when usage

@@ -5303,7 +5303,9 @@ async function handle(method: unknown, params: Params) {
         return await gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
       }
       if (method === "git-init" || method === "git-publish") {
-        return gitWrite(session, cwd, () => setUpRepository(session, threadId, cwd, method === "git-init" ? "init" : "publish", params));
+        // T3 looks for a repository when a turn starts.
+        using _here = method === "git-init" ? changeCheckout(session, cwd) : undefined;
+        return await gitWrite(session, cwd, () => setUpRepository(session, threadId, cwd, method === "git-init" ? "init" : "publish", params));
       }
       if (method === "git-publish-hosts") {
         const { settings } = await readServerConfig(session);
