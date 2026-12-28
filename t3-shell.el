@@ -815,7 +815,47 @@ are substituted when the tooltip shows."
      ((and (not thread) (plist-get draft :side-parent)) "side chat")
      ((alist-get 'sideChat (alist-get 'lineage thread)) "side chat")
      ((t3-shell-string (alist-get 'branch thread))
-      (concat (if (alist-get 'worktreePath thread) "⑂ " "") (alist-get 'branch thread))))))
+      (concat (if (alist-get 'worktreePath thread) "⑂ " "") (t3-shell--branch-label session))))))
+
+(defvar-local t3-shell--branch nil
+  "The branch the project checkout of this shell's thread is on now, if known.")
+(defvar-local t3-shell--branch-checked 0 "When `t3-shell--branch' was last asked for.")
+
+(defun t3-shell--branch-label (session)
+  "SESSION's branch, and the one its project checkout has changed to since.
+Your next prompt runs on that one."
+  (let* ((thread (t3-shell-session-thread session))
+         (buffer (t3-shell-session-buffer session))
+         (last (alist-get 'branch thread))
+         (now (and (buffer-live-p buffer) (not (t3-shell-string (alist-get 'worktreePath thread)))
+                   (buffer-local-value 't3-shell--branch buffer))))
+    (if (or (null now) (equal now last)) last
+      (format "%s (was %s)" now last))))
+
+(defun t3-shell--check-branch ()
+  "Ask which branch the project checkout of the thread shown here is on.
+A thread in its own worktree does not share it.  At most every ten seconds."
+  (when-let* ((session t3-shell--session)
+              (thread (t3-shell-session-thread session))
+              ((t3-shell-session-opened session))
+              ((t3-shell-string (alist-get 'branch thread)))
+              ((not (t3-shell-string (alist-get 'worktreePath thread))))
+              ((eq (t3-shell--shell-read) (current-buffer)))
+              ((frame-focus-state))
+              ((t3-shell-env-ready-p (t3-shell-session-env session)))
+              ((> (- (float-time) t3-shell--branch-checked) 10))
+              (cwd (t3-shell--context-workspace session))
+              (buffer (current-buffer)))
+    (setq t3-shell--branch-checked (float-time))
+    (t3-shell-session-call
+     session "checkout-branch" `((checkout . ,cwd))
+     (lambda (result _failure)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (let ((branch (t3-shell-string (alist-get 'refName result))))
+             (unless (equal branch t3-shell--branch)
+               (setq t3-shell--branch branch)
+               (force-mode-line-update t)))))))))
 
 (defun t3-shell--destination-place (session)
   "SESSION's server, project and checkout as (SERVER PROJECT CHECKOUT)."
@@ -1199,6 +1239,7 @@ A launched thread that never ran shows its shelf, as stock does."
 
 (defun t3-shell--maybe-visit (&rest _)
   "Mark this shell's thread read when the selected window shows it."
+  (t3-shell--check-branch)
   (when-let* ((session t3-shell--session)
               (row (t3-shell-session-row session)))
     (when (and (or (t3-shell-truthy (alist-get 'unread row))

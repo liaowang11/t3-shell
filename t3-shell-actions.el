@@ -229,7 +229,7 @@ Commands at point are offered only in the shell, where point is on a row."
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-links-copy-message t3-shell-copy-block
      t3-shell-export-plan)
-    ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read
+    ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
      t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect
      t3-shell-disconnect))
@@ -405,6 +405,7 @@ headings."
    '(("Switch or resume by thread title" t3-shell-switch)
      ("Search messages and open a live thread" t3-shell-recall)
      ("Search messages and read a transcript" t3-shell-recall-read)
+     ("Open an archived thread" t3-shell-show-archived)
      ("Needs input: open a waiting thread" t3-shell-sidebar-jump-to-attention)
      ("Browse projects and checkouts" t3-shell-projects-index)
      ("Browse pull requests" t3-shell-pull-requests)

@@ -308,6 +308,34 @@
     (setf (alist-get 'archivedAt (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "2026-12-01T00:00:00Z")
     (should (string-search "u unarchive," (t3-shell-thread-commands-message)))))
 
+;;;; The checkout's branch
+
+(ert-deftest t3-shell-organize-header-says-the-checkout-changed-branch ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (let ((branch "main") asked)
+      (setf (alist-get 'branch (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "topic")
+      (puthash "main" '(((id . "p1") (title . "alpha") (workspaceRoot . "/srv/alpha"))) t3-shell--projects)
+      (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) t))
+                ((symbol-function 't3-shell-request)
+                 (lambda (_env method params callback &rest _)
+                   (when (equal method "checkout-branch") (push (alist-get 'checkout params) asked)
+                         (funcall callback `((refName . ,branch)) nil)))))
+        (t3-shell--visit-shown)
+        (should (equal '("/srv/alpha") asked))
+        (should (equal "main (was topic)" (nth 2 (t3-shell--destination-place t3-shell--session))))
+        (should (string-search "main (was topic)" (t3-shell--header-line)))
+        ;; Not asked again at once.
+        (t3-shell--visit-shown)
+        (should (= 1 (length asked)))
+        (setq branch "topic" t3-shell--branch-checked 0)
+        (t3-shell--visit-shown)
+        (should (equal "topic" (nth 2 (t3-shell--destination-place t3-shell--session))))
+        ;; A thread with its own worktree keeps its branch to itself.
+        (setf (alist-get 'worktreePath (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "/trees/x")
+        (setq branch "main" t3-shell--branch-checked 0)
+        (t3-shell--visit-shown)
+        (should (= 2 (length asked)))))))
+
 ;;;; Unread
 
 (ert-deftest t3-shell-organize-unread-stays-until-you-come-back ()

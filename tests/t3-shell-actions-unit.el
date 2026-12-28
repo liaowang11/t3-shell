@@ -520,6 +520,7 @@
   (t3-actions-test--with-shell
     (let ((choices (t3-shell-actions--choices)))
       (should (eq 't3-shell-disconnect (cadr (assoc "Disconnect a server" choices))))
+      (should (eq 't3-shell-show-archived (cadr (assoc "Open an archived thread" choices))))
       (should (equal "Go elsewhere" (t3-shell-actions--group (assoc "Disconnect a server" choices))))
       (dolist (choice choices)
         (should-not (string-search "--" (symbol-name (cadr choice)))))))

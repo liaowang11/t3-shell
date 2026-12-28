@@ -52,6 +52,7 @@
             ((status . "ready") (appRunOrdinal . 1) (runId . "run-1"))
             ((status . "pending") (appRunOrdinal . 4) (runId . "run-4"))))
     (dolist (entry '(("View uncommitted checkout diff" "review-checkout-diff" checkout "/host-only/checkout")
+                     ("View all changes since the base branch" "review-checkout-diff" base t)
                      ("Check worktree cleanup (read-only)" "review-worktree-cleanup" checkout "/host-only/checkout")
                      ("View recorded checkpoint (turn 3)" "checkpoint-diff" runId "run-3")))
       (let (sent)
@@ -66,6 +67,30 @@
           ;; A diff shows at once, before the reply.
           (save-window-excursion (with-current-buffer buffer (t3-shell-review-test--invoke)))
           (should (equal sent (list (nth 1 entry)))))))))
+
+(ert-deftest t3-shell-review-work-reads-a-linked-pull-request-here ()
+  (t3-shell-review-test--shell
+    ;; The fixture's projection is a literal; change a copy.
+    (setf (t3-shell-session-projection session) (copy-tree (t3-shell-session-projection session)))
+    (let ((thread (copy-tree (t3-shell-session-thread session))) sent)
+      (setf (alist-get 'pullRequests thread)
+            '(((host . "github.com") (repository . "octo/spoon") (number . 7) (url . "https://github.com/octo/spoon/pull/7")
+               (snapshot . ((state . "open")))))
+            (alist-get 'projectId thread) "p1"
+            (alist-get 'thread (t3-shell-session-projection session)) thread)
+      (cl-letf (((symbol-function 'completing-read)
+                 (lambda (_prompt options &rest _)
+                   (should (assoc "Open pull request in the browser: #7 · Open" options))
+                   (should (assoc "Read pull request here: #7 · Open" options))
+                   "Read pull request here: #7 · Open"))
+                ((symbol-function 't3-shell-request)
+                 (lambda (_env method params &rest _) (push (cons method params) sent))))
+        (save-window-excursion
+          (with-current-buffer buffer (t3-shell-review-test--invoke))
+          (should (equal '(("pr-detail" (projectId . "p1") (host . "github.com") (repository . "octo/spoon") (number . 7))) sent))
+          (let ((view (seq-find (lambda (b) (with-current-buffer b (derived-mode-p 't3-shell-forge-detail-mode))) (buffer-list))))
+            (should (string-search "octo/spoon #7" (buffer-name view)))
+            (kill-buffer view)))))))
 
 (ert-deftest t3-shell-review-work-rejects-stale-target-and-nonweb-pr ()
   (t3-shell-review-test--shell

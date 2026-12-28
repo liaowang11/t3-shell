@@ -4320,6 +4320,7 @@ async function handle(method: unknown, params: Params) {
     case "git-status":
     case "git-action":
     case "review-checkout-diff":
+    case "checkout-branch":
     case "review-worktree-cleanup": {
       // Resolve this on the owning server. The path from the review menu is an
       // assertion against a stale selection, never the cwd of an arbitrary query.
@@ -4342,17 +4343,24 @@ async function handle(method: unknown, params: Params) {
         try { return await runGitAction(session, threadId, cwd, params); }
         finally { writes.delete(key); }
       }
+      if (method === "checkout-branch") {
+        const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd, localOnly: true }));
+        return { refName: "isRepo" in status && status.isRepo ? status.refName : null };
+      }
       if (method === "review-checkout-diff") {
-        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind: "working-tree" }),
+        // The server picks the base, as for stock's branch changes.
+        const sourceKind = params.base === true ? "branch-range" : "working-tree";
+        const preview = await runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
           "Could not read the current checkout diff on this server.");
-        const source = preview.sources.find((s) => s.kind === "working-tree");
-        if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return this checkout's working-tree preview.");
+        const source = preview.sources.find((s) => s.kind === sourceKind);
+        if (preview.cwd !== cwd || !source) throw new HelperError("T3 did not return these changes of this checkout.");
         // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
         const limit = 512 * 1024;
         const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
         return { diff: source.diff.slice(0, end),
           partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
-            (!source.diff && !!source.files?.length) || source.diff.length > limit };
+            (!source.diff && !!source.files?.length) || source.diff.length > limit,
+          ...(params.base === true ? { base: source.baseRef } : {}) };
       }
       // Assessment only. This thread remains open, so unlike cascade deletion even
       // its own side chats count as other users. Unknown is never reported as clean.
