@@ -39,6 +39,7 @@
 (declare-function t3-shell--session-checkout "t3-shell")
 (declare-function t3-shell--destination-place "t3-shell")
 (declare-function t3-shell-sidebar--forward-plan "t3-shell-sidebar")
+(declare-function t3-shell-sidebar--show-neighbour "t3-shell-sidebar")
 (declare-function t3-shell-sidebar--go-forward "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-settle "t3-shell-sidebar")
 (declare-function t3-shell-sidebar-snooze "t3-shell-sidebar")
@@ -380,6 +381,19 @@ The sidebar and the shell ask with the same words."
   (let ((session (t3-shell-lifecycle--live-session)))
     (t3-shell-session-check-server session)
     (t3-shell-organize-thread (t3-shell-session-env session) (t3-shell-session-thread-id session) command)))
+
+(defun t3-shell-next-thread ()
+  "Show the next open thread in the sidebar's order, in this window.
+Settled and snoozed threads are left out.  After the last one comes the first."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (require 't3-shell-sidebar)
+  (t3-shell-sidebar--show-neighbour (t3-shell-lifecycle--session) nil))
+
+(defun t3-shell-previous-thread ()
+  "Show the open thread before this one, as `t3-shell-next-thread' does."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (require 't3-shell-sidebar)
+  (t3-shell-sidebar--show-neighbour (t3-shell-lifecycle--session) t))
 
 (defun t3-shell-settle ()
   "Settle this thread and show the next one, or un-settle it when it is settled."
@@ -1125,7 +1139,9 @@ current buffer's server when it has one; with a prefix argument, choose it."
   "t" #'t3-shell-set-destination
   "b" #'t3-shell-set-checkout
   "B" #'t3-shell-create-branch
-  "n" #'t3-shell-new-on-branch)
+  "n" #'t3-shell-new-on-branch
+  "]" #'t3-shell-next-thread
+  "[" #'t3-shell-previous-thread)
 
 (defun t3-shell-thread-key (command)
   "The key of thread COMMAND here, or nil.

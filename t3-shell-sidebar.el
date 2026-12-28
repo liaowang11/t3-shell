@@ -1637,6 +1637,16 @@ T3 undoes a server's latest actions of one kind together."
   "Whether entries A and B are the same thread."
   (and (eq (car a) (car b)) (equal (alist-get 'id (cdr a)) (alist-get 'id (cdr b)))))
 
+(defun t3-shell-sidebar--around (entry)
+  "The threads after ENTRY in the sidebar's order, then those before it.
+With ENTRY nil or not listed, all of them.  A child listed with its parent is
+left out: it is read with its parent, not on its own turn."
+  (let* ((order (t3-shell-sidebar--display-order))
+         (index (or (and entry (seq-position order entry #'t3-shell-sidebar--same-p)) -1))
+         (listed (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) order)))
+    (seq-remove (lambda (e) (member (t3-shell-sidebar--parent e) listed))
+                (append (nthcdr (1+ index) order) (take (max 0 index) order)))))
+
 (defun t3-shell-sidebar--forward-plan (action targets)
   "Where to go after ACTION on TARGETS, as (WINDOW ENTRY . CANDIDATES), or nil.
 WINDOW shows ENTRY, one of TARGETS.  CANDIDATES are the threads after it in the
@@ -1646,26 +1656,40 @@ to threads of its own project."
               (window (seq-find (lambda (w) (seq-some (lambda (e) (t3-shell-sidebar--shows-p w e)) targets))
                                 (list (selected-window) (t3-shell-sidebar--main-window))))
               (entry (seq-find (lambda (e) (t3-shell-sidebar--shows-p window e)) targets)))
-    (let* ((order (t3-shell-sidebar--display-order))
-           (index (or (seq-position order entry #'t3-shell-sidebar--same-p) -1))
-           (listed (mapcar (lambda (e) (t3-shell-sidebar--key (car e) (cdr e))) order)))
-      (cons window
-            (cons entry
-                  (seq-remove
-                   (lambda (e)
-                     (or (seq-contains-p targets e #'t3-shell-sidebar--same-p)
-                         ;; A child is read with its parent, not on its own turn.
-                         (member (t3-shell-sidebar--parent e) listed)
-                         (and (member action '("archive" "delete"))
-                              (not (and (eq (car e) (car entry))
-                                        (equal (alist-get 'projectId (cdr e)) (alist-get 'projectId (cdr entry))))))))
-                   (append (nthcdr (1+ index) order) (take (max 0 index) order))))))))
+    (cons window
+          (cons entry
+                (seq-remove
+                 (lambda (e)
+                   (or (seq-contains-p targets e #'t3-shell-sidebar--same-p)
+                       (and (member action '("archive" "delete"))
+                            (not (and (eq (car e) (car entry))
+                                      (equal (alist-get 'projectId (cdr e)) (alist-get 'projectId (cdr entry))))))))
+                 (t3-shell-sidebar--around entry))))))
 
 (defun t3-shell-sidebar--open-p (entry)
   "Whether ENTRY's thread is still listed and not put away."
   (when-let* (((eq 'connected (t3-shell-env-state (car entry))))
               (row (t3-shell-row (car entry) (alist-get 'id (cdr entry)))))
     (not (t3-shell-sidebar--quiet-p row))))
+
+(defun t3-shell-sidebar--show-in (window buffer &optional draft)
+  "Show shell BUFFER in WINDOW, as a viewport when WINDOW shows one.
+With DRAFT, that is the viewport's compose page."
+  (let ((viewport (with-current-buffer (window-buffer window)
+                    (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))))
+    (with-selected-window window
+      (when (functionp t3-shell-before-display-function) (funcall t3-shell-before-display-function buffer))
+      (switch-to-buffer buffer)
+      (when viewport (if draft (t3-shell-viewport-compose) (t3-shell-viewport-view))))))
+
+(defun t3-shell-sidebar--show-neighbour (session backward)
+  "Show the open thread after SESSION's in the selected window.
+With BACKWARD, the one before it.  The order is the sidebar's, and wraps."
+  (let* ((id (t3-shell-session-thread-id session))
+         (around (t3-shell-sidebar--around (and id (cons (t3-shell-session-env session) `((id . ,id))))))
+         (next (or (seq-find #'t3-shell-sidebar--open-p (if backward (reverse around) around))
+                   (user-error "No other open thread"))))
+    (t3-shell-sidebar--show-in (selected-window) (t3-shell-open-thread (car next) (alist-get 'id (cdr next))))))
 
 (defun t3-shell-sidebar--go-forward (plan done)
   "Follow PLAN of `t3-shell-sidebar--forward-plan' now that DONE are put away.
@@ -1676,14 +1700,10 @@ draft in the same project.  A viewport shows the next thread's viewport."
       (let* ((next (seq-find #'t3-shell-sidebar--open-p candidates))
              (env (car (or next entry)))
              (project (alist-get 'projectId (cdr entry)))
-             (viewport (with-current-buffer (window-buffer window) (not (derived-mode-p 't3-shell-mode))))
              (buffer (if next (t3-shell-open-thread env (alist-get 'id (cdr next)))
                        (t3-shell-new env (unless (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project)))
                                            project)))))
-        (with-selected-window window
-          (when (functionp t3-shell-before-display-function) (funcall t3-shell-before-display-function buffer))
-          (switch-to-buffer buffer)
-          (when viewport (if next (t3-shell-viewport-view) (t3-shell-viewport-compose))))))))
+        (t3-shell-sidebar--show-in window buffer (null next))))))
 
 (defun t3-shell-sidebar--apply (verb action targets &optional params-fn already)
   "Send thread-organize ACTION for each of TARGETS and report VERB about them.

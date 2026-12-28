@@ -206,6 +206,44 @@
     (should (equal '(("b" . "settle")) (t3-organize-unit--actions)))
     (should (equal "a" (t3-organize-unit--shown)))))
 
+;;;; Moving between threads
+
+(defun t3-organize-unit--command (command)
+  "Run COMMAND as the command loop does, in the selected window's buffer."
+  (set-buffer (window-buffer))
+  (call-interactively command))
+
+(ert-deftest t3-shell-organize-next-and-previous-follow-the-sidebar ()
+  (should (eq #'t3-shell-next-thread (keymap-lookup t3-shell-thread-map "]")))
+  (should (eq #'t3-shell-previous-thread (keymap-lookup t3-shell-thread-map "[")))
+  (t3-organize-unit--with (append (t3-organize-unit--rows "a" "b" "c") (list (t3-organize-unit--row "d" 'shelf "settled")))
+    (let ((order (seq-difference (mapcar (lambda (e) (alist-get 'id (cdr e))) (t3-shell-sidebar--display-order)) '("d"))))
+      (should (equal "a" (car order)))
+      (t3-organize-unit--command #'t3-shell-next-thread)
+      (should (equal (nth 1 order) (t3-organize-unit--shown)))
+      (t3-organize-unit--command #'t3-shell-next-thread)
+      (should (equal (nth 2 order) (t3-organize-unit--shown)))
+      ;; Past the last one it starts again; the settled thread is left out.
+      (t3-organize-unit--command #'t3-shell-next-thread)
+      (should (equal "a" (t3-organize-unit--shown)))
+      (t3-organize-unit--command #'t3-shell-previous-thread)
+      (should (equal (nth 2 order) (t3-organize-unit--shown))))
+    (should-not t3-organize-unit--calls)))
+
+(ert-deftest t3-shell-organize-next-keeps-the-kind-of-view ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a" "b")
+    (let ((viewport (t3-shell-viewport-view)))
+      (funcall (keymap-lookup (with-current-buffer viewport (t3-shell-viewport--thread-map)) "]"))
+      (should (equal "b" (t3-organize-unit--shown)))
+      (should (with-current-buffer (window-buffer) (derived-mode-p 't3-shell-viewport-view-mode))))))
+
+(ert-deftest t3-shell-organize-next-from-a-draft-and-alone ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a")
+    (should-error (t3-shell-next-thread) :type 'user-error)
+    (switch-to-buffer (t3-shell-new env "p1"))
+    (t3-shell-next-thread)
+    (should (equal "a" (t3-organize-unit--shown)))))
+
 ;;;; Undo
 
 (ert-deftest t3-shell-organize-says-how-to-undo ()
