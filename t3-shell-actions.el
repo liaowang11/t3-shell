@@ -55,6 +55,12 @@
 (declare-function t3-shell-sidebar--undo-run "t3-shell-sidebar")
 (declare-function t3-shell-sidebar--name-entries "t3-shell-sidebar")
 
+(defvar t3-shell-dashboard--env)
+(defvar t3-shell-dashboard--id)
+(defvar t3-shell-workflows--run-id)
+(declare-function t3-shell-workflows--row "t3-shell-workflows" (&optional type))
+(declare-function t3-shell-workflows--identity "t3-shell-workflows" (row))
+(defvar t3-shell-files--search)
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
@@ -83,6 +89,11 @@ Its shell must be open: that is where the thread's commands run."
   (and (derived-mode-p 't3-shell-projects-mode)
        (memq (car-safe (tabulated-list-get-id)) '(group checkout))))
 
+(defun t3-shell-actions--file-target (context)
+  "The server and the file or search that CONTEXT, a plist, is about."
+  (cons (t3-shell-env-id (plist-get context :env))
+        (mapcar (lambda (key) (plist-get context key)) '(:owner-id :workspace :source :path :query :regexp))))
+
 (defun t3-shell-actions--target ()
   "Identify this context without fetching anything or inspecting credentials."
   (cons major-mode
@@ -101,6 +112,14 @@ Its shell must be open: that is where the thread's commands run."
           (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
           (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))
+         ((derived-mode-p 't3-shell-workflows-mode 't3-shell-workflow-run-mode)
+          (let ((row (t3-shell-workflows--row)))
+            (list (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id t3-shell-workflows--run-id
+                  (and row (list (t3-shell-workflows--identity row) (alist-get 'name (cdr row)))))))
+         ((derived-mode-p 't3-shell-file-search-mode)
+          (cons (get-text-property (pos-bol) 't3-shell-files-match) (t3-shell-actions--file-target t3-shell-files--search)))
+         ((bound-and-true-p t3-shell-file--remote-context)
+          (t3-shell-actions--file-target t3-shell-file--remote-context))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
                       (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))

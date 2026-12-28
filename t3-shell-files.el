@@ -88,11 +88,13 @@ Input that ends in a slash lists that folder, with the files Git ignores."
           (when (eq paths 'unknown)
             (let* ((ask (lambda ()
                           (condition-case err
-                              (list (append (alist-get 'paths (t3-shell-request-sync
-                                                               (plist-get checkout :env) "files-find"
-                                                               `((cwd . ,(plist-get checkout :workspace)) (query . ,string))
-                                                               t3-shell-completion-timeout))
-                                            nil))
+                              (progn
+                                (t3-shell-files--ready checkout)
+                                (list (append (alist-get 'paths (t3-shell-request-sync
+                                                                 (plist-get checkout :env) "files-find"
+                                                                 `((cwd . ,(plist-get checkout :workspace)) (query . ,string))
+                                                                 t3-shell-completion-timeout))
+                                              nil)))
                             (user-error (message "%s" (error-message-string err)) nil))))
                    ;; A list that updates by itself gives way to the next key.
                    (answer (if non-essential (while-no-input (funcall ask)) (funcall ask))))
