@@ -966,19 +966,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
 
 ;;;; Mode
 
-(autoload 't3-shell-usage "t3-shell-usage" nil t)
-(autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
-(autoload 't3-shell-issues "t3-shell-forge" nil t)
-
 (defvar-keymap t3-shell-sidebar-mode-map
   :doc "Keymap for `t3-shell-sidebar-mode'."
   "@" #'t3-shell-connections
-  "C-c C-u" #'t3-shell-usage
-  "C-c C-r" #'t3-shell-pull-requests
-  "C-c C-e" #'t3-shell-issues
-  ;; The other T3 buffers still open Actions with C-c .; keep it here too.
   "C-c ." #'t3-shell-actions
-  "C-c C-a" #'t3-shell-actions
   "RET" #'t3-shell-sidebar-activate
   "<mouse-1>" #'t3-shell-sidebar-activate
   "O" #'t3-shell-sidebar-open-other-window
@@ -991,7 +982,7 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "F" #'t3-shell-sidebar-filter-by-project
   "E" #'t3-shell-sidebar-auto-settle
   "^" #'t3-shell-sidebar-open-parent
-  "." #'t3-shell-sidebar-menu
+  "." #'t3-shell-actions
   "<mouse-3>" #'t3-shell-sidebar-menu
   "n" #'t3-shell-sidebar-next-row
   "p" #'t3-shell-sidebar-previous-row
@@ -1013,7 +1004,6 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "m" #'t3-shell-sidebar-mark
   "u" #'t3-shell-sidebar-unmark
   "U" #'t3-shell-sidebar-unmark-all
-  "M" #'t3-shell-sidebar-unmark-all
   "t" #'t3-shell-sidebar-toggle-marks
   "P" #'t3-shell-sidebar-pin
   "e" #'t3-shell-sidebar-settle
@@ -1021,13 +1011,10 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "*" #'t3-shell-sidebar-mark-unread
   "!" #'t3-shell-sidebar-dismiss-wake
   "r" #'t3-shell-sidebar-rename
-  ;; Old key for rename, kept for one release.
-  "C" #'t3-shell-sidebar-rename
   "w" #'t3-shell-sidebar-copy-path
   "R" #'t3-shell-sidebar-regenerate-title
   "A" #'t3-shell-sidebar-archive
   "D" #'t3-shell-sidebar-delete
-  "k" #'t3-shell-sidebar-delete
   "M-<up>" #'t3-shell-sidebar-move-up
   "M-<down>" #'t3-shell-sidebar-move-down
   "<remap> <undo>" #'t3-shell-sidebar-undo
@@ -1037,7 +1024,7 @@ Other buffers, such as a file or the sidebar itself, change nothing."
 ;; commands whose key it shadows under g.
 (t3-shell--evil-panel-keys t3-shell-sidebar-mode-map
                            "RET" "TAB" "<tab>" "<backtab>" "S-TAB" "." "@" "o" "O" "c" "d" "s" "f" "F" "E" "r" "R"
-                           "m" "u" "U" "M" "t" "P" "e" "z" "*" "!" "A" "D" "^" "=" "W" "]")
+                           "m" "u" "U" "t" "P" "e" "z" "*" "!" "A" "D" "^" "=" "W" "]")
 
 (define-derived-mode t3-shell-sidebar-mode special-mode "T3 Sidebar"
   "Every T3 thread in agent-view sections.
@@ -2047,31 +2034,52 @@ another server that delegated it (stock's Delegated from row)."
   (let* ((row (cdr entry))
          (shelf (alist-get 'shelf row)))
     (delq nil
-          (list (cons "Find in thread" #'t3-shell-sidebar-find)
+          (list (cons "Find a message in this thread" #'t3-shell-sidebar-find)
                 (cons (if t3-shell-sidebar--project-filter "Show all projects"
                         (format "Filter by %s" (t3-shell-sidebar-group-label (car entry) (alist-get 'projectId row))))
                       #'t3-shell-sidebar-filter-by-project)
-                (cons (if (equal shelf "pinned") "Unpin thread" "Pin thread") #'t3-shell-sidebar-pin)
-                (cons (if (equal shelf "settled") "Un-settle thread" "Settle thread") #'t3-shell-sidebar-settle)
-                (cond ((equal shelf "snoozed") (cons "Wake thread" #'t3-shell-sidebar-snooze))
-                      ((t3-shell-truthy (alist-get 'canSnooze row)) (cons "Snooze" #'t3-shell-sidebar-snooze)))
-                (and (t3-shell-sidebar-woke-p row) (cons "Dismiss Woke" #'t3-shell-sidebar-dismiss-wake))
+                (cons (if (equal shelf "pinned") "Unpin this thread" "Pin this thread") #'t3-shell-sidebar-pin)
+                (cons (if (equal shelf "settled") "Un-settle this thread" "Settle this thread") #'t3-shell-sidebar-settle)
+                (cond ((equal shelf "snoozed") (cons "Wake this thread" #'t3-shell-sidebar-snooze))
+                      ((t3-shell-truthy (alist-get 'canSnooze row)) (cons "Snooze this thread" #'t3-shell-sidebar-snooze)))
+                (and (t3-shell-sidebar-woke-p row) (cons "Dismiss this thread's Woke label" #'t3-shell-sidebar-dismiss-wake))
                 (and (t3-shell-truthy (alist-get 'canGroup row))
-                     (cons (if (alist-get 'group row) "Move to group…" "Add to group…")
+                     (cons (if (alist-get 'group row) "Move this thread to another group" "Add this thread to a group")
                            #'t3-shell-sidebar-group-threads))
-                (cons "Rename thread" #'t3-shell-sidebar-rename)
-                (cons "Regenerate title" #'t3-shell-sidebar-regenerate-title)
-                (cons "Mark unread" #'t3-shell-sidebar-mark-unread)
-                (and (t3-shell-truthy (alist-get 'canSetAutoSettle row)) (cons "Auto-settle behavior" #'t3-shell-sidebar-auto-settle))
+                (cons "Rename this thread" #'t3-shell-sidebar-rename)
+                (cons "Regenerate this thread's title" #'t3-shell-sidebar-regenerate-title)
+                (cons "Mark this thread unread" #'t3-shell-sidebar-mark-unread)
+                (and (t3-shell-truthy (alist-get 'canSetAutoSettle row))
+                     (cons "Choose whether this thread settles by itself" #'t3-shell-sidebar-auto-settle))
                 (and (or (alist-get 'forkedFrom row) (t3-shell-string (alist-get 'parentThreadId (alist-get 'lineage row)))
                          (t3-shell-row-delegator (car entry) row))
-                     (cons "Open source thread" #'t3-shell-sidebar-open-parent))
-                (cons "Archive thread" #'t3-shell-sidebar-archive)
-                (cons "Delete" #'t3-shell-sidebar-delete)))))
+                     (cons "Open the parent thread" #'t3-shell-sidebar-open-parent))
+                (cons "Archive this thread" #'t3-shell-sidebar-archive)
+                (cons "Delete this thread" #'t3-shell-sidebar-delete)))))
+
+(defun t3-shell-sidebar--marked-items ()
+  "What the sidebar's bulk commands do to the marked threads: (LABEL . COMMAND)."
+  (when-let* ((targets (and t3-shell-sidebar--marks
+                            (let (t3-shell-sidebar--menu-entry) (ignore-errors (t3-shell-sidebar--targets))))))
+    (let* ((count (length targets))
+           (what (if (= count 1) "the marked thread" (format "the %d marked threads" count)))
+           (all (lambda (shelf) (seq-every-p (lambda (e) (equal shelf (alist-get 'shelf (cdr e)))) targets)))
+           (can (lambda (field) (seq-every-p (lambda (e) (t3-shell-truthy (alist-get field (cdr e)))) targets))))
+      (mapcar (pcase-lambda (`(,format . ,command)) (cons (format format what) command))
+              (delq nil
+                    (list (cons (if (seq-every-p #'t3-shell-sidebar--pinned-p targets) "Unpin %s" "Pin %s") #'t3-shell-sidebar-pin)
+                          (cons (if (funcall all "settled") "Un-settle %s" "Settle %s") #'t3-shell-sidebar-settle)
+                          (cond ((funcall all "snoozed") (cons "Wake %s" #'t3-shell-sidebar-snooze))
+                                ((funcall can 'canSnooze) (cons "Snooze %s" #'t3-shell-sidebar-snooze)))
+                          (and (funcall can 'canGroup) (cons "Group %s" #'t3-shell-sidebar-group-threads))
+                          (cons "Mark %s unread" #'t3-shell-sidebar-mark-unread)
+                          (cons "Archive %s" #'t3-shell-sidebar-archive)
+                          (cons "Delete %s" #'t3-shell-sidebar-delete)
+                          (cons "Unmark %s" #'t3-shell-sidebar-unmark-all)))))))
 
 (defun t3-shell-sidebar-menu (&optional event)
   "Choose an action for the thread at point from stock's thread menu.
-With a click EVENT, the thread at the click."
+With a click EVENT, the thread at the click.  \\[t3-shell-actions] has these too."
   (interactive (list last-nonmenu-event) t3-shell-sidebar-mode)
   (when (mouse-event-p event) (mouse-set-point event))
   (t3-shell-sidebar--check)

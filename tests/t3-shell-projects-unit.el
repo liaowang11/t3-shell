@@ -532,7 +532,7 @@
     (pcase-dolist (`(,key . ,command)
                    '(("c" . t3-shell-projects-new-thread) ("r" . t3-shell-projects-rename)
                      ("D" . t3-shell-projects-remove) ("f" . t3-shell-projects-filter)
-                     ("/" . t3-shell-projects-filter) ("C-c C-a" . t3-shell-actions)
+                     ("/" . t3-shell-projects-filter) ("C-c ." . t3-shell-actions)
                      ;; n and p move by line, as in any tabulated list.
                      ("n" . next-line) ("p" . previous-line)))
       (should (equal (cons key command) (cons key (lookup-key map (kbd key)))))))

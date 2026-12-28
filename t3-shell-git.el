@@ -268,11 +268,11 @@ FAILURE is its error, if any; COMMITTED says it committed the marked files."
   :parent special-mode-map
   "m" #'t3-shell-git-mark "u" #'t3-shell-git-unmark "U" #'t3-shell-git-unmark-all
   "t" #'t3-shell-git-toggle-marks "d" #'t3-shell-git-diff "RET" #'t3-shell-git-diff
-  "a" #'t3-shell-git-action "o" #'t3-shell-git-open-pr "b" #'t3-shell-git-open-pr ; the hints name the last one
+  "a" #'t3-shell-git-action "b" #'t3-shell-git-open-pr
   "n" #'next-line "p" #'previous-line)
 (define-derived-mode t3-shell-git-mode special-mode "T3 Git"
   "Inspect Git status and confirm actions on a T3 checkout.")
-(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "b" "o" "RET" "d")
+(t3-shell--evil-panel-keys t3-shell-git-mode-map "m" "a" "u" "U" "t" "b" "RET" "d")
 
 ;; A title is no identity: another thread may have the same one, so its id settles a clash.
 (defun t3-shell-git--title (env session target)

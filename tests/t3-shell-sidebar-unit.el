@@ -286,7 +286,7 @@
                  (lambda (&rest _)
                    ;; Model a redraw changing point while the menu is open.
                    (goto-char (point-min)) (search-forward "Marked A")
-                   "Archive thread"))
+                   "Archive this thread"))
                 ((symbol-function 't3-shell-thread-call)
                  (lambda (_env id _method params callback)
                    (setq called (list id (alist-get 'action params)) finish callback))))
@@ -355,16 +355,19 @@
                      ("m" . t3-shell-sidebar-mark) ("u" . t3-shell-sidebar-unmark)
                      ("U" . t3-shell-sidebar-unmark-all) ("t" . t3-shell-sidebar-toggle-marks)
                      ("*" . t3-shell-sidebar-mark-unread)
-                     ("c" . t3-shell-sidebar-new) ("r" . t3-shell-sidebar-rename) ("C" . t3-shell-sidebar-rename)
-                     ("D" . t3-shell-sidebar-delete) ("k" . t3-shell-sidebar-delete)
-                     ("." . t3-shell-sidebar-menu)
+                     ("c" . t3-shell-sidebar-new) ("r" . t3-shell-sidebar-rename)
+                     ("D" . t3-shell-sidebar-delete)
+                     ;; One menu: the row's actions, those for the marked rows, then the rest.
+                     ("." . t3-shell-actions) ("C-c ." . t3-shell-actions)
+                     ("<mouse-3>" . t3-shell-sidebar-menu)
                      ;; / filters in every T3 list, as f does; C-c / finds in the thread, as in its shell.
                      ("/" . t3-shell-sidebar-filter) ("f" . t3-shell-sidebar-filter)
                      ("C-c /" . t3-shell-sidebar-find)
-                     ("C-c C-a" . t3-shell-actions) ("C-c C-u" . t3-shell-usage)
-                     ("C-c C-r" . t3-shell-pull-requests) ("C-c C-e" . t3-shell-issues)
                      ("<remap> <undo>" . t3-shell-sidebar-undo)))
       (should (equal (cons key command) (cons key (lookup-key map (kbd key))))))
+    ;; One key each; C-c C-LETTER means something else in a thread.
+    (dolist (key '("M" "C" "k" "C-c C-a" "C-c C-u" "C-c C-r" "C-c C-e"))
+      (should-not (commandp (keymap-lookup map key))))
     ;; C-c LETTER belongs to the user.
     (should-not (t3-shell-sidebar-unit--c-c-letter-keys map))))
 

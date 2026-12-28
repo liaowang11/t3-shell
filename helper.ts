@@ -2436,25 +2436,8 @@ async function deleteThread(session: ConnectedSession, threadId: ThreadId, comma
   confirmedPath: unknown) {
   const worktree = typeof confirmedPath === "string" ? threadWorktree(session, threadId) : undefined;
   const selected = session.details.get(threadId);
-  const projectId = selected?.projection?.thread.projectId;
   const result = await dispatch(session, { type: "thread.delete", threadId, commandId });
   if (selected !== undefined && session.details.get(threadId) === selected) await Effect.runPromise(deleteDetail(session, selected));
-  const now = Date.now();
-  let nextThreadId: ThreadId | undefined;
-  let latest = Number.NEGATIVE_INFINITY;
-  if (projectId !== undefined) {
-    for (const { row, location } of session.rows.values()) {
-      if (location !== "active" || row.id === threadId || row.projectId !== projectId ||
-          row.settledOverride === "settled" || !isListedThreadLineage(row.lineage) ||
-          (row.snoozedUntil != null && DateTime.toEpochMillis(row.snoozedUntil) > now)) continue;
-      const timestamp = DateTime.toEpochMillis(row.latestUserAuthoredMessageAt === undefined
-        ? row.latestUserMessageAt ?? row.updatedAt : row.latestUserAuthoredMessageAt ?? row.createdAt);
-      if (nextThreadId === undefined || timestamp > latest || (timestamp === latest && row.id > nextThreadId)) {
-        nextThreadId = row.id;
-        latest = timestamp;
-      }
-    }
-  }
   let warning: string | undefined;
   if (typeof confirmedPath === "string") {
     if (worktree?.path !== confirmedPath) {
@@ -2473,7 +2456,7 @@ async function deleteThread(session: ConnectedSession, threadId: ThreadId, comma
       }
     }
   }
-  return { ...result, nextThreadId, warning };
+  return { ...result, warning };
 }
 
 // Plans come from the row as it was before the action, as stock's useThreadActions does.

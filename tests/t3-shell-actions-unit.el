@@ -38,7 +38,7 @@
   (dolist (map (list t3-shell-mode-map t3-shell-sidebar-mode-map t3-shell-projects-mode-map
                      t3-shell-viewport-view-mode-map t3-shell-viewport-compose-mode-map))
     (should (eq 't3-shell-actions (lookup-key map (kbd "C-c .")))))
-  (should (eq 't3-shell-sidebar-menu (lookup-key t3-shell-sidebar-mode-map (kbd "."))))
+  (should (eq 't3-shell-actions (lookup-key t3-shell-sidebar-mode-map (kbd "."))))
   (should (eq 't3-shell-interrupt (lookup-key t3-shell-mode-map (kbd "C-c C-c"))))
   (should (eq 't3-shell-viewport-compose-submit (lookup-key t3-shell-viewport-compose-mode-map (kbd "C-c C-c")))))
 
@@ -336,7 +336,7 @@
       ;; Each of these would only signal a user error here.
       (dolist (label '("Fork from the latest response" "Fork from the response at point" "Unarchive this thread"
                        "Rewind to before the prompt at point" "Open the parent thread" "Merge this fork back into its source"
-                       "Change this draft's checkout: branch or new worktree" "Create a branch for this draft"))
+                       "Change this draft's checkout: branch or new worktree"))
         (should-not (member label labels)))
       (should-not (rassoc '(t3-shell-set-destination) (t3-shell-actions--choices))))
     (t3-actions-test--completed-response session)
@@ -381,19 +381,18 @@
             (with-current-buffer (car buffers)
               (let ((labels (t3-actions-test--labels)))
                 (dolist (label (append '("Change this draft's project"
-                                         "Change this draft's checkout: branch or new worktree" "Create a branch for this draft")
+                                         "Change this draft's checkout: branch or new worktree")
                                        t3-actions-test--model-labels))
                   (should (member label labels)))
                 (dolist (label t3-actions-test--thread-labels) (should-not (member label labels))))
               (setf (t3-shell-session-draft draft)
                     (plist-put (t3-shell-session-draft draft) :workspace-strategy '((type . "worktree") (baseRef . "main"))))
-              (should (member "Change this draft's checkout: branch or new worktree" (t3-actions-test--labels)))
-              (should-not (member "Create a branch for this draft" (t3-actions-test--labels))))
+              (should (member "Change this draft's checkout: branch or new worktree" (t3-actions-test--labels))))
             (with-current-buffer (cadr buffers)
               (let ((labels (t3-actions-test--labels)))
                 (should (member "Change model" labels))
                 (dolist (label (append '("Change this draft's project"
-                                         "Change this draft's checkout: branch or new worktree" "Create a branch for this draft")
+                                         "Change this draft's checkout: branch or new worktree")
                                        t3-actions-test--thread-labels))
                   (should-not (member label labels))))))
         (mapc #'kill-buffer buffers)))
@@ -440,22 +439,74 @@
       (should (equal "rename" (alist-get 'action params)))
       (should (equal "Renamed" (alist-get 'title params))))))
 
-(ert-deftest t3-shell-actions-sidebar-and-projects-get-no-thread-commands ()
-  (let ((excluded (append t3-actions-test--thread-labels t3-actions-test--model-labels
-                          '("Copy, quote or open a link at point" "Show or hide tool calls"))))
-    (with-temp-buffer
-      (t3-shell-sidebar-mode)
-      (let ((inhibit-read-only t))
-        (insert (propertize "A thread" 't3-shell-sidebar-row
-                            (cons (t3-shell-env--make :url "https://one.invalid" :name "host") '((id . "t1"))))))
-      (goto-char (point-min))
-      (let ((labels (t3-actions-test--labels)))
-        (should (member "Open this thread" labels))
-        (dolist (label excluded) (should-not (member label labels)))))
-    (with-temp-buffer
-      (t3-shell-projects-mode)
-      (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil)))
-        (dolist (label excluded) (should-not (member label (t3-actions-test--labels))))))))
+(defmacro t3-actions-test--with-sidebar (&rest body)
+  "Run BODY in a sidebar whose rows are threads \"a\", \"b\" and \"c\", point on \"a\"."
+  (declare (indent 0))
+  `(let* ((t3-shell--environments (make-hash-table :test #'equal))
+          (t3-shell--rows (make-hash-table :test #'equal))
+          (t3-shell--row-order (make-hash-table :test #'equal))
+          (t3-shell--projects (make-hash-table :test #'equal))
+          (env (t3-shell-env--make :url "https://one.invalid" :name "host" :id "e" :state 'connected))
+          calls)
+     (puthash (t3-shell-env-url env) env t3-shell--environments)
+     (t3-shell--apply-rows env (mapcar (lambda (id) `((id . ,id) (title . ,(upcase id)) (projectId . "p1") (shelf . "active")
+                                                      (canSnooze . t) (updatedAt . "2026-12-01T00:00:00Z")))
+                                       '("a" "b" "c")))
+     (cl-letf (((symbol-function 't3-shell-thread-call)
+                (lambda (_env id _method params callback)
+                  (push (cons id (alist-get 'action params)) calls)
+                  (funcall callback nil nil))))
+       (with-temp-buffer
+         (t3-shell-sidebar-mode)
+         (t3-shell-sidebar-render)
+         (goto-char (point-min))
+         (while (not (equal "a" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point))))) (forward-line))
+         ,@body))))
+
+(ert-deftest t3-shell-actions-sidebar-menu-is-about-the-row ()
+  (t3-actions-test--with-sidebar
+    (let ((labels (t3-actions-test--labels)))
+      (should (equal "Open this thread" (car labels)))
+      ;; The same words as in the thread itself, and nothing that needs its shell.
+      (dolist (label '("Settle this thread" "Snooze this thread" "Pin this thread" "Rename this thread" "Archive this thread"
+                       "Delete this thread" "Mark this thread unread" "Find a message in this thread" "Browse issues"))
+        (should (member label labels)))
+      (dolist (label (cons "Fork from the latest response" t3-actions-test--model-labels)) (should-not (member label labels)))
+      (should-not (seq-find (lambda (label) (string-search "marked" label)) labels)))
+    (should (equal "e" (t3-actions-test--key "Settle this thread")))
+    (t3-actions-test--select "Settle this thread")
+    (should (equal '(("a" . "settle")) calls))))
+
+(ert-deftest t3-shell-actions-sidebar-menu-tells-the-row-from-the-marks ()
+  (t3-actions-test--with-sidebar
+    (setq t3-shell-sidebar--marks (mapcar (lambda (id) (cons (t3-shell-env-url env) id)) '("b" "c")))
+    (let ((choices (t3-shell-actions--choices)))
+      (should (equal "Marked threads" (t3-shell-actions--group (assoc "Settle the 2 marked threads" choices))))
+      (should (equal "This thread" (t3-shell-actions--group (assoc "Settle this thread" choices)))))
+    (t3-actions-test--select "Settle this thread")
+    (should (equal '(("a" . "settle")) calls))
+    (should (= 2 (length t3-shell-sidebar--marks)))
+    (setq calls nil)
+    (t3-actions-test--select "Settle the 2 marked threads")
+    (should (equal '(("b" . "settle") ("c" . "settle")) (sort calls (lambda (x y) (string< (car x) (car y))))))
+    (should-not t3-shell-sidebar--marks)))
+
+(ert-deftest t3-shell-actions-sidebar-group-heading-offers-the-group ()
+  (t3-actions-test--with-sidebar
+    (let ((inhibit-read-only t))
+      (put-text-property (line-beginning-position) (line-end-position) 't3-shell-sidebar-row nil)
+      (put-text-property (line-beginning-position) (line-end-position) 't3-shell-sidebar-thread-group '("p1" . "g1")))
+    (let ((labels (t3-actions-test--labels)))
+      (should (member "Change this group: pin, settle, snooze, rename or ungroup" labels))
+      (should-not (member "Settle this thread" labels)))))
+
+(ert-deftest t3-shell-actions-projects-get-no-thread-commands ()
+  (with-temp-buffer
+    (t3-shell-projects-mode)
+    (cl-letf (((symbol-function 'tabulated-list-get-id) (lambda () nil)))
+      (dolist (label (append t3-actions-test--thread-labels t3-actions-test--model-labels
+                             '("Copy, quote or open a link at point" "Show or hide tool calls")))
+        (should-not (member label (t3-actions-test--labels)))))))
 
 (ert-deftest t3-shell-actions-pass-the-prefix-argument-through ()
   (t3-actions-test--with-shell
@@ -474,10 +525,7 @@
         (should-not (string-search "--" (symbol-name (cadr choice)))))))
   (with-temp-buffer
     (dolist (choice (t3-shell-actions--choices))
-      (should-not (string-search "--" (symbol-name (cadr choice)))))
-    ;; The menu's session commands refuse to run without a session.
-    (should-error (call-interactively #'t3-shell-new-in-project) :type 'user-error)
-    (should-error (call-interactively #'t3-shell-inspect-request-in-shell) :type 'user-error)))
+      (should-not (string-search "--" (symbol-name (cadr choice)))))))
 
 (provide 't3-shell-actions-unit)
 ;;; t3-shell-actions-unit.el ends here

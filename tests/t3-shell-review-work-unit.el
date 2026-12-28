@@ -302,7 +302,7 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
     ;; The header names the server without its URL, which would push the hints out.
     (should-not (string-search "example.invalid" (format "%S" header-line-format)))
     (should (eq 't3-shell-git-open-pr (key-binding "b")))
-    (should (eq 't3-shell-git-open-pr (key-binding "o")))
+    (should-not (eq 't3-shell-git-open-pr (key-binding "o")))
     (should (string-match-p "^#7 .*b open" (buffer-string)))
     ;; Another thread of the same title gets its own view.
     (let ((other (t3-shell-make-session env "thread-c")) second)

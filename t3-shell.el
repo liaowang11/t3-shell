@@ -231,7 +231,7 @@ This is the shell's `t3-shell-context-environment-function'."
     map)
   "Keymap for `t3-shell-mode'.")
 
-(put 't3-shell-actions :advertised-binding (kbd "C-c .")) ; lists have C-c C-a too
+(put 't3-shell-actions :advertised-binding (kbd "C-c .")) ; the sidebar has . too
 
 (define-derived-mode t3-shell-mode text-mode "T3"
   "Major mode for a T3 Code thread shell.
@@ -2718,7 +2718,6 @@ INTERACTIVE."
     (with-eval-after-load 't3-shell-sidebar
       (evil-define-key* '(normal motion) t3-shell-sidebar-mode-map
         (kbd "g j") #'t3-shell-sidebar-next-attention
-        (kbd "g k") #'t3-shell-sidebar-delete
         (kbd "g p") #'t3-shell-sidebar-peek
         (kbd "g o") #'t3-shell-sidebar-jump-by-key
         (kbd "g d") #'t3-shell-sidebar-dispatch

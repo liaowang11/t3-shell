@@ -304,9 +304,7 @@ server.  A project has no `:output' or `:agent'."
   :doc "Keymap for `t3-shell-projects-mode'."
   :parent tabulated-list-mode-map
   "@" #'t3-shell-connections
-  ;; The other T3 buffers still open Actions with C-c .; keep it here too.
   "C-c ." #'t3-shell-actions
-  "C-c C-a" #'t3-shell-actions
   "RET" #'t3-shell-projects-open
   "TAB" #'t3-shell-projects-toggle-checkouts
   "<tab>" #'t3-shell-projects-toggle-checkouts

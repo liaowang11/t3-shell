@@ -54,7 +54,7 @@
        (let ((items (with-current-buffer sidebar (t3-sidebar-test-goto sidebar "Target")
                                          (mapcar #'car (t3-shell-sidebar--menu-items (t3-shell-sidebar--entry))))))
          ;; Stock names the group after the repository both checkouts share.
-         (unless (equal (seq-take items 2) '("Find in thread" "Filter by octocat/Spoon-Knife")) (error "Menu: %S" items)))
+         (unless (equal (seq-take items 2) '("Find a message in this thread" "Filter by octocat/Spoon-Knife")) (error "Menu: %S" items)))
        (t3-sidebar-test-in sidebar "Target" (lambda () (t3-shell-test-key sidebar "F")))
        (t3-shell-test-wait "the group filter" (lambda () (and (funcall listed "Target") (funcall listed "Sibling") (not (funcall listed "Other")))) 20)
        (with-current-buffer sidebar
