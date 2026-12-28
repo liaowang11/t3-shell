@@ -54,6 +54,9 @@
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
+(defvar t3-shell-dashboard--env)
+(defvar t3-shell-dashboard--id)
+(defvar t3-shell-dashboard-row-property)
 (defvar t3-shell-browser-watch--state)
 (declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
@@ -97,6 +100,9 @@ Its shell must be open: that is where the thread's commands run."
           (list t3-shell-terminal--state))
          ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
           (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))
+         ((bound-and-true-p t3-shell-dashboard--env)
+          (list (t3-shell-env-url t3-shell-dashboard--env) (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id
+                (and t3-shell-dashboard-row-property (get-text-property (point) t3-shell-dashboard-row-property))))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
                       (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))
