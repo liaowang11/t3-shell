@@ -40,6 +40,12 @@ export function missingMethods(serverVersion: string): ReadonlySet<string> {
   return new Set(Object.entries(ADDED).flatMap(([version, names]) => older(server, release(version)!) ? names : []));
 }
 
+/** Whether a server is at least VERSION; one whose own version does not read as such is new. */
+export function serverAtLeast(serverVersion: string, version: string): boolean {
+  const server = release(serverVersion);
+  return !server || !older(server, release(version)!);
+}
+
 export function missingMessage(name: string, serverVersion: string): string {
   const since = Object.keys(ADDED).find((version) => ADDED[version]!.includes(name));
   return `This T3 server runs T3 Code ${serverVersion}. This needs ${since ?? "a newer version"} or later; update the server.`;

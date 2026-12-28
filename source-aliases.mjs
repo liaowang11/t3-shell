@@ -17,6 +17,7 @@ export function runtimeAliases(upstream) {
     ...aliases,
     '@t3tools/client-runtime/state/threadInbox': path.resolve(runtime, 'src/state/threadInbox.ts'),
     '@t3tools/provider-core/modelShortName': path.resolve(upstream, 'packages/provider-core/src/modelShortName.ts'),
+    '@t3tools/ssh/tunnel': path.resolve(upstream, 'packages/ssh/src/tunnel.ts'),
   };
 }
 

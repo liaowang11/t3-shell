@@ -3,6 +3,7 @@
 ;;; Code:
 (require 't3-shell-dashboard)
 (require 't3-shell-terminal)
+(require 't3-shell-ssh)
 (require 'compile)
 (require 'shell)
 (require 'browse-url)
@@ -131,6 +132,12 @@ Uses Ghostel bridged to T3 Code's server PTY when available and enabled via
       (user-error "Enter an HTTP or HTTPS address without embedded credentials"))
     url))
 
+(defun t3-shell-tools--open-preview (session address)
+  "Open ADDRESS of SESSION's host in the system browser."
+  (let ((env (t3-shell-tools--host session)))
+    (if (t3-shell-ssh-page-p env address) (t3-shell-ssh-browse env address)
+      (browse-url-default-browser (t3-shell-tools--preview-url session address)))))
+
 ;;;###autoload
 (defun t3-shell-browser (&optional manual)
   "Open a project preview in the system browser.
@@ -147,7 +154,33 @@ With a prefix argument (MANUAL), enter a URL instead of choosing a preview."
          (choice (and choices (t3-shell-read-choice "Preview: "
                                                      (append (mapcar #'car choices) '("Enter URL…")))))
          (url (or (cdr (assoc choice choices)) (read-string "Preview URL: "))))
-    (browse-url-default-browser (t3-shell-tools--preview-url session url))))
+    (t3-shell-tools--open-preview session url)))
+
+;;;###autoload
+(defun t3-shell-stop-dev-server ()
+  "Stop a development server that this thread started.
+It asks first.  `t3-shell-browser' opens one."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let* ((session (t3-shell-current-session)) (env (t3-shell-tools--host session))
+         (project (t3-shell-session-project-id session)))
+    (t3-shell-request env "previews" `((threadId . ,(t3-shell-session-thread-id session))
+                                       ,@(when project `((projectId . ,project))))
+                      (lambda (rows failure)
+                        (if failure (message "T3 could not list the development servers: %s" failure)
+                          (t3-shell--continue-later
+                           #'t3-shell-tools--stop-server env
+                           (seq-filter (lambda (row) (alist-get 'pid row)) rows)))))))
+
+(defun t3-shell-tools--stop-server (env rows)
+  "Ask which server of ROWS to stop on ENV, and stop it."
+  (unless rows (user-error "T3 can stop no development server of this thread now"))
+  (let* ((choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'name row) (alist-get 'url row)) row)) rows))
+         (choice (t3-shell-read-choice "Stop server: " (mapcar #'car choices)))
+         (row (cdr (assoc choice choices))))
+    (when (yes-or-no-p (format "Stop %s? " choice))
+      (t3-shell-request env "preview-stop" `((pid . ,(alist-get 'pid row)) (port . ,(alist-get 'port row)))
+                        (lambda (_ failure)
+                          (if failure (message "%s" failure) (message "Stopped %s" choice)))))))
 
 (provide 't3-shell-tools)
 ;;; t3-shell-tools.el ends here

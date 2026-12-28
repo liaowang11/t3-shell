@@ -36,8 +36,12 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Pull requests of a thread | `t3-shell-pull-request-unit.el`, `pull-requests.mjs`, `shell-pull-work` | List, link by URL or number, unlink, and watch where the server can. The header says when the shown one is watched. |
 | Work on an issue | `t3-shell-issue-unit.el`, `issues.mjs`, `shell-issue-work` | Edit title, text, labels and assignees as T3 allows, see the pull requests that close it and the threads on it, link and unlink it, and start a thread from it. T3's web page has no such start; the draft's prompt is T3 Shell's own. |
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. `shell-thread-actions` creates and edits one on a stock server. |
+| Workflow runs | Workflows ERT, `workflow-runs.mjs`, `shell-workflows` | Runs that wait come first and count with the threads that need you: in the mode line, the jump and notices. One run shows its steps, agent threads, open questions and what it touched. Answer, resume and cancel. Definitions are listed and open as files. Filters by kind and tag, the counts on issues and pull requests, and starting a run stay in T3 Code or its command line. |
+| A thread's development servers | Tools ERT, `previews.mjs`, `shell-terminal` | `t3-shell-browser` lists and opens them; `t3-shell-stop-dev-server` stops one that the thread's agent or terminal started, after asking. |
 | Webhook tasks | Scheduled tasks ERT, helper fixture `server-admin`, `shell-webhook` | Copy the URL (kill ring only, never shown), renew it, and read recent requests with the prompt each became. |
-| Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp`, `shell-browser-watch` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
+| Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp`, `shell-browser-watch` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), open unmapped remote text files via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
+| Files of a checkout on a server | Files ERT, `workspace-files.mjs`, `shell-files` | Find a file with completion on the server, search the contents with `next-error`, open, edit, save with a check that the file did not change there, comment on lines in the draft, and download. A checkout that Emacs can reach uses `project-find-file` and `project-find-regexp`. T3 has no way to make, rename or delete a file; those stay with the agent and the terminal. |
+| T3 on an SSH host | SSH ERT, `ssh-host.mjs`, `shell-ssh` | As the desktop app's SSH environments: find or start the server, forward a port, pair, reconnect, stop on request. Both tests use a stand-in for `ssh` that runs the commands on the same machine. Installing T3 Code on a host asks first and was not run in a test. Passwords and second factors stay in the terminal. |
 | Dictation | Attachment controls ERT, helper fixture `server-admin` | A local program records and the server transcribes with its own model, using the project's dictionary; or a user-supplied program does both. The text is put in the original draft for review. No automatic submission. Cloud transcription, live text, transcript cleanup and downloading a model stay in T3 Code. |
 | Provider and server preferences | Settings ERT, helper fixture `server-admin`, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults: toggles, choices, models, ages in days and texts under the web's headings, with only what the server supports. Snooze options stay in T3 Code. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. A sign-in that needs a terminal stays in T3 Code. |
 | MCP servers | `t3-shell-mcp-unit.el`, helper fixture `server-admin`, `shell-mcp-servers` | List by sign-in as the web does, add, change, turn on or off, sign in and out, remove, and import from the agents' own configs. Saved secrets never leave the server. What T3 refuses stays on the page to send again. A project's own servers and per-thread switches stay in T3 Code. |
@@ -186,14 +190,14 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 ## Outside T3 Shell's scope
 
-T3's own workflow runs (their page, definitions and questions) are off by default in T3 and have no
-view here. Which files of a pull request were viewed stays in T3 Code.
+Which files of a pull request were viewed stays in T3 Code. Workflow definitions open as files; T3's
+editor for them is not here.
 
 Emacs manages appearance and keybindings. T3 Code handles secret stores,
 making and ending guest links, devices, mobile notifications and the background service.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
 (falling back to an Emacs `shell`), open browser previews and signed file-asset previews in
-the system browser, display remote unmapped text files read-only via T3 Code's file RPCs,
+the system browser, open and edit remote unmapped text files via T3 Code's file RPCs,
 and record dictation with a local program. `t3-shell-browser-watch` shows an agent's
 browser tab as a live picture, whether T3's headless browser or the desktop app draws the tab;
 clicking, typing and navigating in it stay in T3 Code. T3 Shell does not embed T3's desktop

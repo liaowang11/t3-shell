@@ -34,11 +34,14 @@ export const HELPER_SOURCE_FILES = [
   't3-connect.ts',
   'server-methods.ts',
   'source-aliases.mjs',
+  'ssh-host.ts',
   't3code.lock.json',
   'terminal-attach.ts',
   'thread-history.ts',
   'thread-notices.ts',
   'thread-workspace.ts',
+  'workflow-runs.ts',
+  'workspace-files.ts',
 ];
 
 export function computeHelperSourceHash(here = import.meta.dirname) {

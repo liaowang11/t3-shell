@@ -220,11 +220,11 @@
                  "/remote/ws/index.html" env "remote-1" "th-1" "/remote/ws" nil t)
                 (should (equal offered '("Preview in browser"
                                          "Open mapped file in Emacs"
-                                         "View from T3 (read-only)"
+                                         "View from T3"
                                          "Copy location"
                                          "Cancel")))
                 (should (equal (buffer-file-name) mapped)))
-              (setq choice "View from T3 (read-only)")
+              (setq choice "View from T3")
               (save-window-excursion
                 (t3-shell-file-follow-remote
                  "index.html" env "remote-1" "th-1" "/remote/ws" nil t)

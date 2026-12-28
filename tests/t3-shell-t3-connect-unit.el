@@ -82,7 +82,7 @@ CODE]) replies to the oldest open one.  `shown' lists the messages."
     (t3-shell-connections)
     (should (length= asked 1))
     (answer "machines" t3-shell-t3-connect-test-machines)
-    (should (string-match-p (concat "Home · Offline.*\n.*Connect or pair.*\n\nT3 Connect · ana@example.invalid  .*\n"
+    (should (string-match-p (concat "Home · Offline.*\n.*Connect or pair.*\n.*Connect over SSH.*\n\nT3 Connect · ana@example.invalid  .*\n"
                                     "  Desk · Paired  .RET connects.\n  Lab bench · Needs a pairing code  .RET pairs.\n  Odd · No HTTPS address\n\\'")
                             (buffer-string)))
     (should (= starts stops 1))

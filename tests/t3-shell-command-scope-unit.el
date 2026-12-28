@@ -5,6 +5,7 @@
 (require 't3-shell-actions)
 (require 't3-shell-consult)
 (require 't3-shell-file)
+(require 't3-shell-files)
 (require 't3-shell-git)
 (require 't3-shell-review)
 (require 't3-shell-tools)
@@ -20,6 +21,8 @@
 (defconst t3-shell-command-scope-unit--commands
   '(t3-shell-consult-line t3-shell-consult-imenu
     t3-shell-remote-file-refresh t3-shell-remote-file-preview t3-shell-remote-file-copy-location
+    t3-shell-remote-file-edit t3-shell-remote-file-finish t3-shell-remote-file-comment t3-shell-remote-file-download
+    t3-shell-find-file t3-shell-search-files t3-shell-files-visit
     t3-shell-git t3-shell-git-mark t3-shell-git-unmark t3-shell-git-unmark-all t3-shell-git-toggle-marks
     t3-shell-git-diff t3-shell-git-action t3-shell-git-open-pr
     t3-shell-review-work t3-shell-project-scripts t3-shell-terminal t3-shell-browser
