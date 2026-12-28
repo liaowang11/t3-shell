@@ -95,7 +95,7 @@ export function reviewCheckoutFixture(template) {
         assert.equal(diff.result.base, undefined);
         const range = await request("review-checkout-diff", { threadId, checkout, base: true });
         assert.deepEqual(range.result, { diff: "since main", partial: false, base: "origin/main" }, range.error);
-        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature" });
+        assert.deepEqual((await call("checkout-branch")).result, { refName: "feature", dirty: true });
         for (state of ["shared", "dirty", "unknown", "clean"]) {
           reads = [];
           const checked = await call("review-worktree-cleanup");

@@ -236,7 +236,7 @@ Commands at point are offered in the shell and on a view page."
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
      t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
-     t3-shell-limit-resume t3-shell-limit-snooze t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
+     t3-shell-limit-resume t3-shell-limit-snooze t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
@@ -395,6 +395,8 @@ identifies the targets.
    (when s (mapcar (pcase-lambda (`(,label ,command))
                      (list (if (eq command 't3-shell-check-folder) "Check again for this thread's folder" label) command))
                    (t3-shell-workspace-folder-choices s)))
+   (when (and s (t3-shell-truthy (alist-get 'cancellable (t3-shell-workspace-setup s))))
+     '(("Cancel setting up this thread's worktree" t3-shell-cancel-setup)))
    (when-let* ((change (and s (t3-shell-workspace-branch-change s))))
      `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
    (when (and s (t3-shell--movable-draft-p s))

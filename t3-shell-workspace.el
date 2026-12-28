@@ -8,6 +8,7 @@
 
 ;;; Code:
 
+(require 'ansi-color)
 (require 't3-shell-client)
 (require 't3-shell-session)
 (require 't3-shell-ui)
@@ -22,6 +23,7 @@
 (declare-function t3-shell-read-checkout "t3-shell")
 (defvar t3-shell--launch-options)
 (defvar t3-shell--options-requested)
+(defvar t3-shell-confirm-interrupt)
 (defvar t3-shell--branch)
 (defvar t3-shell--branch-checked)
 
@@ -419,6 +421,59 @@ A thread in its project's folder changes the folder of the whole project."
       (user-error "This thread cannot leave its project"))
     (when (yes-or-no-p "Continue in an empty folder, without the project?  The conversation stays. ")
       (t3-shell-workspace--move env (t3-shell-session-thread-id session) '((type . "scratch"))))))
+
+;;;; Setting up a new worktree
+
+(defun t3-shell-workspace-setup (session)
+  "The setup of SESSION's worktree that is worth a notice, or nil.
+One that failed is, until the next prompt."
+  (when-let* ((setup (t3-shell-session-setup session)))
+    (let ((ended (t3-shell-string (alist-get 'endedAt setup))))
+      (and (pcase (alist-get 'phase setup)
+             ((or "running" "failed") t)
+             ("done" (alist-get 'step setup)))
+           (not (and ended
+                     (seq-some (lambda (run) (string> (or (t3-shell-string (alist-get 'requestedAt run)) "") ended))
+                               (alist-get 'runs (t3-shell-session-projection session)))))
+           setup))))
+
+(defun t3-shell-workspace-setup-block (session)
+  "The step, output and outcome of setting up SESSION's worktree, or nil."
+  (when-let* ((setup (t3-shell-workspace-setup session)))
+    (let* ((phase (alist-get 'phase setup)) (step (t3-shell-string (alist-get 'step setup)))
+           (failure (t3-shell-string (alist-get 'error setup)))
+           (line (lambda (text) (concat "    " (t3-shell-ui--first-line (ansi-color-filter-apply text) 120) "\n"))))
+      (concat "  "
+              (pcase phase
+                ("running" (concat (t3-shell-ui--icon "running") " Setting up the worktree"))
+                ("failed" (propertize (concat "✗ Worktree setup failed" (and step " at")) 'face 't3-shell-failed))
+                (_ (propertize "⚠ The worktree is ready, but its setup failed at" 'face 'warning)))
+              (if step (concat ": " step) "")
+              ;; T3 repeats the detail of a failed step in the failure.
+              (if-let* (((not failure)) (detail (t3-shell-string (alist-get 'detail setup)))) (concat "  " detail) "")
+              "\n"
+              (if failure (funcall line failure) "")
+              (propertize (mapconcat line (alist-get 'tail setup) "") 'face 't3-shell-dim)
+              (if (t3-shell-truthy (alist-get 'cancellable setup))
+                  (concat "  " (t3-shell-ui-button "Cancel setup" #'t3-shell-cancel-setup) "\n")
+                "")
+              "\n"))))
+
+;;;###autoload
+(defun t3-shell-cancel-setup ()
+  "Stop setting up this thread's new worktree.  Its turn ends with it."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (let ((session (t3-shell-workspace--thread-session)))
+    (unless (t3-shell-truthy (alist-get 'cancellable (t3-shell-workspace-setup session)))
+      (user-error "No worktree is being set up for this thread, or its agent has started"))
+    (when (or (not t3-shell-confirm-interrupt) (y-or-n-p "Stop setting up this worktree? "))
+      (t3-shell-session-call
+       session "worktree-setup-cancel" nil
+       (lambda (result failure)
+         (message "T3: %s" (cond (failure)
+                                 ((t3-shell-truthy (alist-get 'cancelled result)) "the setup was cancelled")
+                                 (t "the setup can no longer be cancelled"))))))))
 
 (provide 't3-shell-workspace)
 ;;; t3-shell-workspace.el ends here

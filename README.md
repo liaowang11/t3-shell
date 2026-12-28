@@ -417,7 +417,8 @@ offers the project checkout, a new worktree or an existing branch. Choose
 **Project checkout** to stay in the project directory even when the default
 is a worktree. You can also create a branch unless T3 will name it for a
 new worktree. A new worktree uses the base you pick and the project's
-setting for starting from origin.
+setting for starting from origin. While T3 prepares it, a notice shows the
+step and the setup script's last lines, with a button to cancel.
 
 `C-c C-x b` also works in a started thread. It lists the branches of the
 thread's checkout and a new branch. A branch that a worktree already holds

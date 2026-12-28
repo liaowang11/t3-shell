@@ -204,7 +204,7 @@ export async function startServer({ rpc, history, readThread, preview, ticket, p
   settings = {}, descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();
-  const state = { calls: [], shell: undefined, config: undefined, threads: new Map() };
+  const state = { calls: [], interrupts: [], shell: undefined, config: undefined, threads: new Map() };
   const server = http.createServer(async (req, res) => {
     const body = req.url === "/.well-known/t3/environment" ? descriptor
       : req.url === "/api/auth/websocket-ticket/rpc" ? { ticket: TICKET, expiresAt: "2027-12-08T01:00:00.000Z" }
@@ -223,6 +223,7 @@ export async function startServer({ rpc, history, readThread, preview, ticket, p
     acceptUpgrade(req, socket);
     attachWsReader(socket, (frame) => {
       if (frame._tag === "Ping") return wsSend(socket, { _tag: "Pong" });
+      if (frame._tag === "Interrupt") state.interrupts.push(frame.requestId);
       if (frame._tag !== "Request") return;
       state.calls.push(frame);
       const send = (...values) => wsSend(socket, { _tag: "Chunk", requestId: frame.id, values });

@@ -480,6 +480,7 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
            (t3-shell-workspace-follow session)
            (t3-shell-compose-check-edit)
            (t3-shell-schedule-render session #'t3-shell--refresh))
+          ("worktree-setup" (t3-shell-schedule-render session #'t3-shell-rerender))
           ((or "connection" "thread-deleted" "error")
            (t3-shell--refresh))
           ("provider-banners"
@@ -602,6 +603,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "limit" limit) blocks))
     (when-let* ((branch (t3-shell-workspace-branch-block session)))
       (push (cons "branch" branch) blocks))
+    (when-let* ((setup (t3-shell-workspace-setup-block session)))
+      (push (cons "setup" setup) blocks))
     (when-let* ((folder (t3-shell-workspace-folder-block session)))
       (push (cons "folder" folder) blocks))
     (when-let* ((shelf (t3-shell--shelf-block session)))

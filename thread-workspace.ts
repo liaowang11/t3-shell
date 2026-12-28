@@ -1,7 +1,8 @@
 // Where a thread runs: which checkout, which branch, and who else works there.
-import { missingWorkspacePath, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import { missingWorkspacePath, type OrchestrationV2ThreadProjection, type OrchestrationV2ThreadShell, type WorktreeSetupSnapshot, worktreeSetupStageLabel } from "@t3tools/contracts";
 import { shellRuntime, threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
+import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 export const sameFolder = (a: string, b: string) =>
@@ -25,4 +26,33 @@ export function missingWorkspace(projection: OrchestrationV2ThreadProjection, wo
       !projection.turnItems.some((item) => item.type === "error" && names(item.failure.message))) return undefined;
   const runtime = deriveThreadStructureRuntime(projection);
   return names(runtime?.lastError) ? { path: workspace!, failure: runtime!.lastErrorSource ?? projection.thread.id } : undefined;
+}
+
+export interface SetupReport {
+  readonly phase: WorktreeSetupSnapshot["phase"];
+  /** The step it is at, or the one that failed. */
+  readonly step: string | null;
+  readonly detail: string | null;
+  readonly tail: ReadonlyArray<string>;
+  readonly error: string | null;
+  readonly endedAt: string | null;
+  readonly cancellable: boolean;
+}
+
+/** What a reader wants to know of SNAPSHOT: its current or failed step, not all of them. */
+export function setupReport(snapshot: WorktreeSetupSnapshot): SetupReport {
+  const { phase, stages, setupScript, error, endedAt } = snapshot;
+  const stage = stages.find(({ status }) => status === (phase === "running" ? "running" : "failed"));
+  return {
+    phase,
+    step: stage === undefined ? null
+      : stage.id === "setup-script" && setupScript ? setupScript.name : worktreeSetupStageLabel(stage.id),
+    detail: stage === undefined ? null
+      : stage.id === "checkout" && phase === "running" && stage.percent !== null ? `${stage.percent}%` : stage.detail,
+    tail: stage?.tail ?? [],
+    error,
+    endedAt,
+    // Once the agent started T3 lets the setup run on.
+    cancellable: phase === "running" && !worktreeSetupAgentStarted(snapshot),
+  };
 }

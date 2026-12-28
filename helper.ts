@@ -3,7 +3,7 @@ import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
-import { missingWorkspace, sameFolder, workingIn } from "./thread-workspace.ts";
+import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
@@ -401,6 +401,9 @@ interface Detail {
   suggestion?: OrchestrationV2PromptSuggestion;
   suggestionWatch?: AbortController | undefined;
   offered?: string | null;
+  // What T3 last said of a new worktree's setup while it is watched, and the preparing run it settled for.
+  setupWatch?: { readonly stop: AbortController; report: SetupReport | null | undefined } | undefined;
+  setupSettled?: RunId | undefined;
 }
 interface SettledPageState {
   readonly project: ProjectId | undefined;
@@ -1207,6 +1210,47 @@ function watchSuggestion(session: Session, detail: Detail): void {
   }
 }
 
+// T3 reports a worktree's setup beside the thread and only while it lasts.  Watch it while a run
+// prepares, and once on OPENING a working thread: a setup script may outlive the preparation.
+function watchSetup(session: Session, detail: Detail, opening = false): void {
+  const runs = detail.projection?.runs ?? [];
+  const preparing = runs.findLast(({ status }) => status === "preparing")?.id;
+  if (preparing === undefined) {
+    detail.setupSettled = undefined;
+    // It prepared without a worktree.
+    if (detail.setupWatch?.report === null) endSetupWatch(detail);
+  }
+  if (detail.setupWatch !== undefined || session.client === undefined || detail.lifetime.signal.aborted) return;
+  if (preparing === undefined
+    ? !opening || !detail.projection?.thread.worktreePath || !runs.some(({ status }) => ["starting", "running", "waiting"].includes(status))
+    : preparing === detail.setupSettled) return;
+  const watch: NonNullable<Detail["setupWatch"]> = { stop: new AbortController(), report: undefined };
+  detail.setupWatch = watch;
+  void Effect.runPromise(session.client[WS_METHODS.subscribeWorktreeSetup]({ threadId: detail.id }).pipe(
+    // A script can print faster than anyone reads: only the newest state counts.
+    Stream.buffer({ capacity: 1, strategy: "sliding" }),
+    Stream.runForEach((snapshot) => Effect.sync(() => {
+      if (watch.stop.signal.aborted || active !== session) return;
+      const report = snapshot && setupReport(snapshot);
+      if (report || watch.report) emit({ event: "worktree-setup", threadId: detail.id, setup: report });
+      watch.report = report;
+      const current = detail.projection?.runs.findLast(({ status }) => status === "preparing")?.id;
+      if (report ? report.phase !== "running" : current === undefined) {
+        if (report) detail.setupSettled = current;
+        endSetupWatch(detail);
+      }
+    }).pipe(Effect.andThen(Effect.sleep(100)))),
+    // The thread itself says how its preparation ended.
+  ), { signal: AbortSignal.any([detail.lifetime.signal, watch.stop.signal]) }).catch(() => {}).finally(() => {
+    if (detail.setupWatch === watch) detail.setupWatch = undefined;
+  });
+}
+
+function endSetupWatch(detail: Detail): void {
+  detail.setupWatch?.stop.abort();
+  detail.setupWatch = undefined;
+}
+
 function setPromptSuggestions(session: Session, enabled: boolean): void {
   if (session.promptSuggestions === enabled) return;
   session.promptSuggestions = enabled;
@@ -1272,6 +1316,7 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
           .pipe(Effect.andThen(Effect.sync(() => {
             detail.initial.resolve();
             watchSuggestion(session, detail);
+            watchSetup(session, detail, true);
           })));
       }
       case "unknown-event":
@@ -1308,6 +1353,7 @@ function applyDetail(session: Session, detail: Detail, item: OrchestrationV2Thre
     // Do not wait for the reader here: later items must reach the projection meanwhile.
     if (session.connected && session.details.get(detail.id) === detail) {
       void publishDetail(session, detail).catch((error: unknown) => failDetail(session, detail, error));
+      watchSetup(session, detail);
     }
     return Effect.void;
   });
@@ -5189,6 +5235,11 @@ async function handle(method: unknown, params: Params) {
           session.details.get(session.focus)?.rewind.busy)) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       await subscribeThread(session, id, undefined, params.keep === true, params.focus !== false);
       return { threadId: id };
+    }
+    case "worktree-setup-cancel": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      return runRpc(session, session.client[WS_METHODS.worktreeSetupCancel]({ threadId }), "T3 could not cancel the worktree setup.");
     }
     case "close": {
       const session = attached();

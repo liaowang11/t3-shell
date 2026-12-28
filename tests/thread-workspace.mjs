@@ -252,3 +252,104 @@ await scenario("A failure about another folder says nothing of this one.", { pro
 
 await scenario("A later turn that ran clears the failure.", { projection: { ...failedFor(ROOT), runs: [run("r1", 1, "failed"), run("r2", 2, "completed")] } },
   async ({ helper }) => { assert.equal(shown(helper), undefined); });
+
+// A new worktree is set up for the thread.
+const stage = (id, status, more = {}) => ({ id, status, startedAt: null, endedAt: null, percent: null, detail: null, tail: [], ...more });
+const setup = (stages, more = {}) => ({ threadId: "a", phase: "running", startedAt: NOW, endedAt: null, branch: "t3/x", baseRef: "main", worktreePath: null,
+  setupScript: { name: "Install", command: "npm ci", terminalId: "t" }, stages, error: null, sequence: 1, attemptId: "one", ...more });
+const until = async (what, test) => {
+  for (let i = 0; i < 200; i++) { if (test()) return; await new Promise((resolve) => setTimeout(resolve, 20)); }
+  assert.fail(`Timed out: ${what}`);
+};
+const setups = (helper) => helper.events.filter((event) => event.event === "worktree-setup").map((event) => event.setup);
+/** Thread "a" with RUNS and FIELDS whose setup streams first say FIRST, one entry for each stream. */
+const settingUp = (runs, first, fields = {}) => {
+  const streams = [];
+  return { streams, options: { fields, projection: { runs }, rpc(frame, send, reply) {
+    if (frame.tag === "worktreeSetup.cancel") { reply({ cancelled: true }); return true; }
+    if (frame.tag !== "subscribeWorktreeSetup") return false;
+    send(first[streams.length] ?? null);
+    streams.push({ id: frame.id, send });
+    return true;
+  } } };
+};
+const runEvent = (sequence, value) => ({ kind: "event", sequence, event: { id: `e${sequence}`, threadId: "a", type: "run.updated", occurredAt: NOW, payload: value } });
+
+{
+  const { streams, options } = settingUp([run("r1", 1, "preparing")], [null]);
+  await scenario("Setting up a worktree reports its step and output, then the watch ends.", options, async ({ helper, server }) => {
+    await until("the watch", () => streams.length === 1);
+    // T3 names no setup until it begins one: the run still prepares, so the watch stays.
+    streams[0].send(setup([stage("checkout", "running", { percent: 40 }), stage("setup-script", "pending"), stage("agent", "pending")]));
+    await helper.event((event) => event.event === "worktree-setup");
+    assert.deepEqual(setups(helper), [{ phase: "running", step: "Check out files", detail: "40%", tail: [], error: null, endedAt: null, cancellable: true }]);
+    streams[0].send(setup([stage("checkout", "done", { percent: 100 }), stage("setup-script", "running", { tail: ["one", "two"] }), stage("agent", "pending")]));
+    await until("the script", () => setups(helper).length === 2);
+    assert.deepEqual(setups(helper)[1], { phase: "running", step: "Install", detail: null, tail: ["one", "two"], error: null, endedAt: null, cancellable: true });
+    assert.deepEqual(server.interrupts, []);
+    streams[0].send(setup([stage("checkout", "done"), stage("setup-script", "failed", { tail: ["boom"] }), stage("agent", "done")], { phase: "done", endedAt: NOW }));
+    await until("the end", () => setups(helper).length === 3);
+    assert.deepEqual(setups(helper)[2], { phase: "done", step: "Install", detail: null, tail: ["boom"], error: null, endedAt: NOW, cancellable: false });
+    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
+  });
+}
+
+{
+  const { streams, options } = settingUp([run("r1", 1, "preparing")], [setup([stage("fetch", "failed")], { phase: "failed", error: "No such ref", endedAt: NOW })]);
+  await scenario("A settled setup is watched once for each preparation.", options, async ({ helper, world, server }) => {
+    await helper.event((event) => event.event === "worktree-setup");
+    assert.deepEqual(setups(helper), [{ phase: "failed", step: "Fetch base branch", detail: null, tail: [], error: "No such ref", endedAt: NOW, cancellable: false }]);
+    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
+    world.thread(runEvent(2, run("r1", 1, "preparing", { startedAt: null })));
+    world.thread(runEvent(3, run("r1", 1, "failed")));
+    await helper.event((event) => event.event === "thread" && event.projection.runs[0].status === "failed");
+    assert.equal(streams.length, 1);
+    // Preparing again is a new setup.
+    world.thread(runEvent(4, run("r1", 1, "preparing")));
+    await until("the second watch", () => streams.length === 2);
+  });
+}
+
+{
+  const { streams, options } = settingUp([run("r1", 1, "preparing")], [null]);
+  await scenario("A preparation without a worktree ends the watch with nothing to say.", options, async ({ helper, world, server }) => {
+    await until("the watch", () => streams.length === 1);
+    world.thread(runEvent(2, run("r1", 1, "running")));
+    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
+    assert.deepEqual(setups(helper), []);
+  });
+}
+
+{
+  const { streams, options } = settingUp([run("r1", 1, "running")],
+    [setup([stage("setup-script", "running", { tail: ["still"] }), stage("agent", "done")])], { worktreePath: TREE, branch: "in-tree" });
+  await scenario("A setup script that outlives the preparation is found on opening.", options, async ({ helper }) => {
+    await helper.event((event) => event.event === "worktree-setup");
+    // The agent has started: T3 cancels nothing from here on.
+    assert.equal(setups(helper)[0].cancellable, false);
+    assert.equal(streams.length, 1);
+    // T3 forgot it, as after a restart: the notice goes.
+    streams[0].send(null);
+    await until("the notice to go", () => setups(helper).length === 2);
+    assert.equal(setups(helper)[1], null);
+  });
+}
+
+{
+  const { streams, options } = settingUp([run("r1", 1, "completed")], [], { worktreePath: TREE });
+  await scenario("An idle thread is not watched, and closing one ends its watch.", options, async ({ helper, world, server }) => {
+    assert.equal(streams.length, 0);
+    world.thread(runEvent(2, run("r2", 2, "preparing")));
+    await until("the watch", () => streams.length === 1);
+    await helper.request("close", { threadId: "a" });
+    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
+  });
+}
+
+{
+  const { options } = settingUp([run("r1", 1, "preparing")], [null]);
+  await scenario("A setup is cancelled by thread.", options, async ({ helper, sent }) => {
+    assert.deepEqual((await helper.request("worktree-setup-cancel", { threadId: "a" })).result, { cancelled: true });
+    assert.deepEqual(sent("worktreeSetup.cancel"), [{ threadId: "a" }]);
+  });
+}

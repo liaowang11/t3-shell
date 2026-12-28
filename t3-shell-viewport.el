@@ -154,7 +154,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
        ;; A draft sent elsewhere runs in another checkout.
        (setq default-directory (buffer-local-value 'default-directory t3-shell-viewport--shell)))
      (force-mode-line-update))
-    ("projection"
+    ((or "projection" "worktree-setup")
      (t3-shell-schedule-render t3-shell-viewport--session #'t3-shell-viewport--update))
     ((or "state-changed" "history-paged" "connection" "thread-deleted" "error" "answers-picked"
          "item-detail" "provider-banners" "notices-changed" "shelf-changed" "branch-changed")
