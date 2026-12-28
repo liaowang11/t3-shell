@@ -17,6 +17,8 @@
 (require 't3-shell-ui)
 
 (declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell--context-workspace "t3-shell")
+(declare-function t3-shell-workspace-check-folder "t3-shell-workspace")
 
 (defvar t3-shell-guest--answering (make-hash-table :test #'eq :weakness 'key)
   "Maps a session to the ids of guest messages with an answer on its way.
@@ -36,6 +38,10 @@ An answered message stays here: T3 stops listing it a moment later.")
 (defun t3-shell-guest--answering-p (session message)
   (member (alist-get 'id message) (gethash session t3-shell-guest--answering)))
 
+(defun t3-shell-guest--unanswered (session)
+  "The guest messages in SESSION's thread that you can still answer."
+  (seq-remove (lambda (message) (t3-shell-guest--answering-p session message)) (t3-shell-guest-messages session)))
+
 (defun t3-shell-guest--answer (session message decision)
   "Send guest MESSAGE of SESSION's thread to its agent, or dismiss it.
 DECISION is \"send\" or \"dismiss\".  The helper refuses if MESSAGE is not
@@ -43,10 +49,15 @@ what waits now."
   (let ((id (alist-get 'id message)))
     (when (t3-shell-guest--answering-p session message)
       (user-error "Your answer to this message is on its way"))
+    ;; Sent, it is a turn as any other prompt.
+    (when (equal decision "send") (t3-shell-workspace-check-folder session))
     (let ((failed (lambda ()
                     (puthash session (remove id (gethash session t3-shell-guest--answering)) t3-shell-guest--answering)
                     (t3-shell--emit "notices-changed" session))))
-      (push id (gethash session t3-shell-guest--answering))
+      ;; Those that T3 no longer lists are done.
+      (puthash session (cons id (seq-intersection (gethash session t3-shell-guest--answering)
+                                                  (mapcar (lambda (message) (alist-get 'id message)) (t3-shell-guest-messages session))))
+               t3-shell-guest--answering)
       (condition-case err
           (t3-shell-session-call
            session "answer-guest-message"
@@ -91,15 +102,15 @@ what waits now."
   "Answer the waiting guest message of this thread with DECISION.
 Read which one with PROMPT when there are several."
   (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
-         (messages (or (seq-remove (lambda (message) (t3-shell-guest--answering-p session message))
-                                   (t3-shell-guest-messages session))
-                       (user-error "No guest message waits in this thread")))
+         (messages (or (t3-shell-guest--unanswered session) (user-error "No guest message waits in this thread")))
+         (place (lambda () (list (t3-shell-session-thread-id session) (t3-shell--context-workspace session))))
+         (before (funcall place))
          (index 0)
          (choices (mapcar (lambda (message) (cons (format "%d. %s" (cl-incf index) (t3-shell-guest--label message)) message))
                           messages)))
-    (t3-shell-guest--answer session
-                            (if (cdr messages) (cdr (assoc (t3-shell-read-choice prompt choices) choices)) (car messages))
-                            decision)))
+    (let ((message (if (cdr messages) (cdr (assoc (t3-shell-read-choice prompt choices) choices)) (car messages))))
+      (unless (equal before (funcall place)) (user-error "This thread or its checkout changed meanwhile.  Look at it, then try again"))
+      (t3-shell-guest--answer session message decision))))
 
 ;;;###autoload
 (defun t3-shell-guest-send ()
@@ -120,7 +131,7 @@ Ask which one when several wait.  The guest sees that you dismissed it."
 (defun t3-shell-guest-choices (session)
   "What Actions offers for the guest messages of SESSION's thread.
 The last element names the messages, so a choice is not used for a later one."
-  (when-let* ((messages (t3-shell-guest-messages session)))
+  (when-let* ((messages (t3-shell-guest--unanswered session)))
     (let ((ids (mapcar (lambda (message) (alist-get 'id message)) messages))
           (whose (if (cdr messages) "a guest's message" (format "%s's message" (t3-shell-guest--name session)))))
       `((,(format "Send %s to the agent" whose) t3-shell-guest-send nil nil ,ids)

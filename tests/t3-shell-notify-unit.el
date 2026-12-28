@@ -73,6 +73,25 @@ SAID collects what is reported when (flush) ends a burst."
       (rows home (t3-notify--row "a" "completed" '(latestRunCompletedAt . "2026-12-08T02:00:00.000Z")))
       (should (equal '("T3: Thread a finished") (flush))))))
 
+(ert-deftest t3-shell-notify-tells-a-turn-from-a-guest ()
+  (t3-notify--with
+    (let ((ended '(latestRunCompletedAt . "2026-12-08T01:00:00.000Z")) (asks '(pendingGuestMessageCount . 1)))
+      (rows home (t3-notify--row "a" "running") (t3-notify--row "b" "completed" ended))
+      (rows home (t3-notify--row "a" "running" asks) (t3-notify--row "b" "completed" ended asks))
+      ;; Another client dismisses it before the line is due.
+      (rows home (t3-notify--row "a" "running" asks) (t3-notify--row "b" "completed" ended))
+      (should (equal '("T3: Thread a has a message from a guest") (flush)))
+      ;; The turn fails while the message waits, and is reported once.
+      (rows home (t3-notify--row "a" "failed" ended asks))
+      (should (equal '("T3: Thread a failed") (flush)))
+      (rows home (t3-notify--row "a" "failed" ended))
+      (should-not (flush))
+      ;; Both at once are two things to know.
+      (rows home (t3-notify--row "a" "running" ended))
+      (flush)
+      (rows home (t3-notify--row "a" "completed" '(latestRunCompletedAt . "2026-12-08T03:00:00.000Z") asks))
+      (should (equal '("T3: Thread a has a message from a guest · Thread a finished") (flush))))))
+
 (ert-deftest t3-shell-notify-reports-a-directly-following-request-or-turn ()
   (t3-notify--with
     (rows home (t3-notify--row "a" 'approval) (t3-notify--row "b" "completed" '(latestRunCompletedAt . "2026-01-01T00:00:01.000Z")))

@@ -62,21 +62,24 @@ Workflow runs that wait are in TEXT only."
 (defun t3-shell-notify--notable-p (env row old new)
   "Whether ROW of ENV going from status OLD to NEW is worth telling the user."
   (and (pcase new
-         ('blocked t)
+         ((or 'blocked 'guest) t)
          ;; The turn was reported when it ended; its background work has now ended too.
          ('done (not (eq old 'background)))
          ;; A monitor's progress wakes the agent again and again.
          ('background (not (t3-shell-truthy (alist-get 'latestRunBackgroundWake row))))
          ((or 'failed 'limited) t))
-       (or (eq new 'blocked) (not (t3-shell-truthy (alist-get 'latestRunQuiet row))))
+       (or (memq new '(blocked guest)) (not (t3-shell-truthy (alist-get 'latestRunQuiet row))))
        (not (member (alist-get 'shelf row) '("snoozed" "settled" "archive")))
        (not (t3-shell-row-parent env row))
        (not (t3-shell-notify--shown-p env (alist-get 'id row)))))
 
 (defun t3-shell-notify--on-status (env row old new)
-  "Queue ROW of ENV, which went from status OLD to NEW, if the user should know."
+  "Queue ROW of ENV, which went from status OLD to NEW, if the user should know.
+What a guest wrote and what the turn does are told apart."
   (setq t3-shell-notify--pending
-        (cl-delete-if (lambda (change) (and (eq env (car change)) (equal (alist-get 'id row) (alist-get 'id (cadr change)))))
+        (cl-delete-if (lambda (change)
+                        (and (eq env (car change)) (equal (alist-get 'id row) (alist-get 'id (cadr change)))
+                             (eq (eq new 'guest) (eq (nth 3 change) 'guest))))
                       t3-shell-notify--pending))
   (when (and t3-shell-notify-function (t3-shell-notify--notable-p env row old new))
     (push (list env row old new) t3-shell-notify--pending)
@@ -108,7 +111,8 @@ Workflow runs that wait are in TEXT only."
             (if (cdr (t3-shell-connected-environments)) (concat " @ " (t3-shell-env-display-label env)) "")
             (pcase new
               ('blocked (pcase (nth 1 (t3-shell--thread-status row))
-                          ('permission "needs approval") ('guest "has a message from a guest") (_ "needs an answer")))
+                          ('permission "needs approval") (_ "needs an answer")))
+              ('guest "has a message from a guest")
               ('failed "failed")
               ('limited "hit its usage limit")
               ('background (if (seq-some (lambda (task) (t3-shell-truthy (alist-get 'needsUserAction task)))
@@ -120,7 +124,7 @@ Workflow runs that wait are in TEXT only."
 (defun t3-shell-notify--text (changes &optional workflows)
   "One line for CHANGES, those that need the user first.
 WORKFLOWS are servers where a workflow run waits, too."
-  (let* ((blocked (lambda (change) (eq 'blocked (nth 3 change))))
+  (let* ((blocked (lambda (change) (memq (nth 3 change) '(blocked guest))))
          (changes (append (seq-filter blocked changes) (seq-remove blocked changes)))
          (more (- (length changes) 3)))
     (concat "T3: " (string-join (append (mapcar (lambda (env) (format "a workflow run on %s needs you" (t3-shell-env-display-label env))) workflows)
@@ -137,7 +141,12 @@ WORKFLOWS are servers where a workflow run waits, too."
   (setq t3-shell-notify--timer nil)
   (if (and (eq t3-shell-notify-function #'t3-shell-notify-echo) (t3-shell-notify--echo-busy-p))
       (t3-shell-notify--schedule)
-    (let ((changes (seq-remove (lambda (change) (t3-shell-notify--shown-p (car change) (alist-get 'id (cadr change))))
+    (let ((changes (seq-remove (lambda (change)
+                                 (pcase-let ((`(,env ,row ,_ ,new) change))
+                                   (or (t3-shell-notify--shown-p env (alist-get 'id row))
+                                       ;; Another client answered the guest meanwhile.
+                                       (and (eq new 'guest)
+                                            (not (t3-shell-row-guest-p (t3-shell-row env (alist-get 'id row))))))))
                                (nreverse t3-shell-notify--pending)))
           (workflows (seq-filter (lambda (env) (> (t3-shell-workflow-needs env) 0)) t3-shell-notify--workflows)))
       (setq t3-shell-notify--pending nil t3-shell-notify--workflows nil)

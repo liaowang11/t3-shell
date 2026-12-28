@@ -2323,7 +2323,7 @@ Interactively, the mode not in use is the default."
 (defun t3-shell-open-attachment (id)
   "Open sent attachment ID in a browser, through a download link T3 mints for it."
   (let ((session (or t3-shell--session (t3-shell--need-shell))))
-    (t3-shell-request (t3-shell-session-env session) "attachment-url" `((attachmentId . ,id))
+    (t3-shell-request (t3-shell-session-check-server session) "attachment-url" `((attachmentId . ,id))
                       (lambda (result failure)
                         (if failure (message "T3: %s" failure)
                           (when-let* ((url (alist-get 'url result))) (browse-url url)))))))

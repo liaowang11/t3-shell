@@ -4,6 +4,7 @@
 import { RelayListEnvironmentsResponse } from "@t3tools/contracts";
 import { CONNECT_OAUTH_SCOPES } from "@t3tools/shared/connectAuth";
 import * as Schema from "effect/Schema";
+import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -22,7 +23,8 @@ type Fail = (text: string, code?: string) => Error;
 interface Settings { readonly issuer: string; readonly relayUrl: string; readonly clientId: string }
 
 const Account = Schema.Struct({
-  version: Schema.Literal(1), issuer: Schema.String, relayUrl: Schema.String, clientId: Schema.String,
+  // SIGN-IN tells one sign-in from the next; a renewal keeps it.
+  version: Schema.Literal(1), signIn: Schema.String, issuer: Schema.String, relayUrl: Schema.String, clientId: Schema.String,
   accessToken: Schema.String, refreshToken: Schema.NullOr(Schema.String), expiresAtEpochMs: Schema.Number, identity: Schema.NullOr(Schema.String),
 });
 type Account = typeof Account.Type;
@@ -42,13 +44,13 @@ const text = (params: Params, name: string) => typeof params[name] === "string" 
 function readSettings(params: Params, fail: Fail): Settings {
   const clientId = text(params, "clientId");
   if (!clientId) {
-    throw fail("T3 Connect needs an OAuth client id that T3 agreed to; set t3-shell-t3-connect-client-id. See https://github.com/pingdotgg/t3code/discussions/67603");
+    throw fail("T3 Connect needs an OAuth client id that T3 agreed to; set t3-shell-t3-connect-client-id. See https://github.com/pingdotgg/t3code/discussions/67603", "other-settings");
   }
   const address = (name: string, option: string) => {
     try {
       return assertAllowedOrigin(text(params, name), false);
     } catch {
-      throw fail(`${option} must be an HTTPS address without a path.`);
+      throw fail(`${option} must be an HTTPS address without a path.`, "other-settings");
     }
   };
   return { clientId, issuer: address("issuer", "t3-shell-t3-connect-issuer"), relayUrl: address("relayUrl", "t3-shell-t3-connect-relay-url") };
@@ -93,7 +95,7 @@ function identity(idToken: string | undefined): string | null {
 
 function account(settings: Settings, body: unknown, before?: Account): Account {
   const tokens = decodeTokens(body);
-  return { version: 1, ...settings, accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? before?.refreshToken ?? null,
+  return { version: 1, signIn: before?.signIn ?? randomUUID(), ...settings, accessToken: tokens.access_token, refreshToken: tokens.refresh_token ?? before?.refreshToken ?? null,
     expiresAtEpochMs: Date.now() + tokens.expires_in * 1_000, identity: identity(tokens.id_token) ?? before?.identity ?? null };
 }
 
@@ -217,8 +219,9 @@ export async function connectRequest(method: string, params: Params, fail: Fail)
           saved = await current(settings, ended.signal, saved.accessToken);
           answer = await list(saved);
         }
-        // Another Emacs may have signed out meanwhile.
-        if (ended.signal.aborted || await readPrivateFile(file) === null) throw signedOut(fail);
+        // Another Emacs may have signed out or in meanwhile.
+        if (ended.signal.aborted) throw signedOut(fail);
+        if ((await read(settings)).signIn !== saved.signIn) return await connectRequest(method, params, fail);
         if (answer === undefined) throw fail("T3 Connect could not be reached.");
         if (answer.status === 401 || answer.status === 403) throw fail("T3 Connect does not accept this sign-in for its list of machines.");
         if (answer.status >= 400) throw fail(`T3 Connect could not list your machines (HTTP ${answer.status}).`);

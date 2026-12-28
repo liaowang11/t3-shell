@@ -1777,7 +1777,7 @@ async function dispatch(session: ConnectedSession, command: OrchestrationV2Comma
               ? "T3 rejected the approval response. The request may no longer be pending."
               : command.type === "thread.guest-message.dismiss" ||
                   (command.type === "message.dispatch" && command.guestMessageId !== undefined)
-                ? GUEST_MESSAGE_ANSWERED
+                ? "T3 did not accept this answer. The guest's message may have been answered already, or the guest link ended."
               : command.type === "message.dispatch"
                 ? "T3 rejected this message. Check the thread state."
                 : command.type === "thread.stop" || command.type === "run.interrupt"
@@ -6196,7 +6196,7 @@ async function handle(method: unknown, params: Params) {
     case "answer-guest-message": {
       // As the web client's Send and Dismiss: the server supplies the guest's words and files.
       const session = attached();
-      const { id, projection } = selectedThread(session, params.openThreadId ?? params.threadId);
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       const { decision } = params;
       if (decision !== "send" && decision !== "dismiss") throw new HelperError("Unknown answer to a guest's message.");
       const waiting = projection.thread.guestShare?.messages.find((entry) =>
@@ -6207,7 +6207,10 @@ async function handle(method: unknown, params: Params) {
         throw new HelperError("This guest's message changed. Read it again before you answer it.");
       }
       const target = { commandId: CommandId.make(randomUUID()), threadId: id, guestMessageId: waiting.id };
-      return dispatch(session, decision === "dismiss" ? { type: "thread.guest-message.dismiss", ...target } :
+      if (decision === "send" && rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      // Sent, it is a turn as any other prompt.
+      using _start = decision === "send" ? startTurn(session, id) : undefined;
+      return await dispatch(session, decision === "dismiss" ? { type: "thread.guest-message.dismiss", ...target } :
         { type: "message.dispatch", ...target, messageId: MessageId.make(randomUUID()), text: "", attachments: [],
           dispatchMode: { type: "queue_after_active" }, createdBy: "user", creationSource: "web" });
     }

@@ -126,12 +126,15 @@ await scenario("A cancelled sign-in stores nothing, also when the approval was o
     assert.match((await ask("wait")).error, /No sign-in/);
   });
 
-await scenario("Settings are checked before anything is asked.", {}, async ({ fake, ask }) => {
+await scenario("Settings are checked before anything is asked.", {}, async ({ fake, ask, signIn }) => {
   assert.match((await ask("sign-in", { clientId: " " })).error, /client id.*discussions\/67603/);
   assert.match((await ask("sign-in", { issuer: "http://sign-in.example.invalid" })).error, /HTTPS/);
   assert.match((await ask("sign-in", { relayUrl: "http://relay.example.invalid" })).error, /HTTPS/);
   assert.match((await ask("sign-in", { relayUrl: "https://relay.example.invalid/path" })).error, /origin|address/);
   assert.deepEqual(fake.calls, []);
+  await signIn();
+  // What the settings no longer name is no old list to keep.
+  assert.equal((await ask("machines", { clientId: "" })).errorCode, "other-settings");
   assert.match((await ask("sign-in", { clientId: "someone-else" })).error, /did not accept.*invalid_client/);
 });
 
@@ -226,6 +229,23 @@ await scenario("A sign-out in another Emacs also drops the answer on its way.", 
   assert.equal(errorCode, "signed-out");
   assert.equal(await signedIn(), false);
 });
+
+for (const elsewhere of [false, true]) {
+  await scenario(`A list from before a new sign-in ${elsewhere ? "in another Emacs " : ""}is asked for again.`, {}, async ({ fake, ask, open, signIn, saved }) => {
+    await signIn();
+    const held = holding(fake, "list");
+    const list = ask("machines");
+    await held.reached();
+    fake.hold = undefined;
+    const before = (await saved()).signIn;
+    await signIn(elsewhere ? open() : ask);
+    assert.notEqual((await saved()).signIn, before);
+    fake.calls.length = 0;
+    held.release();
+    assert.equal((await list).result.machines.length, 3);
+    assert.deepEqual(fake.calls, ["GET /v1/environments"]);
+  });
+}
 
 await scenario("A damaged file asks for a new sign-in.", {}, async ({ ask, signIn, file }) => {
   await signIn();

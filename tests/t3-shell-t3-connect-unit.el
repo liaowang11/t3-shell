@@ -202,6 +202,81 @@ CODE]) replies to the oldest open one.  `shown' lists the messages."
     (revert-buffer)
     (should (equal (caar asked) "machines"))))
 
+(ert-deftest t3-shell-t3-connect-second-sign-in-drops-the-old-list ()
+  (t3-shell-t3-connect-test t
+    (t3-shell-connections)                ; asks with the old sign-in
+    (t3-shell-t3-connect-sign-in)
+    (answer "sign-in" t3-shell-t3-connect-test-code)
+    (revert-buffer)
+    (should (equal (mapcar #'car asked) '("wait" "sign-in" "machines")))
+    (answer "wait" '((identity . "bo@example.invalid")))
+    ;; The new list comes first, the old one after it.
+    (setq open (nreverse open))
+    (answer "machines" '((identity . "bo@example.invalid") (machines ((id . "e-new") (label . "New") (url . "https://new.example")))))
+    (answer "machines" t3-shell-t3-connect-test-machines)
+    (should (string-search "bo@example.invalid" (buffer-string)))
+    (should-not (string-search "Lab bench" (buffer-string)))))
+
+(ert-deftest t3-shell-t3-connect-cancel-shows-the-account-not-seen-yet ()
+  (t3-shell-t3-connect-test t
+    (t3-shell-t3-connect-sign-in)
+    (answer "sign-in" t3-shell-t3-connect-test-code)
+    (t3-shell-t3-connect-cancel-sign-in)
+    (answer "machines" t3-shell-t3-connect-test-machines)
+    (should (string-search "Lab bench" (buffer-string)))))
+
+(ert-deftest t3-shell-t3-connect-answers-are-for-the-account-they-were-asked-for ()
+  (let (paired opened)
+    (cl-letf (((symbol-function 't3-shell-pair) (lambda (&rest args) (setq paired args)))
+              ((symbol-function 'browse-url) (lambda (url &rest _) (setq opened url))))
+      ;; Signed out, or the machine got another address, while the code was typed.
+      (dolist (change (list (lambda () (t3-shell-t3-connect-sign-out))
+                            (lambda () (setf (alist-get 'url (nth 1 (plist-get t3-shell-t3-connect--state :machines))) "https://other.example"))))
+        (t3-shell-t3-connect-test t
+          (t3-shell-connections)
+          (answer "machines" (copy-tree t3-shell-t3-connect-test-machines))
+          (row "Lab bench")
+          (cl-letf (((symbol-function 'read-passwd) (lambda (&rest _) (funcall change) "CODE")))
+            (should-error (call-interactively (key-binding (kbd "RET"))) :type 'user-error))
+          (should-not paired)))
+      ;; The code ran out while the menu was open.
+      (dolist (choice '("Open the page" "Copy code" "Cancel sign-in"))
+        (t3-shell-t3-connect-test nil
+          (t3-shell-t3-connect-sign-in)
+          (answer "sign-in" t3-shell-t3-connect-test-code)
+          (cl-letf (((symbol-function 'completing-read)
+                     (lambda (&rest _) (answer "wait" nil "The time to enter the code ran out." "expired") choice)))
+            (should-error (t3-shell-t3-connect--act 'account) :type 'user-error))
+          (should-not opened))))))
+
+(ert-deftest t3-shell-t3-connect-forgets-what-another-emacs-signed-out-of ()
+  (t3-shell-t3-connect-test t
+    (t3-shell-connections)
+    (answer "machines" t3-shell-t3-connect-test-machines)
+    (delete-file file)
+    (revert-buffer)
+    (should-not (string-search "T3 Connect" (buffer-string)))
+    (should (length= asked 1))
+    ;; A sign-in under way stays.
+    (t3-shell-t3-connect-sign-in)
+    (answer "sign-in" t3-shell-t3-connect-test-code)
+    (revert-buffer)
+    (should (string-search "WDJB-MJHT" (buffer-string)))))
+
+(ert-deftest t3-shell-t3-connect-tells-machines-of-one-name-apart ()
+  (t3-shell-t3-connect-test t
+    (t3-shell-connections)
+    (answer "machines" '((machines ((id . "e-1") (label . "Desk") (url . "https://one.example"))
+                                   ((id . "e-2") (label . "Desk") (url . "https://two.example"))
+                                   ((id . "e-3") (label . "Desk") (url)) ((id . "e-4") (label . "Lab") (url . "https://lab.example")))))
+    (dolist (line '("Desk (https://one.example) · Needs" "Desk (https://two.example) · Needs" "Desk (e-3) · No HTTPS" "  Lab · Needs"))
+      (should (string-search line (buffer-string))))
+    (let (asked-for)
+      (cl-letf (((symbol-function 'read-passwd) (lambda (prompt &rest _) (setq asked-for prompt) (keyboard-quit))))
+        (row "two.example")
+        (condition-case nil (call-interactively (key-binding (kbd "RET"))) (quit nil)))
+      (should (string-search "Desk (https://two.example)" asked-for)))))
+
 (ert-deftest t3-shell-t3-connect-sign-out-drops-an-answer-on-its-way ()
   (t3-shell-t3-connect-test t
     (t3-shell-connections)
