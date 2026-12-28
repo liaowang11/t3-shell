@@ -16,7 +16,7 @@
   "Run BODY in a draft where the user picks CHOSEN and T3 refuses models REFUSED.
 CALLS collects the launch params and MESSAGES what was said."
   (declare (indent 2))
-  `(let* ((t3-shell--sessions nil) (refused ,refused)
+  `(let* ((t3-shell--sessions nil) (t3-shell--projects (make-hash-table :test #'equal)) (refused ,refused)
           (session (t3-shell-make-session (t3-shell-env--make :url "models" :state 'connected) nil
                                           (list :project-id "p" :runtime-mode "full-access"
                                                 :model-selection '((instanceId . "claude") (model . "opus")
@@ -110,6 +110,12 @@ CALLS collects the launch params and MESSAGES what was said."
     (dolist (when '(loading picking))
       (dolist (change (list (lambda () (goto-char (point-max)) (insert " and more"))
                             (lambda () (push '(:path "/tmp/a.txt" :mime "text/plain") t3-shell-compose--files))
+                            ;; Detach the second of two files.
+                            (lambda () (cl-letf (((symbol-function 'completing-read)
+                                                  (lambda (_ choices &rest _) (car (nth 1 choices)))))
+                                         (t3-shell-detach)))
+                            ;; Another client gives the project another folder.
+                            (lambda () (puthash "models" '(((id . "p") (workspaceRoot . "/srv/new"))) t3-shell--projects))
                             (lambda () (let ((session (t3-shell-current-session)))
                                          (plist-put (t3-shell-session-draft session) :project-id "other")))
                             (lambda () (setf (t3-shell-env-id (t3-shell-session-env (t3-shell-current-session))) "other"))
@@ -122,7 +128,10 @@ CALLS collects the launch params and MESSAGES what was said."
                              (funcall change)
                              (setq after (list (t3-shell--input) t3-shell-compose--files)))))
                  (request (symbol-function 't3-shell-request)) reply)
-            (with-current-buffer composer (goto-char (point-max)) (insert "Compare the parsers"))
+            (with-current-buffer composer
+              (goto-char (point-max))
+              (insert "Compare the parsers")
+              (setq t3-shell-compose--files (list (list :path "/tmp/one.txt") (list :path "/tmp/two.txt"))))
             (cl-letf (((symbol-function 'completing-read-multiple)
                        (lambda (&rest args) (when (eq when 'picking) (funcall change)) (apply pick args)))
                       ((symbol-function 't3-shell-request)
@@ -212,5 +221,14 @@ CALLS collects the launch params and MESSAGES what was said."
     (should (equal "" (cadr offered)))
     (should (string-search "may have started" (car messages)))
     (should-not (string-search "Not started" (car messages)))))
+
+(ert-deftest t3-shell-send-to-models-does-not-offer-what-started ()
+  "The draft's own model started, and only of another is it unknown."
+  (t3-shell-models-test--with '("Opus" "GPT")
+      (list (cons "gpt" (lambda (callback) (let ((t3-shell-unanswered t)) (funcall callback nil "T3 did not answer")))))
+    (t3-shell--set-input "Compare")
+    (t3-shell-send-to-models)
+    (t3-shell-send-to-models)
+    (should (equal "" (cadr offered)))))
 
 ;;; t3-shell-send-to-models-unit.el ends here

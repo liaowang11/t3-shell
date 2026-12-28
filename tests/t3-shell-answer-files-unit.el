@@ -193,6 +193,38 @@ When that is `later', ANSWER is the function that answers."
     (should t3-shell-compose--files)
     (should (zerop t3-shell-compose--sending))))
 
+(ert-deftest t3-shell-answer-files-come-back-once ()
+  "The file may be attached again while the answer is on its way."
+  (dolist (page '(nil t))
+    (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
+      (setq failure 'later)
+      (t3-shell-answer-digit "q1" 1)
+      (let ((again (lambda ()
+                     (t3-shell-attach-file file)
+                     (funcall answer nil "T3 said no")
+                     (should (equal (list file) (mapcar (lambda (file) (plist-get file :path)) t3-shell-compose--files))))))
+        (if (not page) (funcall again)
+          (t3-shell-answer-files-test--on-page
+            (t3-shell-viewport--enter-compose)
+            (funcall again)
+            (setq t3-shell-compose--files nil)))))))
+
+;; Two questions with one text, and RET without a choice.
+(ert-deftest t3-shell-answer-files-go-only-with-a-chosen-question ()
+  (let ((same (mapcar (lambda (question) (cons '(question . "Which?") question)) t3-shell-answer-files-test--questions)))
+    (dolist (choice '(1 nil))
+      (t3-shell-answer-files-test--with same
+        (setf (t3-shell-session-picks session) '(("q1" ("where" "Here") ("why" "Heat"))))
+        (goto-char (point-max))
+        (cl-letf (((symbol-function 'completing-read)
+                   (lambda (_ choices &rest _)
+                     (should (= 2 (length (delete-dups (mapcar #'car choices)))))
+                     (if choice (car (nth choice choices)) ""))))
+          (if choice (t3-shell-answer "q1") (should-error (t3-shell-answer "q1") :type 'user-error)))
+        (if choice (should (t3-shell-answer-files-test--sent (car calls) 'why))
+          (should-not calls)
+          (should t3-shell-compose--files))))))
+
 (ert-deftest t3-shell-answer-files-changed-while-asked-sends-nothing ()
   (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
     (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (setq t3-shell-compose--files nil) "Here")))
