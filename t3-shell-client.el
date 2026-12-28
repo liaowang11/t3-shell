@@ -1689,7 +1689,7 @@ fails before starting a helper or scheduling reconnects."
                 (let ((status (and (boundp 'url-http-response-status) url-http-response-status)))
                   (cond ((eql status 200)
                          (unless (t3-shell--probe-descriptor-p)
-                           (format "The endpoint at %s did not return a T3 environment descriptor" origin)))
+                           (format "%s answers, but not as a T3 server" origin)))
                         (status (format "T3 server at %s returned HTTP %s" origin status))
                         (t (format "Could not reach T3 server at %s" origin)))))
             (kill-buffer buffer))))))))

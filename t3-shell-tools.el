@@ -9,10 +9,7 @@
 
 (defun t3-shell-tools--host (session)
   "Require the original connected host of SESSION."
-  (let ((env (t3-shell-session-env session)))
-    (unless (and (t3-shell-env-ready-p env) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
-      (user-error "Reconnect to the thread's original server first"))
-    env))
+  (t3-shell-session-check-server session))
 
 (defun t3-shell-tools--directory (session &optional root)
   "Resolve SESSION's checkout or project ROOT through its trusted link mapping."

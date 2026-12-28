@@ -550,7 +550,7 @@ With DEFAULT (a prefix), change the default for all."
                                  (completing-read "Group T3 checkouts by: " modes nil t nil nil t3-shell-project-grouping-mode))
       (let* ((entries (t3-shell-projects--members))
              (entry (t3-shell-projects--read-checkout entries))
-             (key (or (alist-get 'physicalKey (cdr entry)) (user-error "This checkout has no physical key")))
+             (key (or (alist-get 'physicalKey (cdr entry)) (user-error "T3 did not say where this checkout is; refresh the list and try again")))
              (current (cdr (assoc key t3-shell-project-grouping-overrides)))
              (mode (completing-read (format "Group %s by: " (t3-shell-projects--title entry))
                                     (cons "inherit" modes) nil t nil nil (or current "inherit")))
@@ -666,7 +666,7 @@ Its threads go too.  Files stay."
 With a prefix argument, choose the server; otherwise the server of the
 project index row at point is used, when there is one."
   (interactive
-   (let* ((env (t3-shell-read-context-environment "T3 server: " current-prefix-arg t))
+   (let* ((env (t3-shell-read-context-environment "Add a project on: " current-prefix-arg t))
           (directory (if (t3-shell-projects--local-env-p env)
                          (expand-file-name (read-directory-name "Project directory (on the T3 server): "))
                        (read-string "Project directory (on the T3 server): "))))
@@ -685,7 +685,7 @@ project index row at point is used, when there is one."
 The providers are Claude Code and Codex.
 With a prefix argument, choose the server; otherwise the server of the
 project index row at point is used, when there is one."
-  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)))
+  (interactive (list (t3-shell-read-context-environment "Import sessions on: " current-prefix-arg t)))
   (let* ((scan (or (t3-shell-request-sync env "session-scan" nil 60) (user-error "T3 found no session history")))
          (candidates (append (alist-get 'candidates scan) nil))
          (choices (mapcar (lambda (c) (cons (format "%s  %s · %d thread%s" (alist-get 'path c)
@@ -909,7 +909,7 @@ write, server by server. CALLBACK, if given, receives (SNAPSHOTS FAILURE)."
   "Create a project named TITLE that server ENV manages (stock's New project).
 With a prefix argument, choose the server; otherwise the server of the
 project index row at point is used, when there is one."
-  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)
+  (interactive (list (t3-shell-read-context-environment "New project on: " current-prefix-arg t)
                      (read-string "New project name: ")))
   (when (string-blank-p title) (user-error "A project name cannot be empty"))
   (t3-shell-request env "project-create" `((title . ,title))
@@ -922,7 +922,7 @@ project index row at point is used, when there is one."
   "Browse server ENV's folders from PATH and add the chosen folder as a project.
 With a prefix argument, choose the server; otherwise the server of the
 project index row at point is used, when there is one."
-  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)
+  (interactive (list (t3-shell-read-context-environment "Browse folders on: " current-prefix-arg t)
                      (read-string (format-prompt "Browse server folders from" "~/") nil nil "~/")))
   (let ((listing (t3-shell-request-sync env "project-browse" `((path . ,path)) 20)))
     (let* ((directory (alist-get 'parentPath listing))
@@ -1022,7 +1022,7 @@ Add it as project TITLE.
 With a prefix argument, choose the server; otherwise the server of the
 project index row at point is used, when there is one."
   (interactive
-   (let* ((env (t3-shell-read-context-environment "T3 server: " current-prefix-arg t))
+   (let* ((env (t3-shell-read-context-environment "Clone a repository on: " current-prefix-arg t))
           (remote (string-trim (read-string "Git clone URL: ")))
           (name (file-name-sans-extension (file-name-nondirectory (directory-file-name remote)))))
      (list env remote (string-trim (read-string "New checkout directory on the T3 server: "))
@@ -1040,7 +1040,7 @@ The host is one that server ENV knows. Like stock, only an installed host that
 is not signed out is offered.
 With a prefix argument, choose the server; otherwise the server of the
 project index row at point is used, when there is one."
-  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t)))
+  (interactive (list (t3-shell-read-context-environment "Clone a hosted repository on: " current-prefix-arg t)))
   (let* ((hosts (seq-filter (lambda (host) (and (equal "available" (alist-get 'status host))
                                                  (not (equal "unauthenticated" (alist-get 'auth host)))))
                             (append (t3-shell-request-sync env "clone-hosts" nil 30) nil)))

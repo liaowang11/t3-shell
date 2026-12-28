@@ -887,10 +887,8 @@ It runs in the thread's checkout or worktree."
 
 (defun t3-shell-lifecycle--draft-session (&optional before)
   "The draft whose checkout can change, still at BEFORE if given."
-  (let* ((session (t3-shell-lifecycle--movable-draft before))
-         (env (t3-shell-session-env session)))
-    (unless (and (t3-shell-env-ready-p env) (equal (t3-shell-session-env-id session) (t3-shell-env-id env)))
-      (user-error "Reconnect to the draft's original server first"))
+  (let ((session (t3-shell-lifecycle--movable-draft before)))
+    (t3-shell-session-check-server session)
     (unless (plist-get (t3-shell-session-draft session) :project-id) (user-error "This draft has no project"))
     session))
 
@@ -1152,7 +1150,7 @@ Shell rows leave the archive out, so this reads it from T3."
   "Pick one of ENV's archived threads (in PROJECT-ID when given) and open it.
 \\[t3-shell-unarchive] in its shell unarchives it.  Interactively, ENV is the
 current buffer's server when it has one; with a prefix argument, choose it."
-  (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t) nil))
+  (interactive (list (t3-shell-read-context-environment "Archived threads on: " current-prefix-arg t) nil))
   (let* ((server (t3-shell-env-id env))
          (rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))
          (choices (mapcar (lambda (row) (cons (format "%s  %s" (alist-get 'title row)

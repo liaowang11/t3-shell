@@ -666,7 +666,7 @@
   ;; Exercise the configured command, NDJSON filter, pending callback, and real
   ;; process sentinel without any HTTP server. The helper wire test covers HTTP.
   (let* ((url "https://descriptor.example")
-         (reason "No T3 environment descriptor at this origin (HTTP 404). Check the server URL, then retry.")
+         (reason "No T3 server answers at this address (HTTP 404). Check the server URL, then retry.")
          (t3-shell-servers (list (list :url url :name "PN50" :token (lambda () "fixture-only"))))
          (t3-shell-helper-command
           (list "sh" "-c" (concat "read request; printf '%s\\n' "

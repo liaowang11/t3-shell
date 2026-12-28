@@ -88,9 +88,9 @@ Nothing is changed when the menu opens. Return on the default closes it."
                     ,@(when fork '(("Send fork context to source conversation (not a Git merge)" . merge-back)))
                     ,@(when (and cwd (t3-shell-string (alist-get 'worktreePath thread)))
                         '(("Check worktree cleanup (read-only)" . cleanup))))))
-    (unless (and (eq (t3-shell-env-state env) 'connected) (not (t3-shell-env-handshake-in-flight env))
-                 (t3-shell-string host) (equal (t3-shell-session-env-id session) host) thread)
-      (user-error "Reconnect to the thread's own server and reopen it to review"))
+    (t3-shell-session-check-server session)
+    (unless (and (t3-shell-string host) (equal (t3-shell-session-env-id session) host) thread)
+      (user-error "T3 has not opened this thread yet; open it again to review its work"))
     (let ((choice (cdr (assoc (completing-read
                                "Review work: "
                                choices nil t nil nil (caar choices))

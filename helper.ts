@@ -719,28 +719,28 @@ async function fetchDescriptor(origin: string, signal: AbortSignal): Promise<Exe
       signal,
     });
   } catch {
-    throw new HelperError("Could not read the T3 environment descriptor. Check the server URL and connectivity.");
+    throw new HelperError("Could not reach the T3 server. Check the server URL and connectivity.");
   }
   if (!response.ok) {
     void response.body?.cancel().catch(() => {});
     if (response.status === 404 || response.status === 410) {
-      throw new HelperError(`No T3 environment descriptor at this origin (HTTP ${response.status}). Check the server URL, then retry.`, "incompatible_descriptor");
+      throw new HelperError(`No T3 server answers at this address (HTTP ${response.status}). Check the server URL, then retry.`, "incompatible_descriptor");
     }
-    throw new HelperError(`Could not read the T3 environment descriptor (HTTP ${response.status}).`);
+    throw new HelperError(`The T3 server did not describe itself (HTTP ${response.status}).`);
   }
   let raw: unknown;
   try {
     raw = await response.json();
   } catch (error) {
     // An incomplete body (lost connection or timeout) is not an incompatible server.
-    if (!(error instanceof SyntaxError)) throw new HelperError("Could not finish reading the T3 environment descriptor.");
-    throw new HelperError("T3 returned invalid JSON when attempting to read the T3 environment descriptor.", "incompatible_descriptor");
+    if (!(error instanceof SyntaxError)) throw new HelperError("The connection closed before the T3 server had described itself.");
+    throw new HelperError("The server at this address did not answer as a T3 server does.", "incompatible_descriptor");
   }
   let descriptor: ExecutionEnvironmentDescriptor;
   try {
     descriptor = decodeDescriptor(raw);
   } catch {
-    throw new HelperError("The server did not return a valid T3 environment descriptor.", "incompatible_descriptor");
+    throw new HelperError("The server at this address did not answer as a T3 server does.", "incompatible_descriptor");
   }
   if (descriptor.orchestrationProtocolVersion !== ORCHESTRATION_PROTOCOL_VERSION) {
     throw new HelperError(`This helper requires T3 orchestration protocol ${ORCHESTRATION_PROTOCOL_VERSION}.`, "incompatible_descriptor");

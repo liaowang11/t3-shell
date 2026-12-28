@@ -103,7 +103,7 @@
                  (owner (and host (t3-shell-env-by-id host))))
       (if child
           (progn
-            (unless (and owner (t3-shell-env-ready-p owner)) (user-error "Reconnect the child's server first"))
+            (unless (and owner (t3-shell-env-ready-p owner)) (t3-shell-not-connected (or owner host)))
             (when-let* ((window (seq-find (lambda (w) (not (window-parameter w 'window-side))) (window-list))))
               (select-window window))
             (t3-shell-open-thread owner child t))

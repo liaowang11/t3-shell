@@ -486,5 +486,40 @@
             (call-interactively #'t3-shell-find-previous))
           (should (equal '(("needle" 2) ("needle" 1)) steps)))))))
 
+(ert-deftest t3-shell-ergo-server-prompts-name-the-action ()
+  (require 't3-shell-projects)
+  (dolist (command '(t3-shell-show-archived t3-shell-projects-add t3-shell-projects-import-sessions t3-shell-projects-create
+                     t3-shell-projects-browse t3-shell-projects-clone t3-shell-projects-clone-hosted))
+    (ert-info ((symbol-name command))
+      (let ((prompt (catch 'prompt
+                      (cl-letf (((symbol-function 't3-shell-read-context-environment)
+                                 (lambda (prompt &rest _) (throw 'prompt prompt))))
+                        (call-interactively command)))))
+        (should (string-suffix-p " on: " prompt))))))
+
+(ert-deftest t3-shell-ergo-lost-server-errors-say-how-to-reconnect ()
+  (dolist (library '(t3-shell-git t3-shell-tools t3-shell-review t3-shell-terminal t3-shell-details t3-shell-file))
+    (require library))
+  (t3-ergo-test--with-shell
+    (cl-flet ((why (function &rest args)
+                (cadr (should-error (apply function args) :type 'user-error))))
+      (let ((state (t3-shell-terminal--make-state :env env :thread-id "t1" :terminal-id "term")))
+        (cl-letf (((symbol-function 't3-shell-terminal--require-bridged-buffer) (lambda () (cons (current-buffer) state)))
+                  ((symbol-function 't3-shell--context-workspace) (lambda (&rest _) "/w"))
+                  ((symbol-function 't3-shell-lifecycle--movable-draft) (lambda (&rest _) session)))
+          (let ((t3-shell-dashboard--env env) (t3-shell-dashboard--id (t3-shell-env-id env)) (id (t3-shell-env-id env)))
+            (cl-flet ((each (expected)
+                        (dolist (call `((t3-shell-git) (t3-shell-tools--host ,session) (t3-shell-dashboard-host)
+                                        (t3-shell-lifecycle--draft-session) (t3-shell-file--check-host ,env ,id)))
+                          (ert-info ((format "%S" (car call)))
+                            (should (string-search expected (apply #'why call)))))))
+              (setf (t3-shell-env-state env) 'disconnected)
+              (each "Ergo is not connected.  M-x t3-shell-connections")
+              (dolist (command '(t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close))
+                (should (string-search "Ergo is not connected.  M-x t3-shell-connections" (why command))))
+              ;; Another server took over the address: connecting again would not help.
+              (setf (t3-shell-env-state env) 'connected (t3-shell-env-id env) "someone-else")
+              (each "A different T3 server now answers at "))))))))
+
 (provide 't3-shell-command-ergonomics-unit)
 ;;; t3-shell-command-ergonomics-unit.el ends here

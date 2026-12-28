@@ -468,7 +468,7 @@ with code 0."
   (pcase-let* ((`(,_ . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "Reconnect to %s first" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (t3-shell-request env "terminal-clear"
                       `((threadId . ,(t3-shell-terminal--state-thread-id state))
                         (terminalId . ,(t3-shell-terminal--state-terminal-id state))))))
@@ -480,7 +480,7 @@ with code 0."
   (pcase-let* ((`(,buf . ,state) (t3-shell-terminal--require-bridged-buffer))
                (env (t3-shell-terminal--state-env state)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "Reconnect to %s first" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (t3-shell-terminal--start-over buf state)))
 
 (defun t3-shell-terminal--start-over (buf state)
@@ -499,7 +499,7 @@ with code 0."
                (env (t3-shell-terminal--state-env state))
                (tid (t3-shell-terminal--state-terminal-id state)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "Reconnect to %s first" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (when (yes-or-no-p "Close this terminal on the server? ")
       (t3-shell-request env "terminal-close"
                         `((threadId . ,(t3-shell-terminal--state-thread-id state))
