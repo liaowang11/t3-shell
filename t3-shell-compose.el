@@ -182,10 +182,12 @@ That is its thread, a side chat draft's parent, or its draft project."
 
 (defun t3-shell-compose-place (session)
   "What a draft of SESSION is written for.
-That is its server, its thread or draft project, and the checkout."
+That is its server, its thread or draft project, the project's folder and
+the checkout."
   (let ((env (t3-shell-session-env session)) (thread (t3-shell-session-thread session)))
     (list (t3-shell-env-url env) (t3-shell-env-id env) (t3-shell-session-env-id session)
           (t3-shell-compose--scope session) (t3-shell-session-project-id session)
+          (alist-get 'workspaceRoot (t3-shell-project env (t3-shell-session-project-id session)))
           (alist-get 'worktreePath thread) (alist-get 'branch thread))))
 
 (defun t3-shell-compose--same-text-p (a b)
@@ -206,7 +208,7 @@ That is its server, its thread or draft project, and the checkout."
 Get it before a question or a request, and call it after the answer: the
 draft may have been edited, sent or moved to another place meanwhile."
   (let ((buffer (current-buffer)) (place (t3-shell-compose-place session))
-        (text (t3-shell-prompt-text)) (files t3-shell-compose--files))
+        (text (t3-shell-prompt-text)) (files (copy-sequence t3-shell-compose--files)))
     (lambda ()
       (and (buffer-live-p buffer)
            (with-current-buffer buffer
@@ -959,6 +961,12 @@ They belong to one request then: `t3-shell-compose-settle-files' ends it."
                    :buffer-temp-dir t3-shell-compose--temp-dir)
         (t3-shell--emit "answers-picked" session)))))
 
+(defun t3-shell-compose--give-back (files draft)
+  "FILES before those of DRAFT, each file once.
+The user may have attached one again meanwhile."
+  (append files (seq-remove (lambda (file) (seq-some (lambda (back) (equal (plist-get back :path) (plist-get file :path))) files))
+                            draft)))
+
 (defun t3-shell-compose-settle-files (session composition failure)
   "End the request that took COMPOSITION's files from SESSION's draft.
 With FAILURE they go back to it, wherever it is by now."
@@ -970,16 +978,16 @@ With FAILURE they go back to it, wherever it is by now."
           (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending))))
         (cond
          ((and viewport (with-current-buffer viewport (derived-mode-p 't3-shell-viewport-compose-mode)))
-          (with-current-buffer viewport (setq t3-shell-compose--files (append files t3-shell-compose--files))))
+          (with-current-buffer viewport (setq t3-shell-compose--files (t3-shell-compose--give-back files t3-shell-compose--files))))
          ((and viewport (buffer-local-value 't3-shell-viewport--compose-snapshot viewport))
           (with-current-buffer viewport
             (setq t3-shell-viewport--compose-snapshot
                   (plist-put (copy-sequence t3-shell-viewport--compose-snapshot) :files
-                             (append files (plist-get t3-shell-viewport--compose-snapshot :files))))))
+                             (t3-shell-compose--give-back files (plist-get t3-shell-viewport--compose-snapshot :files))))))
          (t (with-current-buffer shell
               (if-let* ((editing t3-shell-compose--editing))
-                  (plist-put editing :stash-files (append files (plist-get editing :stash-files)))
-                (setq t3-shell-compose--files (append files t3-shell-compose--files)))))))
+                  (plist-put editing :stash-files (t3-shell-compose--give-back files (plist-get editing :stash-files)))
+                (setq t3-shell-compose--files (t3-shell-compose--give-back files t3-shell-compose--files)))))))
       (t3-shell--emit "answers-picked" session))))
 
 (defun t3-shell-compose--staged-choices (files)
@@ -1017,9 +1025,9 @@ A lone attachment goes without asking; with several, one choice removes all."
                              (if (assoc choice choices) (list (cdr (assoc choice choices))) (mapcar #'cdr all)))))))
       (dolist (item chosen)
         (if (memq item (mapcar #'cdr staged))
-            (progn (setq t3-shell-compose--files (delq item t3-shell-compose--files))
+            (progn (setq t3-shell-compose--files (remq item t3-shell-compose--files))
                    (t3-shell-compose--cleanup-temp-file item t3-shell-compose--files))
-          (plist-put t3-shell-compose--editing :stored (delq item (plist-get t3-shell-compose--editing :stored)))))
+          (plist-put t3-shell-compose--editing :stored (remq item (plist-get t3-shell-compose--editing :stored)))))
       (t3-shell-compose--show-files)
       (message (if (cdr chosen) "Removed %d attachments" "Removed %s")
                (if (cdr chosen) (length chosen) (car (rassq (car chosen) all)))))))

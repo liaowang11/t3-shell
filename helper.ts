@@ -484,6 +484,8 @@ interface Session {
   olderCountsDirty?: boolean;
   settledPage?: SettledPageState;
   gitWrites?: Set<string>;
+  /** Questions whose answer is on its way. */
+  answering?: Set<string>;
   /** Checkouts that change branch or thread now, and those where turns are about to start: never both. */
   readonly checkouts: { readonly changing: Set<string>; readonly starting: Map<string, number> };
   /** The last send of each thread that may compact it: the next one waits for it. */
@@ -3570,6 +3572,8 @@ async function switchThreadBranch(session: ConnectedSession, threadId: ThreadId,
   if (moves && row && threadRuntimeIsActive(shellRuntime(row))) throw new HelperError("Stop the current turn to switch worktrees.");
   still();
   if (reused) {
+    // Nothing changes in that worktree, and nothing may until the thread is there.
+    using _there = startIn(session, next ?? root);
     await updateThread(session, threadId, { branch: ref.name, worktreePath: next, expectedBranch: thread.branch });
     return { refName: ref.name, worktreePath: next };
   }
@@ -4689,7 +4693,7 @@ async function handle(method: unknown, params: Params) {
       stillThere();
       if (reused) return { refName: ref.name, worktreePath: next };
       using _here = changeCheckout(session, next ?? cwd);
-      return { refName: await switchBranch(session, next ?? cwd, refName), worktreePath: next };
+      return await gitWrite(session, next ?? cwd, async () => ({ refName: await switchBranch(session, next ?? cwd, refName), worktreePath: next }));
     }
     case "draft-create-ref": {
       const session = attached();
@@ -4698,7 +4702,7 @@ async function handle(method: unknown, params: Params) {
       const worktreePath = params.worktreePath === undefined ? undefined : stringParam(params, "worktreePath");
       const cwd = worktreePath ?? project.workspaceRoot;
       using _here = changeCheckout(session, cwd);
-      return await createBranch(session, cwd, stringParam(params, "refName"));
+      return await gitWrite(session, cwd, () => createBranch(session, cwd, stringParam(params, "refName")));
     }
     case "launch-options":
       return launchOptions(attached(), optionalProjectId(params));
@@ -5299,7 +5303,11 @@ async function handle(method: unknown, params: Params) {
       const cwd = selectedThreadWorkspace(session, threadId);
       if (cwd !== params.checkout) throw new HelperError("The checkout changed. Open this again.");
       if (method === "git-status") return checkoutStatus(session, threadId, cwd);
-      if (method === "git-action") return gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      if (method === "git-action") {
+        // A pull puts other files in the checkout; the other actions leave them, and may take minutes.
+        using _here = params.action === "pull" ? changeCheckout(session, cwd) : undefined;
+        return await gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      }
       if (method === "git-init" || method === "git-publish") {
         return gitWrite(session, cwd, () => setUpRepository(session, threadId, cwd, method === "git-init" ? "init" : "publish", params));
       }
@@ -6035,7 +6043,10 @@ async function handle(method: unknown, params: Params) {
       // Stock useComposerResume: it goes on as a new prompt would, on this branch, in the default mode, with the model it shows.
       const modelSelection = params.modelSelection == null ? projection.thread.modelSelection : decodeModelSelection(params.modelSelection);
       await adoptBranch(session, id, params, start);
-      if (projection.thread.interactionMode !== "default") await dispatch(session, threadSettingCommand(id, "interactionMode", "default"));
+      if (projection.thread.interactionMode !== "default") {
+        start.sameBranch(params.branch ?? undefined);
+        await dispatch(session, threadSettingCommand(id, "interactionMode", "default"));
+      }
       start.sameBranch(params.branch ?? undefined);
       const result = await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
         messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId, modelSelection,
@@ -6223,6 +6234,8 @@ async function handle(method: unknown, params: Params) {
       if (params.threadId !== id) throw new HelperError("The selected T3 thread changed.");
       const requestId = RuntimeRequestId.make(stringParam(params, "requestId"));
       const request = projection.runtimeRequests.find((entry) => entry.id === requestId);
+      const answering = session.answering ??= new Set();
+      if (answering.has(requestId)) throw new HelperError("Your answer to this question is still on its way to T3.");
       if (method === "dismiss-question") {
         if (request?.kind !== "user_input" || request.status !== "pending" || request.responseCapability.type !== "message") {
           throw new HelperError("This T3 question cannot be dismissed. Answer it or stop the turn if it is still live.");
@@ -6234,6 +6247,11 @@ async function handle(method: unknown, params: Params) {
       }
       const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
       if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
+      // Its files can take a while: a later answer must not overtake it.
+      answering.add(requestId);
+      using _answering = { [Symbol.dispose]() { answering.delete(requestId); } };
+      // The turn that asked has ended: this answer starts another.
+      using start = request.responseCapability.type === "message" ? startTurn(session, id) : undefined;
       const answers = new Map<string, string | string[]>();
       const typed = Object.values(params.answers ?? {}).filter((answer) => typeof answer === "string").join("\n");
       const references = await submittedThreadContext(session, typed, params.threadReferences);
@@ -6258,13 +6276,12 @@ async function handle(method: unknown, params: Params) {
         for (const [questionId, files] of filesByQuestionId) {
           attachments.set(questionId, await uploadDraftFiles(session, files));
         }
+        start?.sameBranch();
       } catch (error) {
-        const signal = rpcSignal(session);
-        await Promise.allSettled([...attachments.values()].flatMap((entries) => entries.map(({ id: attachmentId }) =>
-          Effect.runPromise(session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal }))));
+        await releaseUploads(session, [...attachments.values()].flat().map((attachment) => attachment.id));
         throw error;
       }
-      return dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
+      return await dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
         requestId, answers: Object.fromEntries(answers),
         ...(attachments.size ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
       });
