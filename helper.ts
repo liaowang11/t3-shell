@@ -52,6 +52,7 @@ import {
   AuthWebSocketTicketResult,
   type ChatAttachment,
   WorkflowRequestError,
+  PreviewStopLocalServerError,
   ChatFileAttachment,
   ChatImageAttachment,
   ClientServerSettingsPatch,
@@ -465,6 +466,7 @@ interface Session {
   gitWrites?: Set<string>;
   watchingClones?: boolean;
   serverBrowser?: boolean;
+  localServerStop?: boolean;
   workspaceMoves?: boolean;
   projectFromScratch?: boolean;
   cloneFrame?: object;
@@ -863,6 +865,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.threadAutoSettleOptOut = descriptor.capabilities.threadAutoSettleOptOut === true;
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.serverBrowser = descriptor.capabilities.serverBrowser === true;
+  session.localServerStop = descriptor.capabilities.localServerStop === true;
   session.workspaceMoves = descriptor.capabilities.threadWorkspaceMoves === true;
   session.projectFromScratch = descriptor.capabilities.threadProjectFromScratch === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
@@ -3713,11 +3716,11 @@ async function handle(method: unknown, params: Params) {
     case "previews": {
       const session = attached();
       const projectId = optionalProjectId(params);
-      const choices = new Map<string, string>();
+      const choices = new Map<string, { name: string; pid?: number; port?: number }>();
       if (projectId) {
         const { settings } = await readServerConfig(session);
         for (const script of resolveProjectScripts(settings, requireProject(session, projectId))) {
-          if (script.previewUrl) choices.set(script.previewUrl, script.name);
+          if (script.previewUrl) choices.set(script.previewUrl, { name: script.name });
         }
       }
       const snapshot = await runRpc(session, session.client[WS_METHODS.subscribeDiscoveredLocalServers]({}).pipe(Stream.runHead),
@@ -3725,9 +3728,20 @@ async function handle(method: unknown, params: Params) {
       for (const server of Option.getOrUndefined(snapshot)?.servers ?? []) {
         const owner = server.agent?.threadId ?? server.terminal?.threadId;
         if (owner && owner !== params.threadId) continue;
-        if (!choices.has(server.url)) choices.set(server.url, server.processName ?? "Local server");
+        choices.set(server.url, { name: choices.get(server.url)?.name ?? server.processName ?? "Local server",
+          // Only what this thread started is this thread's to stop.
+          ...(owner && server.pid !== null && session.localServerStop ? { pid: server.pid, port: server.port } : {}) });
       }
-      return Array.from(choices, ([url, name]) => ({ url, name }));
+      return Array.from(choices, ([url, choice]) => ({ url, ...choice }));
+    }
+    case "preview-stop": {
+      const session = attached();
+      await runRpc(session, session.client[WS_METHODS.previewStopLocalServer]({ pid: numberParam(params, "pid"), port: numberParam(params, "port") }))
+        .catch((error: unknown) => {
+          throw new HelperError(error instanceof PreviewStopLocalServerError ? error.message
+            : "T3 could not stop this server. Check terminal:operate access.");
+        });
+      return null;
     }
     case "browser-tabs":
       return browserTabs(attached(), ThreadId.make(stringParam(params, "threadId")));

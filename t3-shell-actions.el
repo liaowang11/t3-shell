@@ -27,6 +27,7 @@
 (autoload 't3-shell-terminal-restart "t3-shell-terminal" nil t)
 (autoload 't3-shell-terminal-close "t3-shell-terminal" nil t)
 (autoload 't3-shell-browser "t3-shell-tools" nil t)
+(autoload 't3-shell-stop-dev-server "t3-shell-tools" nil t)
 (autoload 't3-shell-find-file "t3-shell-files" nil t)
 (autoload 't3-shell-search-files "t3-shell-files" nil t)
 (autoload 't3-shell-browser-watch "t3-shell-browser-watch" nil t)
@@ -280,7 +281,7 @@ Commands at point are offered in the shell and on a view page."
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-remote-file-edit t3-shell-remote-file-finish t3-shell-remote-file-comment t3-shell-remote-file-download
      t3-shell-remote-file-refresh t3-shell-remote-file-preview t3-shell-remote-file-copy-location
-     t3-shell-find-file t3-shell-search-files t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
+     t3-shell-find-file t3-shell-search-files t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-stop-dev-server t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
      t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
@@ -420,6 +421,7 @@ identifies the targets.
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s))
      '(("Watch the agent's browser tab" t3-shell-browser-watch)
+       ("Stop a development server" t3-shell-stop-dev-server)
        ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
