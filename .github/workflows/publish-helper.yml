@@ -12,6 +12,7 @@ on:
       - "thread-history.ts"
       - "thread-notices.ts"
       - "inbox-order.ts"
+      - "model-preferences.ts"
       - "prompt-links.ts"
       - "source-aliases.mjs"
       - "terminal-attach.ts"

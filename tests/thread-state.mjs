@@ -1,6 +1,6 @@
 // What the helper says of a thread beside its transcript, and the commands behind it.
 import assert from "node:assert/strict";
-import { TOKEN, startHelper, startServer, thread, threadProjection } from "./fixture-server.mjs";
+import { TOKEN, serverConfig, startHelper, startServer, thread, threadProjection } from "./fixture-server.mjs";
 
 const AT = "2026-12-08T01:00:00.000Z";
 const provider = (fields = {}) => ({ id: "p1", driver: "codex", providerInstanceId: "codex", providerSessionId: "s1", appThreadId: "a",
@@ -103,3 +103,53 @@ await scenario("A queued prompt moves before another or to the end.", {
   assert.match((await move("r2", "r1")).error, /queue changed/);
   assert.equal(commands.length, 2);
 });
+
+{
+  const model = (slug, fields = {}) => ({ slug, name: slug.toUpperCase(), isCustom: false, capabilities: null, ...fields });
+  const catalog = (instanceId, models) => ({ instanceId, driver: instanceId, displayName: instanceId, enabled: true, installed: true,
+    version: null, status: "ready", auth: { status: "authenticated" }, checkedAt: AT, models, slashCommands: [], skills: [] });
+  const providers = [
+    catalog("codex", [model("g1", { isDefault: true }), model("g2"), model("g3"), model("g4", { isLegacy: true }), model("own", { isCustom: true })]),
+    catalog("claudeAgent", [model("c1"), model("c2", { aliases: ["best"] })]),
+  ];
+  const settings = { favorites: [{ provider: "claudeAgent", model: "best" }, { provider: "codex", model: "gone" }],
+    providerModelPreferences: { codex: { hiddenModels: ["g2", "own"], modelOrder: ["g3"] } } };
+  const permissions = ["settings:write"];
+  const updates = [];
+  const server = await startServer({ settings, providers, permissions, rpc(frame, send, reply) {
+    if (frame.tag !== "server.updateSettings") return false;
+    updates.push(frame.payload);
+    reply({ ...serverConfig.settings, ...settings });
+    return true;
+  } });
+  const helper = startHelper();
+  try {
+    assert.equal((await helper.request("connect", { url: server.origin, token: TOKEN })).error, undefined);
+    const { result, error } = await helper.request("launch-options");
+    assert.equal(error, undefined);
+    // The catalog keeps its order: the first model stands in for one that is gone.
+    assert.deepEqual(result.models.map(({ model }) => model), ["g1", "g2", "g3", "g4", "own", "c1", "c2"]);
+    const picked = (models) => models.toSorted((a, b) => a.rank - b.rank)
+      .map(({ model, favorite, hidden }) => model + (favorite ? "*" : "") + (hidden ? "-" : ""));
+    assert.deepEqual(picked(result.models), ["c2*", "g3", "g1", "g2-", "g4-", "own", "c1"]);
+    const shown = (await helper.request("preferences")).result.providers;
+    assert.deepEqual(picked(shown.flatMap(({ models }) => models)), ["c2*", "g3", "g1", "g2-", "g4-", "own", "c1"]);
+    console.log("Models carry T3's favorites, hidden ones and order.");
+
+    const favorite = (instanceId, slug, on) => helper.request("model-favorite", { instanceId, model: slug, favorite: on });
+    assert.equal((await favorite("codex", "g1", true)).error, undefined);
+    assert.equal((await favorite("claudeAgent", "c2", false)).error, undefined);
+    assert.deepEqual(updates, [{ patch: { setModelFavorites: [{ provider: "codex", model: "g1", favorite: true }] } },
+      { patch: { setModelFavorites: ["c2", "best"].map((slug) => ({ provider: "claudeAgent", model: slug, favorite: false })) } }]);
+    permissions.length = 0;
+    assert.match((await favorite("codex", "g1", true)).error, /permission/);
+    assert.equal(updates.length, 2);
+    const mark = helper.events.length;
+    server.config({ version: 1, type: "settingsUpdated", payload: { settings: {} } });
+    await helper.event((event) => event.event === "settings-changed", mark);
+    console.log("A model becomes a favorite or stops being one.");
+  } finally {
+    helper.stop();
+    await server.stop();
+  }
+}

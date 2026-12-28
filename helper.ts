@@ -2,6 +2,7 @@ import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
+import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
@@ -136,6 +137,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
+import { modelFavoriteChanges, resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import { resolveNewThreadEnvMode, resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
@@ -1036,6 +1038,8 @@ function runSocket(session: Session, url: string) {
         } else if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
           session.projectConfig = undefined;
           rowsChanged(session);
+          // The model pickers follow the favorites and hidden models of the settings.
+          if (active === session) emit({ event: "settings-changed" });
           // The event carries no settings.  The read is shared with the next one for the projects.
           if (session.details.size) void readProjectConfig(session).catch(() => {});
         } else if (event.type === "discoveryUpdated") session.projectConfig = undefined;
@@ -1799,6 +1803,7 @@ async function launchOptions(
   const { settings } = projectSettings;
   const catalog = config.providers.filter((provider) => provider.enabled &&
     resolveProjectProviderInstanceEnabled(config.settings, id ?? null, provider.instanceId));
+  const places = modelPlaces(config.settings, catalog as readonly ServerProvider[]);
   const models = catalog.flatMap((provider) => provider.models.map((model) => ({
     instanceId: provider.instanceId,
     model: model.slug,
@@ -1814,6 +1819,7 @@ async function launchOptions(
     driver: provider.driver,
     supportedRuntimeModes: provider.supportedRuntimeModes?.filter(Schema.is(RuntimeMode)),
     showInteractionModeToggle: provider.showInteractionModeToggle,
+    ...places.get(model),
   })));
   const current = session.focus === undefined ? undefined : session.details.get(session.focus)?.projection?.thread;
   const carried = current?.modelSelection;
@@ -3222,13 +3228,14 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const config = await readServerConfig(session);
       const settings = preferenceRows(config, session.threadGroups === true);
+      const places = modelPlaces(config.settings, config.providers as readonly ServerProvider[]);
       if (method === "preferences") return {
         settings,
         providers: config.providers.map(provider => ({
           instanceId: provider.instanceId, displayName: provider.displayName, enabled: provider.enabled,
           installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status,
           revision: providerRevision(provider),
-          models: provider.models.map(model => ({ name: model.name, model: model.slug })),
+          models: provider.models.map(model => ({ name: model.name, model: model.slug, ...places.get(model) })),
           mcpFailures: mcpFailures(provider, config.settings),
           canSignIn: provider.enabled && provider.installed && provider.setup?.canAuthenticate === true,
           canSignOut: provider.auth.status === "authenticated" && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true,
@@ -3278,6 +3285,22 @@ async function handle(method: unknown, params: Params) {
         }
         await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }), failure);
       }
+      return null;
+    }
+    case "model-favorite": {
+      const session = attached();
+      const { providers, settings } = await readServerConfig(session);
+      const provider = providers.find(({ instanceId }) => instanceId === params.instanceId);
+      const model = provider?.models.find(({ slug }) => slug === params.model);
+      if (!provider || !model) throw new HelperError("T3 no longer lists this model.");
+      const patch = { setModelFavorites: modelFavoriteChanges(providers as readonly ServerProvider[], resolveModelPreferences(settings).favorites,
+        { provider: provider.instanceId, model: model.slug }, params.favorite === true) };
+      const auth = await readAuthSession(session);
+      if (!auth || requiredScopesForServerSettingsPatch(patch).some((scope) => !sessionGrantsScope(auth, scope))) {
+        throw new HelperError("This session lacks permission to change favorite models.");
+      }
+      await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }),
+        "T3 did not confirm the change. Check the model list before retrying.");
       return null;
     }
     case "provider-auth": return providerAuth(attached(), params);

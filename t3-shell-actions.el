@@ -125,7 +125,8 @@ Effort and options are checked only against launch options already cached."
                            (with-current-buffer shell
                              (and t3-shell--launch-options
                                   (list (cdr (t3-shell--descriptors t3-shell--launch-options))))))))
-    (append '(("Change model" t3-shell-set-model))
+    (append '(("Change model" t3-shell-set-model)
+              ("Add or remove a favorite model" t3-shell-toggle-favorite-model))
             (when (or (null descriptors) (seq-find #'t3-shell--reasoning-descriptor-p (car descriptors)))
               '(("Change reasoning effort" t3-shell-set-effort)))
             (when (or (null descriptors) (car descriptors))
@@ -242,7 +243,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-sidebar-group-menu)
     ("Marked threads")
     ("Project and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
-     t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
+     t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
