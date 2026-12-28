@@ -17,6 +17,8 @@
 (autoload 't3-shell-git "t3-shell-git" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
+(autoload 't3-shell-pull-request-choices "t3-shell-pull-request")
+(autoload 't3-shell-thread-pull-requests "t3-shell-pull-request" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
@@ -89,6 +91,8 @@ Its shell must be open: that is where the thread's commands run."
                         (t3-shell-projects--members))))
          ((bound-and-true-p t3-shell-terminal--state)
           (list t3-shell-terminal--state))
+         ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
+          (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
                       (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))
@@ -270,10 +274,15 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
+    ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-pull-diff-remove-comment t3-shell-forge-reply t3-shell-forge-resolve
+     t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
+     t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
+     t3-shell-pull-request-set-labels)
     ("Project and model" t3-shell-set-destination t3-shell-turn-into-project t3-shell-set-checkout t3-shell-set-model
      t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
-     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-new-on-branch t3-shell-new-thread
+     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
+     t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
      t3-shell-export-plan)
@@ -411,7 +420,8 @@ identifies the targets.
              ("Open terminal in checkout" t3-shell-terminal)
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s))
-     '(("Watch the agent's browser tab" t3-shell-browser-watch)))
+     '(("Watch the agent's browser tab" t3-shell-browser-watch)
+       ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
    (when-let* ((limit (and s (t3-shell-limit--state s))) ((plist-get limit :schedule)))
@@ -461,6 +471,7 @@ identifies the targets.
                  ("Show or hide tool calls" t3-shell-set-tool-visibility)))
              '(("Return to this thread's shell" t3-shell-viewport-toggle)
                ("Show available keys" t3-shell-viewport-help))))
+    ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode) (t3-shell-pull-request-choices))
     ((t3-shell-actions--project-row-p)
      '(("Browse threads in this project" t3-shell-projects-open)
        ("New draft in this project" t3-shell-projects-new-thread)

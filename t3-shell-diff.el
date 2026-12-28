@@ -31,7 +31,9 @@
 (defvar-local t3-shell-diff--context nil
   "Plist of what this buffer shows: :key, :session, :source thread and :read.
 :folder is the checkout's own folder when it is not its repository's root.
-:generation counts its reads.")
+:generation counts its reads.  :mode is the buffer's mode, if not
+`t3-shell-diff-mode', :shown a function to call after each read, and
+:start one that returns where to begin, or nil.")
 (put 't3-shell-diff--context 'permanent-local t)
 
 ;;;; Files and lines
@@ -109,6 +111,27 @@ on the side that lacks the line, the number of the line that follows."
               (?- (cl-incf old)) (?+ (cl-incf new)) (?\\) (_ (cl-incf old) (cl-incf new)))
             (forward-line 1))
           (list (or (char-after) ?\s) old new))))))
+
+(defun t3-shell-diff-find-line (path side number)
+  "The position of line NUMBER of PATH in this diff, or nil.
+SIDE is `new' for the changed file or `old' for the one before."
+  (when-let* ((start (cdr (assoc path t3-shell-diff-files)))
+              (end (or (next-single-property-change start 't3-shell-diff-path) (point-max))))
+    (save-excursion
+      (goto-char start)
+      (let (old new found)
+        (while (and (not found) (< (point) end))
+          (if (looking-at "@@ -\\([0-9]+\\)\\(?:,[0-9]+\\)? [+]\\([0-9]+\\)")
+              (setq old (string-to-number (match-string 1)) new (string-to-number (match-string 2)))
+            (when old
+              (let ((kind (char-after)))
+                (unless (eq kind ?\\)
+                  (when (if (eq side 'old) (and (/= kind ?+) (= old number)) (and (/= kind ?-) (= new number)))
+                    (setq found (point)))
+                  (unless (eq kind ?+) (cl-incf old))
+                  (unless (eq kind ?-) (cl-incf new))))))
+          (forward-line 1))
+        found))))
 
 (defun t3-shell-diff-goto-file (path)
   "Move to PATH's section of this diff."
@@ -246,34 +269,43 @@ so several comments can go to the agent as one message."
 
 ;;;; Buffers
 
-(defun t3-shell-diff-open (key name session source read &optional callback path)
+(defun t3-shell-diff-open (key name session source read &optional callback path &rest more)
   "Show the diff KEY in the buffer already used for it, or in a new one.
 NAME names a new buffer.  SESSION owns the comments made in it, and SOURCE is
 the thread whose files it changes.  READ is called with a function that
-takes the diff text, a header, an error message and the checkout's folder in
-its repository.  When CALLBACK is given, call it with the buffer and an error
-message instead of showing the buffer.  Start at PATH's changes, if given."
+takes the diff text, a header, an error message, the checkout's folder in
+its repository and what to keep as :result.  When CALLBACK is given, call it
+with the buffer and an error message instead of showing the buffer.  Start at
+PATH's changes, if given.
+MORE is added to `t3-shell-diff--context'."
   (let ((buffer (or (seq-find (lambda (b) (equal key (plist-get (buffer-local-value 't3-shell-diff--context b) :key)))
                               (buffer-list))
                     (generate-new-buffer name))))
     (with-current-buffer buffer
-      (unless (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff-mode))
       (setq t3-shell-diff--context
-            (list :key key :session session :source source :read read
-                  :generation (or (plist-get t3-shell-diff--context :generation) 0)))
+            `(:key ,key :session ,session :source ,source :read ,read
+              :generation ,(or (plist-get t3-shell-diff--context :generation) 0) ,@more))
+      (unless (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff--start-mode))
       (unless header-line-format (setq header-line-format " Loading…")))
     ;; Now, not when the reply arrives: by then the user may be elsewhere.
     (unless callback (pop-to-buffer buffer))
     (with-current-buffer buffer
       (t3-shell-diff--read (lambda (failure)
                              (when (and path (not failure))
-                               (when-let* ((start (cdr (assoc path t3-shell-diff-files))))
+                               (when-let* ((start (or (when-let* ((start (plist-get more :start))) (funcall start))
+                                                      (cdr (assoc path t3-shell-diff-files)))))
                                  (goto-char start)
                                  (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window start))))
+                             (when (and failure (not callback) (= (point-min) (point-max)))
+                               (message "T3: %s" failure))
                              (when callback
                                (when (and failure (= (point-min) (point-max))) (kill-buffer buffer))
                                (funcall callback (and (not failure) buffer) failure)))))
     buffer))
+
+(defun t3-shell-diff--start-mode ()
+  "Turn on the mode of this diff."
+  (funcall (or (plist-get t3-shell-diff--context :mode) #'t3-shell-diff-mode)))
 
 (defun t3-shell-diff--read (&optional done)
   "Read this diff again, then call DONE with nil or an error message."
@@ -282,7 +314,7 @@ message instead of showing the buffer.  Start at PATH's changes, if given."
     (setq mode-line-process " Loading…")
     (force-mode-line-update)
     (funcall (plist-get t3-shell-diff--context :read)
-             (lambda (text header failure &optional folder)
+             (lambda (text header failure &optional folder result)
                (when (and (buffer-live-p buffer)
                           (= generation (plist-get (buffer-local-value 't3-shell-diff--context buffer) :generation)))
                  (with-current-buffer buffer
@@ -291,6 +323,7 @@ message instead of showing the buffer.  Start at PATH's changes, if given."
                               (when (equal header-line-format " Loading…") (setq header-line-format " Not loaded"))
                               (unless (and done (= (point-min) (point-max))) (message "T3: %s" failure)))
                      (setf (plist-get t3-shell-diff--context :folder) folder)
+                     (when result (setf (plist-get t3-shell-diff--context :result) result))
                      (t3-shell-diff--show text header))
                    (when done (funcall done failure))))))))
 
@@ -299,7 +332,7 @@ message instead of showing the buffer.  Start at PATH's changes, if given."
   (t3-shell-redraw (lambda () (get-text-property (point) 't3-shell-diff-path))
     ;; diff-mode would mend hunk headers on each change; it starts anew below.
     (let ((inhibit-read-only t) (inhibit-modification-hooks t)) (erase-buffer) (insert text))
-    (t3-shell-diff-mode)
+    (t3-shell-diff--start-mode)
     (setq header-line-format
           (concat " " (string-replace "%" "%%" (string-replace "\n" " · " header)) "   "
                   (substitute-command-keys
@@ -307,7 +340,8 @@ message instead of showing the buffer.  Start at PATH's changes, if given."
 \\[t3-shell-diff-goto-file] file  ")
                   (if (bound-and-true-p evil-local-mode) "g r" "g") " refresh")
           buffer-undo-list nil)
-    (set-buffer-modified-p nil)))
+    (set-buffer-modified-p nil))
+  (when-let* ((shown (plist-get t3-shell-diff--context :shown))) (funcall shown)))
 
 (defun t3-shell-diff--revert (&rest _)
   "Read this diff again, for `revert-buffer'."

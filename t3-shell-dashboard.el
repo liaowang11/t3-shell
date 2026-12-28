@@ -75,7 +75,7 @@
 (defun t3-shell-dashboard-next-row (&optional n)
   "Move to the start of the next row.
 With a prefix argument N, move N rows; a negative N moves back."
-  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode))
+  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode t3-shell-forge-detail-mode))
   (interactive "p")
   (unless t3-shell-dashboard-row-property (user-error "This view has no rows"))
   (let ((n (or n 1)) (starts (t3-shell-dashboard--row-starts)))
@@ -93,7 +93,7 @@ With a prefix argument N, move N rows; a negative N moves back."
 (defun t3-shell-dashboard-previous-row (&optional n)
   "Move to the start of the previous row.
 With a prefix argument N, move N rows back."
-  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode))
+  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode t3-shell-forge-detail-mode))
   (interactive "p")
   (t3-shell-dashboard-next-row (- (or n 1))))
 
@@ -142,6 +142,8 @@ yet, start on the first one."
 
 (defvar-local t3-shell-dashboard--save nil)
 (defvar-local t3-shell-dashboard--saving nil)
+(defvar-local t3-shell-dashboard--may-be-empty nil
+  "Non-nil when this editor's text can be sent empty.")
 
 (defun t3-shell-dashboard--confirm-discard ()
   "Non-nil when this editor has no unsent edits or the user gives them up."
@@ -181,16 +183,21 @@ yet, start on the first one."
 \\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] sends it and \
 \\[t3-shell-dashboard-cancel] discards it.  The text stays until the server accepts it.")
 
-(defun t3-shell-dashboard-compose (env title verb submit)
+(defun t3-shell-dashboard-compose (env title verb submit &optional text may-be-empty)
   "Write TITLE for ENV in a buffer; a draft already started for it is kept.
 VERB names what sending does.  Sending calls SUBMIT there with the text
 and a function to call with nil once accepted, or with an error message.
-A signal from SUBMIT leaves the text as it was.  Return the buffer."
+A signal from SUBMIT leaves the text as it was.  Start from TEXT, if given.
+With MAY-BE-EMPTY, there need not be any text.  Return the buffer."
   (let ((buffer (get-buffer-create (t3-shell-dashboard--buffer-name env title))))
     (with-current-buffer buffer
       (unless (derived-mode-p 't3-shell-dashboard-compose-mode) (t3-shell-dashboard-compose-mode))
       (t3-shell-dashboard--editor env title submit)
-      (setq header-line-format
+      (when (and text (= (buffer-size) 0))
+        (insert text)
+        (set-buffer-modified-p nil))
+      (setq t3-shell-dashboard--may-be-empty may-be-empty
+            header-line-format
             (list (concat (format " %s   " (string-replace "%" "%%" title))
                           (substitute-command-keys
                            (format "\\<t3-shell-dashboard-compose-mode-map>\\[t3-shell-dashboard-send] %s   \
@@ -205,7 +212,7 @@ A signal from SUBMIT leaves the text as it was.  Return the buffer."
   (when t3-shell-dashboard--saving (user-error "Already sending"))
   (let ((text (string-trim (buffer-substring-no-properties (point-min) (point-max)) "\\(?:[ \t]*\n\\)+"))
         (buffer (current-buffer)) sent)
-    (when (string-blank-p text) (user-error "Write something first"))
+    (when (and (string-blank-p text) (not t3-shell-dashboard--may-be-empty)) (user-error "Write something first"))
     (t3-shell-dashboard-host)
     (setq t3-shell-dashboard--saving t buffer-read-only t mode-line-process " Sending…")
     (unwind-protect

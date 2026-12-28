@@ -1,5 +1,6 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
+import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
@@ -104,8 +105,8 @@ import {
   type ScheduledTask,
   PullRequestListInput,
   PullRequestRef,
-  PullRequestActionInput,
-  PullRequestCommentInput,
+ 
+  PullRequestCommentInput, ThreadPullRequestKey,
   IssueListInput,
   IssueRef,
   IssueCommentsPageInput,
@@ -361,7 +362,7 @@ const makeClient = RpcClient.make(WsRpcGroup
     refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
     updateSettingsRpc.setSuccess(ServerSettings.mapFields(({ projectSettingsOverrides }) => ({ projectSettingsOverrides }))),
   ));
-type Client = Effect.Success<typeof makeClient>;
+export type Client = Effect.Success<typeof makeClient>;
 const Request = Schema.Struct({
   id: Schema.Int,
   method: Schema.optionalKey(Schema.Unknown),
@@ -445,6 +446,7 @@ interface Session {
   freshContext?: boolean;
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
+  threadPullRequestWatch?: boolean;
   issues?: boolean;
   scheduling?: { once: boolean; modes: boolean; gate: boolean };
   threadGroups?: boolean;
@@ -559,7 +561,8 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
 function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
-      serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch } };
+      serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch,
+      threadPullRequestWatch: session.threadPullRequestWatch } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -858,6 +861,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.workspaceMoves = descriptor.capabilities.threadWorkspaceMoves === true;
   session.projectFromScratch = descriptor.capabilities.threadProjectFromScratch === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
+  session.threadPullRequestWatch = descriptor.capabilities.threadPullRequestWatch === true;
   session.issues = descriptor.capabilities.issues === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
     modes: descriptor.capabilities.scheduledTaskThreadModes === true,
@@ -2443,9 +2447,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
     !("type" in workspaceStrategy) || workspaceStrategy.type !== "root")) {
     throw new HelperError("Only a Git project can use worktrees.");
   }
-  const checkout = typeof params.pullRequestUrl === "string"
-    ? parseNewThreadLink(new URLSearchParams({ pr: params.pullRequestUrl }).toString()) : null;
-  const pullRequest = checkout?.ok && checkout.value.kind === "pull-request" ? checkout.value.pullRequest : null;
+  const pullRequest = typeof params.pullRequestUrl === "string" ? pullRequestLink(params.pullRequestUrl) : null;
   let input: OrchestrationV2ThreadLaunchInput;
   try {
     input = decodeLaunch({
@@ -2488,13 +2490,9 @@ async function launchThread(session: ConnectedSession, params: Params) {
       : "T3 could not confirm thread creation. Refresh the thread list before retrying.")))).catch((error) => {
       throw new HelperError(message(error, "T3 did not acknowledge thread creation. Refresh the thread list before retrying."));
     });
-  if (pullRequest !== null && input.workspaceStrategy.type === "existing_worktree") {
+  if (pullRequest !== null) {
     try {
-      await dispatch(session, {
-        type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId,
-        host: "github.com", repository: repositoryPath(pullRequestRepository(pullRequest)), number: pullRequest.number,
-        url: promptLinkPullRequestUrl(pullRequest), source: "manual",
-      });
+      await dispatch(session, { type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId, ...pullRequest });
     } catch {
       return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the pull-request link." };
     }
@@ -3504,6 +3502,15 @@ function scheduledView(task: ScheduledTask) {
     threadId: task.threadId, edit: JSON.stringify(editable) };
 }
 
+function pullRequestAccess(session: ConnectedSession) {
+  if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
+  return { client: session.client,
+    run: <A, E>(request: Effect.Effect<A, E>, timeout?: number) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
+    // A large diff takes longer than a request that is only acknowledged.
+    fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }),
+    folder: (cwd: string) => folderInRepository(session, cwd), error: (text: string) => new HelperError(text) };
+}
+
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect": {
@@ -3840,10 +3847,26 @@ async function handle(method: unknown, params: Params) {
       }
       return null;
     }
+    case "thread-pr-link":
+    case "thread-pr-unlink":
+    case "thread-pr-watch": {
+      const session = attached();
+      const target = { commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(stringParam(params, "threadId")) };
+      if (method === "thread-pr-link") {
+        const projectId = session.details.get(target.threadId)?.projection?.thread.projectId ?? session.rows.get(target.threadId)?.row.projectId;
+        const resolved = resolvePullRequestLink(stringParam(params, "reference"),
+          projectId == null ? null : session.projects.get(projectId)?.repositoryIdentity);
+        if ("error" in resolved) throw new HelperError(resolved.error);
+        return dispatch(session, { ...target, type: "thread.pull-request.link", ...resolved.link });
+      }
+      const key = Schema.decodeUnknownSync(ThreadPullRequestKey)(params);
+      if (method === "thread-pr-unlink") return dispatch(session, { ...target, type: "thread.pull-request.unlink", ...key });
+      if (!session.threadPullRequestWatch) throw new HelperError("This T3 server cannot watch pull requests.");
+      return dispatch(session, { ...target, type: "thread.pull-request.watch", ...key, watching: params.watching === true });
+    }
     case "pr-list":
     case "pr-detail":
-    case "pr-comment":
-    case "pr-action": {
+    case "pr-comment": {
       const session = attached();
       if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
       if (method === "pr-list") {
@@ -3854,22 +3877,11 @@ async function handle(method: unknown, params: Params) {
       if (method === "pr-detail") {
         const detail = await runRpc(session, session.client[WS_METHODS.pullRequestsDetail](ref), "Could not read this pull request.");
         const activity = await runRpc(session, session.client[WS_METHODS.pullRequestsActivity](ref)).catch(() => null);
-        return { ...detail, comments: activity?.comments, commentsUnavailable: !activity,
-          commentsTruncated: activity?.commentsTruncated, reviewThreads: activity?.reviewThreads };
+        return pullRequestPage(detail, activity);
       }
-      if (method === "pr-comment") {
-        const input = Schema.decodeUnknownSync(PullRequestCommentInput)({ ...ref, body: stringParam(params, "body") });
-        await runRpc(session, session.client[WS_METHODS.pullRequestsComment](input),
-          "Comment not acknowledged. Refresh before trying again.");
-      } else {
-        const action = stringParam(params, "action");
-        if (!["merge", "ready", "draft", "close", "reopen"].includes(action)) throw new HelperError("Unknown pull request action.");
-        if (action === "merge" && !params.expectedHeadSha) throw new HelperError("Refresh to review the current head before merging.");
-        const input = Schema.decodeUnknownSync(PullRequestActionInput)({ ...ref, action,
-          ...(action === "merge" ? { mergeMethod: stringParam(params, "mergeMethod"), expectedHeadSha: params.expectedHeadSha } : {}) });
-        await runRpc(session, session.client[WS_METHODS.pullRequestsRunAction](input),
-          "Pull request change not acknowledged. Refresh to check permissions, state and head.");
-      }
+      const input = Schema.decodeUnknownSync(PullRequestCommentInput)({ ...ref, body: stringParam(params, "body") });
+      await runRpc(session, session.client[WS_METHODS.pullRequestsComment](input),
+        "Comment not acknowledged. Refresh before trying again.");
       return null;
     }
     case "usage": {
@@ -5834,6 +5846,7 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
       throw new HelperError("Unknown helper method.");
   }
 }

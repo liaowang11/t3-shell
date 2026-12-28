@@ -212,3 +212,12 @@ Requests are held in `requests' as (METHOD PARAMS CALLBACK), newest first."
 
 (provide 't3-shell-diff-unit)
 ;;; t3-shell-diff-unit.el ends here
+
+(ert-deftest t3-shell-diff-unit-first-read-says-why-it-failed ()
+  (let (buffer said)
+    (unwind-protect
+        (cl-letf (((symbol-function 'message) (lambda (format &rest args) (push (apply #'format format args) said))))
+          (save-window-excursion
+            (setq buffer (t3-shell-diff-open 'unreadable "*unreadable*" nil nil (lambda (show) (funcall show nil nil "It is too large.")))))
+          (should (equal '("T3: It is too large.") said)))
+      (when buffer (kill-buffer buffer)))))

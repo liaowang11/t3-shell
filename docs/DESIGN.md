@@ -20,6 +20,7 @@ Package prefix: `t3-shell` (mirrors `agent-shell`).
 | Shell | `t3-shell.el`, `t3-shell-ui.el`, `t3-shell-markdown.el`, `t3-shell-figures.el` | The session buffer, fragments, rendering, inline images and Mermaid diagrams, input, pickers, completion, attachments. |
 | Projects | `t3-shell-projects.el`, `t3-shell-acp.el` | Project index and management (add, clone, hosted clone, settings, groups, order), Claude/Codex session import, ACP registry sessions. |
 | Command output | `t3-shell-output.el` | Live output of a command (stock's output panel). |
+| Pull requests | `t3-shell-pull-request.el`, `pull-requests.ts` | Review, change and work on a pull request, from the page `t3-shell-forge.el` shows. |
 | Browser tab | `t3-shell-browser-watch.el`, `browser-watch.ts` | A live, read-only picture of an agent's browser tab. |
 | Viewport | `t3-shell-viewport.el`, `t3-shell-markdown-preview.el` | View/compose pages, one per interaction; the Markdown of a draft, drawn as it is typed. |
 | Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-agent.el`, `t3-shell-sending.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, the agent's goal and stopped turn, prompts on their way, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
