@@ -1640,6 +1640,13 @@ T3 undoes a server's latest actions of one kind together."
               ((not (seq-some #'t3-shell-sidebar--undo-problem latest))))
     (cons (cadr (car latest)) (mapcar #'cdddr latest))))
 
+(defun t3-shell-sidebar--undo-push (action generation entry)
+  "Note that ACTION on ENTRY, sent on connection GENERATION, can be undone.
+What T3 forgot before then no longer matters."
+  (setq t3-shell-sidebar--undos
+        (cons `(,(float-time) ,action ,generation . ,entry)
+              (seq-remove #'t3-shell-sidebar--undo-problem t3-shell-sidebar--undos))))
+
 (defun t3-shell-sidebar--undo-key ()
   "The key that undoes in the buffer the selected window shows."
   (with-current-buffer (window-buffer (selected-window))
@@ -1789,7 +1796,7 @@ A window that shows a thread put away goes on to the next one."
            (if failure (progn (push failure failures) (t3-shell-release-unread kept))
              (push entry done)
              (when (assoc action t3-shell-sidebar--undoable)
-               (push `(,(float-time) ,action ,generation . ,entry) t3-shell-sidebar--undos)))
+               (t3-shell-sidebar--undo-push action generation entry)))
            (when (zerop (cl-decf left))
              (when (and (buffer-live-p buffer) (not row-menu))
                (with-current-buffer buffer (t3-shell-sidebar--drop-marks (append done already))))
@@ -2027,15 +2034,14 @@ five seconds."
 (defun t3-shell-sidebar--undo ()
   "Undo the latest thread action, in any buffer.
 When that is no longer possible say why, and leave the action before alone."
-  (pcase-let* ((latest (or (t3-shell-sidebar--undo-latest)
-                           (user-error "Nothing to undo; T3 undoes for %d seconds" t3-shell-sidebar--undo-seconds)))
-               (problem (seq-some #'t3-shell-sidebar--undo-problem latest))
-               (`(,action . ,entries) (or (t3-shell-sidebar--undo-run)
-                                          (user-error "Cannot undo %s %s: %s"
-                                                      (cdr (assoc (cadr (car latest)) t3-shell-sidebar--undoable))
-                                                      (t3-shell-sidebar--name-entries (mapcar #'cdddr latest)) problem)))
-               (envs (delete-dups (mapcar #'car entries)))
-               (left (length envs)) (count 0) (undone 0) (actions nil) (failures nil))
+  (let* ((latest (or (t3-shell-sidebar--undo-latest)
+                     (user-error "Nothing to undo; T3 undoes for %d seconds" t3-shell-sidebar--undo-seconds)))
+         (action (cadr (car latest))) (entries (mapcar #'cdddr latest))
+         (_ (when-let* ((problem (seq-some #'t3-shell-sidebar--undo-problem latest)))
+              (user-error "Cannot undo %s %s: %s" (cdr (assoc action t3-shell-sidebar--undoable))
+                          (t3-shell-sidebar--name-entries entries) problem)))
+         (envs (delete-dups (mapcar #'car entries)))
+         (left (length envs)) (count 0) (undone 0) (actions nil) (failures nil))
     ;; Claim them, as T3 does, so a second undo reaches the action before.
     (setq t3-shell-sidebar--undos
           (seq-remove (lambda (undo) (memq (cdddr undo) entries)) t3-shell-sidebar--undos))

@@ -1253,8 +1253,8 @@ A launched thread that never ran shows its shelf, as stock does."
       (and (buffer-live-p shell) shell))))
 
 (defvar t3-shell--kept-unread nil
-  "The shown thread you marked unread, until you leave it: a list of its shell.
-Each mark has a list of its own.")
+  "The shown thread you marked unread, until you leave it: (SHELL MARKS).
+MARKS counts those T3 has not refused.  Each visit has a list of its own.")
 
 (defun t3-shell-keep-unread (env thread-id)
   "Leave THREAD-ID of ENV, being marked unread, unread while you still look at it.
@@ -1264,11 +1264,15 @@ Return what `t3-shell-release-unread' takes if T3 refuses this mark."
               ((and (eq env (t3-shell-session-env session)) (equal thread-id (t3-shell-session-thread-id session)))))
     (add-hook 'window-selection-change-functions #'t3-shell--leave-unread)
     (add-hook 'window-buffer-change-functions #'t3-shell--leave-unread)
-    (setq t3-shell--kept-unread (list shell))))
+    (unless (eq shell (car t3-shell--kept-unread)) (setq t3-shell--kept-unread (list shell 0)))
+    (cl-incf (cadr t3-shell--kept-unread))
+    t3-shell--kept-unread))
 
 (defun t3-shell-release-unread (kept)
-  "Undo the `t3-shell-keep-unread' that returned KEPT, but not a later one."
-  (when (eq kept t3-shell--kept-unread) (setq t3-shell--kept-unread nil)))
+  "Take back one `t3-shell-keep-unread' that returned KEPT.
+Other marks of the same visit, and later visits, still hold."
+  (when (and kept (zerop (cl-decf (cadr kept))) (eq kept t3-shell--kept-unread))
+    (setq t3-shell--kept-unread nil)))
 
 (defun t3-shell--leave-unread (&rest _)
   "Forget the thread kept unread once the selected window shows something else."
