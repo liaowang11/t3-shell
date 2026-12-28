@@ -316,6 +316,15 @@ for (const [what, method, change, reason, more = {}] of [
   });
 }
 
+await uploading("A prompt goes out when its branch was recorded for the thread meanwhile.", {}, async ({ helper, world, updates, held }) => {
+  const sending = helper.request("send", { threadId: "a", text: "read this", branch: "main", files });
+  await until("the upload", () => held.length === 1);
+  await elsewhere(helper, world, { branch: "main" });
+  held[0]();
+  assert.equal((await sending).error, undefined);
+  assert.deepEqual(updates().map(({ type }) => type), ["message.dispatch"]);
+});
+
 await uploading("A launch whose project moved during its upload is not sent, and its file is deleted.", {}, async ({ helper, server, sent, held }) => {
   const launching = launch(helper);
   await until("the upload", () => held.length === 1);
