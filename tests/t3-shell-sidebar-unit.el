@@ -2219,9 +2219,8 @@ Return the id of the thread it opened."
           (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text)))))
       (t3-shell-sidebar-mode-line-mode -1))))
 
-;; A server left disconnected on purpose is listed in the sidebar, but the
-;; global lighter does not nag about it.
-(ert-deftest t3-shell-sidebar-mode-line-ignores-a-server-left-offline ()
+;; A server left disconnected on purpose is listed in the sidebar, but no count nags about it.
+(ert-deftest t3-shell-sidebar-counts-ignore-a-server-left-offline ()
   (t3-shell-sidebar-unit--with-offline-peer
     (setf (t3-shell-env-wanted peer) nil)
     (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
@@ -2229,7 +2228,19 @@ Return the id of the thread it opened."
       (t3-shell-sidebar-mode)
       (t3-shell-sidebar-render)
       (should (string-search "Peer · Offline" (buffer-string)))
-      (should (string-search "1 offline" header-line-format)))))
+      (should-not (string-search "offline" header-line-format)))
+    ;; Nor about a configured one that was never connected.
+    (let ((t3-shell-servers '((:url "https://unused.example" :name "Unused"))) (t3-shell-sidebar--mode-line-cache nil))
+      (should (equal " T3: 1 need you" (substring-no-properties (t3-shell-sidebar--mode-line-text))))
+      (with-temp-buffer
+        (t3-shell-sidebar-mode)
+        (t3-shell-sidebar-render)
+        (should (string-search "Unused · Offline" (buffer-string)))
+        (should-not (string-search "offline" header-line-format))))
+    ;; One that refused the credential is not off on purpose.
+    (setf (t3-shell-env-auth-failed peer) t)
+    (setq t3-shell-sidebar--mode-line-cache nil)
+    (should (equal " T3: 1 need you · 1 offline" (substring-no-properties (t3-shell-sidebar--mode-line-text))))))
 
 (ert-deftest t3-shell-sidebar-redraws-when-a-host-state-changes ()
   (t3-shell-sidebar-unit--with-offline-peer

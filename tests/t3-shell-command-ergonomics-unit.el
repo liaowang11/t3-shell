@@ -391,18 +391,21 @@
       (let ((kill-buffer-query-functions nil)) (kill-buffer shell)))
     (should (eq shell ran-in))))
 
-;; All down servers retries each one, even after one refuses.
+;; All servers in use retries each one, even after one refuses.  One that the user
+;; disconnected or unpaired stays off.
 (ert-deftest t3-shell-ergonomics-reconnect-all-continues-past-a-refusal ()
   (let* ((a (t3-shell-env--make :url "a" :state 'disconnected :wanted t))
          (b (t3-shell-env--make :url "b" :state 'disconnected :wanted t))
+         (refused (t3-shell-env--make :url "refused" :state 'disconnected :auth-failed 're-pair))
          (off (t3-shell-env--make :url "off" :state 'disconnected))
+         (unpaired (t3-shell-env--make :url "unpaired" :state 'disconnected :auth-failed 'unpaired))
          tried)
-    (cl-letf (((symbol-function 't3-shell-environments) (lambda () (list a b off)))
+    (cl-letf (((symbol-function 't3-shell-environments) (lambda () (list a b refused off unpaired)))
               ((symbol-function 't3-shell--reconnect-now-1)
                (lambda (env) (push (t3-shell-env-url env) tried)
                  (when (eq env a) (user-error "Already connecting")))))
       (t3-shell-reconnect-now 'all))
-    (should (equal '("a" "b" "off") (sort tried #'string<)))))
+    (should (equal '("a" "b" "refused") (sort tried #'string<)))))
 
 (ert-deftest t3-shell-ergo-permissions-and-search-use-the-same-names-on-both-pages ()
   (t3-ergo-test--with-shell

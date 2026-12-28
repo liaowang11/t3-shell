@@ -2010,6 +2010,12 @@ CALLBACK receives the connected environments when this batch settles."
                                 (memq (t3-shell-env-state env) '(connected connecting))))
               (t3-shell-environments)))
 
+(defun t3-shell--env-in-use-p (env)
+  "Whether the user wants ENV connected, also when it refused the credentials.
+That leaves out a server the user disconnected or unpaired."
+  (or (t3-shell-env-wanted env)
+      (not (memq (t3-shell-env-auth-failed env) '(nil unpaired)))))
+
 (defun t3-shell--environments-down ()
   "Return the servers that are neither connected nor connecting."
   (seq-remove (lambda (env) (memq (t3-shell-env-state env) '(connected connecting)))
@@ -2033,19 +2039,20 @@ choose among the servers that are connected, connecting or retrying."
 (defun t3-shell-reconnect-now (env)
   "Retry ENV's connection now instead of waiting for its next scheduled attempt.
 Stock's \"Retry now\" on its reconnecting banner.  ENV may be `all', which
-the prompt offers when several servers are down.  Interactively, ENV is the
-current buffer's server; with a prefix argument, choose among the servers
-that are neither connected nor connecting."
+the prompt offers when several servers are down that you did not disconnect
+yourself.  Interactively, ENV is the current buffer's server; with a prefix
+argument, choose among the servers that are neither connected nor connecting."
   (interactive
    (list (t3-shell-read-context-environment
           "Reconnect T3 server: " current-prefix-arg nil
           (or (t3-shell--environments-down) (user-error "Every T3 server is connected or connecting"))
-          "All down servers")))
+          (cons "All servers in use" (seq-count #'t3-shell--env-in-use-p (t3-shell--environments-down))))))
   (if (eq env 'all)
-      ;; One refusal skips just that server.
-      (dolist (env (t3-shell--environments-down))
-        (condition-case err (t3-shell--reconnect-now-1 env)
-          (user-error (message "%s: %s" (t3-shell-env-label env) (error-message-string err)))))
+      (let ((t3-shell--helper-answer (list nil)))
+        ;; One refusal skips just that server.
+        (dolist (env (seq-filter #'t3-shell--env-in-use-p (t3-shell--environments-down)))
+          (condition-case err (t3-shell--reconnect-now-1 env)
+            (user-error (message "%s: %s" (t3-shell-env-label env) (error-message-string err))))))
     (t3-shell--reconnect-now-1 env)))
 
 (defun t3-shell--reconnect-now-1 (env)
@@ -2069,18 +2076,22 @@ that are neither connected nor connecting."
       (t3-shell--refresh-token env)
       (let ((token (or (t3-shell-env-token env)
                        (when configured (t3-shell--server-token configured)))))
-        (t3-shell-connect url token (plist-get configured :name) nil
-                          (when configured
-                            (append (when-let* ((f (plist-get configured :token-file))) (list :token-file f))
-                                    (when-let* ((fn (plist-get configured :token))) (list :token fn))
-                                    (when-let* ((as (plist-get configured :auth-source))) (list :auth-source as)))))))))
+        (unless (t3-shell-string (string-trim (or token "")))
+          (user-error "No saved token; configure a token source or run M-x t3-shell-connect"))
+        ;; The helper checks the address before it sends the token, and Emacs goes on meanwhile.
+        (t3-shell--connect-bearer url (string-trim token) (plist-get configured :name) nil
+                                  (when configured
+                                    (append (when-let* ((f (plist-get configured :token-file))) (list :token-file f))
+                                            (when-let* ((fn (plist-get configured :token))) (list :token fn))
+                                            (when-let* ((as (plist-get configured :auth-source))) (list :auth-source as)))))))))
 
 (defun t3-shell-read-environment (prompt &optional connected-only environments default all)
   "Read an environment with PROMPT; return it.
 A single candidate is returned directly.  Use ENVIRONMENTS if supplied.
 A label names the state of a server that is not connected.
 DEFAULT is the environment offered first.  With ALL, a label such as
-\"All servers\", several candidates also offer that label, which returns `all'."
+\"All servers\", several candidates also offer that label, which returns `all'.
+ALL can be (LABEL . COUNT) when it is about COUNT of them only."
   (let* ((envs (or environments (if connected-only (t3-shell-connected-environments) (t3-shell-environments))))
          (labels (mapcar (lambda (env)
                            (concat (t3-shell-env-label env)
@@ -2094,8 +2105,9 @@ DEFAULT is the environment offered first.  With ALL, a label such as
                                        label)
                                      env))
                              envs labels)))
-    (when (and all (cdr choices))
-      (setq choices (append choices (list (cons (format "%s (%d)" all (length choices)) 'all)))))
+    (pcase-let ((`(,all . ,count) (if (consp all) all (cons all (length choices)))))
+      (when (and all (> count 1))
+        (setq choices (append choices (list (cons (format "%s (%d)" all count) 'all))))))
     (cond ((null choices) (user-error "No T3 server; run `t3-shell-connect' or set `t3-shell-servers'"))
           ((null (cdr choices)) (cdar choices))
           (t (let ((label (car (rassq default choices))))
