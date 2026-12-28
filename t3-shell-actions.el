@@ -14,6 +14,8 @@
 (autoload 't3-shell-switch "t3-shell-switch" nil t)
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
 (autoload 't3-shell-settings "t3-shell-settings" nil t)
+(autoload 't3-shell-mcp-servers "t3-shell-mcp" nil t)
+(autoload 't3-shell-access "t3-shell-access" nil t)
 (autoload 't3-shell-git "t3-shell-git" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
@@ -53,6 +55,8 @@
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
 (defvar t3-shell-dashboard--env)
+(defvar t3-shell-dashboard--id)
+(defvar t3-shell-dashboard-row-property)
 (defvar t3-shell-forge--ref)
 (defvar t3-shell-browser-watch--state)
 (declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
@@ -100,6 +104,9 @@ Its shell must be open: that is where the thread's commands run."
                                         (cons t3-shell-dashboard--env t3-shell-forge--ref))))
             (append (list (t3-shell-env-url env) (t3-shell-env-id env) ref)
                     (mapcar (lambda (property) (get-text-property (point) property)) '(t3-shell-forge-row t3-shell-forge-thread)))))
+         ((bound-and-true-p t3-shell-dashboard--env)
+          (list (t3-shell-env-url t3-shell-dashboard--env) (t3-shell-env-id t3-shell-dashboard--env) t3-shell-dashboard--id
+                (and t3-shell-dashboard-row-property (get-text-property (point) t3-shell-dashboard-row-property))))
          ((derived-mode-p 't3-shell-sidebar-mode)
           (cons (list t3-shell-sidebar--scope t3-shell-sidebar--marks
                       (mapcar (lambda (mark) (when-let* ((env (t3-shell-env-by-url (car mark)))) (t3-shell-env-id env)))
@@ -281,6 +288,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
+    ("This page")
     ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-pull-diff-remove-comment t3-shell-forge-reply t3-shell-forge-resolve
      t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
      t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
@@ -297,7 +305,8 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
-     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-mcp-servers t3-shell-access t3-shell-connections
+     t3-shell-connect
      t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
@@ -306,6 +315,7 @@ Commands at point are offered in the shell and on a view page."
   (pcase (nth 3 choice)
     ('row "This thread")
     ('marked "Marked threads")
+    ('here "This page")
     ('issue "This issue")
     (_ (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))))
 
@@ -410,8 +420,8 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
 (defun t3-shell-actions--choices ()
   "The (LABEL COMMAND [SHORTCUT-COMMAND ABOUT]) choices here, in menu order.
 In the sidebar ABOUT is `row' for the thread at point and `marked' for the
-marked ones, whose commands are the same.  For Undo and plan export it
-identifies the targets.
+marked ones, whose commands are the same; `here' marks a server view's own.
+For Undo and plan export it identifies the targets.
 `t3-shell-actions--groups' has the headings."
   ;; `sort' is stable: each group keeps its entries' order, safe navigation first.
   (sort (copy-sequence (t3-shell-actions--raw-choices (t3-shell-actions--session)))
@@ -485,6 +495,8 @@ identifies the targets.
                ("Show available keys" t3-shell-viewport-help))))
     ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
      (or (t3-shell-pull-request-choices) (t3-shell-issue-choices)))
+    ((bound-and-true-p t3-shell-dashboard-choices-function)
+     (mapcar (pcase-lambda (`(,label ,command)) (list label command nil 'here)) (funcall t3-shell-dashboard-choices-function)))
     ((t3-shell-actions--project-row-p)
      '(("Browse threads in this project" t3-shell-projects-open)
        ("New draft in this project" t3-shell-projects-new-thread)
@@ -528,7 +540,9 @@ identifies the targets.
      ("Browse issues" t3-shell-issues)
      ("Manage scheduled tasks" t3-shell-scheduled-tasks)
      ("Inspect usage and account limits" t3-shell-usage)
-     ("Manage providers and server settings" t3-shell-settings))
+     ("Manage providers and server settings" t3-shell-settings)
+     ("Manage the MCP servers of a server" t3-shell-mcp-servers)
+     ("Manage who can connect to a server, and linked machines" t3-shell-access))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
    '(("Connect to a server" t3-shell-connect))
    (when (t3-shell--environments-on) '(("Disconnect a server" t3-shell-disconnect)))))

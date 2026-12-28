@@ -8,8 +8,11 @@ import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdent
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
+import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
+import { usageLimits } from "./usage-limits.ts";
+import { preferencePatch, preferenceRows } from "./preferences.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -67,6 +70,7 @@ import {
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   CommandId,
   ExecutionEnvironmentDescriptor,
+  type ExecutionEnvironmentCapabilities,
   MessageId,
   ProjectId,
   ProjectScript,
@@ -118,6 +122,7 @@ import {
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
+  ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerProvider,
   ServerProviderDelta,
   ServerProviderModel,
@@ -316,6 +321,7 @@ const shellServerConfig = ServerConfig.mapFields((fields) => ({
   providers: shellServerProviders,
 }));
 const shellServerConfigEvent = Schema.Union([
+  ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerConfigStreamSnapshotEvent.mapFields((fields) => ({ ...fields, config: shellServerConfig })),
   ServerConfigStreamProviderStatusesEvent.mapFields(({ payload, ...fields }) => ({
     ...fields,
@@ -332,7 +338,6 @@ const shellServerConfigEvent = Schema.Union([
       "settingsUpdated",
       "settingsPatched",
       "environmentThemesUpdated",
-      "usageLimitSourcesUpdated",
       "hostPressureUpdated",
       "discoveryUpdated",
       "checkStampsUpdated",
@@ -343,10 +348,12 @@ const shellServerConfigEvent = Schema.Union([
 const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
 const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
 const refreshProvidersRpc = WsRpcGroup.requests.get(WS_METHODS.serverRefreshProviders);
+const updateProviderRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateProvider);
 const updateSettingsRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateSettings);
 if (getServerConfigRpc?._tag !== WS_METHODS.serverGetConfig ||
     subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig ||
     refreshProvidersRpc?._tag !== WS_METHODS.serverRefreshProviders ||
+    updateProviderRpc?._tag !== WS_METHODS.serverUpdateProvider ||
     updateSettingsRpc?._tag !== WS_METHODS.serverUpdateSettings) {
   throw new Error("The T3 RPC group is missing server configuration or provider methods.");
 }
@@ -355,6 +362,7 @@ const makeClient = RpcClient.make(WsRpcGroup
     WS_METHODS.serverGetConfig,
     WS_METHODS.subscribeServerConfig,
     WS_METHODS.serverRefreshProviders,
+    WS_METHODS.serverUpdateProvider,
     WS_METHODS.serverUpdateSettings,
   )
   .add(
@@ -363,6 +371,7 @@ const makeClient = RpcClient.make(WsRpcGroup
       RpcSchema.Stream(shellServerConfigEvent, subscribeServerConfigRpc.successSchema.error),
     ),
     refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
+    updateProviderRpc.setSuccess(shellProviderUpdatedPayload),
     updateSettingsRpc.setSuccess(ServerSettings.mapFields(({ projectSettingsOverrides }) => ({ projectSettingsOverrides }))),
   ));
 export type Client = Effect.Success<typeof makeClient>;
@@ -450,6 +459,7 @@ interface Session {
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
   threadPullRequestWatch?: boolean;
+  capabilities?: ExecutionEnvironmentCapabilities;
   issues?: boolean;
   issueLinkedThreads?: boolean;
   scheduling?: { once: boolean; modes: boolean; gate: boolean };
@@ -566,7 +576,7 @@ function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
       serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch,
-      threadPullRequestWatch: session.threadPullRequestWatch } };
+      threadPullRequestWatch: session.threadPullRequestWatch, voiceTranscription: session.capabilities?.voiceTranscription === true } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -856,6 +866,7 @@ async function prepareSocket(session: Session): Promise<string> {
   }
   session.environmentId = descriptor.environmentId;
   session.serverVersion = descriptor.serverVersion;
+  session.capabilities = descriptor.capabilities;
   session.threadStop = descriptor.capabilities.threadStop === true;
   session.projectOrganization = descriptor.capabilities.projectOrganization === true;
   session.freshContext = descriptor.capabilities.freshContext === true;
@@ -1053,6 +1064,7 @@ function runSocket(session: Session, url: string) {
     session.client = guardClient(client, missingMethods(session.serverVersion ?? ""),
       (name) => new HelperError(missingMessage(name, session.serverVersion ?? ""), "unsupported"));
     let banners: ReadonlyArray<NonNullable<ReturnType<typeof providerBanner>>> = [];
+    let programs: string | undefined;
     yield* client[WS_METHODS.subscribeServerConfig]({ workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true }).pipe(
       Stream.runForEach((event) => Effect.sync(() => {
         if (event.type === "snapshot") {
@@ -1071,6 +1083,10 @@ function runSocket(session: Session, url: string) {
         const providers = event.type === "snapshot" ? event.config.providers
           : event.type === "providerStatuses" ? event.payload.providers : undefined;
         if (providers === undefined) return;
+        const versions = JSON.stringify(providers.map(({ instanceId, installed, version, versionAdvisory, updateState }) =>
+          [instanceId, installed, version, versionAdvisory?.latestVersion, updateState?.status, updateState?.message]));
+        if (programs !== undefined && programs !== versions && active === session) emit({ event: "providers-changed" });
+        programs = versions;
         const next = providers.map(providerBanner).filter((banner) => banner !== null);
         if (isDeepStrictEqual(banners, next)) return;
         banners = next;
@@ -3113,41 +3129,6 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
   }
 }
 
-// Only these settings may cross the helper boundary. Provider environments,
-// driver configuration and credential maps stay on the T3 side of the editor.
-const preferences = [
-  ["New threads", "defaultModelSelection", "Default model", "model"],
-  ["New threads", "fallbackModelSelection", "Fallback model", "model"],
-  ["New threads", "defaultRuntimeMode", "Permissions", "choice", RuntimeMode.literals],
-  ["New threads", "defaultThreadEnvMode", "Checkout", "nullable", ["local", "worktree"]],
-  ["New threads", "responseStreamingMode", "Streaming", "choice", ["turn", "paragraph"]],
-  ["New threads", "promptSuggestionsEnabled", "Prompt suggestions"],
-  ["Sidebar", "threadGroupsEnabled", "Named thread groups"],
-  ["Sidebar", "sidebarAutoSettleAfterDays", "Auto-settle after days", "days"],
-  ["Sidebar", "sidebarAutoSettleOnMerge", "Settle on merge"],
-  ["Sidebar", "sidebarAutoSettleKeepPullRequests", "Keep open pull requests"],
-  ["Sidebar", "snoozeLimitedThreads", "Snooze rate-limited threads"],
-  ["Sidebar", "autoResumeLimitedThreads", "Resume after a rate limit"],
-  ["Source control", "newWorktreesStartFromOrigin", "Start worktrees from origin"],
-  ["Source control", "worktreeSubmodules", "Worktree submodules", "nullable", ["recursive", "top-level", "none"]],
-  ["Source control", "defaultAutoPull", "Auto-pull"],
-  ["Source control", "pullRequestMergeMethod", "Merge method", "nullable", ["merge", "squash", "rebase", "fast-forward"]],
-  ["Source control", "reviewGuidesEnabled", "Review guides"],
-  ["Server", "enableProviderUpdateChecks", "Check for provider updates"],
-  ["Server", "continueThreadsAfterServerUpdate", "Continue after server updates"],
-  ["Server", "keepAwakeWhileAgentsWork", "Stay awake while agents work"],
-] as const;
-
-type PreferencesConfig = Awaited<ReturnType<typeof readServerConfig>>;
-function preferenceRows(config: PreferencesConfig, groups: boolean) {
-  const settings: Record<string, unknown> = config.settings;
-  return preferences.flatMap(([section, key, label, kind = "toggle", choices]) => {
-    if (!Object.hasOwn(settings, key) || (key === "threadGroupsEnabled" && !groups)) return [];
-    const value = settings[key];
-    return [{ section, key, label, value, revision: JSON.stringify(value), kind, choices }];
-  });
-}
-
 /** One step of a provider's sign-in as Emacs shows it. A terminal's output is left out: it cannot be used there. */
 function providerAuthView(state: ProviderAuthState) {
   const interaction = state.interaction ?? null;
@@ -3531,7 +3512,48 @@ function scheduledView(task: ScheduledTask) {
     runCount, blockedByPolicy, createdBy, creationSource, ...editable } = task;
   return { id, updatedAt, lastRunAt, nextRunAt, lastRunStatus, lastRunError, runCount, blockedByPolicy,
     title: task.title, projectId: task.projectId, schedule: task.schedule, enabled: task.enabled,
-    threadId: task.threadId, edit: JSON.stringify(editable) };
+    threadId: task.threadId, webhook: webhook !== undefined, edit: JSON.stringify(editable) };
+}
+
+// T3 writes these for the user; they hold no code, address or token.
+const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError",
+  "ProviderMcpSignInError", "PeerLinkError", "UsageLimitSourceError"]);
+
+function adminAccess(session: ConnectedSession): AdminAccess {
+  return { client: session.client, origin: session.origin,
+    auth: () => readAuthSession(session),
+    server: { version: session.serverVersion ?? "", capabilities: session.capabilities ?? { repositoryIdentity: false } },
+    config: () => readServerConfig(session) as ReturnType<AdminAccess["config"]>, emit,
+    tasks: async () => (await scheduledTasks(session)).tasks,
+    run: (request, failure, timeout) => {
+      const signal = rpcSignal(session, timeout);
+      return Effect.runPromise(request, { signal }).catch((error: unknown) => {
+        if (error instanceof HelperError) throw error;
+        const kind = tag(error);
+        if (kind === "EnvironmentAuthorizationError") throw new HelperError("This session lacks permission for this.");
+        if (typeof kind === "string" && WRITTEN_ERRORS.has(kind) && error instanceof Error && error.message) throw new HelperError(error.message);
+        // A closing connection interrupts its requests, before its session is known to be over.
+        const lost = session.lifetime.signal.aborted || kind === "RpcClientError" || kind === undefined && !signal.aborted;
+        throw new HelperError(failure, lost ? "lost" : undefined);
+      });
+    },
+    lost: (error) => error instanceof HelperError && error.code === "lost",
+    fetch: (path, init, timeout) => authedFetch(session, path, { ...init, signal: rpcSignal(session, timeout) }),
+    async post(path, body, schema, failure) {
+      try {
+        const response = await authedFetch(session, path, { method: "POST", signal: rpcSignal(session), headers: { "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        if (response.ok) return Schema.decodeUnknownSync(Schema.toCodecJson(schema))(await response.json());
+        const { reason } = await response.json().catch(() => ({})) as { reason?: unknown };
+        throw new HelperError(reason === "current_session_revoke_not_allowed" ? "The server keeps the session you are using. Unpair Emacs to give it up."
+          : response.status === 403 ? "This session lacks permission for this." : failure);
+      } catch (error) {
+        if (error instanceof HelperError || error instanceof DpopAuthError) throw error;
+        throw new HelperError(failure);
+      }
+    },
+    reaches: (url, environmentId) => fetchDescriptor(url, rpcSignal(session, 8_000)).then((found) => found.environmentId === environmentId, () => false),
+    error: (text) => new HelperError(text) };
 }
 
 function pullRequestAccess(session: ConnectedSession) {
@@ -3690,9 +3712,11 @@ async function handle(method: unknown, params: Params) {
     case "provider-enable": {
       const session = attached();
       const config = await readServerConfig(session);
-      const settings = preferenceRows(config, session.threadGroups === true);
+      const settings = preferenceRows(config.settings, { ...session.capabilities, threadGroups: session.threadGroups === true });
       const places = modelPlaces(config.settings, config.providers as readonly ServerProvider[]);
-      if (method === "preferences") return {
+      if (method === "preferences") {
+        const programs = await providerPrograms(adminAccess(session), config.providers as readonly ServerProvider[], config.settings.providerInstances);
+        return {
         settings,
         providers: config.providers.map(provider => ({
           instanceId: provider.instanceId, displayName: provider.displayName, enabled: provider.enabled,
@@ -3704,8 +3728,10 @@ async function handle(method: unknown, params: Params) {
           canSignOut: provider.auth.status === "authenticated" && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true,
           // These are checked with a stored key, so nobody "signs in".
           usesKey: provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform",
+          program: programs.get(provider.instanceId),
         })),
-      };
+        };
+      }
       const auth = await readAuthSession(session);
       const failure = "T3 did not confirm the change. Refresh settings before retrying.";
       if (method === "provider-enable") {
@@ -3739,7 +3765,7 @@ async function handle(method: unknown, params: Params) {
         if (params.value === undefined) throw new HelperError("Missing preference value.");
         let patch;
         try {
-          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)({ [row.key]: params.value }, { onExcessProperty: "error" });
+          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)(preferencePatch(config.settings, row.key, params.value), { onExcessProperty: "error" });
         } catch {
           throw new HelperError("Invalid value for " + row.label + ".");
         }
@@ -3956,14 +3982,7 @@ async function handle(method: unknown, params: Params) {
         runRpc(session, session.client[WS_METHODS.serverGetUsageSummary](input), "T3 could not read usage for this date range."),
         readServerConfig(session),
       ]);
-      const limits = config.providers.flatMap(provider => {
-        const usage = provider.usageLimits;
-        if (!usage) return [];
-        return [{ name: provider.displayName || provider.instanceId, windows: usage.windows,
-          unavailable: usage.unavailable, needsUsageAccess: "needsUsageAccess" in usage && usage.needsUsageAccess,
-          zeroSpendCap: "zeroSpendCap" in usage && usage.zeroSpendCap }];
-      });
-      return { ...summary, limits };
+      return { ...summary, ...await usageLimits(adminAccess(session), session.environmentId!, config.providers as readonly ServerProvider[]) };
     }
     case "project-settings":
     case "project-settings-preflight":
@@ -5928,6 +5947,7 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isAdminMethod(method)) return adminRequest(adminAccess(attached()), method, params);
       if (isIssueMethod(method)) return issueRequest(issueAccess(attached()), method, params);
       if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
       throw new HelperError("Unknown helper method.");

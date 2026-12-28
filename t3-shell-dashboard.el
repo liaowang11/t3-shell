@@ -28,7 +28,7 @@
 
 (defun t3-shell-dashboard-refresh ()
   "Reload this view from its original server."
-  (declare (modes t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode
+  (declare (modes t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-delivery-mode t3-shell-mcp-mode t3-shell-access-mode
                   t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-git-mode))
   (interactive)
   (unless (functionp t3-shell-dashboard--refresh) (user-error "Not in a T3 dashboard"))
@@ -57,6 +57,76 @@
     (pop-to-buffer buffer)
     buffer))
 
+;;;; Asking the server
+
+(defun t3-shell-dashboard-connected-p ()
+  "Non-nil when this view's own server is connected."
+  (and t3-shell-dashboard--env (t3-shell-env-ready-p t3-shell-dashboard--env)
+       (equal t3-shell-dashboard--id (t3-shell-env-id t3-shell-dashboard--env))))
+
+(defun t3-shell-dashboard--same ()
+  "Return a function that says whether this view still shows this server.
+Another server at the same URL takes over the buffer when the view is
+opened again.  What was asked, typed or answered for the first must not
+reach the second."
+  (let ((buffer (current-buffer)) (env t3-shell-dashboard--env) (host t3-shell-dashboard--id))
+    (lambda ()
+      (and (eq buffer (current-buffer)) (eq env t3-shell-dashboard--env) (equal host t3-shell-dashboard--id)))))
+
+(defun t3-shell-dashboard-ask (read &rest args)
+  "Call READ, which prompts, with ARGS and return its answer.
+Signal a user error if this view shows another server by then."
+  (let ((same (t3-shell-dashboard--same)))
+    (prog1 (apply read args)
+      (unless (funcall same) (user-error "This view shows another T3 server now; nothing was sent")))))
+
+(defun t3-shell-dashboard-later (function)
+  "Call FUNCTION here after the current reply, where it can prompt.
+Signal a user error instead if this view's server was replaced by then."
+  (let ((buffer (current-buffer)) (same (t3-shell-dashboard--same)))
+    (t3-shell--continue-later
+     (lambda ()
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (unless (funcall same) (user-error "This view shows another T3 server now; start again"))
+           (t3-shell-dashboard-host)
+           (funcall function)))))))
+
+(defun t3-shell-dashboard-reread ()
+  "Read this view again after a reply; return nil if its server is gone.
+Then the reply says so already, and a refusal here would hide it."
+  (when (t3-shell-dashboard-connected-p)
+    (funcall t3-shell-dashboard--refresh)
+    t))
+
+(defun t3-shell-dashboard-call (method params then &optional failed timeout)
+  "Send METHOD with PARAMS to this view's server; call THEN here with the result.
+On an error show it and call FAILED, if given.  Neither runs once the view is
+gone or shows another server.  TIMEOUT is in seconds."
+  (let ((env (t3-shell-dashboard-host)) (buffer (current-buffer)) (same (t3-shell-dashboard--same)))
+    (t3-shell-request
+     env method params
+     (lambda (result failure)
+       (when failure (message "T3: %s" failure))
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (when (funcall same)
+             (if failure (when failed (funcall failed)) (funcall then result))))))
+     (or timeout 60))))
+
+(defvar-local t3-shell-dashboard-choices-function nil
+  "Function that returns this view's own (LABEL COMMAND) choices.
+`t3-shell-actions' lists them first.")
+
+(defun t3-shell-dashboard-show-at (property wanted)
+  "Move this view and its windows to the row WANTED says yes to.
+WANTED gets the value of PROPERTY of each row.  Return non-nil when found."
+  (goto-char (point-min))
+  (when-let* ((row (text-property-search-forward property nil (lambda (_ value) (and value (funcall wanted value))))))
+    (goto-char (prop-match-beginning row))
+    (dolist (window (get-buffer-window-list nil nil t)) (set-window-point window (point)))
+    t))
+
 ;;;; Rows
 
 (defvar-local t3-shell-dashboard-row-property nil
@@ -75,7 +145,8 @@
 (defun t3-shell-dashboard-next-row (&optional n)
   "Move to the start of the next row.
 With a prefix argument N, move N rows; a negative N moves back."
-  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode t3-shell-forge-detail-mode))
+  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-access-mode t3-shell-forge-mode
+                  t3-shell-forge-detail-mode))
   (interactive "p")
   (unless t3-shell-dashboard-row-property (user-error "This view has no rows"))
   (let ((n (or n 1)) (starts (t3-shell-dashboard--row-starts)))
@@ -93,7 +164,8 @@ With a prefix argument N, move N rows; a negative N moves back."
 (defun t3-shell-dashboard-previous-row (&optional n)
   "Move to the start of the previous row.
 With a prefix argument N, move N rows back."
-  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-forge-mode t3-shell-forge-detail-mode))
+  (declare (modes t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-access-mode t3-shell-forge-mode
+                  t3-shell-forge-detail-mode))
   (interactive "p")
   (t3-shell-dashboard-next-row (- (or n 1))))
 

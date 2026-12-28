@@ -42,7 +42,12 @@
                     (t3-shell-token-count input) (t3-shell-token-count output) cost saved)
             (format "Pricing %s  ·  %d unpriced records\n" (t3-shell-get result 'pricing 'status) unpriced))
     (dolist (request (alist-get 'accessRequests result))
-      (insert (propertize (format "Usage access required for %s\n" (alist-get 'instanceId request)) 'face 'warning)))
+      (insert (propertize (format "Usage access required for %s" (alist-get 'instanceId request)) 'face 'warning)
+              (if (t3-shell-truthy (alist-get 'manage result))
+                  (concat "  " (t3-shell-ui-button "Allow" (lambda () (t3-shell-usage--allow request))
+                                                   "Let T3 count this provider's use and read its limits"))
+                "")
+              "\n"))
     (dolist (source (alist-get 'sources result))
       (when (or (not (equal "ok" (alist-get 'status source))) (t3-shell-truthy (alist-get 'refreshing source)))
         (insert (propertize (format "%s  %s  %s\n" (t3-shell-get source 'fingerprint 'provider)
@@ -60,9 +65,12 @@
         (put-text-property start (point) 't3-shell-usage-row key)))
     (when (zerop (hash-table-count rows)) (insert "No usage reported for this period.\n"))
     (insert (propertize "\nAccount limits\n" 'face 'bold))
+    (dolist (notice (alist-get 'notices result)) (insert (propertize (t3-shell--one-line notice) 'face 'warning) "\n"))
     (unless (alist-get 'limits result) (insert "No account limits reported.\n"))
     (dolist (account (alist-get 'limits result))
-      (insert (propertize (alist-get 'name account) 'face 'bold) "\n")
+      (let ((about (delq nil (list (t3-shell-string (alist-get 'plan account))
+                                   (and-let* ((source (t3-shell-string (alist-get 'via account)))) (concat "via " source))))))
+        (insert (propertize (alist-get 'name account) 'face 'bold) (if about (concat "  " (string-join about " · ")) "") "\n"))
       (when (t3-shell-truthy (alist-get 'needsUsageAccess account)) (insert "  Usage access required\n"))
       (when (t3-shell-truthy (alist-get 'zeroSpendCap account)) (insert "  Zero monthly spend cap\n"))
       (when-let* ((problem (alist-get 'unavailable account)))
@@ -70,7 +78,34 @@
       (dolist (window (alist-get 'windows account))
         (let ((percent (alist-get 'usedPercent window)) (reset (t3-shell-time (alist-get 'resetsAt window))))
           (insert (format "  %-20s  %3d%% used%s\n" (alist-get 'label window) (round percent)
-                          (if reset (format-time-string "  resets %b %d %H:%M" reset) ""))))))))
+                          (if reset (format-time-string "  resets %b %d %H:%M" reset) "")))))
+      (dolist (credit (alist-get 'credits account))
+        (insert "  " (alist-get 'summary credit)
+                (if-let* ((action (t3-shell-string (alist-get 'action credit))))
+                    (concat "  " (t3-shell-ui-button action (lambda () (t3-shell-usage--reset account credit))
+                                                     "Spend a reset credit; asks first"))
+                  "")
+                "\n")))))
+
+(defun t3-shell-usage--reset (account credit)
+  "Spend CREDIT of ACCOUNT once confirmed."
+  (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Use a reset credit of %s?  %s " (alist-get 'name account) (alist-get 'description credit)))
+    (t3-shell-usage--change "usage-reset" `((input . ,(alist-get 'input credit))))))
+
+(defun t3-shell-usage--allow (request)
+  "Let the server read what the usage access REQUEST names, once confirmed."
+  (let ((id (alist-get 'instanceId request)) (paths (alist-get 'paths request)))
+    (when (t3-shell-dashboard-ask #'yes-or-no-p (format "Let T3 read the session history and sign-in of %s on the server%s? " id
+                                                        (if paths (format " (%s)" (string-join paths ", ")) "")))
+      (t3-shell-usage--change "usage-allow" `((instanceId . ,id))))))
+
+(defun t3-shell-usage--change (method params)
+  "Send METHOD with PARAMS, say what came of it, and read usage again."
+  (message "T3: Working…")
+  (t3-shell-dashboard-call method params
+                           (lambda (result)
+                             (message "%s" (or (t3-shell-string result) "Saved"))
+                             (t3-shell-usage-refresh))))
 
 (defun t3-shell-usage-refresh ()
   "Fetch this server's historical consumption and latest account limits."

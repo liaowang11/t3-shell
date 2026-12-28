@@ -215,6 +215,8 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
 (require 't3-shell-settings)
 (require 't3-shell-scheduled)
 (require 't3-shell-forge)
+(require 't3-shell-access)
+(require 't3-shell-mcp)
 
 (defconst t3-shell-dashboard-unit--commands
   '(t3-shell-dashboard-refresh t3-shell-dashboard-save t3-shell-dashboard-cancel
@@ -343,5 +345,17 @@ Requests are recorded in `requests' as (METHOD PARAMS CALLBACK), newest first."
               (should (string-search "100%%s done · 50%%d" header-line-format)))
           (with-current-buffer editor (set-buffer-modified-p nil))
           (kill-buffer editor))))))
+
+;; Evil's keys come from `emulation-mode-map-alists', before the maps of the mode.
+(ert-deftest t3-shell-dashboard-a-button-at-point-wins-over-the-key-of-its-row ()
+  (dolist (mode '(t3-shell-usage-mode t3-shell-settings-mode t3-shell-scheduled-mode t3-shell-deliveries-mode t3-shell-mcp-mode t3-shell-access-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (let ((inhibit-read-only t)) (insert "Row  " (t3-shell-ui-button "Press" #'ignore) "\n"))
+      (dolist (emulation-mode-map-alists (list nil (list (list (cons t (define-keymap "RET" #'forward-line))))))
+        (goto-char (point-min))
+        (should-not (eq 't3-shell-ui-press (key-binding (kbd "RET"))))
+        (search-forward "[ Pr")
+        (should (eq 't3-shell-ui-press (key-binding (kbd "RET"))))))))
 
 ;;; t3-shell-dashboard-unit.el ends here
