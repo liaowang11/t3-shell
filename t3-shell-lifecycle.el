@@ -35,7 +35,8 @@
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell-workspace-choose-branch "t3-shell-workspace")
 (declare-function t3-shell-workspace-create-branch "t3-shell-workspace")
-(declare-function t3-shell-workspace--check-still "t3-shell-workspace")
+(declare-function t3-shell-workspace-read-branch "t3-shell-workspace")
+(declare-function t3-shell-workspace-check-folder "t3-shell-workspace")
 (declare-function t3-shell-workspace-move-to-project "t3-shell-workspace")
 (declare-function t3-shell-workspace--row "t3-shell-workspace")
 (declare-function t3-shell-retarget-draft "t3-shell")
@@ -276,6 +277,7 @@ source the whole latest run at once.  `t3-shell-summary-prompt' is the request."
     (unless parent (user-error "Only a side chat or a fork has a source to summarize for"))
     (when (memq (t3-shell-session-status session) '(working blocked))
       (user-error "Wait until this thread has finished its turn"))
+    (t3-shell-workspace-check-folder session)
     (with-current-buffer shell
       (when t3-shell-lifecycle--summary-token (user-error "A summary is already on its way"))
       (setq t3-shell-lifecycle--summary-token
@@ -998,7 +1000,7 @@ turns.  CALLBACK, when given, receives (BRANCH FAILURE)."
 (defun t3-shell-lifecycle--read-branch ()
   "Read a new branch name, refusing once a draft has moved."
   (if (t3-shell-session-thread-id (t3-shell-current-session))
-      (progn (t3-shell-workspace--check-still (t3-shell-current-session)) (read-string "New branch: "))
+      (t3-shell-workspace-read-branch (t3-shell-current-session))
     (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
       (prog1 (read-string "New branch: ")
         (t3-shell-lifecycle--draft-session before)))))
@@ -1116,7 +1118,7 @@ project.  In a new project a draft uses that project's default checkout;
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((session (t3-shell-current-session)))
     (if (t3-shell-session-thread-id session)
-        (t3-shell-workspace-move-to-project (t3-shell-session-check-server session) (t3-shell-workspace--row session))
+        (t3-shell-workspace-move-to-project (t3-shell-session-check-server session) (t3-shell-workspace--row session) session)
       (t3-shell-lifecycle--set-draft-destination))))
 
 (defun t3-shell-lifecycle--set-draft-destination ()

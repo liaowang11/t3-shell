@@ -481,11 +481,14 @@ session when it runs and must call `t3-shell-rendered' when it redraws."
         (pcase (plist-get event :event)
           ("projection"
            (t3-shell--follow-directory)
+           (t3-shell--follow-place session)
            (t3-shell-workspace-follow session)
            (t3-shell-compose-check-edit)
            (t3-shell-schedule-render session #'t3-shell--refresh))
           ("worktree-setup" (t3-shell-schedule-render session #'t3-shell-rerender))
           ((or "connection" "thread-deleted" "error")
+           ;; The branch can have changed while this Emacs was away.
+           (setq t3-shell--branch-checked 0)
            (t3-shell--refresh))
           ("provider-banners"
            ;; Their models may have changed too: T3 knows those of some only once it has checked them.
@@ -848,6 +851,21 @@ are substituted when the tooltip shows."
   "The branch the project checkout of this shell's thread is on now, if known.")
 (defvar-local t3-shell--branch-checked 0 "When `t3-shell--branch' was last asked for.")
 
+(defvar-local t3-shell--place nil
+  "The (PROJECT . CHECKOUT) whose branch and models are remembered here.")
+
+(defun t3-shell--follow-place (session)
+  "Forget the branch and models of a checkout that SESSION's thread has left.
+Another client can move the thread, or its project, as well."
+  (when-let* ((thread (t3-shell-session-thread session))
+              (place (cons (alist-get 'projectId thread) (t3-shell--context-workspace session)))
+              ((not (equal place t3-shell--place))))
+    (when t3-shell--place
+      (setq t3-shell--branch nil t3-shell--branch-checked 0)
+      (unless (equal (car place) (car t3-shell--place))
+        (setq t3-shell--launch-options nil t3-shell--options-requested nil)))
+    (setq t3-shell--place place)))
+
 (defun t3-shell--checkout-branch (session)
   "SESSION's current checkout branch, or its recorded branch if not checked."
   (let ((thread (t3-shell-session-thread session)) (buffer (t3-shell-session-buffer session)))
@@ -864,6 +882,7 @@ are substituted when the tooltip shows."
 (defun t3-shell--check-branch ()
   "Ask which branch the project checkout of the thread shown here is on.
 A thread in its own worktree does not share it.  At most every ten seconds."
+  (when t3-shell--session (t3-shell--follow-place t3-shell--session))
   (when-let* ((session t3-shell--session)
               (asked (float-time))
               ((> (- asked t3-shell--branch-checked) 10))
@@ -1437,7 +1456,7 @@ prompt, this saves the edit."
       (when (and (not builtin) bound now (not (equal bound now)))
         (user-error "This draft belongs to a different T3 server than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
-    (when (and (not builtin) t3-shell-lifecycle--changing-ref)
+    (when (and (not builtin) (t3-shell-workspace-changing-p session))
       (user-error "Still changing checkout; message not sent"))
     (when (and (not builtin) t3-shell--destination-loading (null (t3-shell-session-thread-id session)))
       (when (eq t3-shell--destination-loading 'failed)
@@ -1592,6 +1611,7 @@ redirect."
 (defun t3-shell--dispatch-input (session buffer composition mode)
   "Send COMPOSITION to SESSION's thread, or launch it.
 MODE is nil, \"steer\" or \"queue\"."
+  (when (buffer-live-p buffer) (with-current-buffer buffer (t3-shell--follow-place session)))
   (let ((text (plist-get composition :text))
         (composition (t3-shell-sending-begin session composition)))
         (if (t3-shell-session-thread-id session)

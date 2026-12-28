@@ -66,7 +66,7 @@ async function scenario(name, { fields = {}, projection = {}, git = {}, permissi
 const update = (fields) => ({ type: "thread.metadata.update", threadId: "a", ...fields });
 
 const running = (id, fields = {}) => ({ ...thread, id, title: `Thread ${id}`, status: "running", latestRunId: `${id}-run`, activeRunId: `${id}-run`, ...fields });
-const restore = (helper, more = {}) => helper.request("restore-branch", { threadId: "a", checkout: ROOT, current: "main", ...more });
+const restore = (helper, more = {}) => helper.request("restore-branch", { threadId: "a", checkout: ROOT, current: "main", branch: "topic", ...more });
 
 await scenario("Restoring a branch checks it out in the project folder.", { fields: { branch: "topic" } }, async ({ helper, sent, updates }) => {
   assert.deepEqual((await helper.request("checkout-branch", { threadId: "a", checkout: ROOT })).result, { refName: "main", dirty: false });
@@ -101,8 +101,13 @@ await scenario("A run in another folder does not stop a restore.", { fields: { b
 
 await scenario("The branch T3 really checked out is recorded.", { fields: { branch: "origin/topic" },
   git: { switchTo: () => ({ refName: "topic" }) } }, async ({ helper, updates }) => {
-  assert.deepEqual((await restore(helper)).result, { refName: "topic" });
+  assert.deepEqual((await restore(helper, { branch: "origin/topic" })).result, { refName: "topic" });
   assert.deepEqual(updates(), [update({ branch: "topic", worktreePath: null })]);
+});
+
+await scenario("A restore goes only to the branch that was asked about.", { fields: { branch: "elsewhere" } }, async ({ helper, sent }) => {
+  assert.match((await restore(helper)).error, /now belongs on elsewhere/);
+  assert.deepEqual(sent("vcs.switchRef"), []);
 });
 
 await scenario("A restore needs permission to change branches.", { fields: { branch: "topic" }, permissions: ["orchestration:read", "orchestration:operate"] },
@@ -176,6 +181,7 @@ await scenario("A started thread gets a new branch in its own checkout.", { fiel
 
 await scenario("An archived thread keeps its branch.", { fields: { branch: "main", archivedAt: "2026-12-08T00:00:00.000Z" }, git: { refs } }, async ({ helper, sent }) => {
   assert.match((await pick(helper, "topic")).error, /Unarchive/);
+  assert.match((await restore(helper)).error, /Unarchive/);
   assert.deepEqual(sent("vcs.switchRef"), []);
 });
 
@@ -192,24 +198,28 @@ const moved = (answer) => ({
 
 await scenario("A thread moves to a project, to none and to a folder.", moved({ projectId: "p2", cwd: "/srv/beta" }), async ({ helper, sent, world }) => {
   assert.deepEqual([world.capabilities.workspaceMoves, world.capabilities.projectFromScratch], [true, true]);
-  const move = (target) => helper.request("thread-move-workspace", { threadId: "a", target });
+  const from = { projectId: thread.projectId, worktreePath: null };
+  const move = (target, more) => helper.request("thread-move-workspace", { threadId: "a", ...from, target, ...more });
   assert.deepEqual((await move({ type: "project", projectId: "p2" })).result, { projectId: "p2", cwd: "/srv/beta" });
   await move({ type: "scratch" });
   await move({ type: "directory", path: " /srv/beta " });
   assert.deepEqual(sent("threads.moveWorkspace").map(({ target }) => target),
     [{ type: "project", projectId: "p2" }, { type: "scratch" }, { type: "directory", path: "/srv/beta" }]);
   assert.match((await move({ type: "elsewhere" })).error, /destination/);
+  // Someone else moved it while the user chose.
+  for (const more of [{ projectId: "p0" }, { worktreePath: TREE }]) assert.match((await move({ type: "scratch" }, more)).error, /changed meanwhile/);
+  assert.equal(sent("threads.moveWorkspace").length, 3);
 });
 
 await scenario("T3's own reason for refusing a move is shown.", moved({ _tag: "OrchestrationDispatchCommandError", message: "Finish or stop the thread's current work before moving it." }),
   async ({ helper }) => {
-    const target = { type: "scratch" };
-    assert.equal((await helper.request("thread-move-workspace", { threadId: "a", target })).error, "Finish or stop the thread's current work before moving it.");
-    assert.equal((await helper.request("project-promote", { threadId: "a" })).error, "Finish or stop the thread's current work before moving it.");
+    const params = { threadId: "a", projectId: thread.projectId, worktreePath: null };
+    assert.equal((await helper.request("thread-move-workspace", { ...params, target: { type: "scratch" } })).error, "Finish or stop the thread's current work before moving it.");
+    assert.equal((await helper.request("project-promote", params)).error, "Finish or stop the thread's current work before moving it.");
   });
 
 await scenario("A thread without a project becomes one.", moved({ projectId: "p3" }), async ({ helper, sent }) => {
-  assert.deepEqual((await helper.request("project-promote", { threadId: "a" })).result, { id: "p3" });
+  assert.deepEqual((await helper.request("project-promote", { threadId: "a", projectId: thread.projectId, worktreePath: null })).result, { id: "p3" });
   assert.deepEqual(sent("projects.createFromThread"), [{ threadId: "a" }]);
 });
 
@@ -277,7 +287,7 @@ const runEvent = (sequence, value) => ({ kind: "event", sequence, event: { id: `
 
 {
   const { streams, options } = settingUp([run("r1", 1, "preparing")], [null]);
-  await scenario("Setting up a worktree reports its step and output, then the watch ends.", options, async ({ helper, server }) => {
+  await scenario("Setting up a worktree reports its step and output, then the watch ends.", options, async ({ helper, server, world }) => {
     await until("the watch", () => streams.length === 1);
     // T3 names no setup until it begins one: the run still prepares, so the watch stays.
     streams[0].send(setup([stage("checkout", "running", { percent: 40 }), stage("setup-script", "pending"), stage("agent", "pending")]));
@@ -287,6 +297,7 @@ const runEvent = (sequence, value) => ({ kind: "event", sequence, event: { id: `
     await until("the script", () => setups(helper).length === 2);
     assert.deepEqual(setups(helper)[1], { phase: "running", step: "Install", detail: null, tail: ["one", "two"], error: null, endedAt: null, cancellable: true });
     assert.deepEqual(server.interrupts, []);
+    world.thread(runEvent(2, run("r1", 1, "running")));
     streams[0].send(setup([stage("checkout", "done"), stage("setup-script", "failed", { tail: ["boom"] }), stage("agent", "done")], { phase: "done", endedAt: NOW }));
     await until("the end", () => setups(helper).length === 3);
     assert.deepEqual(setups(helper)[2], { phase: "done", step: "Install", detail: null, tail: ["boom"], error: null, endedAt: NOW, cancellable: false });
@@ -295,18 +306,22 @@ const runEvent = (sequence, value) => ({ kind: "event", sequence, event: { id: `
 }
 
 {
-  const { streams, options } = settingUp([run("r1", 1, "preparing")], [setup([stage("fetch", "failed")], { phase: "failed", error: "No such ref", endedAt: NOW })]);
+  const failed = setup([stage("fetch", "failed")], { phase: "failed", error: "No such ref", endedAt: NOW });
+  const { streams, options } = settingUp([run("r1", 1, "preparing")], [failed, failed]);
   await scenario("A settled setup is watched once for each preparation.", options, async ({ helper, world, server }) => {
     await helper.event((event) => event.event === "worktree-setup");
     assert.deepEqual(setups(helper), [{ phase: "failed", step: "Fetch base branch", detail: null, tail: [], error: "No such ref", endedAt: NOW, cancellable: false }]);
-    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
     world.thread(runEvent(2, run("r1", 1, "preparing", { startedAt: null })));
     world.thread(runEvent(3, run("r1", 1, "failed")));
-    await helper.event((event) => event.event === "thread" && event.projection.runs[0].status === "failed");
+    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
     assert.equal(streams.length, 1);
-    // Preparing again is a new setup.
+    // Preparing again is a new setup.  T3 still has the failed one, which is not this one's end.
     world.thread(runEvent(4, run("r1", 1, "preparing")));
     await until("the second watch", () => streams.length === 2);
+    await until("the old failure", () => setups(helper).length === 2);
+    streams[1].send(setup([stage("fetch", "running")], { attemptId: "two" }));
+    await until("the new setup", () => setups(helper).at(-1).phase === "running");
+    assert.equal(server.interrupts.includes(streams[1].id), false);
   });
 }
 
@@ -336,8 +351,18 @@ const runEvent = (sequence, value) => ({ kind: "event", sequence, event: { id: `
 }
 
 {
-  const { streams, options } = settingUp([run("r1", 1, "completed")], [], { worktreePath: TREE });
-  await scenario("An idle thread is not watched, and closing one ends its watch.", options, async ({ helper, world, server }) => {
+  const { streams, options } = settingUp([run("r1", 1, "completed")], [setup([stage("setup-script", "running"), stage("agent", "done")])], { worktreePath: TREE });
+  await scenario("A setup script that outlives the turn is found on opening.", options, async ({ helper, server }) => {
+    await helper.event((event) => event.event === "worktree-setup");
+    streams[0].send(setup([stage("setup-script", "failed", { tail: ["boom"] }), stage("agent", "done")], { phase: "done", endedAt: NOW }));
+    await until("the end", () => setups(helper).length === 2);
+    await until("the watch to end", () => server.interrupts.includes(streams[0].id));
+  });
+}
+
+{
+  const { streams, options } = settingUp([run("r1", 1, "completed")], []);
+  await scenario("A thread in its project folder is not watched, and closing one ends its watch.", options, async ({ helper, world, server }) => {
     assert.equal(streams.length, 0);
     world.thread(runEvent(2, run("r2", 2, "preparing")));
     await until("the watch", () => streams.length === 1);

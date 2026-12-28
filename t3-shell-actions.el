@@ -401,7 +401,8 @@ identifies the targets.
                    (t3-shell-workspace-folder-choices s)))
    (when (and s (t3-shell-truthy (alist-get 'cancellable (t3-shell-workspace-setup s))))
      '(("Cancel setting up this thread's worktree" t3-shell-cancel-setup)))
-   (when-let* ((change (and s (t3-shell-workspace-branch-change s))))
+   (when-let* ((change (and s (t3-shell-workspace-branch-change s)))
+               ((not (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread s))))))
      `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
    ;; The last element names what is acted on: a choice made for one goal or turn
    ;; does not go to the next.

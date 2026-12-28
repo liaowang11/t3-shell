@@ -98,8 +98,16 @@ async function scenario(name, projection, body, other) {
     assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1" })).error, undefined);
     assert.deepEqual(commands.map(({ type, manualContinuationOfRunId, text, dispatchMode }) => [type, manualContinuationOfRunId, text, dispatchMode?.type]),
       [["message.dispatch", "r1", "Continue where you left off.", "start_immediately"], ["queue.resume", undefined, undefined, undefined]]);
+    assert.deepEqual(commands[0].modelSelection, thread.modelSelection);
     const mark = change("run.created", run("r3", 3, "running", { manualContinuationOfRunId: "r1" }));
     assert.equal((await shown(mark)).resumableRunId, undefined);
+  });
+  await scenario("A resumed turn goes on like a new prompt: on this branch and in the default mode.", { providerThreads: [provider()],
+    thread: { ...thread, branch: "topic", interactionMode: "plan" }, runs: [run("r1", 1, "interrupted")] },
+  async ({ helper, commands }) => {
+    assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1", branch: "main" })).error, undefined);
+    assert.deepEqual(commands.map(({ type, branch, interactionMode }) => [type, branch ?? interactionMode]),
+      [["thread.metadata.update", "main"], ["thread.interaction-mode.set", "default"], ["message.dispatch", undefined]]);
   });
   for (const [name, projection] of [
     ["A finished turn has nothing to resume.", { runs: [run("r1", 1, "completed")] }],

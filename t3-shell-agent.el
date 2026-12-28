@@ -28,7 +28,10 @@
 (defvar t3-shell-compose--opening-edit)
 (defvar t3-shell-compose--history)
 (defvar t3-shell-compose--sending)
-(defvar t3-shell-lifecycle--changing-ref)
+(declare-function t3-shell-workspace-missing "t3-shell-workspace")
+(declare-function t3-shell-workspace-changing-p "t3-shell-workspace")
+(declare-function t3-shell-workspace-check-folder "t3-shell-workspace")
+(declare-function t3-shell-workspace-branch-change "t3-shell-workspace")
 
 ;;;; Goal
 
@@ -63,6 +66,7 @@
     (unless (t3-shell-agent-goal session) (user-error "This thread's agent has no goal"))
     (unless (t3-shell-agent-goal-can-p session change)
       (user-error (if (eq change 'canClear) "This provider cannot clear its goal" "This goal cannot be resumed now")))
+    (t3-shell-workspace-check-folder session)
     (t3-shell-session-call session "send" `((text . ,command)))))
 
 ;;;###autoload
@@ -114,7 +118,7 @@ A usage limit that resets has a notice with its own way to resume."
        (with-current-buffer shell
          (and (save-restriction (widen) (= t3-shell--input-start (point-max)))
               (not (or t3-shell-compose--files t3-shell-compose--history t3-shell-compose--editing
-                       t3-shell-compose--opening-edit t3-shell-compose--fresh t3-shell-lifecycle--changing-ref))
+                       t3-shell-compose--opening-edit t3-shell-compose--fresh))
               (zerop t3-shell-compose--sending)
               (not (t3-shell--context-viewport-draft-p shell))))))
 
@@ -122,6 +126,7 @@ A usage limit that resets has a notice with its own way to resume."
   "Non-nil when submitting the empty prompt here resumes SESSION's turn.
 The shell and its viewport share one prompt, so neither may hold any."
   (and session (t3-shell-agent-resume-shown-p session)
+       (not (t3-shell-workspace-missing session)) (not (t3-shell-workspace-changing-p session))
        (not (memq (t3-shell-session-status session) '(working blocked)))
        (t3-shell-agent--nothing-to-send-p (t3-shell-session-buffer session))))
 
@@ -140,10 +145,13 @@ Prompts held in the queue behind it follow."
   (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
          (run (or (t3-shell-agent-resumable-run session) (user-error "This thread has no stopped turn to resume"))))
     (t3-shell-lifecycle-check-rewind)
+    (t3-shell-workspace-check-folder session)
     (puthash session run t3-shell-agent--resuming)
     (condition-case err
         (t3-shell-session-call
-         session "resume-turn" `((runId . ,run))
+         session "resume-turn"
+         ;; It goes on in the checkout as it is now, like a prompt.
+         `((runId . ,run) ,@(when-let* ((change (t3-shell-workspace-branch-change session))) `((branch . ,(cdr change)))))
          (lambda (_result failure)
            (when failure
              (message "T3: %s" failure)
