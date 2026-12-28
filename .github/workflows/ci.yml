@@ -7,29 +7,24 @@ on:
 
 jobs:
   elisp:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: purcell/setup-emacs@master
-        with:
-          version: "30.1"
-      - name: Compile, check autoloads and run ERT
-        run: scripts/check-elisp
-
-  helper:
-    name: ${{ matrix.label }}
+    name: elisp (Emacs ${{ matrix.emacs }}, ${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Keep the pinned job name for existing branch protection rules.
-          - label: helper
-          - label: helper (v0.1.14 source)
-            tag: v0.1.14
-            rev: c0eed7328db2609e5a535be704e90638aef1c111
-          - label: helper (v0.1.11 source)
-            tag: v0.1.11
-            rev: 59651c1761f6c63e9b6056839067066968e6a406
+          - { os: ubuntu-latest, emacs: "30.1" }
+          - { os: ubuntu-latest, emacs: "31.1" }
+          - { os: macos-latest, emacs: "30.1" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs }}
+      - name: Compile, check autoloads and run ERT
+        run: scripts/check-elisp
+
+  helper:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,22 +34,7 @@ jobs:
           cache: npm
       - name: Install t3-shell devDependencies
         run: npm ci
-      # Exercise the candidate exactly like the pinned build, in this runner's
-      # disposable checkout. No release or repository pin is changed.
-      - name: Select candidate revision
-        if: matrix.rev
-        env:
-          T3_CANDIDATE_TAG: ${{ matrix.tag }}
-          T3_CANDIDATE_REV: ${{ matrix.rev }}
-        run: |
-          node --input-type=module <<'JS'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const lock = JSON.parse(readFileSync("t3code.lock.json", "utf8"));
-          lock.tag = process.env.T3_CANDIDATE_TAG;
-          lock.rev = process.env.T3_CANDIDATE_REV;
-          writeFileSync("t3code.lock.json", JSON.stringify(lock, null, 2) + "\n");
-          JS
-      - name: Checkout selected t3code
+      - name: Checkout pinned t3code
         run: |
           repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
           rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')

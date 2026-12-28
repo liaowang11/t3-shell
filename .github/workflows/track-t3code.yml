@@ -17,6 +17,12 @@ permissions:
 
 jobs:
   track:
+    name: track (${{ matrix.channel }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # A nightly only warns: the pin follows stable releases.
+        channel: [stable, nightly]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,10 +31,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REQUESTED_TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ matrix.channel }}
         run: |
           repo=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).repo)')
           current_rev=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("t3code.lock.json","utf8")).rev)')
-          if [[ -n "$REQUESTED_TAG" ]]; then
+          if [[ "$CHANNEL" == nightly ]]; then
+            tag=$(gh api "repos/${repo}/releases?per_page=30" --jq '[.[] | select(.prerelease and (.tag_name | contains("nightly")))][0].tag_name')
+          elif [[ -n "$REQUESTED_TAG" ]]; then
             tag="$REQUESTED_TAG"
           else
             tag=$(gh api "repos/${repo}/releases/latest" --jq '.tag_name')
@@ -90,7 +99,7 @@ jobs:
           echo "ok=$([[ $rc -eq 0 ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Open or update bump PR on success
-        if: steps.upstream.outputs.changed == 'true' && steps.verify.outputs.ok == 'true'
+        if: matrix.channel == 'stable' && steps.upstream.outputs.changed == 'true' && steps.verify.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           tag: ${{ steps.upstream.outputs.tag }}
@@ -118,8 +127,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           tag: ${{ steps.upstream.outputs.tag }}
           rev: ${{ steps.upstream.outputs.rev }}
+          CHANNEL: ${{ matrix.channel }}
         run: |
           title="Upstream t3code ${tag} breaks t3-shell"
+          [[ "$CHANNEL" == nightly ]] && title="Upstream t3code nightly breaks t3-shell"
           tail_log=$(tail -n 80 /tmp/track.log)
           body=$(printf "Tracking check against \`%s\` (\`%s\`) failed.\n\n<details>\n<summary>Log tail</summary>\n\n\`\`\`\n%s\n\`\`\`\n</details>\n" "$tag" "$rev" "$tail_log")
           existing=$(gh issue list --state open --search "in:title \"${title}\"" --json number --jq '.[0].number // empty')

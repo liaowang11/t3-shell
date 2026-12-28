@@ -417,10 +417,8 @@ try {
   );
   assert.equal(terminalAttaches[0].cols, 120);
   assert.equal(terminalAttaches[0].rows, 40);
-  if (meta.t3CodeTag === "v0.1.16") {
-    assert.equal(terminalAttaches[0].afterSequence, 5);
-    assert.equal(terminalAttaches[0].sessionGeneration, "gen-0");
-  }
+  assert.equal(terminalAttaches[0].afterSequence, 5);
+  assert.equal(terminalAttaches[0].sessionGeneration, "gen-0");
 
   await waitForEvent(
     () => terminalEvents.some((e) => e.subscriptionId === "term-sub-1" && e.type === "snapshot"),

@@ -253,12 +253,10 @@ for (const enabled of [true, false]) {
     await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce });
     assert.deepEqual(commands.map(({ type, checkpointId }) => [type, checkpointId]), [["checkpoint.rollback", "baseline"]]);
     // T3 names the repositories it had no snapshot of; their files keep the changes.
-    // CI also builds the helper from v0.1.11, which does not.
-    const named = (await helper.request("helper-info")).result.t3CodeTag !== "v0.1.11";
     prepared = await prepare();
     complete = true;
     assert.deepEqual((await helper.request("rewind-commit", { threadId: "a", nonce: prepared.result.nonce })).result,
-      { confirmed: true, unrestored: named ? ["docs"] : [] });
+      { confirmed: true, unrestored: ["docs"] });
   });
 }
 
@@ -289,6 +287,20 @@ for (const enabled of [true, false]) {
   }
 }
 
+// An old server can end every request of the connection at an unknown method.
+await scenario("A method the server lacks is refused before it is sent.", {
+  descriptor: { ...environment, serverVersion: "0.1.11" },
+}, async ({ server, helper, connect }) => {
+  const support = await connect();
+  assert.equal(support.serverVersion, "0.1.11");
+  assert.equal(support.missingMethods.includes("threadHandoff.options"), true);
+  await helper.request("open", { threadId: "a", keep: true });
+  const reply = await helper.request("handoff-options", { threadId: "a" });
+  assert.equal(reply.error, "This T3 server runs T3 Code 0.1.11. This needs 0.1.14 or later; update the server.");
+  assert.equal(reply.errorCode, "unsupported");
+  assert.equal(server.calls.some((frame) => frame.tag === "threadHandoff.options"), false);
+});
+
 // Requests a thread puts to the user beside approvals, sent as stock sends them.
 {
   const sent = () => server.calls.at(-1);
@@ -315,12 +327,6 @@ for (const enabled of [true, false]) {
   }, async ({ server: started, helper }) => {
     server = started;
     await helper.request("open", { threadId: "a", keep: true });
-    // CI also builds the helper from T3 versions that lack these.
-    if (["v0.1.11", "v0.1.14"].includes((await helper.request("helper-info")).result.t3CodeTag)) {
-      const { error } = await helper.request("mcp-sign-in", { threadId: "a", providerThreadId: "pt", server: "linear" });
-      assert.ok(error === undefined || /without this action/.test(error), error);
-      return;
-    }
     const call = async (method, params) => {
       const reply = await helper.request(method, { threadId: "a", ...params });
       assert.equal(reply.error, undefined, `${method}: ${reply.error}`);

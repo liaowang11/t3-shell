@@ -77,18 +77,14 @@ manually."
   '("build.mjs"
     "dpop-auth.ts"
     "helper.ts"
-    "inbox-order-legacy.ts"
     "inbox-order.ts"
     "package-lock.json"
     "package.json"
-    "prompt-link-legacy.ts"
-    "prompt-link-source-control.ts"
-    "prompt-link-source.mjs"
+    "prompt-links.ts"
     "protocol-state.ts"
-    "provider-skills-driver.ts"
-    "provider-skills-legacy.ts"
+    "server-methods.ts"
+    "source-aliases.mjs"
     "t3code.lock.json"
-    "terminal-attach-legacy.ts"
     "terminal-attach.ts"
     "thread-history.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
@@ -180,10 +176,18 @@ structures (backtraces, inspectors) never show a token.")
   token-source
   ;; What the server supports, from the connect reply: alist such as ((freshContext . t)).
   capabilities
+  ;; The server's T3 Code version, and the T3 methods it lacks, as the helper names them.
+  server-version missing-methods
   ;; The address another T3 server can pair with, or nil on loopback.
   peer-address
   ;; Helper build metadata from connect/helper-info reply.
   helper-info)
+
+(defun t3-shell-env-has-p (env method)
+  "Non-nil when the server of ENV has the T3 METHOD, by its version.
+METHOD is a WebSocket method such as \"threads.moveWorkspace\", or a thread
+command such as \"command:thread.group.set\".  See `server-methods.ts'."
+  (not (member method (t3-shell-env-missing-methods env))))
 
 (defvar t3-shell--environments (make-hash-table :test #'equal)
   "Environments keyed by server URL.")
@@ -1519,6 +1523,8 @@ A newer attempt supersedes this one: GENERATION tells their replies apart."
            (t3-shell--set-state env 'disconnected failure (t3-shell-env-last-error-code env)))
        (setf (t3-shell-env-id env) (alist-get 'environmentId result))
        (setf (t3-shell-env-capabilities env) (alist-get 'capabilities result))
+       (setf (t3-shell-env-server-version env) (t3-shell-string (alist-get 'serverVersion result)))
+       (setf (t3-shell-env-missing-methods env) (append (alist-get 'missingMethods result) nil))
        (setf (t3-shell-env-peer-address env) (t3-shell-string (alist-get 'peerPairingAddress result)))
        (let ((info (cl-loop for k in '(helperVersion helperProtocol helperSourceHash
                                        t3CodeTag t3CodeRev helperCapabilities)

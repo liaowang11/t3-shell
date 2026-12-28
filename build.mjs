@@ -1,4 +1,4 @@
-import { runtimeAliases } from './prompt-link-source.mjs';
+import { contractsEntry, runtimeAliases } from './source-aliases.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -11,18 +11,14 @@ export const HELPER_SOURCE_FILES = [
   'build.mjs',
   'dpop-auth.ts',
   'helper.ts',
-  'inbox-order-legacy.ts',
   'inbox-order.ts',
   'package-lock.json',
   'package.json',
-  'prompt-link-legacy.ts',
-  'prompt-link-source-control.ts',
-  'prompt-link-source.mjs',
+  'prompt-links.ts',
   'protocol-state.ts',
-  'provider-skills-driver.ts',
-  'provider-skills-legacy.ts',
+  'server-methods.ts',
+  'source-aliases.mjs',
   't3code.lock.json',
-  'terminal-attach-legacy.ts',
   'terminal-attach.ts',
   'thread-history.ts',
 ];
@@ -106,6 +102,7 @@ export async function runBuild(argv = process.argv.slice(2)) {
   const licenseTmp = path.join(outDir, '.T3-LICENSE.tmp');
   const licenseFinal = path.join(outDir, 'T3-LICENSE');
 
+  const contracts = contractsEntry(upstream);
   // Written aside and renamed into place so a starting helper never sees a half-written bundle or stale sidecar.
   await build({
     absWorkingDir: here,
@@ -116,7 +113,7 @@ export async function runBuild(argv = process.argv.slice(2)) {
     format: 'esm',
     bundle: true,
     nodePaths: [path.join(runtime, 'node_modules'), path.join(upstream, 'packages/shared/node_modules'), path.join(upstream, 'node_modules')],
-    alias: runtimeAliases(here, upstream),
+    alias: { ...runtimeAliases(upstream), ...contracts.aliases },
     define: {
       __T3_SHELL_VERSION__: JSON.stringify(pkg.version),
       __T3_HELPER_PROTOCOL__: JSON.stringify(HELPER_PROTOCOL),
@@ -125,7 +122,7 @@ export async function runBuild(argv = process.argv.slice(2)) {
       __T3_CODE_REV__: JSON.stringify(revision),
     },
     banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
-  });
+  }).finally(contracts.remove);
 
   rmSync(metaFinal, { force: true });
   renameSync(helperTmp, helperFinal);

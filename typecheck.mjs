@@ -1,4 +1,4 @@
-import { runtimeAliases } from './prompt-link-source.mjs';
+import { contractsEntry, runtimeAliases } from './source-aliases.mjs';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -17,7 +17,7 @@ if (!checkout) {
 const upstream = realpathSync(checkout);
 const runtime = path.join(upstream, 'packages/client-runtime');
 const paths = Object.fromEntries(
-  Object.entries(runtimeAliases(here, upstream)).map(([key, target]) => [key, [target]]),
+  Object.entries(runtimeAliases(upstream)).map(([key, target]) => [key, [target]]),
 );
 
 for (const pkgName of ['contracts', 'shared']) {
@@ -36,6 +36,9 @@ for (const pkgName of ['contracts', 'shared']) {
   }
   paths[`@t3tools/${pkgName}/*`] = [path.join(pkgDir, 'src/*.ts'), path.join(pkgDir, 'src/*/index.ts')];
 }
+
+const contracts = contractsEntry(upstream);
+for (const [alias, target] of Object.entries(contracts.aliases)) paths[alias] = [target];
 
 // Effect and any transitive runtime packages live in pnpm's per-package or root node_modules.
 const effectDir = [
@@ -103,4 +106,5 @@ try {
   process.exitCode = result.status ?? 1;
 } finally {
   rmSync(tsconfigPath, { force: true });
+  contracts.remove();
 }
