@@ -12,6 +12,7 @@ on:
       - "server-methods.ts"
       - "thread-history.ts"
       - "thread-workspace.ts"
+      - "workspace-files.ts"
       - "thread-notices.ts"
       - "inbox-order.ts"
       - "model-preferences.ts"

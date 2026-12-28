@@ -26,6 +26,7 @@ export const HELPER_SOURCE_FILES = [
   'thread-history.ts',
   'thread-notices.ts',
   'thread-workspace.ts',
+  'workspace-files.ts',
 ];
 
 export function computeHelperSourceHash(here = import.meta.dirname) {

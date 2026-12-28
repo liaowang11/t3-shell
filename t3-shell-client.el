@@ -91,7 +91,8 @@ manually."
     "terminal-attach.ts"
     "thread-history.ts"
     "thread-notices.ts"
-    "thread-workspace.ts")
+    "thread-workspace.ts"
+    "workspace-files.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
 
 (defvar t3-shell--install-require-compatible nil

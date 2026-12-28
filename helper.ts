@@ -5,7 +5,8 @@ import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdent
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
-import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
+import { guardClient, missingMessage, missingMethods, serverAtLeast } from "./server-methods.ts";
+import { editRefusal, findFiles, saveDownload, saveFile, searchFiles } from "./workspace-files.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
@@ -27,6 +28,7 @@ import { getAddProjectInitialQuery, getCloneDestinationPath, getCloneDirectoryPa
 import { findPromptLinkProjects, findPromptLinkPullRequestThread, resolvePromptLinkModelSelection } from "@t3tools/client-runtime/prompt-links";
 import { applyCommandOutputFrame, EMPTY_COMMAND_OUTPUT } from "@t3tools/client-runtime/state/command-output";
 import { resolveV2ItemSupport } from "@t3tools/client-runtime/state/item-support";
+import { fileContentRevision } from "@t3tools/shared/fileContentRevision";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { withImplicitFastModeDefault } from "@t3tools/shared/model";
 import { canForkProjectedAssistantItem, deriveThreadQueueWorkflowState, getUserQueuedThreadRuns, resolveActiveThreadRun, resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
@@ -41,6 +43,7 @@ import {
   AuthSessionState,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   requiredScopesForServerSettingsPatch,
   AuthSourceControlWriteScope,
@@ -2283,7 +2286,7 @@ function mapFileReadError(error: unknown): HelperError {
     case "resolved_path_outside_root":
       return new HelperError("This file path is outside the allowed T3 root.", "outside_root");
     default:
-      return new HelperError("T3 could not read this file.");
+      return new HelperError("T3 could not read this file. Check that it exists and that the server may read it.");
   }
 }
 
@@ -3356,6 +3359,10 @@ function pullRequestAccess(session: ConnectedSession) {
     // A large diff takes longer than a request that is only acknowledged.
     fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }), error: (text: string) => new HelperError(text) };
 }
+
+const fileAccess = (session: ConnectedSession) => ({ client: session.client,
+  run: <A, E>(request: Effect.Effect<A, E>, failure?: string) => runRpc(session, request, failure),
+  error: (text: string, code?: string) => new HelperError(text, code) });
 
 async function handle(method: unknown, params: Params) {
   switch (method) {
@@ -5068,6 +5075,7 @@ async function handle(method: unknown, params: Params) {
       const threadId = threadIdRaw === undefined ? undefined : ThreadId.make(threadIdRaw);
       const cwd = optionalNonEmptyString(params, "cwd") ?? (threadId === undefined ? undefined : threadWorkspace(session, threadId));
       if (!cwd) throw new HelperError("No workspace is available to read this file.");
+      const auth = readAuthSession(session).catch(() => null);
       const outcome = await runRpc(
         session,
         session.client[WS_METHODS.projectsReadFile]({
@@ -5091,7 +5099,30 @@ async function handle(method: unknown, params: Params) {
         truncated: result.truncated,
         exists: "exists" in result && typeof result.exists === "boolean" ? result.exists : true,
         readOnly: "readOnly" in result && typeof result.readOnly === "boolean" ? result.readOnly : false,
+        revision: fileContentRevision(result.contents),
+        // A server that does not say what this session may do refuses the save itself.
+        refusal: editRefusal(rawPath, result, await auth.then((state) => state === null || sessionGrantsScope(state, AuthFilesystemWriteScope))),
       };
+    }
+    case "files-find":
+      return findFiles(fileAccess(attached()), stringParam(params, "cwd"), typeof params.query === "string" ? params.query : "");
+    case "files-search":
+      return searchFiles(fileAccess(attached()), stringParam(params, "cwd"), stringParam(params, "query"),
+        { regexp: params.regexp === true, caseSensitive: params.caseSensitive === true, wholeWord: params.wholeWord === true });
+    case "file-write": {
+      const session = attached();
+      if (typeof params.contents !== "string") throw new HelperError("There is nothing to save.");
+      return saveFile(fileAccess(session), { cwd: stringParam(params, "cwd"), path: validatedFilePathParam(params), contents: params.contents,
+        revision: optionalNonEmptyString(params, "revision"), checks: serverAtLeast(session.serverVersion ?? "", "0.1.18") });
+    }
+    case "file-download": {
+      const session = attached();
+      const path = stringParam(params, "destination");
+      if (!isAbsolute(path)) throw new HelperError("The name of the local file must be absolute.");
+      const { url } = await handle("file-asset-url", { ...params, download: true }) as { url: string };
+      try { await saveDownload(await fetch(url, { redirect: "error", signal: session.lifetime.signal }), path); }
+      catch { throw new HelperError("T3 could not download this file."); }
+      return { path };
     }
     case "file-asset-url": {
       const session = attached();
