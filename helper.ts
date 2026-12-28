@@ -3362,7 +3362,7 @@ async function switchThreadBranch(session: ConnectedSession, threadId: ThreadId,
   still();
   if (reused) {
     // Nothing changes in that worktree, and nothing may until the thread is there.
-    using _there = startIn(session, next ?? root);
+    using _there = sameFolder(next ?? root, cwd) ? undefined : startIn(session, next ?? root);
     await updateThread(session, threadId, { branch: ref.name, worktreePath: next, expectedBranch: thread.branch });
     return { refName: ref.name, worktreePath: next };
   }
