@@ -22,7 +22,7 @@ Package prefix: `t3-shell` (mirrors `agent-shell`).
 | Command output | `t3-shell-output.el` | Live output of a command (stock's output panel). |
 | Browser tab | `t3-shell-browser-watch.el`, `browser-watch.ts` | A live, read-only picture of an agent's browser tab. |
 | Viewport | `t3-shell-viewport.el`, `t3-shell-markdown-preview.el` | View/compose pages, one per interaction; the Markdown of a draft, drawn as it is typed. |
-| Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-agent.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, the agent's goal and stopped turn, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
+| Editor and attention | `t3-shell-context.el`, `t3-shell-suggest.el`, `t3-shell-stash.el`, `t3-shell-notify.el`, `t3-shell-limit.el`, `t3-shell-agent.el`, `t3-shell-sending.el`, `t3-shell-diff.el`, `t3-shell-actions.el` | Context from other buffers, the suggested prompt, kept drafts, notices about hidden threads, the usage-limit card, the agent's goal and stopped turn, prompts on their way, diffs with comments, and the one table behind Actions, the menu bar and the right-click menu. |
 | Vertico features | `t3-shell-switch.el`, `-consult.el`, `-links.el`, `-sidebar.el`, `-resume.el`, `-recall.el`, `-queue.el`, `-program-status.el` | Native versions of the agent-shell-vertico modules, reading the session layer. Vertico, Consult, Marginalia, Embark stay optional (`declare-function`, feature checks). |
 
 ### Session record and status

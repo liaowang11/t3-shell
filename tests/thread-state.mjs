@@ -189,3 +189,12 @@ await scenario("A queued prompt moves before another or to the end.", {
       }, (frame, reply, fail) => frame.tag === "server.refreshProviders" && (fails ? fail({ _tag: "none" }) : reply({ providers: [] }), true));
   }
 }
+
+await scenario("A prompt keeps the message id it is sent with.", {}, async ({ helper, commands }) => {
+  assert.equal((await helper.request("send", { threadId: "a", text: "one", messageId: "mine-1" })).error, undefined);
+  assert.equal((await helper.request("side-chat-create", { threadId: "a", text: "two", messageId: "mine-2" })).error, undefined);
+  assert.equal((await helper.request("send", { threadId: "a", text: "three" })).error, undefined);
+  const ids = commands.filter(({ type }) => type === "message.dispatch").map(({ messageId }) => messageId);
+  assert.deepEqual(ids.slice(0, 2), ["mine-1", "mine-2"]);
+  assert.match(ids[2], /^[0-9a-f-]{36}$/);
+});

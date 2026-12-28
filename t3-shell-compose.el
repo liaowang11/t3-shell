@@ -42,6 +42,7 @@
 (declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
 (declare-function t3-shell-viewport-buffer "t3-shell-viewport" (shell &optional existing-only))
 (declare-function t3-shell-set-model "t3-shell")
+(declare-function t3-shell-sending-end "t3-shell-sending" (composition failure))
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-fork "t3-shell-lifecycle")
 (declare-function t3-shell-lifecycle--completed-response-p "t3-shell-lifecycle")
@@ -838,6 +839,7 @@ The additions come from `t3-shell-compose-params-functions'."
   (let ((mentions (plist-get composition :mentions))
         (files (plist-get composition :files)))
     (append
+     (when-let* ((id (plist-get composition :message-id))) `((messageId . ,id)))
      (when mentions `((mentions . ,(vconcat (cdr mentions))) (mentionWorkspace . ,(car mentions))))
      (when files `((files . ,(vconcat (mapcar (lambda (f) `((path . ,(plist-get f :path)) (mimeType . ,(plist-get f :mime))))
                                               files)))))
@@ -943,6 +945,7 @@ SAVING is the queued edit being saved, if any.  Never retry the send."
 (defun t3-shell-compose-settle (buffer composition failure &optional saving)
   "Finish a send or queued edit SAVING from BUFFER.  Recover on FAILURE.
 Only release COMPOSITION's files after delivery or a separate recovery."
+  (t3-shell-sending-end composition failure)
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))

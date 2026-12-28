@@ -37,6 +37,7 @@
 (require 't3-shell-requests)
 (require 't3-shell-limit)
 (require 't3-shell-agent)
+(require 't3-shell-sending)
 (require 't3-shell-suggest)
 (require 't3-shell-context)
 
@@ -561,6 +562,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
 (defun t3-shell--status-blocks (session &optional viewport)
   "Notices for SESSION.  Its VIEWPORT shares the shell's timer, not its prompt."
   (let ((env (t3-shell-session-env session)) (blocks '()))
+    (when-let* ((sending (t3-shell-sending-block session)))
+      (push (cons "sending" sending) blocks))
     (let ((idx 0)
           (active-instance (t3-shell--provider-instance-id session)))
       (dolist (banner (t3-shell-provider-banners env))
@@ -1567,7 +1570,8 @@ redirect."
 (defun t3-shell--dispatch-input (session buffer composition mode)
   "Send COMPOSITION to SESSION's thread, or launch it.
 MODE is nil, \"steer\" or \"queue\"."
-  (let ((text (plist-get composition :text)))
+  (let ((text (plist-get composition :text))
+        (composition (t3-shell-sending-begin session composition)))
         (if (t3-shell-session-thread-id session)
             (let* ((delivery (or mode (and (memq (t3-shell-session-status session) '(working blocked)) "steer")))
                    (fresh (and t3-shell-compose--fresh (t3-shell-compose-fresh-available session)))

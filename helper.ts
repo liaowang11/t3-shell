@@ -2073,6 +2073,11 @@ function attachmentContextRecords(attachments: readonly (ChatFileAttachment | Ch
   });
 }
 
+/** The id Emacs gave this prompt, by which it knows the row that arrives, or a new one. */
+function newMessageId(params: Record<string, unknown>) {
+  return MessageId.make(typeof params.messageId === "string" && params.messageId ? params.messageId : randomUUID());
+}
+
 function checkContextCount(references: number, uploads: number) {
   if (references + uploads > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
 }
@@ -2278,7 +2283,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
       runtimeMode: params.runtimeMode ?? defaults.runtimeMode,
       interactionMode: params.interactionMode ?? defaults.interactionMode,
       workspaceStrategy,
-      ...(hasMessage ? { initialMessage: { messageId: MessageId.make(randomUUID()), text: initialText, attachments: [],
+      ...(hasMessage ? { initialMessage: { messageId: newMessageId(params), text: initialText, attachments: [],
         ...messageContext(records),
       } } : {}),
     });
@@ -4923,7 +4928,7 @@ async function handle(method: unknown, params: Params) {
       try {
         for (const setting of settings) await dispatch(session, setting);
         await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
-          threadId, messageId: MessageId.make(randomUUID()), text, attachments,
+          threadId, messageId: newMessageId(params), text, attachments,
           ...messageContext([...mentions, ...references], attachments),
           createdBy: "user",
           creationSource: "web", dispatchMode: { type: "start_immediately" } });
@@ -5120,7 +5125,7 @@ async function handle(method: unknown, params: Params) {
       return dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
-        messageId: MessageId.make(randomUUID()),
+        messageId: newMessageId(params),
         threadId: id,
         text,
         ...messageContext(records.values(), attachments),
