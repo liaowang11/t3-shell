@@ -1,5 +1,6 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
+import { isIssueMethod, type IssueAccess, issueLink, issuePage, issueRequest, resolveIssueReference } from "./issues.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
@@ -106,7 +107,7 @@ import {
   PullRequestListInput,
   PullRequestRef,
  
-  PullRequestCommentInput, ThreadPullRequestKey,
+  PullRequestCommentInput, ThreadPullRequestKey, ThreadIssueKey,
   IssueListInput,
   IssueRef,
   IssueCommentsPageInput,
@@ -449,6 +450,7 @@ interface Session {
   pullRequests?: boolean;
   threadPullRequestWatch?: boolean;
   issues?: boolean;
+  issueLinkedThreads?: boolean;
   scheduling?: { once: boolean; modes: boolean; gate: boolean };
   threadGroups?: boolean;
   groupsEnabled?: boolean;
@@ -862,6 +864,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.threadPullRequestWatch = descriptor.capabilities.threadPullRequestWatch === true;
   session.issues = descriptor.capabilities.issues === true;
+  session.issueLinkedThreads = descriptor.capabilities.issueLinkedThreads === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
     modes: descriptor.capabilities.scheduledTaskThreadModes === true,
     gate: "scheduledTaskGateScripts" in descriptor.capabilities && descriptor.capabilities.scheduledTaskGateScripts === true };
@@ -3357,6 +3360,15 @@ function pullRequestAccess(session: ConnectedSession) {
     fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }), error: (text: string) => new HelperError(text) };
 }
 
+function issueAccess(session: ConnectedSession): IssueAccess {
+  if (!session.issues) throw new HelperError("This server does not support issues.");
+  return { client: session.client, run: (request, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
+    error: (text) => new HelperError(text) };
+}
+
+const threadProject = (session: ConnectedSession, threadId: ThreadId) =>
+  session.details.get(threadId)?.projection?.thread.projectId ?? session.rows.get(threadId)?.row.projectId;
+
 async function handle(method: unknown, params: Params) {
   switch (method) {
     case "connect": {
@@ -3677,7 +3689,8 @@ async function handle(method: unknown, params: Params) {
       const ref = Schema.decodeUnknownSync(IssueRef)(params);
       if (method === "issue-detail") {
         const input = { ...ref, refresh: true };
-        return runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue.");
+        return issuePage(issueAccess(session), await runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue."),
+          session.issueLinkedThreads === true);
       }
       if (method === "issue-comments") {
         const input = Schema.decodeUnknownSync(IssueCommentsPageInput)(params);
@@ -3699,7 +3712,7 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const target = { commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(stringParam(params, "threadId")) };
       if (method === "thread-pr-link") {
-        const projectId = session.details.get(target.threadId)?.projection?.thread.projectId ?? session.rows.get(target.threadId)?.row.projectId;
+        const projectId = threadProject(session, target.threadId);
         const resolved = resolvePullRequestLink(stringParam(params, "reference"),
           projectId == null ? null : session.projects.get(projectId)?.repositoryIdentity);
         if ("error" in resolved) throw new HelperError(resolved.error);
@@ -3710,6 +3723,18 @@ async function handle(method: unknown, params: Params) {
       if (!session.threadPullRequestWatch) throw new HelperError("This T3 server cannot watch pull requests.");
       return dispatch(session, { ...target, type: "thread.pull-request.watch", ...key, watching: params.watching === true });
     }
+    case "thread-issue-link": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const access = issueAccess(session);
+      const ref = params.issue === undefined
+        ? await resolveIssueReference(access, stringParam(params, "reference"), session.environmentId!, session.projects, threadProject(session, threadId))
+        : Schema.decodeUnknownSync(IssueRef)(params.issue);
+      return dispatch(session, { type: "thread.issue.link", commandId: CommandId.make(randomUUID()), threadId, ...await issueLink(access, ref) });
+    }
+    case "thread-issue-unlink":
+      return dispatch(attached(), { type: "thread.issue.unlink", commandId: CommandId.make(randomUUID()),
+        threadId: ThreadId.make(stringParam(params, "threadId")), ...Schema.decodeUnknownSync(ThreadIssueKey)(params) });
     case "pr-list":
     case "pr-detail":
     case "pr-comment": {
@@ -5654,6 +5679,7 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isIssueMethod(method)) return issueRequest(issueAccess(attached()), method, params);
       if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
       throw new HelperError("Unknown helper method.");
   }

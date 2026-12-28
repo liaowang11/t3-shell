@@ -13,6 +13,7 @@ export const HELPER_SOURCE_FILES = [
   'dpop-auth.ts',
   'helper.ts',
   'inbox-order.ts',
+  'issues.ts',
   'model-preferences.ts',
   'package-lock.json',
   'package.json',

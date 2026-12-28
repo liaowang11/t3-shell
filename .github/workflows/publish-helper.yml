@@ -14,6 +14,7 @@ on:
       - "thread-workspace.ts"
       - "thread-notices.ts"
       - "inbox-order.ts"
+      - "issues.ts"
       - "model-preferences.ts"
       - "prompt-links.ts"
       - "source-aliases.mjs"

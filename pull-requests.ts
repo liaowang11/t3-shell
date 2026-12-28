@@ -27,6 +27,7 @@ const tagOf = (error: unknown) =>
 const OPERATION_PREFIX = /^(?:Pull request|Issue) operation \w+ failed:\s*/iu;
 const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu];
 const MAX_DETAIL = 320;
+const TRACKER_FAILURES = ["PullRequestOperationError", "PullRequestUnavailableError", "IssueOperationError", "IssueUnavailableError"];
 const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError"];
 
 /** What T3 says went wrong, as its own pages show it; HINT when it says nothing useful. */
@@ -36,7 +37,7 @@ export function pullRequestFailure(error: unknown, hint: string): string {
     return `This T3 session lacks the ${(error as { requiredScope?: string }).requiredScope ?? "source-control:write"} permission.`;
   }
   const git = GIT_FAILURES.some((name) => name === tag);
-  if (!git && tag !== "PullRequestOperationError" && tag !== "PullRequestUnavailableError") return hint;
+  if (!git && !TRACKER_FAILURES.some((name) => name === tag)) return hint;
   const text = git ? (error as { detail: string }).detail : (error as Error).message;
   const detail = text.replace(OPERATION_PREFIX, "").trim();
   if (!detail || TOOL_NOISE.some((pattern) => pattern.test(detail))) return hint;
@@ -132,8 +133,8 @@ export function resolvePullRequestLink(reference: string, identity: Parameters<t
 const FINDING_LIMIT = 20;
 const FINDING_LENGTH = 1_000;
 const bounded = (text: string) => text.length <= FINDING_LENGTH ? text : `${text.slice(0, FINDING_LENGTH - 3).trimEnd()}...`;
-/** TEXT of the pull request on one line, for use inside a sentence. */
-const field = (text: string) => bounded(text.replace(/\s+/g, " ").trim());
+/** TEXT of a pull request or issue on one line, for use inside a sentence. */
+export const field = (text: string) => bounded(text.replace(/\s+/g, " ").trim());
 /** BODY without the notes that bots keep in HTML comments. */
 const readable = (body: string) => bounded(body.replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trim());
 const quoted = (text: string) => text.replace(/^/gm, "> ");
