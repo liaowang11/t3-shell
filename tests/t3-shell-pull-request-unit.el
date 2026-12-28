@@ -341,6 +341,14 @@ rename to new.ts
       (should-error (t3-pull-unit--review "Request changes") :type 'user-error)
       (should-not t3-pull-unit--requests))))
 
+(ert-deftest t3-pull-request-review-stays-with-its-server ()
+  (t3-pull-unit--with-page
+    (cl-letf (((symbol-function 't3-shell-read-choice)
+               ;; Another server answers there while the menu is open.
+               (lambda (&rest _) (setf (t3-shell-env-id env) "two") "Comment")))
+      (should-error (t3-shell-pull-request-review) :type 'user-error)
+      (should-not (derived-mode-p 't3-shell-dashboard-compose-mode)))))
+
 (ert-deftest t3-pull-request-comment-of-another-emacs-survives-a-review ()
   (t3-pull-unit--with-page
     (t3-pull-unit--show-diff)
