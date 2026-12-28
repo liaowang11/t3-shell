@@ -3,15 +3,23 @@ import { deriveThreadQueueWorkflowState } from "@t3tools/client-runtime/state/th
 import { CommandId, MessageId, type OrchestrationV2ThreadProjection, type ServerProvider, type ServerSettings } from "@t3tools/contracts";
 import { randomUUID } from "node:crypto";
 
-/** The tokens that sending TEXT now compacts first, as T3's "When you return" setting asks, or null. */
-export async function tokensToCompact(projection: OrchestrationV2ThreadProjection, text: string,
-  config: () => Promise<{ readonly providers: readonly ServerProvider[]; readonly settings: ServerSettings }>) {
+/** Whether the thread is idle with a context that goes stale: only Claude's does. */
+function mayCompact(projection: OrchestrationV2ThreadProjection): boolean {
   const { activeRun, queuedRuns } = deriveThreadQueueWorkflowState(projection);
-  // Only Claude's context goes stale, so no other send waits for the settings.
-  if (activeRun !== null || queuedRuns.length > 0 || !projection.providerThreads.some(({ id, driver }) =>
-    id === projection.thread.activeProviderThreadId && driver === "claudeAgent")) return null;
-  return compactBeforeSendTokens({ projection, visibleTurnItems: projection.visibleTurnItems, selection: projection.thread.modelSelection,
-    ...await config(), text, threadIdle: true, now: new Date().toISOString() });
+  return activeRun === null && queuedRuns.length === 0 && projection.providerThreads.some(({ id, driver }) =>
+    id === projection.thread.activeProviderThreadId && driver === "claudeAgent");
+}
+
+/** The tokens that sending TEXT now compacts first, as T3's "When you return" setting asks, or null. */
+export async function tokensToCompact(current: () => OrchestrationV2ThreadProjection, text: string,
+  config: () => Promise<{ readonly providers: readonly ServerProvider[]; readonly settings: ServerSettings }>) {
+  // No other send waits for the settings.
+  if (!mayCompact(current())) return null;
+  const known = await config();
+  // The thread may have gone on meanwhile.
+  const projection = current();
+  return mayCompact(projection) ? compactBeforeSendTokens({ projection, visibleTurnItems: projection.visibleTurnItems,
+    selection: projection.thread.modelSelection, ...known, text, threadIdle: true, now: new Date().toISOString() }) : null;
 }
 
 /** The command that compacts; the prompt itself then has to queue behind it. */

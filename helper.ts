@@ -321,6 +321,7 @@ const shellServerConfig = ServerConfig.mapFields((fields) => ({
   scratchWorkspaceRoot: fields.scratchWorkspaceRoot,
   newProjectsRoot: fields.newProjectsRoot,
   secretRequestReferences: fields.secretRequestReferences,
+  pastedSecretFiles: fields.pastedSecretFiles,
   managedPolicy: Schema.optionalKey(shellManagedPolicy),
   settings: shellServerSettings,
   providers: shellServerProviders,
@@ -477,6 +478,10 @@ interface Session {
   gitWrites?: Set<string>;
   /** Checkouts that change branch or thread now, and those where turns are about to start: never both. */
   readonly checkouts: { readonly changing: Set<string>; readonly starting: Map<string, number> };
+  /** The last send of each thread that may compact it: the next one waits for it. */
+  readonly sends: Map<ThreadId, Promise<void>>;
+  /** Compactions T3 took but does not show yet. */
+  readonly compactions: Map<ThreadId, { readonly messageId: MessageId; readonly until: number }>;
   watchingClones?: boolean;
   serverBrowser?: boolean;
   workspaceMoves?: boolean;
@@ -506,6 +511,8 @@ const INITIAL_TIMEOUT_MS = 30_000;
 // A prompt sent while its thread opens waits this long.  With the send itself it stays within
 // Emacs' own deadline, so a prompt that Emacs gave up on is not sent later.
 const OPENING_WAIT_MS = 15_000;
+// How long a compaction that T3 took keeps later prompts behind it before the transcript shows it.
+const COMPACTION_SHOWS_MS = 30_000;
 const encodeProjection = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ThreadProjectionJson));
 const decodeDescriptor = Schema.decodeUnknownSync(Schema.toCodecJson(ExecutionEnvironmentDescriptor));
 const decodeAuthSession = Schema.decodeUnknownSync(Schema.toCodecJson(AuthSessionState));
@@ -1491,6 +1498,8 @@ async function connect(origin: string, auth: SessionAuth) {
     shellSequence: -1,
     rows: new Map(),
     checkouts: { changing: new Set(), starting: new Map() },
+    sends: new Map(),
+    compactions: new Map(),
     projects: new Map(),
     openings: new Map(),
     details: new Map(),
@@ -2348,6 +2357,38 @@ function startTurn(session: Session, threadId: ThreadId): Disposable & { still()
   return { ...(cwd === undefined ? { [Symbol.dispose]() {} } : startIn(session, cwd)), still: stayPut(session, threadId) };
 }
 
+/** Wait until no other send decides whether to compact this thread, and keep the next one waiting. */
+async function sendAlone(session: Session, threadId: ThreadId): Promise<Disposable> {
+  const before = session.sends.get(threadId);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  session.sends.set(threadId, promise);
+  const done = () => {
+    resolve();
+    if (session.sends.get(threadId) === promise) session.sends.delete(threadId);
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<true>((resolve) => { timer = setTimeout(() => resolve(true), OPENING_WAIT_MS); });
+  try {
+    // Emacs gives up on a prompt after a while; it must not leave later.
+    if (before !== undefined && await Promise.race([before, late]) === true) {
+      void before.then(done);
+      throw new HelperError("T3 is still taking the prompt before this one. Send it again in a moment.");
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return { [Symbol.dispose]: done };
+}
+
+/** Whether T3 took a compaction of this thread that its transcript does not show yet. */
+function compactionPending(session: Session, { id, projection }: { readonly id: ThreadId; readonly projection: OrchestrationV2ThreadProjection }): boolean {
+  const compaction = session.compactions.get(id);
+  if (compaction === undefined) return false;
+  if (Date.now() < compaction.until && !projection.runs.some(({ userMessageId }) => userMessageId === compaction.messageId)) return true;
+  session.compactions.delete(id);
+  return false;
+}
+
 /** Keep turns out of the checkout CWD while its branch or its thread changes. */
 function changeCheckout(session: Session, cwd: string): Disposable {
   const { changing, starting } = session.checkouts;
@@ -2776,6 +2817,12 @@ async function readAuthSession(session: Session) {
     return null;
   }
   return decodeAuthSession(await response.json());
+}
+
+/** Whether this session may put a pasted key in a file on the server, as the web's composer decides it. */
+async function storesSecrets(session: ConnectedSession): Promise<boolean> {
+  const [{ pastedSecretFiles }, auth] = await Promise.all([readServerConfig(session), readAuthSession(session)]);
+  return pastedSecretFiles === true && auth !== null && sessionGrantsScope(auth, AuthOrchestrationOperateScope);
 }
 
 async function offerDeleteWorktree(session: ConnectedSession, threadId: ThreadId) {
@@ -4377,11 +4424,11 @@ async function handle(method: unknown, params: Params) {
     }
     case "composer-pull-requests": {
       const session = attached();
-      const row = params.threadId === undefined ? undefined : session.rows.get(ThreadId.make(stringParam(params, "threadId")))?.row;
-      const projectId = row?.projectId ?? optionalProjectId(params);
+      const known = params.threadId === undefined ? undefined : knownThread(session, ThreadId.make(stringParam(params, "threadId")));
+      const projectId = known?.projectId ?? optionalProjectId(params);
       if (!session.pullRequests || projectId === undefined) return { items: [] };
       const items = await pullRequestItems(composerItemAccess(session), composerQuery(params),
-        requireProject(session, projectId), row?.pullRequests ?? []);
+        requireProject(session, projectId), known?.pullRequests ?? []);
       return items === null ? { items: [], superseded: true } : { items };
     }
     case "draft-list-refs":
@@ -5102,12 +5149,15 @@ async function handle(method: unknown, params: Params) {
         "T3 could not refresh the selected provider.");
       return null;
     }
-    case "pasted-secret-name":
-      return { name: pastedSecretName(stringParam(params, "text")) };
+    case "pasted-secret-name": {
+      const name = pastedSecretName(stringParam(params, "text"));
+      return { name: name === null || await storesSecrets(attached()) ? name : null };
+    }
     case "store-secret": {
       const session = attached();
       const secret = pastedSecret(stringParam(params, "name"), stringParam(params, "value"), typeof params.prompt === "string" ? params.prompt : "");
       if ("error" in secret) throw new HelperError(secret.error);
+      if (!await storesSecrets(session)) throw new HelperError("T3 does not store secrets for this session. Check its access permissions.");
       // T3 names the file after the thread.  A draft has none yet, and any id does.
       const threadId = ThreadId.make(params.threadId === undefined ? randomUUID() : stringParam(params, "threadId"));
       const { file } = await runRpc(session, session.client[WS_METHODS.secretsStorePasted]({ threadId, value: secret.value }),
@@ -5654,19 +5704,36 @@ async function handle(method: unknown, params: Params) {
       }
       const attachments = files.length ? await uploadDraftFiles(session, files) : [];
       let compacted: Awaited<ReturnType<typeof tokensToCompact>> = null;
-      try {
+      let behind = mode === "queue";
+      const ready = () => {
         if (selectedThread(session, id).rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
         start.still();
+      };
+      // An explicit mode sends into the context as it is.
+      using _alone = !fresh && mode === undefined ? await sendAlone(session, id).catch(async (error: unknown) => {
+        await releaseUploads(session, attachments.map((attachment) => attachment.id));
+        throw error;
+      }) : undefined;
+      try {
+        ready();
         await adoptBranch(session, id, params);
-        // An explicit mode sends into the context as it is.
         if (!fresh && mode === undefined) {
-          compacted = await tokensToCompact(selectedThread(session, id).projection, text, async () => {
-            const { providers, settings } = await readServerConfig(session);
-            return { providers: providers as readonly ServerProvider[], settings };
-          });
+          behind = compactionPending(session, selectedThread(session, id));
+          if (!behind) {
+            compacted = await tokensToCompact(() => selectedThread(session, id).projection, text, async () => {
+              const { providers, settings } = await readServerConfig(session);
+              return { providers: providers as readonly ServerProvider[], settings };
+            });
+          }
         }
-        start.still();
-        if (compacted !== null) await dispatch(session, compactOnReturn(id));
+        ready();
+        if (compacted !== null) {
+          const compaction = compactOnReturn(id);
+          await dispatch(session, compaction);
+          session.compactions.set(id, { messageId: compaction.messageId, until: Date.now() + COMPACTION_SHOWS_MS });
+          behind = true;
+          ready();
+        }
       } catch (error) {
         await releaseUploads(session, attachments.map((attachment) => attachment.id));
         throw error;
@@ -5682,8 +5749,8 @@ async function handle(method: unknown, params: Params) {
         createdBy: "user",
         creationSource: "web", // The upstream interactive-client provenance; no Emacs variant exists.
         ...(fresh ? { freshContext: true } : {}),
-        ...(mode === "queue" || compacted !== null ? {} : { deliveryIntent: mode ?? "auto" }),
-        dispatchMode: { type: mode === "queue" || compacted !== null ? "queue_after_active" : "start_immediately" },
+        ...(behind || mode === "queue" ? {} : { deliveryIntent: mode ?? "auto" }),
+        dispatchMode: { type: behind ? "queue_after_active" : "start_immediately" },
       });
       return compacted === null ? sent : { ...sent, compacted };
     }
@@ -5749,10 +5816,12 @@ async function handle(method: unknown, params: Params) {
       const files = Array.isArray(params.files) ? params.files : [];
       if (kept.length + files.length > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) throw new HelperError("Too many T3 attachments.");
       let text = typeof params.text === "string" ? params.text.trim() : "";
-      const used = new Set(collectComposerContextReferences(text).map(({ contextId }) => contextId));
+      const named = (text: string) => new Set(collectComposerContextReferences(text).map(({ contextId }) => contextId));
+      const [before, used] = [named(message.text), named(text)];
+      // A record goes when the edit took its reference out of the text.
       const records = new Map((message.context?.records ?? [])
         .filter((record) => (!("attachmentId" in record) || keptIds.has(record.attachmentId)) &&
-          (record.kind !== "thread" && record.kind !== "environment" && record.kind !== "mention" || used.has(record.contextId)))
+          (record.kind !== "thread" && record.kind !== "environment" && record.kind !== "mention" && !before.has(record.contextId) || used.has(record.contextId)))
         .map((record) => [record.contextId, record]));
       for (const record of await submittedThreadContext(session, text, params.threadReferences)) records.set(record.contextId, record);
       text = withThreadMentions(session, id, params, text, records);
@@ -5862,7 +5931,7 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const { id, projection } = selectedThread(session, stringParam(params, "threadId"));
       const agent = projection.subagents.find((agent) => agent.id === params.subagentId);
-      if (agent?.workflow === undefined || agent.status !== "running") throw new HelperError("This workflow is no longer running.");
+      if (agent?.workflow === undefined || agent.status !== "running" || agent.runId !== params.runId) throw new HelperError("This workflow is no longer running.");
       return runRpc(session, session.client[rpc.stopWorkflow]({ threadId: id, subagentId: agent.id }).pipe(Effect.mapError((error) =>
         // Its message is a plain sentence that says why.
         new HelperError(error._tag === "OrchestrationV2StopWorkflowError" ? error.message : "T3 could not stop the workflow."))));
