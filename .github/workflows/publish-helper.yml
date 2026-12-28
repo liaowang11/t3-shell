@@ -9,6 +9,7 @@ on:
       - "diff-files.ts"
       - "dpop-auth.ts"
       - "protocol-state.ts"
+      - "publish.ts"
       - "pull-requests.ts"
       - "server-methods.ts"
       - "thread-history.ts"

@@ -20,6 +20,7 @@ export const HELPER_SOURCE_FILES = [
   'package.json',
   'prompt-links.ts',
   'protocol-state.ts',
+  'publish.ts',
   'pull-requests.ts',
   'server-methods.ts',
   'source-aliases.mjs',

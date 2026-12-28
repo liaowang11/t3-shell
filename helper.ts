@@ -2,6 +2,7 @@ import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { withTestFiles } from "./diff-files.ts";
 import { isIssueMethod, type IssueAccess, issueLink, issuePage, issueRequest, resolveIssueReference } from "./issues.ts";
+import { publishHosts, publishRepository } from "./publish.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
@@ -3107,10 +3108,10 @@ function providerRevision(provider: ShellServerProvider) {
 async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd: string) {
   const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd }),
     "Could not refresh this checkout's Git status on the server.");
-  if (!("isRepo" in status) || !status.isRepo) throw new HelperError("This checkout has no Git repository.");
-  const { refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
+  if (!("isRepo" in status)) throw new HelperError("T3 did not report this checkout's Git status.");
+  const { isRepo, refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
     hasWorkingTreeChanges, workingTree, pr } = status;
-  const actions: Array<GitStackedAction | "pull"> = [];
+  const actions: Array<GitStackedAction | "pull" | "init" | "publish"> = isRepo ? [] : ["init"];
   const complete = !("filesOmitted" in workingTree && workingTree.filesOmitted) &&
     (!("fileCount" in workingTree) || workingTree.fileCount === undefined || workingTree.files.length === workingTree.fileCount);
   const canCommit = hasWorkingTreeChanges && complete && workingTree.files.length > 0 &&
@@ -3126,12 +3127,13 @@ async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd
         if (canCommit) actions.push("commit_push_pr");
       }
     }
+    if (isRepo && !hasPrimaryRemote) actions.push("publish");
   }
   // Keep the receipt small even for checkouts with thousands of changed files.
-  const revision = createHash("sha256").update(JSON.stringify([threadId, cwd, refName, isDefaultRef, hasUpstream,
+  const revision = createHash("sha256").update(JSON.stringify([threadId, cwd, isRepo, refName, isDefaultRef, hasUpstream,
     hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount, hasWorkingTreeChanges, workingTree,
     pr?.number, pr?.state, "refsDigest" in status ? status.refsDigest : null])).digest("hex");
-  return { refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
+  return { isRepo, refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
     hasWorkingTreeChanges, workingTree, pr, revision, actions };
 }
 
@@ -3178,6 +3180,22 @@ async function runGitAction(session: ConnectedSession, threadId: ThreadId, cwd: 
   if (event.kind !== "action_finished" || event.result.action !== action) throw new HelperError(failed);
   const { branch, commit: committed, push, pr } = event.result;
   return { branch, commit: committed, push, pr };
+}
+
+/** Start a repository in CWD, or publish the one there, if that is still what it needs. */
+async function setUpRepository(session: ConnectedSession, threadId: ThreadId, cwd: string, action: "init" | "publish", params: Params) {
+  const auth = await readAuthSession(session);
+  if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope)) {
+    throw new HelperError("The T3 session does not have permission for this Git action.");
+  }
+  const { refName, actions } = await checkoutStatus(session, threadId, cwd);
+  // Not the revision: right after the first commit T3 may leave out the digest of the refs.
+  if (!actions.includes(action) || refName !== (params.expectedBranch ?? null)) {
+    throw new HelperError("The checkout or its Git status changed. Refresh and review it again.");
+  }
+  if (action === "publish") return publishRepository(sourceControlAccess(session), cwd, params);
+  await runRpc(session, session.client[WS_METHODS.vcsInit]({ cwd }), "T3 did not confirm the new Git repository. Refresh before trying again.");
+  return null;
 }
 
 /** Run RUN while no other Git action of this client works in CWD. */
@@ -3369,10 +3387,13 @@ function pullRequestAccess(session: ConnectedSession) {
     fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }), error: (text: string) => new HelperError(text) };
 }
 
+const sourceControlAccess = (session: ConnectedSession): IssueAccess => ({
+  client: session.client, run: (request, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
+  error: (text) => new HelperError(text) });
+
 function issueAccess(session: ConnectedSession): IssueAccess {
   if (!session.issues) throw new HelperError("This server does not support issues.");
-  return { client: session.client, run: (request, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
-    error: (text) => new HelperError(text) };
+  return sourceControlAccess(session);
 }
 
 const linkIssue = async (session: ConnectedSession, threadId: ThreadId, ref: IssueRef) =>
@@ -4785,6 +4806,9 @@ async function handle(method: unknown, params: Params) {
     }
     case "git-status":
     case "git-action":
+    case "git-init":
+    case "git-publish-hosts":
+    case "git-publish":
     case "review-checkout-diff":
     case "review-commits":
     case "checkout-branch":
@@ -4809,6 +4833,13 @@ async function handle(method: unknown, params: Params) {
       if (cwd !== params.checkout) throw new HelperError("The checkout changed. Open this again.");
       if (method === "git-status") return checkoutStatus(session, threadId, cwd);
       if (method === "git-action") return gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      if (method === "git-init" || method === "git-publish") {
+        return gitWrite(session, cwd, () => setUpRepository(session, threadId, cwd, method === "git-init" ? "init" : "publish", params));
+      }
+      if (method === "git-publish-hosts") {
+        const { settings } = await readServerConfig(session);
+        return publishHosts(sourceControlAccess(session), cwd, settings.offeredSourceControlProviders);
+      }
       if (method === "restore-branch") return gitWrite(session, cwd, () => restoreBranch(session, threadId, cwd, params));
       if (method === "checkout-branch") return localCheckout(session, cwd);
       if (method === "workspace-folder") {

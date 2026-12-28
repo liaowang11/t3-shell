@@ -26,10 +26,11 @@ const tagOf = (error: unknown) =>
   error !== null && typeof error === "object" && "_tag" in error ? error._tag : undefined;
 
 const OPERATION_PREFIX = /^(?:Pull request|Issue) operation \w+ failed:\s*/iu;
-const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu];
+const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exited? with (code|status) \d+\.?$/iu, /^unknown error\.?$/iu,
+  /^the source control operation could not be completed\.?$/iu];
 const MAX_DETAIL = 320;
 const TRACKER_FAILURES = ["PullRequestOperationError", "PullRequestUnavailableError", "IssueOperationError", "IssueUnavailableError"];
-const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError"];
+const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError", "SourceControlRepositoryError"];
 
 /** What T3 says went wrong, as its own pages show it; HINT when it says nothing useful. */
 export function pullRequestFailure(error: unknown, hint: string): string {
