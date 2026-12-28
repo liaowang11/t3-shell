@@ -294,7 +294,7 @@
 (defconst t3-actions-test--thread-labels
   '("Fork from the latest response" "Ask a side question in a side chat" "Open one of this thread's side chats"
     "Rename this thread" "Regenerate this thread's title" "Archive this thread" "Delete this thread"
-    "Copy this thread's link" "New draft on this thread's branch"))
+    "Copy…" "New draft on this thread's branch"))
 
 (defconst t3-actions-test--model-labels
   '("Change model" "Change reasoning effort" "Set a model option" "Change permissions"
@@ -323,7 +323,7 @@
                      (1+ (seq-count #'null (cl-mapcar #'equal groups (cdr groups))))))
       (dolist (case '(("Go to this thread's prompt" . "This turn") ("Rename this thread" . "This thread")
                       ("Change model" . "Project and model") ("Open terminal in checkout" . "Workspace")
-                      ("Copy this thread's link" . "Copy and link") ("Connect to a server" . "Go elsewhere")))
+                      ("Copy…" . "Copy and link") ("Connect to a server" . "Go elsewhere")))
         (should (equal (cdr case) (funcall group (car case) nil)))))))
 
 (ert-deftest t3-shell-actions-launched-thread-reaches-thread-and-model-commands ()

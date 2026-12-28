@@ -105,7 +105,7 @@
 (defconst t3-shell-actions--shell-commands
   '(t3-shell-fork t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back
     t3-shell-summarize-to-parent t3-shell-rename t3-shell-regenerate-title t3-shell-archive t3-shell-unarchive
-    t3-shell-delete t3-shell-move-thread t3-shell-links-copy-thread-link t3-shell-new-on-branch t3-shell-set-checkout)
+    t3-shell-delete t3-shell-move-thread t3-shell-new-on-branch t3-shell-set-checkout)
   "Thread commands that read the shell's session; a viewport runs them there.")
 
 (defun t3-shell-actions--settings-choices (s)
@@ -191,7 +191,7 @@ Commands at point are offered only in the shell, where point is on a row."
            '(("Open the thread this row names" t3-shell-open-row-thread)))
          (when (t3-shell-lifecycle-thread-strategy thread)
            '(("New draft on this thread's branch" t3-shell-new-on-branch)))
-         '(("Copy this thread's link" t3-shell-links-copy-thread-link)))
+         '(("Copy…" t3-shell-links-copy)))
       (when (and (not (plist-get draft :side-parent)) (plist-get draft :project-id))
         '(("Change this draft's checkout: branch or new worktree" t3-shell-set-checkout))))))
 
@@ -227,7 +227,7 @@ Commands at point are offered only in the shell, where point is on a row."
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
-    ("Copy and link" t3-shell-links-menu t3-shell-links-copy-thread-link t3-shell-links-copy-message t3-shell-copy-block
+    ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
      t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues

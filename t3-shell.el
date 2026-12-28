@@ -55,6 +55,7 @@
 (autoload 't3-shell-resume-read "t3-shell-resume")
 (autoload 't3-shell-links-menu "t3-shell-links" nil t)
 (autoload 't3-shell-links-copy-message "t3-shell-links" nil t)
+(autoload 't3-shell-links-copy "t3-shell-links" nil t)
 (autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
 (autoload 't3-shell-links-quote "t3-shell-links" nil t)
@@ -826,16 +827,18 @@ are substituted when the tooltip shows."
   "The branch the project checkout of this shell's thread is on now, if known.")
 (defvar-local t3-shell--branch-checked 0 "When `t3-shell--branch' was last asked for.")
 
+(defun t3-shell--checkout-branch (session)
+  "SESSION's current checkout branch, or its recorded branch if not checked."
+  (let ((thread (t3-shell-session-thread session)) (buffer (t3-shell-session-buffer session)))
+    (or (and (buffer-live-p buffer) (not (t3-shell-string (alist-get 'worktreePath thread)))
+             (buffer-local-value 't3-shell--branch buffer))
+        (t3-shell-string (alist-get 'branch thread)))))
+
 (defun t3-shell--branch-label (session)
-  "SESSION's branch, and the one its project checkout has changed to since.
-Your next prompt runs on that one."
-  (let* ((thread (t3-shell-session-thread session))
-         (buffer (t3-shell-session-buffer session))
-         (last (alist-get 'branch thread))
-         (now (and (buffer-live-p buffer) (not (t3-shell-string (alist-get 'worktreePath thread)))
-                   (buffer-local-value 't3-shell--branch buffer))))
-    (if (or (null now) (equal now last)) last
-      (format "%s (was %s)" now last))))
+  "SESSION's checkout branch, with the old branch when it has changed."
+  (let ((last (t3-shell-string (alist-get 'branch (t3-shell-session-thread session))))
+        (now (t3-shell--checkout-branch session)))
+    (if (and last now (not (equal now last))) (format "%s (was %s)" now last) now)))
 
 (defun t3-shell--check-branch ()
   "Ask which branch the project checkout of the thread shown here is on.

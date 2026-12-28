@@ -217,7 +217,30 @@ With a prefix argument (ID-ONLY), copy the thread's id instead."
         (let ((id (t3-shell-session-thread-id session)))
           (kill-new id)
           (message "Copied thread id %s" id))
-      (t3-shell-links-copy-thread-link-of (t3-shell-session-env session) (t3-shell-session-thread-id session)))))
+      (t3-shell-links-copy-thread-link-of (t3-shell-session-check-server session) (t3-shell-session-thread-id session)))))
+
+(defun t3-shell-links--copy-choices (session)
+  "The values known for SESSION, with a link when its server is ready."
+  (let ((env (t3-shell-session-env session)))
+    (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
+               (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
+      (user-error "The server changed.  Reopen this thread"))
+    (delq nil (list (and (t3-shell-env-ready-p env) '("Thread link" . link))
+                    (cons "Thread ID" (t3-shell-session-thread-id session))
+                    (when-let* ((branch (t3-shell--checkout-branch session))) (cons "Branch" branch))
+                    (when-let* ((path (t3-shell--context-workspace session))) (cons "Checkout path" path))))))
+
+(defun t3-shell-links-copy ()
+  "Copy this thread's link, ID, checkout branch or path."
+  (interactive (t3-shell-links--ensure t) t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let* ((session (t3-shell-links--live-session))
+         (choices (t3-shell-links--copy-choices session))
+         (choice (assoc (t3-shell-read-choice "Copy: " choices) choices)))
+    (unless (and (eq session (t3-shell-links--live-session)) (member choice (t3-shell-links--copy-choices session)))
+      (user-error "The thread or checkout changed.  Choose again"))
+    (if (eq (cdr choice) 'link) (t3-shell-links-copy-thread-link)
+      (kill-new (cdr choice))
+      (message "Copied %s" (cdr choice)))))
 
 (defun t3-shell-links-copy-transcript (&optional callback)
   "Copy this thread's full server transcript as JSON Lines.
@@ -1089,7 +1112,7 @@ Return the shell buffer."
 
 (defconst t3-shell-links--menu
   '(("Copy message" . t3-shell-links-copy-message)
-    ("Copy thread link" . t3-shell-links-copy-thread-link)
+    ("Copy…" . t3-shell-links-copy)
     ("Copy full transcript (JSON Lines)" . t3-shell-links-copy-transcript)
     ("Copy prompt link" . t3-shell-links-copy-prompt-link)
     ("Quote region" . t3-shell-links-quote)
