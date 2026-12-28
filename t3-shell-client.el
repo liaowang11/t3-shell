@@ -1101,6 +1101,10 @@ timer's error."
                            (apply function args)
                          (user-error (message "%s" (error-message-string err)))))))
 
+(defvar t3-shell-unanswered nil
+  "Non-nil in the callback of a request that got no answer.
+T3 may have done what it asked for.")
+
 (defun t3-shell--call-back (env callback result failure &optional code)
   "Call CALLBACK of a request to ENV with RESULT and FAILURE.
 CODE is the server's code for that failure; one of T3 Shell's own has none."
@@ -1118,7 +1122,8 @@ CODE is the server's code for that failure; one of T3 Shell's own has none."
   (let ((pending (t3-shell-env-pending env)) entries)
     (maphash (lambda (_id entry) (push entry entries)) pending)
     (clrhash pending)
-    (dolist (entry entries) (t3-shell--finish env entry nil failure))))
+    (let ((t3-shell-unanswered t))
+      (dolist (entry entries) (t3-shell--finish env entry nil failure)))))
 
 (defun t3-shell--dispatch (env frame)
   (let ((event (alist-get 'event frame)))
@@ -1383,8 +1388,9 @@ PARAMS is an alist (or nil).  Returns the request id."
                                 (lambda ()
                                   (when-let* ((entry (gethash id (t3-shell-env-pending env))))
                                     (remhash id (t3-shell-env-pending env))
-                                    (t3-shell--finish env entry nil
-                                                      (format "T3 did not answer %s in time; it may still have run" method)))))))
+                                    (let ((t3-shell-unanswered t))
+                                      (t3-shell--finish env entry nil
+                                                        (format "T3 did not answer %s in time; it may still have run" method))))))))
         (puthash id (cons timer callback) (t3-shell-env-pending env))
         (when-let* ((failure
                      (condition-case nil

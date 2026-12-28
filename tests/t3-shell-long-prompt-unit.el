@@ -74,4 +74,39 @@ CALLS collects what goes to the helper and QUESTIONS what was asked."
             (should-not calls))
         (kill-buffer viewport)))))
 
+;; The question lets timers and other windows run.
+(ert-deftest t3-shell-long-prompt-changed-while-asked-is-kept ()
+  (let ((text (make-string 121500 ?x)))
+    (dolist (change (list (lambda () (t3-shell--set-input "Another draft"))
+                          (lambda () (push '(:path "/tmp/a.txt" :mime "text/plain") t3-shell-compose--files))
+                          (lambda () (setf (t3-shell-session-thread-id t3-shell--session) "t2"))))
+      (t3-shell-long-prompt-test--with (progn (funcall change) t)
+        (t3-shell--set-input text)
+        (let (after)
+          (cl-letf* ((y-or-n (symbol-function 'y-or-n-p))
+                     ((symbol-function 'y-or-n-p)
+                      (lambda (prompt) (prog1 (funcall y-or-n prompt)
+                                         (setq after (list (t3-shell--input) t3-shell-compose--files))))))
+            (should-error (t3-shell-send-input) :type 'user-error))
+          (should (equal after (list (t3-shell--input) t3-shell-compose--files)))
+          (should-not calls))))))
+
+(ert-deftest t3-shell-long-prompt-is-attached-whole ()
+  "A narrowed prompt goes whole, with its indentation and last lines."
+  (let ((text (concat "    code\n" (make-string 121500 ?x) "\n\n")))
+    (t3-shell-long-prompt-test--with t
+      (t3-shell--set-input text)
+      (narrow-to-region t3-shell--input-start (+ 5 t3-shell--input-start))
+      (should-error (t3-shell-send-input) :type 'user-error)
+      (should (equal "" (t3-shell--input)))
+      (should (equal text (t3-shell-long-prompt-test--text (plist-get (car t3-shell-compose--files) :path)))))))
+
+(ert-deftest t3-shell-long-prompt-that-cannot-be-attached-is-kept ()
+  (let ((text (make-string 121500 ?x)))
+    (t3-shell-long-prompt-test--with t
+      (t3-shell--set-input text)
+      (cl-letf (((symbol-function 't3-shell-compose--stage) (lambda (&rest _) (user-error "No"))))
+        (should-error (t3-shell-send-input) :type 'user-error))
+      (should (equal text (t3-shell--input))))))
+
 ;;; t3-shell-long-prompt-unit.el ends here

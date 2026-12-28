@@ -10,18 +10,19 @@
 
 (defmacro t3-shell-answer-files-test--with (questions &rest body)
   "Run BODY in a shell waiting on QUESTIONS, with \"map.txt\" staged.
-CALLS collects (METHOD . PARAMS), and FAILURE is what each call answers with."
+CALLS collects (METHOD . PARAMS), and FAILURE is what each call answers with.
+When that is `later', ANSWER is the function that answers."
   (declare (indent 1))
   `(let* ((t3-shell--sessions nil)
           (file (make-temp-file "map" nil ".txt" "here"))
           (env (t3-shell-env--make :url "files" :state 'connected))
           (session (t3-shell-make-session env "t1"))
           (shell (t3-shell--session-buffer session))
-          calls failure)
+          calls failure answer)
      (cl-letf (((symbol-function 't3-shell-request)
                 (lambda (_env method params &optional callback _timeout)
                   (push (cons method params) calls)
-                  (when callback (funcall callback nil failure)))))
+                  (when callback (if (eq failure 'later) (setq answer callback) (funcall callback nil failure))))))
        (unwind-protect
            (with-current-buffer shell
              (setf (t3-shell-session-projection session)
@@ -88,5 +89,114 @@ CALLS collects (METHOD . PARAMS), and FAILURE is what each call answers with."
 (ert-deftest t3-shell-answer-files-the-compose-page-says-they-answer ()
   (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
     (should (equal "answer" (t3-shell-viewport--request-label session)))))
+
+(defmacro t3-shell-answer-files-test--on-page (&rest body)
+  "Run BODY on the view page of the shell here."
+  (declare (indent 0))
+  `(let ((viewport (t3-shell-viewport-buffer shell)))
+     (unwind-protect
+         (save-window-excursion
+           (switch-to-buffer viewport)
+           (t3-shell-viewport--render)
+           ,@body)
+       (kill-buffer viewport))))
+
+(defun t3-shell-answer-files-test--press (text key)
+  "Put point on TEXT and press KEY there."
+  (goto-char (point-min))
+  (search-forward text)
+  (goto-char (match-beginning 0))
+  (call-interactively (key-binding key)))
+
+;; The page's keys run in the hidden shell, whose point is on another question.
+(ert-deftest t3-shell-answer-files-go-with-the-question-on-the-page ()
+  (dolist (way '("y" button))
+    (t3-shell-answer-files-test--with t3-shell-answer-files-test--questions
+      (let ((name (file-name-nondirectory file)) asked)
+        (setf (t3-shell-session-picks session) '(("q1" ("where" "Here") ("why" "Heat"))))
+        (t3-shell-rerender)
+        (goto-char (point-min))
+        (search-forward "Where is it?")
+        (goto-char (match-beginning 0))
+        (cl-letf (((symbol-function 'completing-read) (lambda (prompt &rest _) (push prompt asked) "Why there?")))
+          (t3-shell-answer-files-test--on-page
+            (if (equal way "y") (t3-shell-answer-files-test--press "Why there?" "y")
+              ;; The button is on no question: ask.
+              (goto-char (point-min))
+              (search-forward "Answer (y)")
+              (backward-char 3)
+              (t3-shell-viewport-press))))
+        (should (equal (list name) (t3-shell-answer-files-test--sent (car calls) 'why)))
+        (should (equal (eq way 'button) (and asked t)))))))
+
+(ert-deftest t3-shell-answer-files-of-the-parked-draft-go-too ()
+  (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
+    (let ((name (file-name-nondirectory file)))
+      (t3-shell-answer-files-test--on-page
+        (t3-shell-viewport--enter-compose)
+        (insert "A draft")
+        (t3-shell-viewport--park-draft)
+        (t3-shell-viewport--enter-view)
+        (should (string-match-p (concat (regexp-quote name) ".*goes with your answer") (buffer-string)))
+        (t3-shell-answer-files-test--press "There" "2")
+        (should (equal (list name) (t3-shell-answer-files-test--sent (car calls) 'where)))
+        (should-not (string-search name (buffer-string)))
+        (t3-shell-viewport--enter-compose)
+        (should (equal "A draft" (t3-shell--input)))
+        (should-not t3-shell-compose--files)))))
+
+(ert-deftest t3-shell-answer-files-stay-when-only-options-answer ()
+  (let ((closed (mapcar (lambda (question) (cons '(allowCustomAnswer . :false) question)) t3-shell-answer-files-test--questions)))
+    (t3-shell-answer-files-test--with (list (car closed))
+      (should (string-search "stays with your draft" (buffer-string)))
+      (t3-shell-jump-to-request)
+      (call-interactively (key-binding "2"))
+      (should-not (alist-get 'files (cdar calls)))
+      (should t3-shell-compose--files))
+    ;; With one open question the others are out of the question.
+    (t3-shell-answer-files-test--with (list (car closed) (cadr t3-shell-answer-files-test--questions))
+      (should (string-search "goes with the answer to: Why there?" (buffer-string)))
+      (setf (t3-shell-session-picks session) '(("q1" ("where" "Here") ("why" "Heat"))))
+      (goto-char (point-min))
+      (search-forward "Where is it?")
+      (t3-shell-answer "q1")
+      (should (t3-shell-answer-files-test--sent (car calls) 'why)))))
+
+(ert-deftest t3-shell-answer-files-belong-to-the-answer-until-it-ends ()
+  "The draft may move to the compose page meanwhile."
+  (dolist (outcome '(nil "T3 said no"))
+    (dolist (typed '("" "Next prompt"))
+      (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
+        (setq t3-shell-compose--files nil)
+        (let ((temp (t3-shell-compose--temp-file ".png")))
+          (write-region "x" nil temp nil 'silent)
+          (t3-shell-compose--stage temp t)
+          (setq failure 'later)
+          (t3-shell-answer-digit "q1" 1)
+          (should-not t3-shell-compose--files)
+          (t3-shell-answer-files-test--on-page
+            (t3-shell-viewport--enter-compose)
+            (insert typed)
+            (should-not t3-shell-compose--files)
+            (funcall answer nil outcome)
+            (should (equal typed (t3-shell--input)))
+            (should (eq (and outcome t) (file-exists-p temp)))
+            (should (equal (and outcome (list temp)) (mapcar (lambda (file) (plist-get file :path)) t3-shell-compose--files)))
+            (should-not (buffer-local-value 't3-shell-compose--files shell))
+            (should (zerop (buffer-local-value 't3-shell-compose--sending shell)))
+            (setq t3-shell-compose--files nil)))))))
+
+(ert-deftest t3-shell-answer-files-that-cannot-start-stay ()
+  (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
+    (setf (t3-shell-env-state env) 'disconnected)
+    (should-error (t3-shell-answer-digit "q1" 1) :type 'user-error)
+    (should t3-shell-compose--files)
+    (should (zerop t3-shell-compose--sending))))
+
+(ert-deftest t3-shell-answer-files-changed-while-asked-sends-nothing ()
+  (t3-shell-answer-files-test--with (list (car t3-shell-answer-files-test--questions))
+    (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) (setq t3-shell-compose--files nil) "Here")))
+      (should-error (t3-shell-answer "q1") :type 'user-error))
+    (should-not calls)))
 
 ;;; t3-shell-answer-files-unit.el ends here

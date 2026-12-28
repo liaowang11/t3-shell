@@ -19,6 +19,8 @@
 (defvar-local t3-shell-details--session nil)
 (defvar-local t3-shell-details--subscription nil)
 (defvar-local t3-shell-details--content nil)
+(defvar t3-shell-details--shown-agent nil
+  "What `*T3 Agent*' shows or waits for, a new object for each request.")
 
 (defun t3-shell-details--row-key ()
   "What the line at point shows, so a redraw can find it again."
@@ -121,6 +123,7 @@ Only Antigravity's own subagents leave them out of their thread."
             (when-let* ((window (seq-find (lambda (w) (not (window-parameter w 'window-side))) (window-list))))
               (select-window window))
             (t3-shell-open-thread owner child t))
+        (setq t3-shell-details--shown-agent (list agent))
         (with-help-window "*T3 Agent*"
           (dolist (field '(title status prompt progress result))
             (when-let* ((text (t3-shell-string (alist-get field agent))))
@@ -159,17 +162,25 @@ You cannot send it messages.  Call this again for its newer steps."
          (thread (or (t3-shell-details--steps-thread agent)
                      (user-error "The steps of this subagent are in its thread: %s"
                                  (substitute-command-keys "\\<t3-shell-details-mode-map>\\[t3-shell-details-open-child]"))))
-         (title (or (t3-shell-string (alist-get 'title agent)) "Subagent")))
+         (title (or (t3-shell-string (alist-get 'title agent)) "Subagent"))
+         (panel (current-buffer))
+         (session t3-shell-details--session)
+         (request (list agent)))
+    (setq t3-shell-details--shown-agent request)
     (t3-shell-session-call
-     t3-shell-details--session "native-child-work" `((childThreadId . ,thread))
+     session "native-child-work" `((childThreadId . ,thread))
      (lambda (result failure)
-       (if failure (message "T3: %s" failure)
-         (with-help-window "*T3 Agent*"
-           (with-current-buffer standard-output
-             (insert (propertize title 'face 'bold) "\n\n")
-             (if-let* ((children (append (alist-get 'children result) nil)))
-                 (mapc #'t3-shell-details--insert-steps children)
-               (insert "The provider has no record of which subagents this call started.\n")))))))))
+       (cond
+        ;; You asked for another subagent since, or left this thread's panel.
+        ((not (and (eq request t3-shell-details--shown-agent) (buffer-live-p panel)
+                   (eq session (buffer-local-value 't3-shell-details--session panel)))))
+        (failure (message "T3: %s" failure))
+        (t (with-help-window "*T3 Agent*"
+             (with-current-buffer standard-output
+               (insert (propertize title 'face 'bold) "\n\n")
+               (if-let* ((children (append (alist-get 'children result) nil)))
+                   (mapc #'t3-shell-details--insert-steps children)
+                 (insert "The provider has no record of which subagents this call started.\n"))))))))))
 
 (defun t3-shell-details-stop-agent ()
   "Stop only the selected running task, after confirmation.
@@ -177,10 +188,13 @@ On a workflow, stop all its agents."
   (interactive nil t3-shell-details-mode)
   (t3-shell-details--require-panel)
   (let* ((session t3-shell-details--session)
-         (agent (nth 2 (get-text-property (point) 't3-shell-agent))))
-    (unless (and (alist-get 'runId agent) (member (alist-get 'status agent) '("running" "waiting" "pending")))
+         (agent (nth 2 (get-text-property (point) 't3-shell-agent)))
+         (workflow (alist-get 'workflow agent)))
+    ;; T3 stops a workflow only while it runs.
+    (unless (and (alist-get 'runId agent)
+                 (member (alist-get 'status agent) (if workflow '("running") '("running" "waiting" "pending"))))
       (user-error "Move to a running subagent"))
-    (let ((name (or (alist-get 'title agent) (alist-get 'id agent))) (workflow (alist-get 'workflow agent)))
+    (let ((name (or (alist-get 'title agent) (alist-get 'id agent))))
       (when (y-or-n-p (if workflow (format "Stop the whole workflow %s, with its %d agents? " name (length (alist-get 'agents workflow)))
                         (format "Stop %s? " name)))
         (t3-shell-session-call session (if workflow "stop-workflow" "stop-subagent")

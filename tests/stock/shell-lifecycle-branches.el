@@ -105,7 +105,7 @@ With WORKTREE, choose a new worktree from it.  Return (REF FAILURE LABELS)."
      (let ((shell (funcall draft)) (head (t3-lc-git root "rev-parse" "HEAD")) shared)
        (with-current-buffer shell
          (goto-char (point-max))
-         (insert "About @READ")
+         (insert "About @README")
          (completion-at-point)
          (unless (equal "About @README.md " (t3-shell--input)) (error "Mention completion left %S" (t3-shell--input))))
        (pcase-let ((`(,ref ,failure ,_) (t3-lc-pick-branch shell "wt-branch")))

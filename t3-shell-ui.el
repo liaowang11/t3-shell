@@ -1405,6 +1405,7 @@ the names of the staged attachments."
                                       (list "")))
                             questions))
              (options (seq-some (lambda (question) (alist-get 'options question)) questions))
+             (open (seq-remove #'t3-shell-ui-question-closed-p questions))
              ;; T3 closes a question only when the agent does not wait on it.
              (dismiss (and (equal "message" (t3-shell-get pending 'responseCapability 'type))
                            (lambda () (t3-shell-dismiss-question request-id))))
@@ -1420,8 +1421,10 @@ the names of the staged attachments."
                                                          lines
                                                          (and files
                                                               (list (concat (propertize "◈ " 'face 't3-shell-dim) (string-join files "  ")
-                                                                            (propertize (if (cdr questions) "  goes with the question at point"
-                                                                                          "  goes with your answer")
+                                                                            (propertize (cond ((null open) "  stays with your draft: only the options answer this")
+                                                                                              ((null (cdr questions)) "  goes with your answer")
+                                                                                              ((cdr open) "  goes with the question at point")
+                                                                                              (t (concat "  goes with the answer to: " (alist-get 'question (car open)))))
                                                                                         'face 't3-shell-dim))))
                                                          buttons
                                                          (and hint (list (propertize hint 'face 't3-shell-dim))))))
@@ -2536,7 +2539,7 @@ reuse their blocks."
          (context (list :projection projection :session session :owner owner :pages pages :sent sent
                         :picks (and session (t3-shell-session-picks session))
                         :staged (mapcar (lambda (file) (file-name-nondirectory (plist-get file :path)))
-                                        (bound-and-true-p t3-shell-compose--files))
+                                        (and session (fboundp 't3-shell-compose-draft-files) (t3-shell-compose-draft-files session)))
                         :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
                         :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
                         :previous previous-markdown))
