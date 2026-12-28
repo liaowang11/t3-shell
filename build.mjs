@@ -24,6 +24,7 @@ export const HELPER_SOURCE_FILES = [
   'server-access.ts',
   'preferences.ts',
   'usage-limits.ts',
+  'server-voice.ts',
   'server-methods.ts',
   'source-aliases.mjs',
   't3code.lock.json',

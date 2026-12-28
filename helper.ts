@@ -571,7 +571,7 @@ function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
       serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch,
-      threadPullRequestWatch: session.threadPullRequestWatch } };
+      threadPullRequestWatch: session.threadPullRequestWatch, voiceTranscription: session.capabilities?.voiceTranscription === true } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -3353,6 +3353,7 @@ function adminAccess(session: ConnectedSession): AdminAccess {
       });
     },
     lost: (error) => error instanceof HelperError && error.code === "lost",
+    fetch: (path, init, timeout) => authedFetch(session, path, { ...init, signal: rpcSignal(session, timeout) }),
     async post(path, body, schema, failure) {
       try {
         const response = await authedFetch(session, path, { method: "POST", signal: rpcSignal(session), headers: { "Content-Type": "application/json" },

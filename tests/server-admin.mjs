@@ -1,5 +1,8 @@
 // Looking after a server through the built helper, against an in-process stand-in for one.
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { environment, project, startHelper, startServer, TOKEN } from "./fixture-server.mjs";
 
 const NOW = "2026-12-08T00:00:00.000Z";
@@ -392,3 +395,49 @@ await scenario("Usage lists the accounts of pooled sources, spends a reset credi
     instance: { driver: "claudeAgent", usageAccess: "allowed" } });
 }, { providers: usageProviders, permissions: ["providers:manage"],
   descriptor: { ...environment, capabilities: { ...environment.capabilities, usageLimitSources: true } } });
+
+const recording = join(await mkdtemp(join(tmpdir(), "t3-voice-")), "recording.raw");
+await writeFile(recording, Buffer.from(new Int16Array([0, 16384, -32768]).buffer));
+const speech = { supported: true, state: "ready", modelId: "m", model: "Sample", size: 1, supportsStreaming: false, supportsTranslation: false,
+  acceleration: "auto", benchmarkTier: "cpu", modelUnloadTimeout: "never", gpuDevices: [] };
+for (const voicePcm16 of [true, false]) {
+  const sent = [];
+  let status = speech;
+  let refusal;
+  await scenario(`A recording is transcribed by the server, as ${voicePcm16 ? "16-bit" : "Float32"} samples.`, {}, async ({ ask, helper, connected }) => {
+    assert.equal(connected.capabilities.voiceTranscription, true);
+    assert.equal(await ask("voice-ready"), null);
+    assert.equal(await ask("voice-transcribe", { path: recording, projectId: project.id }), "Hello there");
+    assert.equal(sent[0].type, "application/octet-stream");
+    // T3's own frame: the length of the options, whose top bit marks 16-bit samples, the options, the samples.
+    const { body } = sent[0];
+    const header = new DataView(body.buffer).getUint32(0, true);
+    assert.equal(header >>> 31, voicePcm16 ? 1 : 0);
+    const start = 4 + (header & 0x7fffffff);
+    const options = JSON.parse(new TextDecoder().decode(body.slice(4, start)));
+    const audio = body.slice(start).buffer;
+    assert.deepEqual([...voicePcm16 ? new Int16Array(audio) : new Float32Array(audio)],
+      voicePcm16 ? [0, 16384, -32768] : [0, 0.5, -1]);
+    assert.deepEqual(options.speechCustomWords, [{ term: "Emacs", aliases: ["e max"] }]);
+    refusal = [400, { _tag: "EnvironmentRequestInvalidError", reason: "speech_busy" }];
+    assert.match((await helper.request("voice-transcribe", { path: recording })).error, /busy with another recording/);
+    refusal = [500, { message: "/private/path" }];
+    assert.equal((await helper.request("voice-transcribe", { path: recording })).error, "The server could not transcribe the recording.");
+    status = { ...speech, state: "missing-model" };
+    assert.match(await ask("voice-ready"), /no speech model yet/);
+    status = { supported: false, reason: "linux-riscv" };
+    assert.match(await ask("voice-ready"), /cannot transcribe/);
+  }, { descriptor: { ...environment, capabilities: { ...environment.capabilities, voiceTranscription: true, voicePcm16 } },
+    settings: { projectSettingsOverrides: { [project.id]: { speechProjectCustomWords: [{ term: "Emacs", aliases: ["e max"] }] } } },
+    async http(req, res) {
+      if (!req.url.startsWith("/api/voice/")) return false;
+      const json = (code, body) => res.writeHead(code, { "Content-Type": "application/json", Connection: "close" }).end(JSON.stringify(body));
+      if (req.url === "/api/voice/status") { json(200, status); return true; }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      sent.push({ type: req.headers["content-type"], body: new Uint8Array(Buffer.concat(chunks)) });
+      json(...refusal ?? [200, { text: " Hello there " }]);
+      return true;
+    } });
+}
+await rm(dirname(recording), { recursive: true });

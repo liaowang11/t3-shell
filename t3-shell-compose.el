@@ -63,8 +63,18 @@
 (defcustom t3-shell-voice-command nil
   "Local dictation program and its arguments as a list of strings.
 The program records audio and prints only the transcript on standard
-output. It may finish by itself or wait for EOF to end recording."
-  :type '(choice (const :tag "Disabled" nil) (repeat string))
+output. It may finish by itself or wait for EOF to end recording.
+When nil, Emacs records with `t3-shell-voice-recorder' and the T3 server
+transcribes the recording, if it can."
+  :type '(choice (const :tag "Let the server transcribe" nil) (repeat string))
+  :risky t)
+
+(defcustom t3-shell-voice-recorder nil
+  "Program and arguments that record sound for the server to transcribe.
+A list of strings; the name of the file to write is added.  The program
+writes raw 16-bit little-endian mono samples at 16 kHz until it is
+interrupted.  When nil, `rec', `arecord' or `ffmpeg' is used."
+  :type '(choice (const :tag "Find one" nil) (repeat string))
   :risky t)
 
 (autoload 't3-shell-dictate "t3-shell-voice" nil t)

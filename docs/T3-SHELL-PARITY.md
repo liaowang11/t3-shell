@@ -37,7 +37,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. `shell-thread-actions` creates and edits one on a stock server. |
 | Webhook tasks | Scheduled tasks ERT, helper fixture `server-admin`, `shell-webhook` | Copy the URL (kill ring only, never shown), renew it, and read recent requests with the prompt each became. |
 | Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp`, `shell-browser-watch` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
-| Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
+| Dictation | Attachment controls ERT, helper fixture `server-admin` | A local program records and the server transcribes with its own model, using the project's dictionary; or a user-supplied program does both. The text is put in the original draft for review. No automatic submission. Cloud transcription, live text, transcript cleanup and downloading a model stay in T3 Code. |
 | Provider and server preferences | Settings ERT, helper fixture `server-admin`, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults: toggles, choices, models, ages in days and texts under the web's headings, with only what the server supports. Snooze options stay in T3 Code. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. A sign-in that needs a terminal stays in T3 Code. |
 | MCP servers | `t3-shell-mcp-unit.el`, helper fixture `server-admin`, `shell-mcp-servers` | List by sign-in as the web does, add, change, turn on or off, sign in and out, remove, and import from the agents' own configs. Saved secrets never leave the server. What T3 refuses stays on the page to send again. A project's own servers and per-thread switches stay in T3 Code. |
 | Sharing and access | `t3-shell-access-unit.el`, helper fixture `server-admin`, `shell-access` | Pairing links with chosen permissions (kill ring only), clients with this Emacs marked, revoking either, signing out all others. The server refuses to end the session that asks, so revoking this Emacs unpairs it, after two questions. T3 sets a link's expiry. QR codes, T3 Connect devices and app sign-ins stay in T3 Code. |
@@ -187,7 +187,7 @@ guest links, devices, mobile notifications and the background service.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
 (falling back to an Emacs `shell`), open browser previews and signed file-asset previews in
 the system browser, display remote unmapped text files read-only via T3 Code's file RPCs,
-and invoke a configurable local dictation command. `t3-shell-browser-watch` shows an agent's
+and record dictation with a local program. `t3-shell-browser-watch` shows an agent's
 browser tab as a live picture, whether T3's headless browser or the desktop app draws the tab;
 clicking, typing and navigating in it stay in T3 Code. T3 Shell does not embed T3's desktop
-terminal UI, browser, or speech engine.
+terminal UI, browser, or speech engine; the server transcribes.

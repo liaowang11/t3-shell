@@ -14,6 +14,7 @@ on:
       - "server-access.ts"
       - "preferences.ts"
       - "usage-limits.ts"
+      - "server-voice.ts"
       - "server-methods.ts"
       - "thread-history.ts"
       - "thread-workspace.ts"

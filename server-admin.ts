@@ -18,6 +18,7 @@ import type { Client } from "./helper.ts";
 import { MCP_METHODS } from "./mcp-servers.ts";
 import { ACCESS_METHODS } from "./server-access.ts";
 import { USAGE_METHODS } from "./usage-limits.ts";
+import { VOICE_METHODS } from "./server-voice.ts";
 
 export interface AdminAccess {
   readonly client: Client;
@@ -26,6 +27,8 @@ export interface AdminAccess {
   readonly run: <A, E>(request: Effect.Effect<A, E>, failure: string, timeout?: number) => Promise<A>;
   /** Sends BODY to PATH of the server and reads its answer as SCHEMA. */
   readonly post: <A>(path: string, body: unknown, schema: Schema.Codec<A, unknown>, failure: string) => Promise<A>;
+  /** Asks for PATH of the server with the session's credentials. */
+  readonly fetch: (path: string, init?: RequestInit, timeout?: number) => Promise<Response>;
   /** Whether this computer reaches the server ENVIRONMENT-ID at URL. */
   readonly reaches: (url: string, environmentId: string) => Promise<boolean>;
   readonly auth: () => Promise<AuthSessionState | null>;
@@ -135,6 +138,7 @@ const METHODS: AdminMethods = {
   ...MCP_METHODS,
   ...ACCESS_METHODS,
   ...USAGE_METHODS,
+  ...VOICE_METHODS,
   async "provider-update"(access, params) {
     const instanceId = Schema.decodeUnknownSync(ProviderInstanceId)(params.instanceId);
     const provider = (await access.config()).providers.find((item) => item.instanceId === instanceId);
