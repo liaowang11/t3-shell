@@ -99,8 +99,16 @@
        (unless (t3-shell-test-text sidebar "Wakes ") (error "No wake time on the snoozed row"))
        (t3-stock-snap "03-snoozed" :path "/" :clickText '("Snoozed"))
        (t3-sidebar-test-in sidebar "Beta" #'t3-shell-sidebar-snooze)
-       (t3-shell-test-wait "Beta awake" (lambda () (not (eq 'snoozed (t3-sidebar-test-section sidebar "Beta")))) 30)
-       (princ "z snoozed Beta until T3's first preset and showed the wake time; z again woke it.\n")
+       (t3-shell-test-wait "Beta awake" (lambda () (not (memq (t3-sidebar-test-section sidebar "Beta") '(nil snoozed)))) 30)
+       ;; "Indefinitely" is a date in 9999 to T3, and no time at all to the reader.
+       (cl-letf (((symbol-function 'completing-read) (lambda (&rest _) "Indefinitely")))
+         (t3-sidebar-test-in sidebar "Beta" #'t3-shell-sidebar-snooze))
+       (t3-sidebar-test-wait-section sidebar "Beta" 'snoozed)
+       (unless (string-match-p "Beta +∞$" (with-current-buffer sidebar (buffer-string))) (error "No ∞ on the row snoozed for good"))
+       (when (t3-shell-test-text sidebar "Wakes ") (error "A wake time on the row snoozed for good"))
+       (t3-sidebar-test-in sidebar "Beta" #'t3-shell-sidebar-snooze)
+       (t3-shell-test-wait "Beta awake again" (lambda () (not (memq (t3-sidebar-test-section sidebar "Beta") '(nil snoozed)))) 30)
+       (princ "z snoozed Beta until T3's first preset and showed the wake time; z again woke it. Indefinitely showed no time.\n")
        ;; Rename from the sidebar; the shell's title follows.
        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "Alpha renamed")))
          (t3-sidebar-test-in sidebar "Alpha" (lambda () (call-interactively #'t3-shell-sidebar-rename))))

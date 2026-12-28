@@ -828,6 +828,9 @@
     (should (string-search "Un-settle" (buffer-string)))
     (t3-shell--apply-rows env (list (t3-organize-unit--row "a" 'shelf "snoozed" 'snoozedUntil "2099-01-01T09:00:00Z")))
     (should (string-match-p "Snoozed until .*Wake" (t3-organize-unit--notice)))
+    ;; T3 stores "Indefinitely" as a date in 9999.
+    (t3-shell--apply-rows env (list (t3-organize-unit--row "a" 'shelf "snoozed" 'snoozedUntil "9999-12-31T23:59:59.000Z")))
+    (should (string-match-p "Snoozed +\\[ Wake \\]" (t3-organize-unit--notice)))
     (setf (alist-get 'archivedAt (alist-get 'thread (t3-shell-session-projection t3-shell--session))) "2026-12-01T00:00:00Z")
     (should (string-match-p "Archived.*Unarchive" (t3-organize-unit--notice)))
     (should-not (string-search "archived" (plist-get (t3-shell--header-parts t3-shell--session) :status)))))

@@ -248,6 +248,27 @@
     (should (string-match-p "Tomorrow +1d$" (buffer-string)))
     (should (string-search "Wakes " (buffer-string)))))
 
+;; T3 stores "Indefinitely" as a date in 9999; no client may show it as a time.
+(ert-deftest t3-shell-sidebar-indefinite-snooze-shows-no-time ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Shelved" 'shelf "snoozed" 'snoozedUntil "9999-12-31T23:59:59.000Z"))
+    (t3-shell-sidebar-render)
+    (should (string-match-p "Shelved +∞$" (buffer-string)))
+    (should-not (string-search "Wakes " (buffer-string)))))
+
+(ert-deftest t3-shell-sidebar-snooze-prompt-drops-the-dash-without-a-time ()
+  (let ((env (t3-shell-env--make :url "unit" :state 'connected)) offered)
+    (cl-letf (((symbol-function 't3-shell-request-sync)
+               (lambda (&rest _)
+                 '(((label . "Tomorrow") (whenLabel . "9:00 AM") (snoozedUntil . "2099-01-01T09:00:00.000Z"))
+                   ((label . "Indefinitely") (whenLabel . "") (snoozedUntil . "9999-12-31T23:59:59.000Z")))))
+              ((symbol-function 't3-shell-read-choice)
+               (lambda (_prompt choices &rest _) (setq offered choices) "Indefinitely"))
+              ;; Fail, not wait, when the answer is taken for "Custom…".
+              ((symbol-function 'read-string) (lambda (&rest _) "asked for a time")))
+      (should (equal "9999-12-31T23:59:59.000Z" (t3-shell-sidebar--read-wake env)))
+      (should (equal '("Tomorrow — 9:00 AM" "Indefinitely" "Custom…") offered)))))
+
 (ert-deftest t3-shell-sidebar-empty-list-says-no-threads-yet ()
   (t3-shell-sidebar-unit--with-rows nil
     (t3-shell-sidebar-render)

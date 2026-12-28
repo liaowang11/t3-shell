@@ -619,9 +619,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
                        ((and (equal "snoozed" shelf)
                              (not (let ((limit (t3-shell-limit--state session)))
                                     (and (plist-get limit :schedule) (plist-get limit :snoozed)))))
-                        (list (if (t3-shell-time (alist-get 'snoozedUntil row))
-                                  (concat "Snoozed until " (t3-shell-limit--clock (alist-get 'snoozedUntil row)))
-                                "Snoozed")
+                        (list (if (memq (t3-shell-wake-time row) '(nil never)) "Snoozed"
+                                (concat "Snoozed until " (t3-shell-limit--clock (alist-get 'snoozedUntil row))))
                               "Wake" #'t3-shell-snooze)))))
     (when notice
       (concat (propertize (concat "  " (car notice)) 'face 't3-shell-dim) "  "

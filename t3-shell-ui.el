@@ -210,6 +210,13 @@ thread.  `unlisted' is the switcher's status for a draft."
     ;; Never feed malformed input to the permissive, timezone-dependent fallback.
     (or (ignore-errors (encode-time decoded)) (ignore-errors (date-to-time value)))))
 
+(defun t3-shell-wake-time (row)
+  "When snoozed ROW wakes, as a Lisp time.
+It is nil without a time, `never' when only a hand wakes it: stock stores that
+as the last second of the year 9999."
+  (when-let* ((time (t3-shell-time (alist-get 'snoozedUntil row))))
+    (if (time-less-p time (t3-shell-time "9999-12-31T23:59:59.000Z")) time 'never)))
+
 (defun t3-shell-age (timestamp &optional now)
   "Compact age of ISO 8601 TIMESTAMP at NOW, such as now, 5m, 3h or 2d, or nil."
   (when-let* ((time (t3-shell-time timestamp)))

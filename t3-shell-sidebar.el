@@ -194,14 +194,15 @@ on a quiet shelf."
   (t3-shell-age (or (alist-get 'latestUserMessageAt row) (alist-get 'updatedAt row)) now))
 
 (defun t3-shell-sidebar--until (row &optional now)
-  "Compact time until snoozed ROW wakes, such as 1h.
+  "Compact time until snoozed ROW wakes, such as 1h, or ∞.
 It is rounded as stock's shelf shows it."
-  (when-let* ((time (t3-shell-sidebar--time (alist-get 'snoozedUntil row))))
-    (let ((seconds (max 0 (float-time (time-subtract time (or now (current-time)))))))
-      (cond ((< seconds 60) "now")
-            ((< seconds 3570) (format "%dm" (ceiling seconds 60)))
-            ((< seconds (* 23.5 3600)) (format "%dh" (round seconds 3600)))
-            (t (format "%dd" (round seconds 86400)))))))
+  (when-let* ((time (t3-shell-wake-time row)))
+    (if (eq time 'never) "∞"
+      (let ((seconds (max 0 (float-time (time-subtract time (or now (current-time)))))))
+        (cond ((< seconds 60) "now")
+              ((< seconds 3570) (format "%dm" (ceiling seconds 60)))
+              ((< seconds (* 23.5 3600)) (format "%dh" (round seconds 3600)))
+              (t (format "%dd" (round seconds 86400))))))))
 
 (defun t3-shell-sidebar-detail (row &optional env)
   "The detail line for ROW on ENV.
@@ -227,8 +228,8 @@ childThreadInputsTitle does (\"Subagent needs approval\")."
         (if reset (format-time-string "Usage limit; resets %H:%M" reset) "Usage limit reached")))
      ((eq status 'failed) (t3-shell--one-line (or (t3-shell-string (alist-get 'lastError row)) "Failed")))
      ((equal (alist-get 'shelf row) "snoozed")
-      (let ((until (t3-shell-sidebar--time (alist-get 'snoozedUntil row))))
-        (if until (format-time-string "Wakes %a %H:%M" until) "Snoozed")))
+      (let ((until (t3-shell-wake-time row)))
+        (if (and until (not (eq until 'never))) (format-time-string "Wakes %a %H:%M" until) "Snoozed")))
      (t (let ((message (alist-get 'latestVisibleMessage row)))
           (and message (t3-shell--one-line (t3-shell-string (alist-get 'text message)))))))))
 
@@ -969,7 +970,8 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   (let ((next nil))
     (dolist (entry (t3-shell-all-rows))
       (when-let* (((equal (alist-get 'shelf (cdr entry)) "snoozed"))
-                  (until (t3-shell-sidebar--time (alist-get 'snoozedUntil (cdr entry))))
+                  (until (t3-shell-wake-time (cdr entry)))
+                  ((not (eq until 'never)))
                   ;; T3 decides when a past wake takes effect; refreshing again would only loop.
                   ((time-less-p nil until)))
         (when (or (null next) (time-less-p until next)) (setq next until))))
@@ -1836,7 +1838,9 @@ A window that shows a thread put away goes on to the next one."
 (defun t3-shell-sidebar--read-wake (env)
   "Read a wake time from ENV's snooze presets; return an ISO time string."
   (let* ((presets (append (or (t3-shell-request-sync env "thread-snooze-presets" nil 10) nil) nil))
-         (choices (mapcar (lambda (p) (cons (format "%s — %s" (alist-get 'label p) (or (alist-get 'whenLabel p) "")) p))
+         (choices (mapcar (lambda (p) (cons (string-join (delq nil (list (alist-get 'label p) (t3-shell-string (alist-get 'whenLabel p))))
+                                                  " — ")
+                                     p))
                           presets))
          (choice (t3-shell-read-choice "Snooze until: " (append (mapcar #'car choices) '("Custom…"))))
          (preset (cdr (assoc choice choices)))
