@@ -35,6 +35,13 @@
                label)))
     (t3-shell-actions)))
 
+(ert-deftest t3-shell-actions-offer-only-what-the-server-has ()
+  (t3-actions-test--with-shell
+    (let ((offered (lambda () (assoc "Move this thread to another machine" (t3-shell-actions--choices)))))
+      (should (funcall offered))
+      (setf (t3-shell-env-missing-methods env) '("threadHandoff.options"))
+      (should-not (funcall offered)))))
+
 (ert-deftest t3-shell-actions-five-surfaces-keep-existing-keys ()
   (dolist (map (list t3-shell-mode-map t3-shell-sidebar-mode-map t3-shell-projects-mode-map
                      t3-shell-viewport-view-mode-map t3-shell-viewport-compose-mode-map))
@@ -567,8 +574,11 @@
   (require 't3-shell-git)
   (require 't3-shell-details)
   (require 't3-shell-diff)
+  (require 't3-shell-browser-watch)
   (dolist (view `((t3-shell-git-mode . ,(lambda (s) (setq t3-shell-git--session s)))
                   (t3-shell-details-mode . ,(lambda (s) (setq t3-shell-details--session s)))
+                  (t3-shell-browser-watch-mode
+                   . ,(lambda (s) (setq t3-shell-browser-watch--state (t3-shell-browser-watch--make-state :env (t3-shell-session-env s) :session s))))
                   (t3-shell-diff-mode . ,(lambda (s) (setq t3-shell-diff--context (list :session s))))))
     (ert-info ((symbol-name (car view)))
       (t3-actions-test--with-shell
@@ -591,6 +601,18 @@
           (let ((labels (mapcar #'car (t3-shell-actions--choices))))
             (should-not (member "Regenerate this thread's title" labels))
             (should (member "Switch or resume by thread title" labels))))))))
+
+;; A draft has no id; the views of one whose shell is gone are about no other draft.
+(ert-deftest t3-shell-actions-do-not-take-one-draft-for-another ()
+  (require 't3-shell-details)
+  (t3-actions-test--with-shell
+    (setf (t3-shell-session-thread-id session) nil)
+    (let ((gone (t3-shell-session--make :env env :env-id (t3-shell-env-id env) :buffer (generate-new-buffer " gone"))))
+      (kill-buffer (t3-shell-session-buffer gone))
+      (with-temp-buffer
+        (t3-shell-details-mode)
+        (setq t3-shell-details--session gone)
+        (should-not (t3-shell-actions--view-session))))))
 
 (ert-deftest t3-shell-actions-work-in-server-views ()
   (dolist (feature '(t3-shell-usage t3-shell-settings t3-shell-scheduled t3-shell-forge)) (require feature))

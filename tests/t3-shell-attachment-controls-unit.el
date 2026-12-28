@@ -209,3 +209,81 @@ A viewport composer's \\`C-c C-x' runs the command in its shell."
         (should (equal "PNG" (with-temp-buffer (insert-file-contents (plist-get staged :path)) (buffer-string)))))
       (let ((t3-shell-screenshot-command '("t3-no-such-program")))
         (should-error (t3-shell-attach-screenshot) :type 'user-error)))))
+
+(defmacro t3-shell-attachment-test--with-recorder (answer &rest body)
+  "Run BODY in each composer of a server that transcribes.
+A stand-in records until it is interrupted.  ANSWER, a function of the method
+and its parameters, returns (RESULT ERROR); `requests' lists the methods."
+  (declare (indent 1))
+  `(t3-shell-attachment-test--each-composer
+    (let ((t3-shell-voice-command nil) requests files
+          (t3-shell-voice-recorder
+           '("sh" "-c" "trap 'printf sound > \"$0\"; exit 1' INT; echo noise; while :; do sleep 0.02; done")))
+      (ignore requests files)
+      (setf (t3-shell-env-capabilities env) '((voiceTranscription . t)))
+      (cl-letf (((symbol-function 't3-shell-request)
+                 (lambda (_env method params callback &rest _)
+                   (push method requests)
+                   (when-let* ((file (alist-get 'path params)))
+                     (push file files)
+                     (should (equal "sound" (with-temp-buffer (insert-file-contents file) (buffer-string)))))
+                   (apply callback (funcall ,answer method params)))))
+        ,@body))))
+
+(defun t3-shell-attachment-test--record ()
+  "Dictate, and finish as soon as the stand-in is recording."
+  (t3-shell-attachment-test--dictate-key)
+  (let ((process t3-shell-voice--process) (deadline (+ (float-time) 5)))
+    (should (process-live-p process))
+    (add-function :before (process-filter process) (lambda (process _) (process-put process 'heard t)))
+    ;; Its first output says that it waits for the interrupt.
+    (while (and (not (process-get process 'heard)) (< (float-time) deadline)) (accept-process-output process 0.02))
+    (t3-shell-dictate)
+    (while (and (process-live-p process) (< (float-time) deadline)) (accept-process-output process 0.02))
+    (accept-process-output nil 0.01)
+    (should-not (process-live-p process))))
+
+(ert-deftest t3-shell-dictation-is-transcribed-by-the-server ()
+  (t3-shell-attachment-test--with-recorder
+      (lambda (method _) (if (equal method "voice-ready") '(nil nil) '("one line" nil)))
+    (goto-char (point-max)) (insert "Review ")
+    (t3-shell-attachment-test--record)
+    (should (equal "Review one line" (t3-shell--input)))
+    (should (equal '("voice-transcribe" "voice-ready") requests))
+    (should-not (file-exists-p (car files)))))
+
+(ert-deftest t3-shell-dictation-keeps-a-recording-the-server-did-not-transcribe ()
+  (let ((failure "The server is busy"))
+    (t3-shell-attachment-test--with-recorder
+        (lambda (method _) (if (equal method "voice-ready") '(nil nil) (if failure (list nil failure) '("spoken" nil))))
+      (goto-char (point-max))
+      (setq failure "The server is busy")
+      (t3-shell-attachment-test--record)
+      (should (equal "" (t3-shell--input)))
+      (should (file-exists-p (car files)))
+      ;; Dictating again sends the same recording.
+      (setq failure nil)
+      (t3-shell-dictate)
+      (should (equal "spoken" (t3-shell--input)))
+      (should (equal (car files) (cadr files)))
+      (should-not (file-exists-p (car files)))
+      (setq failure "The server is busy")
+      (t3-shell--set-input "") (goto-char (point-max))
+      (t3-shell-attachment-test--record)
+      (t3-shell-dictate t)
+      (should-not (file-exists-p (car files))))))
+
+(ert-deftest t3-shell-dictation-says-what-is-missing-before-recording ()
+  (let ((ready "This server has no speech model yet."))
+    (t3-shell-attachment-test--with-recorder (lambda (_ _) (list ready nil))
+      (goto-char (point-max))
+      (let (shown)
+        (cl-letf (((symbol-function 'message) (lambda (format &rest args) (setq shown (apply #'format format args)))))
+          (t3-shell-dictate))
+        (should (equal "T3: This server has no speech model yet." shown))
+        (should-not t3-shell-voice--process))
+      (let ((t3-shell-voice-recorder nil))
+        (cl-letf (((symbol-function 'executable-find) #'ignore))
+          (should (string-search "ffmpeg" (cadr (should-error (t3-shell-dictate) :type 'user-error))))))
+      (setf (t3-shell-env-capabilities env) nil)
+      (should (string-search "t3-shell-voice-command" (cadr (should-error (t3-shell-dictate) :type 'user-error)))))))

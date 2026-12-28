@@ -67,8 +67,18 @@
 (defcustom t3-shell-voice-command nil
   "Local dictation program and its arguments as a list of strings.
 The program records audio and prints only the transcript on standard
-output. It may finish by itself or wait for EOF to end recording."
-  :type '(choice (const :tag "Disabled" nil) (repeat string))
+output. It may finish by itself or wait for EOF to end recording.
+When nil, Emacs records with `t3-shell-voice-recorder' and the T3 server
+transcribes the recording, if it can."
+  :type '(choice (const :tag "Let the server transcribe" nil) (repeat string))
+  :risky t)
+
+(defcustom t3-shell-voice-recorder nil
+  "Program and arguments that record sound for the server to transcribe.
+A list of strings; the name of the file to write is added.  The program
+writes raw 16-bit little-endian mono samples at 16 kHz until it is
+interrupted.  When nil, `rec', `arecord' or `ffmpeg' is used."
+  :type '(choice (const :tag "Find one" nil) (repeat string))
   :risky t)
 
 (autoload 't3-shell-dictate "t3-shell-voice" nil t)
@@ -1131,8 +1141,17 @@ SAVING is the queued edit being saved, if any.  Never retry the send."
 
 (defun t3-shell-compose-settle (buffer composition failure &optional saving)
   "Finish a send or queued edit SAVING from BUFFER.  Recover on FAILURE.
-Only release COMPOSITION's files after delivery or a separate recovery."
-  (t3-shell-sending-end composition failure)
+Only release COMPOSITION's files after delivery or a separate recovery.
+A composition is settled once; what T3 already shows has not failed."
+  (unless (plist-get composition :settled)
+    (plist-put composition :settled t)
+    (let ((failure (t3-shell-sending-verdict composition failure)))
+      (t3-shell-sending-end composition failure)
+      (t3-shell-compose--settle buffer composition failure saving))))
+
+(defun t3-shell-compose--settle (buffer composition failure saving)
+  "Do the work of `t3-shell-compose-settle' with its arguments.
+These are BUFFER, COMPOSITION, FAILURE and SAVING."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))

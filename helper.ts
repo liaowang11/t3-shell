@@ -1,5 +1,8 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
+import { withTestFiles } from "./diff-files.ts";
+import { isIssueMethod, type IssueAccess, issueLink, issuePage, issueRequest, resolveIssueReference } from "./issues.ts";
+import { publishHosts, publishRepository } from "./publish.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { answerText, mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
 import { pastedSecret, pastedSecretName, pastedSecretReference } from "./pasted-secret.ts";
@@ -8,8 +11,11 @@ import { compactOnReturn, tokensToCompact } from "./idle-compaction.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
+import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
+import { usageLimits } from "./usage-limits.ts";
+import { preferencePatch, preferenceRows } from "./preferences.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -67,6 +73,7 @@ import {
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   CommandId,
   ExecutionEnvironmentDescriptor,
+  type ExecutionEnvironmentCapabilities,
   MessageId,
   ProjectId,
   ProjectScript,
@@ -109,7 +116,7 @@ import {
   PullRequestListInput,
   PullRequestRef,
  
-  PullRequestCommentInput, ThreadPullRequestKey,
+  PullRequestCommentInput, ThreadPullRequestKey, ThreadIssueKey,
   IssueListInput,
   IssueRef,
   IssueCommentsPageInput,
@@ -118,6 +125,7 @@ import {
   ServerConfigStreamProviderStatusDeltasEvent,
   ServerConfigStreamProviderStatusesEvent,
   ServerConfigStreamSnapshotEvent,
+  ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerProvider,
   ServerProviderDelta,
   ServerProviderModel,
@@ -318,6 +326,7 @@ const shellServerConfig = ServerConfig.mapFields((fields) => ({
   providers: shellServerProviders,
 }));
 const shellServerConfigEvent = Schema.Union([
+  ServerConfigStreamUsageLimitSourcesUpdatedEvent,
   ServerConfigStreamSnapshotEvent.mapFields((fields) => ({ ...fields, config: shellServerConfig })),
   ServerConfigStreamProviderStatusesEvent.mapFields(({ payload, ...fields }) => ({
     ...fields,
@@ -334,7 +343,6 @@ const shellServerConfigEvent = Schema.Union([
       "settingsUpdated",
       "settingsPatched",
       "environmentThemesUpdated",
-      "usageLimitSourcesUpdated",
       "hostPressureUpdated",
       "discoveryUpdated",
       "checkStampsUpdated",
@@ -345,10 +353,12 @@ const shellServerConfigEvent = Schema.Union([
 const getServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.serverGetConfig);
 const subscribeServerConfigRpc = WsRpcGroup.requests.get(WS_METHODS.subscribeServerConfig);
 const refreshProvidersRpc = WsRpcGroup.requests.get(WS_METHODS.serverRefreshProviders);
+const updateProviderRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateProvider);
 const updateSettingsRpc = WsRpcGroup.requests.get(WS_METHODS.serverUpdateSettings);
 if (getServerConfigRpc?._tag !== WS_METHODS.serverGetConfig ||
     subscribeServerConfigRpc?._tag !== WS_METHODS.subscribeServerConfig ||
     refreshProvidersRpc?._tag !== WS_METHODS.serverRefreshProviders ||
+    updateProviderRpc?._tag !== WS_METHODS.serverUpdateProvider ||
     updateSettingsRpc?._tag !== WS_METHODS.serverUpdateSettings) {
   throw new Error("The T3 RPC group is missing server configuration or provider methods.");
 }
@@ -357,6 +367,7 @@ const makeClient = RpcClient.make(WsRpcGroup
     WS_METHODS.serverGetConfig,
     WS_METHODS.subscribeServerConfig,
     WS_METHODS.serverRefreshProviders,
+    WS_METHODS.serverUpdateProvider,
     WS_METHODS.serverUpdateSettings,
   )
   .add(
@@ -365,6 +376,7 @@ const makeClient = RpcClient.make(WsRpcGroup
       RpcSchema.Stream(shellServerConfigEvent, subscribeServerConfigRpc.successSchema.error),
     ),
     refreshProvidersRpc.setSuccess(shellProviderUpdatedPayload),
+    updateProviderRpc.setSuccess(shellProviderUpdatedPayload),
     updateSettingsRpc.setSuccess(ServerSettings.mapFields(({ projectSettingsOverrides }) => ({ projectSettingsOverrides }))),
   ));
 export type Client = Effect.Success<typeof makeClient>;
@@ -413,7 +425,6 @@ interface Detail {
   offered?: string | null;
   // What T3 last said of a new worktree's setup while it is watched, and the preparing run it settled for.
   setupWatch?: { readonly stop: AbortController; report: SetupReport | null | undefined } | undefined;
-  setupSettled?: RunId | undefined;
 }
 interface SettledPageState {
   readonly project: ProjectId | undefined;
@@ -453,7 +464,9 @@ interface Session {
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
   threadPullRequestWatch?: boolean;
+  capabilities?: ExecutionEnvironmentCapabilities;
   issues?: boolean;
+  issueLinkedThreads?: boolean;
   scheduling?: { once: boolean; modes: boolean; gate: boolean };
   threadGroups?: boolean;
   groupsEnabled?: boolean;
@@ -566,7 +579,7 @@ function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
       serverBrowser: session.serverBrowser, workspaceMoves: session.workspaceMoves, projectFromScratch: session.projectFromScratch,
-      threadPullRequestWatch: session.threadPullRequestWatch } };
+      threadPullRequestWatch: session.threadPullRequestWatch, voiceTranscription: session.capabilities?.voiceTranscription === true } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -856,6 +869,7 @@ async function prepareSocket(session: Session): Promise<string> {
   }
   session.environmentId = descriptor.environmentId;
   session.serverVersion = descriptor.serverVersion;
+  session.capabilities = descriptor.capabilities;
   session.threadStop = descriptor.capabilities.threadStop === true;
   session.projectOrganization = descriptor.capabilities.projectOrganization === true;
   session.freshContext = descriptor.capabilities.freshContext === true;
@@ -867,6 +881,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.pullRequests = descriptor.capabilities.pullRequests === true;
   session.threadPullRequestWatch = descriptor.capabilities.threadPullRequestWatch === true;
   session.issues = descriptor.capabilities.issues === true;
+  session.issueLinkedThreads = descriptor.capabilities.issueLinkedThreads === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
     modes: descriptor.capabilities.scheduledTaskThreadModes === true,
     gate: "scheduledTaskGateScripts" in descriptor.capabilities && descriptor.capabilities.scheduledTaskGateScripts === true };
@@ -1052,6 +1067,7 @@ function runSocket(session: Session, url: string) {
     session.client = guardClient(client, missingMethods(session.serverVersion ?? ""),
       (name) => new HelperError(missingMessage(name, session.serverVersion ?? ""), "unsupported"));
     let banners: ReadonlyArray<NonNullable<ReturnType<typeof providerBanner>>> = [];
+    let programs: string | undefined;
     yield* client[WS_METHODS.subscribeServerConfig]({ workspaceSnapshotsOnDemand: true, providerCatalogsOnDemand: true }).pipe(
       Stream.runForEach((event) => Effect.sync(() => {
         if (event.type === "snapshot") {
@@ -1070,6 +1086,10 @@ function runSocket(session: Session, url: string) {
         const providers = event.type === "snapshot" ? event.config.providers
           : event.type === "providerStatuses" ? event.payload.providers : undefined;
         if (providers === undefined) return;
+        const versions = JSON.stringify(providers.map(({ instanceId, installed, version, versionAdvisory, updateState }) =>
+          [instanceId, installed, version, versionAdvisory?.latestVersion, updateState?.status, updateState?.message]));
+        if (programs !== undefined && programs !== versions && active === session) emit({ event: "providers-changed" });
+        programs = versions;
         const next = providers.map(providerBanner).filter((banner) => banner !== null);
         if (isDeepStrictEqual(banners, next)) return;
         banners = next;
@@ -1229,19 +1249,15 @@ function watchSuggestion(session: Session, detail: Detail): void {
 }
 
 // T3 reports a worktree's setup beside the thread and only while it lasts.  Watch it while a run
-// prepares, and once on OPENING a working thread: a setup script may outlive the preparation.
+// prepares, and once on OPENING a thread with a worktree: a setup script may outlive even the turn.
 function watchSetup(session: Session, detail: Detail, opening = false): void {
-  const runs = detail.projection?.runs ?? [];
-  const preparing = runs.findLast(({ status }) => status === "preparing")?.id;
-  if (preparing === undefined) {
-    detail.setupSettled = undefined;
-    // It prepared without a worktree.
-    if (detail.setupWatch?.report === null) endSetupWatch(detail);
-  }
+  const isPreparing = () => detail.projection?.runs.some(({ status }) => status === "preparing") === true;
+  const preparing = isPreparing();
+  // While a run prepares, a setup that ended can be the one before it, which T3 keeps for a while.
+  const over = (report: SetupReport | null | undefined) => report !== undefined && report?.phase !== "running" && !isPreparing();
+  if (detail.setupWatch && over(detail.setupWatch.report)) endSetupWatch(detail);
   if (detail.setupWatch !== undefined || session.client === undefined || detail.lifetime.signal.aborted) return;
-  if (preparing === undefined
-    ? !opening || !detail.projection?.thread.worktreePath || !runs.some(({ status }) => ["starting", "running", "waiting"].includes(status))
-    : preparing === detail.setupSettled) return;
+  if (!preparing && !(opening && detail.projection?.thread.worktreePath)) return;
   const watch: NonNullable<Detail["setupWatch"]> = { stop: new AbortController(), report: undefined };
   detail.setupWatch = watch;
   void Effect.runPromise(session.client[WS_METHODS.subscribeWorktreeSetup]({ threadId: detail.id }).pipe(
@@ -1252,11 +1268,7 @@ function watchSetup(session: Session, detail: Detail, opening = false): void {
       const report = snapshot && setupReport(snapshot);
       if (report || watch.report) emit({ event: "worktree-setup", threadId: detail.id, setup: report });
       watch.report = report;
-      const current = detail.projection?.runs.findLast(({ status }) => status === "preparing")?.id;
-      if (report ? report.phase !== "running" : current === undefined) {
-        if (report) detail.setupSettled = current;
-        endSetupWatch(detail);
-      }
+      if (over(report)) endSetupWatch(detail);
     }).pipe(Effect.andThen(Effect.sleep(100)))),
     // The thread itself says how its preparation ended.
   ), { signal: AbortSignal.any([detail.lifetime.signal, watch.stop.signal]) }).catch(() => {}).finally(() => {
@@ -1897,10 +1909,15 @@ async function launchOptions(
   const catalog = config.providers.filter((provider) => provider.enabled &&
     resolveProjectProviderInstanceEnabled(config.settings, id ?? null, provider.instanceId));
   const places = modelPlaces(config.settings, catalog as readonly ServerProvider[]);
+  const label = (provider: typeof catalog[number], model: typeof provider.models[number]) =>
+    `${provider.displayName ?? provider.instanceId} / ${model.name}`;
+  // Two providers can go by one name; their models are chosen by label, so it must tell them apart.
+  const labels = catalog.flatMap((provider) => provider.models.map((model) => label(provider, model)));
+  const unique = (text: string) => labels.indexOf(text) === labels.lastIndexOf(text);
   const models = catalog.flatMap((provider) => provider.models.map((model) => ({
     instanceId: provider.instanceId,
     model: model.slug,
-    label: `${provider.displayName ?? provider.instanceId} / ${model.name}`,
+    label: unique(label(provider, model)) ? label(provider, model) : `${label(provider, model)} (${provider.instanceId}, ${model.slug})`,
     // Stock's composer trigger names: the provider, and the model's short name within its family.
     providerName: provider.displayName ?? STOCK_PROVIDER_LABELS[provider.driver] ?? provider.instanceId,
     name: model.name,
@@ -2252,6 +2269,10 @@ function draftWorkspace(session: Session, params: Params): string {
     "worktreePath" in strategy && typeof strategy.worktreePath === "string" ? strategy.worktreePath : project.workspaceRoot;
 }
 
+/** Whether the thread's agent works on a turn, as opposed to one that waits in the queue. */
+const hasActiveRun = ({ runs }: { readonly runs: readonly { readonly status: string }[] }) =>
+  runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status));
+
 function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): string {
   const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
   if (expectedThreadId !== id) throw new HelperError("Select the draft's T3 thread before using its workspace.");
@@ -2380,6 +2401,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
     throw new HelperError("Only a Git project can use worktrees.");
   }
   const pullRequest = typeof params.pullRequestUrl === "string" ? pullRequestLink(params.pullRequestUrl) : null;
+  const issue = params.issue === undefined ? null : Schema.decodeUnknownSync(IssueRef)(params.issue);
   let input: OrchestrationV2ThreadLaunchInput;
   try {
     input = decodeLaunch({
@@ -2422,6 +2444,13 @@ async function launchThread(session: ConnectedSession, params: Params) {
       await dispatch(session, { type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId, ...pullRequest });
     } catch {
       return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the pull-request link." };
+    }
+  }
+  if (issue !== null) {
+    try {
+      await linkIssue(session, result.threadId, issue);
+    } catch {
+      return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the issue link." };
     }
   }
   return { threadId: result.threadId };
@@ -2885,7 +2914,7 @@ async function rewindTarget(session: ConnectedSession, detail: Detail & { projec
     run = projection.runs.find(({ id }) => id === item.runId);
   }
   if (!run || run.userMessageId !== item.messageId || !rewindSettled(run)) throw new HelperError(stale);
-  if (projection.runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status))) {
+  if (hasActiveRun(projection)) {
     throw new HelperError("Stop the active turn before rewinding.");
   }
   const provider = projection.providerThreads.find(({ id }) => id === projection.thread.activeProviderThreadId);
@@ -3026,41 +3055,6 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
   }
 }
 
-// Only these settings may cross the helper boundary. Provider environments,
-// driver configuration and credential maps stay on the T3 side of the editor.
-const preferences = [
-  ["New threads", "defaultModelSelection", "Default model", "model"],
-  ["New threads", "fallbackModelSelection", "Fallback model", "model"],
-  ["New threads", "defaultRuntimeMode", "Permissions", "choice", RuntimeMode.literals],
-  ["New threads", "defaultThreadEnvMode", "Checkout", "nullable", ["local", "worktree"]],
-  ["New threads", "responseStreamingMode", "Streaming", "choice", ["turn", "paragraph"]],
-  ["New threads", "promptSuggestionsEnabled", "Prompt suggestions"],
-  ["Sidebar", "threadGroupsEnabled", "Named thread groups"],
-  ["Sidebar", "sidebarAutoSettleAfterDays", "Auto-settle after days", "days"],
-  ["Sidebar", "sidebarAutoSettleOnMerge", "Settle on merge"],
-  ["Sidebar", "sidebarAutoSettleKeepPullRequests", "Keep open pull requests"],
-  ["Sidebar", "snoozeLimitedThreads", "Snooze rate-limited threads"],
-  ["Sidebar", "autoResumeLimitedThreads", "Resume after a rate limit"],
-  ["Source control", "newWorktreesStartFromOrigin", "Start worktrees from origin"],
-  ["Source control", "worktreeSubmodules", "Worktree submodules", "nullable", ["recursive", "top-level", "none"]],
-  ["Source control", "defaultAutoPull", "Auto-pull"],
-  ["Source control", "pullRequestMergeMethod", "Merge method", "nullable", ["merge", "squash", "rebase", "fast-forward"]],
-  ["Source control", "reviewGuidesEnabled", "Review guides"],
-  ["Server", "enableProviderUpdateChecks", "Check for provider updates"],
-  ["Server", "continueThreadsAfterServerUpdate", "Continue after server updates"],
-  ["Server", "keepAwakeWhileAgentsWork", "Stay awake while agents work"],
-] as const;
-
-type PreferencesConfig = Awaited<ReturnType<typeof readServerConfig>>;
-function preferenceRows(config: PreferencesConfig, groups: boolean) {
-  const settings: Record<string, unknown> = config.settings;
-  return preferences.flatMap(([section, key, label, kind = "toggle", choices]) => {
-    if (!Object.hasOwn(settings, key) || (key === "threadGroupsEnabled" && !groups)) return [];
-    const value = settings[key];
-    return [{ section, key, label, value, revision: JSON.stringify(value), kind, choices }];
-  });
-}
-
 /** One step of a provider's sign-in as Emacs shows it. A terminal's output is left out: it cannot be used there. */
 function providerAuthView(state: ProviderAuthState) {
   const interaction = state.interaction ?? null;
@@ -3112,10 +3106,10 @@ function providerRevision(provider: ShellServerProvider) {
 async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd: string) {
   const status = await runRpc(session, session.client[WS_METHODS.vcsRefreshStatus]({ cwd }),
     "Could not refresh this checkout's Git status on the server.");
-  if (!("isRepo" in status) || !status.isRepo) throw new HelperError("This checkout has no Git repository.");
-  const { refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
+  if (!("isRepo" in status)) throw new HelperError("T3 did not report this checkout's Git status.");
+  const { isRepo, refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
     hasWorkingTreeChanges, workingTree, pr } = status;
-  const actions: Array<GitStackedAction | "pull"> = [];
+  const actions: Array<GitStackedAction | "pull" | "init" | "publish"> = isRepo ? [] : ["init"];
   const complete = !("filesOmitted" in workingTree && workingTree.filesOmitted) &&
     (!("fileCount" in workingTree) || workingTree.fileCount === undefined || workingTree.files.length === workingTree.fileCount);
   const canCommit = hasWorkingTreeChanges && complete && workingTree.files.length > 0 &&
@@ -3131,12 +3125,13 @@ async function checkoutStatus(session: ConnectedSession, threadId: ThreadId, cwd
         if (canCommit) actions.push("commit_push_pr");
       }
     }
+    if (isRepo && !hasPrimaryRemote) actions.push("publish");
   }
   // Keep the receipt small even for checkouts with thousands of changed files.
-  const revision = createHash("sha256").update(JSON.stringify([threadId, cwd, refName, isDefaultRef, hasUpstream,
+  const revision = createHash("sha256").update(JSON.stringify([threadId, cwd, isRepo, refName, isDefaultRef, hasUpstream,
     hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount, hasWorkingTreeChanges, workingTree,
     pr?.number, pr?.state, "refsDigest" in status ? status.refsDigest : null])).digest("hex");
-  return { refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
+  return { isRepo, refName, isDefaultRef, hasUpstream, hasPrimaryRemote, aheadCount, behindCount, aheadOfDefaultCount,
     hasWorkingTreeChanges, workingTree, pr, revision, actions };
 }
 
@@ -3183,6 +3178,22 @@ async function runGitAction(session: ConnectedSession, threadId: ThreadId, cwd: 
   if (event.kind !== "action_finished" || event.result.action !== action) throw new HelperError(failed);
   const { branch, commit: committed, push, pr } = event.result;
   return { branch, commit: committed, push, pr };
+}
+
+/** Start a repository in CWD, or publish the one there, if that is still what it needs. */
+async function setUpRepository(session: ConnectedSession, threadId: ThreadId, cwd: string, action: "init" | "publish", params: Params) {
+  const auth = await readAuthSession(session);
+  if (!auth || !sessionGrantsScope(auth, AuthSourceControlWriteScope)) {
+    throw new HelperError("The T3 session does not have permission for this Git action.");
+  }
+  const { refName, actions } = await checkoutStatus(session, threadId, cwd);
+  // Not the revision: right after the first commit T3 may leave out the digest of the refs.
+  if (!actions.includes(action) || refName !== (params.expectedBranch ?? null)) {
+    throw new HelperError("The checkout or its Git status changed. Refresh and review it again.");
+  }
+  if (action === "publish") return publishRepository(sourceControlAccess(session), cwd, params);
+  await runRpc(session, session.client[WS_METHODS.vcsInit]({ cwd }), "T3 did not confirm the new Git repository. Refresh before trying again.");
+  return null;
 }
 
 /** Run RUN while no other Git action of this client works in CWD. */
@@ -3321,6 +3332,19 @@ function moveTarget(value: unknown): ThreadWorkspaceDestination {
   }
 }
 
+/** Move a thread that is still where the user saw it, while nothing else changes its checkout. */
+async function relocateThread<T>(session: ConnectedSession, params: Params, unknown: string, move: (threadId: ThreadId) => Promise<T>): Promise<T> {
+  const threadId = ThreadId.make(stringParam(params, "threadId"));
+  const thread = session.details.get(threadId)?.projection?.thread ??
+    session.rows.get(threadId)?.row ?? session.settledPage?.rows.get(threadId);
+  if (!thread || thread.projectId !== params.projectId || thread.worktreePath !== (params.worktreePath ?? null)) {
+    throw new HelperError("This thread's project or checkout changed meanwhile. Look at it, then try again.");
+  }
+  const run = () => moveWorkspace(move(threadId), unknown);
+  const cwd = threadWorkspace(session, threadId);
+  return cwd === undefined ? run() : gitWrite(session, cwd, run);
+}
+
 /** The answer of a call that moves a thread.  T3 writes the reasons of these refusals for users. */
 const moveWorkspace = <T>(answer: Promise<T>, unknown: string): Promise<T> => answer.catch((error) => {
   throw new HelperError(error instanceof OrchestrationDispatchCommandError ? error.message
@@ -3331,6 +3355,7 @@ const moveWorkspace = <T>(answer: Promise<T>, unknown: string): Promise<T> => an
 async function restoreBranch(session: ConnectedSession, threadId: ThreadId, cwd: string, params: Params) {
   const { thread } = selectedThread(session, threadId).projection;
   if (!thread.branch || thread.worktreePath !== null) throw new HelperError("This thread's branch did not change.");
+  if (thread.branch !== params.branch) throw new HelperError(`This thread now belongs on ${thread.branch}. Look at it, then try again.`);
   await requireBranchPermission(session);
   const { refName, dirty } = await localCheckout(session, cwd);
   // The question the user answered was about this branch and these changes.
@@ -3363,7 +3388,48 @@ function scheduledView(task: ScheduledTask) {
     runCount, blockedByPolicy, createdBy, creationSource, ...editable } = task;
   return { id, updatedAt, lastRunAt, nextRunAt, lastRunStatus, lastRunError, runCount, blockedByPolicy,
     title: task.title, projectId: task.projectId, schedule: task.schedule, enabled: task.enabled,
-    threadId: task.threadId, edit: JSON.stringify(editable) };
+    threadId: task.threadId, webhook: webhook !== undefined, edit: JSON.stringify(editable) };
+}
+
+// T3 writes these for the user; they hold no code, address or token.
+const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError",
+  "ProviderMcpSignInError", "PeerLinkError", "UsageLimitSourceError"]);
+
+function adminAccess(session: ConnectedSession): AdminAccess {
+  return { client: session.client, origin: session.origin,
+    auth: () => readAuthSession(session),
+    server: { version: session.serverVersion ?? "", capabilities: session.capabilities ?? { repositoryIdentity: false } },
+    config: () => readServerConfig(session) as ReturnType<AdminAccess["config"]>, emit,
+    tasks: async () => (await scheduledTasks(session)).tasks,
+    run: (request, failure, timeout) => {
+      const signal = rpcSignal(session, timeout);
+      return Effect.runPromise(request, { signal }).catch((error: unknown) => {
+        if (error instanceof HelperError) throw error;
+        const kind = tag(error);
+        if (kind === "EnvironmentAuthorizationError") throw new HelperError("This session lacks permission for this.");
+        if (typeof kind === "string" && WRITTEN_ERRORS.has(kind) && error instanceof Error && error.message) throw new HelperError(error.message);
+        // A closing connection interrupts its requests, before its session is known to be over.
+        const lost = session.lifetime.signal.aborted || kind === "RpcClientError" || kind === undefined && !signal.aborted;
+        throw new HelperError(failure, lost ? "lost" : undefined);
+      });
+    },
+    lost: (error) => error instanceof HelperError && error.code === "lost",
+    fetch: (path, init, timeout) => authedFetch(session, path, { ...init, signal: rpcSignal(session, timeout) }),
+    async post(path, body, schema, failure) {
+      try {
+        const response = await authedFetch(session, path, { method: "POST", signal: rpcSignal(session), headers: { "Content-Type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+        if (response.ok) return Schema.decodeUnknownSync(Schema.toCodecJson(schema))(await response.json());
+        const { reason } = await response.json().catch(() => ({})) as { reason?: unknown };
+        throw new HelperError(reason === "current_session_revoke_not_allowed" ? "The server keeps the session you are using. Unpair Emacs to give it up."
+          : response.status === 403 ? "This session lacks permission for this." : failure);
+      } catch (error) {
+        if (error instanceof HelperError || error instanceof DpopAuthError) throw error;
+        throw new HelperError(failure);
+      }
+    },
+    reaches: (url, environmentId) => fetchDescriptor(url, rpcSignal(session, 8_000)).then((found) => found.environmentId === environmentId, () => false),
+    error: (text) => new HelperError(text) };
 }
 
 function pullRequestAccess(session: ConnectedSession) {
@@ -3371,8 +3437,24 @@ function pullRequestAccess(session: ConnectedSession) {
   return { client: session.client,
     run: <A, E>(request: Effect.Effect<A, E>, timeout?: number) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
     // A large diff takes longer than a request that is only acknowledged.
-    fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }), error: (text: string) => new HelperError(text) };
+    fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }),
+    folder: (cwd: string) => folderInRepository(session, cwd), error: (text: string) => new HelperError(text) };
 }
+
+const sourceControlAccess = (session: ConnectedSession): IssueAccess => ({
+  client: session.client, run: (request, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
+  error: (text) => new HelperError(text) });
+
+function issueAccess(session: ConnectedSession): IssueAccess {
+  if (!session.issues) throw new HelperError("This server does not support issues.");
+  return sourceControlAccess(session);
+}
+
+const linkIssue = async (session: ConnectedSession, threadId: ThreadId, ref: IssueRef) =>
+  dispatch(session, { type: "thread.issue.link", commandId: CommandId.make(randomUUID()), threadId, ...await issueLink(issueAccess(session), ref) });
+
+const threadProject = (session: ConnectedSession, threadId: ThreadId) =>
+  session.details.get(threadId)?.projection?.thread.projectId ?? session.rows.get(threadId)?.row.projectId;
 
 async function handle(method: unknown, params: Params) {
   switch (method) {
@@ -3506,9 +3588,11 @@ async function handle(method: unknown, params: Params) {
     case "provider-enable": {
       const session = attached();
       const config = await readServerConfig(session);
-      const settings = preferenceRows(config, session.threadGroups === true);
+      const settings = preferenceRows(config.settings, { ...session.capabilities, threadGroups: session.threadGroups === true });
       const places = modelPlaces(config.settings, config.providers as readonly ServerProvider[]);
-      if (method === "preferences") return {
+      if (method === "preferences") {
+        const programs = await providerPrograms(adminAccess(session), config.providers as readonly ServerProvider[], config.settings.providerInstances);
+        return {
         settings,
         providers: config.providers.map(provider => ({
           instanceId: provider.instanceId, displayName: provider.displayName, enabled: provider.enabled,
@@ -3520,8 +3604,10 @@ async function handle(method: unknown, params: Params) {
           canSignOut: provider.auth.status === "authenticated" && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true,
           // These are checked with a stored key, so nobody "signs in".
           usesKey: provider.auth.type === "gemini-api-key" || provider.auth.type === "agent-platform",
+          program: programs.get(provider.instanceId),
         })),
-      };
+        };
+      }
       const auth = await readAuthSession(session);
       const failure = "T3 did not confirm the change. Refresh settings before retrying.";
       if (method === "provider-enable") {
@@ -3555,7 +3641,7 @@ async function handle(method: unknown, params: Params) {
         if (params.value === undefined) throw new HelperError("Missing preference value.");
         let patch;
         try {
-          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)({ [row.key]: params.value }, { onExcessProperty: "error" });
+          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)(preferencePatch(config.settings, row.key, params.value), { onExcessProperty: "error" });
         } catch {
           throw new HelperError("Invalid value for " + row.label + ".");
         }
@@ -3694,7 +3780,8 @@ async function handle(method: unknown, params: Params) {
       const ref = Schema.decodeUnknownSync(IssueRef)(params);
       if (method === "issue-detail") {
         const input = { ...ref, refresh: true };
-        return runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue.");
+        return issuePage(issueAccess(session), await runRpc(session, session.client[WS_METHODS.issuesDetail](input), "Could not read this issue."),
+          session.issueLinkedThreads === true);
       }
       if (method === "issue-comments") {
         const input = Schema.decodeUnknownSync(IssueCommentsPageInput)(params);
@@ -3716,7 +3803,7 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const target = { commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(stringParam(params, "threadId")) };
       if (method === "thread-pr-link") {
-        const projectId = session.details.get(target.threadId)?.projection?.thread.projectId ?? session.rows.get(target.threadId)?.row.projectId;
+        const projectId = threadProject(session, target.threadId);
         const resolved = resolvePullRequestLink(stringParam(params, "reference"),
           projectId == null ? null : session.projects.get(projectId)?.repositoryIdentity);
         if ("error" in resolved) throw new HelperError(resolved.error);
@@ -3727,6 +3814,18 @@ async function handle(method: unknown, params: Params) {
       if (!session.threadPullRequestWatch) throw new HelperError("This T3 server cannot watch pull requests.");
       return dispatch(session, { ...target, type: "thread.pull-request.watch", ...key, watching: params.watching === true });
     }
+    case "thread-issue-link": {
+      const session = attached();
+      const threadId = ThreadId.make(stringParam(params, "threadId"));
+      const access = issueAccess(session);
+      const ref = params.issue === undefined
+        ? await resolveIssueReference(access, stringParam(params, "reference"), session.environmentId!, session.projects, threadProject(session, threadId))
+        : Schema.decodeUnknownSync(IssueRef)(params.issue);
+      return linkIssue(session, threadId, ref);
+    }
+    case "thread-issue-unlink":
+      return dispatch(attached(), { type: "thread.issue.unlink", commandId: CommandId.make(randomUUID()),
+        threadId: ThreadId.make(stringParam(params, "threadId")), ...Schema.decodeUnknownSync(ThreadIssueKey)(params) });
     case "pr-list":
     case "pr-detail":
     case "pr-comment": {
@@ -3758,14 +3857,7 @@ async function handle(method: unknown, params: Params) {
         runRpc(session, session.client[WS_METHODS.serverGetUsageSummary](input), "T3 could not read usage for this date range."),
         readServerConfig(session),
       ]);
-      const limits = config.providers.flatMap(provider => {
-        const usage = provider.usageLimits;
-        if (!usage) return [];
-        return [{ name: provider.displayName || provider.instanceId, windows: usage.windows,
-          unavailable: usage.unavailable, needsUsageAccess: "needsUsageAccess" in usage && usage.needsUsageAccess,
-          zeroSpendCap: "zeroSpendCap" in usage && usage.zeroSpendCap }];
-      });
-      return { ...summary, limits };
+      return { ...summary, ...await usageLimits(adminAccess(session), session.environmentId!, config.providers as readonly ServerProvider[]) };
     }
     case "project-settings":
     case "project-settings-preflight":
@@ -3937,15 +4029,14 @@ async function handle(method: unknown, params: Params) {
     }
     case "thread-move-workspace": {
       const session = attached();
-      return moveWorkspace(runRpc(session, session.client[WS_METHODS.threadsMoveWorkspace]({
-        threadId: ThreadId.make(stringParam(params, "threadId")), target: moveTarget(params.target),
-      })), "T3 could not confirm the move. Check the thread's project before retrying.");
+      const target = moveTarget(params.target);
+      return relocateThread(session, params, "T3 could not confirm the move. Check the thread's project before retrying.",
+        (threadId) => runRpc(session, session.client[WS_METHODS.threadsMoveWorkspace]({ threadId, target })));
     }
     case "project-promote": {
       const session = attached();
-      const { projectId } = await moveWorkspace(runRpc(session, session.client[WS_METHODS.projectsCreateFromThread]({
-        threadId: ThreadId.make(stringParam(params, "threadId")),
-      })), "T3 could not confirm project creation. Refresh the project list before retrying.");
+      const { projectId } = await relocateThread(session, params, "T3 could not confirm project creation. Refresh the project list before retrying.",
+        (threadId) => runRpc(session, session.client[WS_METHODS.projectsCreateFromThread]({ threadId })));
       return { id: projectId };
     }
     case "project-create": {
@@ -4789,7 +4880,11 @@ async function handle(method: unknown, params: Params) {
     }
     case "git-status":
     case "git-action":
+    case "git-init":
+    case "git-publish-hosts":
+    case "git-publish":
     case "review-checkout-diff":
+    case "review-commits":
     case "checkout-branch":
     case "restore-branch":
     case "thread-list-refs":
@@ -4803,7 +4898,7 @@ async function handle(method: unknown, params: Params) {
       const threadId = ThreadId.make(stringParam(params, "threadId"));
       // The shell can already display its cached row while the full thread opens.
       // Only read-only views may wait for that subscription to synchronize.
-      if (method === "git-status" || method === "review-checkout-diff" || method === "checkout-branch" ||
+      if (method === "git-status" || method === "review-checkout-diff" || method === "review-commits" || method === "checkout-branch" ||
           method === "review-worktree-cleanup" || method === "thread-list-refs") {
         const opening = session.openings.get(threadId);
         if (opening) await opening.initial.promise;
@@ -4812,6 +4907,17 @@ async function handle(method: unknown, params: Params) {
       if (cwd !== params.checkout) throw new HelperError("The checkout changed. Open this again.");
       if (method === "git-status") return checkoutStatus(session, threadId, cwd);
       if (method === "git-action") return gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      if (method === "git-init" || method === "git-publish") {
+        return gitWrite(session, cwd, () => setUpRepository(session, threadId, cwd, method === "git-init" ? "init" : "publish", params));
+      }
+      if (method === "git-publish-hosts") {
+        const { settings } = await readServerConfig(session);
+        return publishHosts(sourceControlAccess(session), cwd, settings.offeredSourceControlProviders);
+      }
+      if ((method === "restore-branch" || method === "thread-switch-ref" || method === "thread-create-ref") &&
+          selectedThread(session, threadId).projection.thread.archivedAt !== null) {
+        throw new HelperError("Unarchive this thread before changing its branch.");
+      }
       if (method === "restore-branch") return gitWrite(session, cwd, () => restoreBranch(session, threadId, cwd, params));
       if (method === "checkout-branch") return localCheckout(session, cwd);
       if (method === "workspace-folder") {
@@ -4821,14 +4927,20 @@ async function handle(method: unknown, params: Params) {
       }
       if (method === "thread-list-refs") return (await readCheckoutRefs(session, cwd)).refs;
       if (method === "thread-switch-ref" || method === "thread-create-ref") {
-        if (selectedThread(session, threadId).projection.thread.archivedAt !== null) throw new HelperError("Unarchive this thread before changing its branch.");
         return (method === "thread-switch-ref" ? switchThreadBranch : createThreadBranch)(session, threadId, cwd, params);
       }
+      // Without a base the server picks it, as for stock's branch changes.
+      const baseRef = typeof params.baseRef === "string" ? { baseRef: params.baseRef } : {};
+      if (method === "review-commits") {
+        return runRpc(session, session.client[WS_METHODS.reviewGetBranchCommits]({ cwd, ...baseRef }), "Could not list the commits of this branch.");
+      }
       if (method === "review-checkout-diff") {
-        // The server picks the base, as for stock's branch changes.
-        const sourceKind = params.base === true ? "branch-range" : "working-tree";
+        const commitSha = typeof params.commit === "string" ? params.commit : undefined;
+        const sourceKind = commitSha ? "commit" : params.base === true ? "branch-range" : "working-tree";
         const [preview, folder] = await Promise.all([
-          runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd, sourceKind }),
+          runRpc(session, session.client[WS_METHODS.reviewGetDiffPreview]({ cwd,
+            ...(sourceKind === "commit" ? { commitSha } : { sourceKind, ...baseRef }),
+            ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}) }),
             "Could not read the current checkout diff on this server."),
           folderInRepository(session, cwd),
         ]);
@@ -4837,10 +4949,11 @@ async function handle(method: unknown, params: Params) {
         // Avoid unbounded NDJSON or an apparently empty patch when only metadata arrived.
         const limit = 512 * 1024;
         const end = splitsSurrogatePair(source.diff, limit) ? limit - 1 : limit;
-        return { diff: source.diff.slice(0, end), folder,
+        const diff = source.diff.slice(0, end);
+        return { diff, folder, ...withTestFiles(diff),
           partial: preview.incomplete === true || source.truncated === true || source.patchesDeferred === true ||
             (!source.diff && !!source.files?.length) || source.diff.length > limit,
-          ...(params.base === true ? { base: source.baseRef } : {}) };
+          ...(commitSha ? { commit: source.commitSubject } : params.base === true ? { base: source.baseRef } : {}) };
       }
       // Assessment only. This thread remains open, so unlike cascade deletion even
       // its own side chats count as other users. Unknown is never reported as clean.
@@ -4880,7 +4993,7 @@ async function handle(method: unknown, params: Params) {
         }), { signal }).catch(() => { throw new HelperError("T3 could not read this run's recorded file diff."); }),
         cwd === undefined ? undefined : folderInRepository(session, cwd),
       ]);
-      return { ...diff, folder };
+      return { ...diff, folder, ...withTestFiles(diff.diff) };
     }
     case "refresh-provider-status": {
       const session = attached();
@@ -5471,8 +5584,11 @@ async function handle(method: unknown, params: Params) {
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
       const runId = resumableRun(projection);
       if (runId === undefined || runId !== params.runId) throw new HelperError("This turn can no longer be resumed.");
+      // Stock useComposerResume: it goes on as a new prompt would, on this branch, in the default mode, with the chosen model.
+      if (params.branch != null) await updateThread(session, id, { branch: stringParam(params, "branch") });
+      if (projection.thread.interactionMode !== "default") await dispatch(session, threadSettingCommand(id, "interactionMode", "default"));
       const result = await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
-        messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId,
+        messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId, modelSelection: projection.thread.modelSelection,
         // Only a server that cannot continue a turn itself reads the text.
         text: "Continue where you left off.", attachments: [], createdBy: "user", creationSource: "web",
         dispatchMode: { type: "start_immediately" } });
@@ -5484,6 +5600,9 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (params.busy !== true && hasActiveRun(projection)) {
+        throw new HelperError("The agent has started to work. Restart it again to stop that.");
+      }
       for (const { id: providerSessionId } of projection.providerSessions) {
         await dispatch(session, { type: "provider-session.detach", commandId: CommandId.make(randomUUID()), threadId: id,
           providerSessionId, reason: "client-requested" });
@@ -5731,6 +5850,8 @@ async function handle(method: unknown, params: Params) {
       });
     }
     default:
+      if (isAdminMethod(method)) return adminRequest(adminAccess(attached()), method, params);
+      if (isIssueMethod(method)) return issueRequest(issueAccess(attached()), method, params);
       if (isPullRequestMethod(method)) return pullRequestRequest(pullRequestAccess(attached()), method, params);
       throw new HelperError("Unknown helper method.");
   }

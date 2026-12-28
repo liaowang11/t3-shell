@@ -11,6 +11,16 @@ test("a server lacks what T3 added after its release", () => {
   assert.equal(missingMethods("0.1.9").has("threads.moveWorkspace"), true);
 });
 
+test("each method counts from the release that brought it", () => {
+  for (const [version, before, name] of [["0.1.12", "0.1.11", "provider.mcpSignIn.start"], ["0.1.12", "0.1.11", "peerLinks.pairClient"],
+    ["0.1.13", "0.1.12", "workflows.about"], ["0.1.14", "0.1.13", "threadHandoff.options"], ["0.1.16", "0.1.15", "command:thread.group.set"],
+    ["0.1.17", "0.1.16", "secrets.storePasted"], ["0.1.18", "0.1.17", "server.getWrappedHistory"]]) {
+    assert.equal(missingMethods(before).has(name), true, `${before} lacks ${name}`);
+    assert.equal(missingMethods(version).has(name), false, `${version} has ${name}`);
+    assert.match(missingMessage(name, before), new RegExp(`needs ${version.replaceAll(".", "\\.")} or later`));
+  }
+});
+
 test("a nightly has the methods of its release, and an unreadable version all of them", () => {
   assert.equal(missingMethods("0.1.19-nightly.20261228.6911").has("guestShare.list"), false);
   assert.equal(missingMethods("0.1.18").has("guestShare.list"), true);

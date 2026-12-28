@@ -762,10 +762,11 @@ T3 lists only the newest settled threads; ask any other thread itself."
 ;;;; Sessions
 
 (defun t3-shell-find-session (env thread-id)
-  "The live session for THREAD-ID on ENV."
-  (seq-find (lambda (session) (and (eq (t3-shell-session-env session) env)
-                                   (equal (t3-shell-session-thread-id session) thread-id)))
-            t3-shell--sessions))
+  "The live session for THREAD-ID on ENV; nil when THREAD-ID is, as a draft's."
+  (and thread-id
+       (seq-find (lambda (session) (and (eq (t3-shell-session-env session) env)
+                                        (equal (t3-shell-session-thread-id session) thread-id)))
+                 t3-shell--sessions)))
 
 (defun t3-shell-session-title (session)
   "SESSION's title."
@@ -977,6 +978,7 @@ Its thread was deleted."
          (setf (t3-shell-session-setup session) (alist-get 'setup frame))
          (t3-shell--emit "worktree-setup" session))))
     ((or "rows-changed" "project-navigation-changed") (t3-shell-refresh-rows env))
+    ("providers-changed" (t3-shell--emit "providers-changed" nil (list :env env)))
     ("provider-banners"
      (let ((banners (alist-get 'banners frame)))
        (puthash (t3-shell-env-url env) banners t3-shell--provider-banners)

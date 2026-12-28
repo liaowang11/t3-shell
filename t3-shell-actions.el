@@ -14,11 +14,15 @@
 (autoload 't3-shell-switch "t3-shell-switch" nil t)
 (autoload 't3-shell-usage "t3-shell-usage" nil t)
 (autoload 't3-shell-settings "t3-shell-settings" nil t)
+(autoload 't3-shell-mcp-servers "t3-shell-mcp" nil t)
+(autoload 't3-shell-access "t3-shell-access" nil t)
 (autoload 't3-shell-git "t3-shell-git" nil t)
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
 (autoload 't3-shell-pull-request-choices "t3-shell-pull-request")
 (autoload 't3-shell-thread-pull-requests "t3-shell-pull-request" nil t)
+(autoload 't3-shell-issue-choices "t3-shell-issue")
+(autoload 't3-shell-thread-issues "t3-shell-issue" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
@@ -50,12 +54,17 @@
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
+(defvar t3-shell-browser-watch--state)
+(declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
 (defun t3-shell-actions--view-session ()
-  "The session of the thread this Git, details or diff view is about, or nil.
+  "The session of the thread this view of one is about, or nil.
 Its shell must be open: that is where the thread's commands run."
   (when-let* ((session (cond ((derived-mode-p 't3-shell-git-mode) t3-shell-git--session)
                              ((derived-mode-p 't3-shell-details-mode) t3-shell-details--session)
+                             ((derived-mode-p 't3-shell-browser-watch-mode)
+                              (and t3-shell-browser-watch--state
+                                   (t3-shell-browser-watch--state-session t3-shell-browser-watch--state)))
                              ((derived-mode-p 't3-shell-diff-mode) (plist-get t3-shell-diff--context :session)))))
     (if (t3-shell-session-live-p session) session
       (let ((reopened (t3-shell-find-session (t3-shell-session-env session) (t3-shell-session-thread-id session))))
@@ -210,7 +219,8 @@ Commands at point are offered in the shell and on a view page."
          (if (t3-shell-string (alist-get 'archivedAt thread))
              '(("Unarchive this thread" t3-shell-unarchive t3-shell-undo))
            (t3-shell-actions--organize-choices s))
-         (when (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
+         (when (and (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
+                    (t3-shell-env-has-p (t3-shell-session-env s) "threadHandoff.options"))
            '(("Move this thread to another machine" t3-shell-move-thread)))
          '(("Delete this thread" t3-shell-delete))
          (when (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id s))
@@ -260,7 +270,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
-     t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
+     t3-shell-diff-set-base t3-shell-diff-toggle-whitespace t3-shell-diff-toggle-tests t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-undo-last t3-shell-settle t3-shell-snooze t3-shell-pin
      t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
@@ -268,21 +278,25 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
+    ("This page")
     ("This pull request" t3-shell-pull-request-files t3-shell-pull-request-review t3-shell-forge-reply t3-shell-forge-resolve
      t3-shell-pull-request-ask t3-shell-pull-request-fix t3-shell-pull-request-resolve-conflicts t3-shell-pull-request-checkout
      t3-shell-forge-change-state t3-shell-forge-comment t3-shell-pull-request-edit t3-shell-pull-request-set-reviewers
      t3-shell-pull-request-set-labels)
+    ("This issue" t3-shell-issue-work t3-shell-issue-link t3-shell-issue-set-assignees)
     ("Project and model" t3-shell-set-destination t3-shell-turn-into-project t3-shell-set-checkout t3-shell-set-model
      t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-restore-branch t3-shell-thread-pull-requests
+     t3-shell-thread-issues
      t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
      t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
-     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-mcp-servers t3-shell-access t3-shell-connections
+     t3-shell-connect
      t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
@@ -291,6 +305,7 @@ Commands at point are offered in the shell and on a view page."
   (pcase (nth 3 choice)
     ('row "This thread")
     ('marked "Marked threads")
+    ('here "This page")
     (_ (car (seq-find (lambda (group) (memq (cadr choice) (cdr group))) t3-shell-actions--groups)))))
 
 (defun t3-shell-actions--group-index (choice)
@@ -394,8 +409,8 @@ This is \\[universal-argument] \\[universal-argument] \\[t3-shell]."
 (defun t3-shell-actions--choices ()
   "The (LABEL COMMAND [SHORTCUT-COMMAND ABOUT]) choices here, in menu order.
 In the sidebar ABOUT is `row' for the thread at point and `marked' for the
-marked ones, whose commands are the same.  For Undo and plan export it
-identifies the targets.
+marked ones, whose commands are the same; `here' marks a server view's own.
+For Undo and plan export it identifies the targets.
 `t3-shell-actions--groups' has the headings."
   ;; `sort' is stable: each group keeps its entries' order, safe navigation first.
   (sort (copy-sequence (t3-shell-actions--raw-choices (t3-shell-actions--session)))
@@ -415,7 +430,8 @@ identifies the targets.
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s))
      '(("Watch the agent's browser tab" t3-shell-browser-watch)
-       ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)))
+       ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)
+       ("Issues of this thread: read, link or unlink" t3-shell-thread-issues)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
    (when-let* ((limit (and s (t3-shell-limit--state s))) ((plist-get limit :schedule)))
@@ -431,18 +447,23 @@ identifies the targets.
                    (t3-shell-workspace-folder-choices s)))
    (when (and s (t3-shell-truthy (alist-get 'cancellable (t3-shell-workspace-setup s))))
      '(("Cancel setting up this thread's worktree" t3-shell-cancel-setup)))
-   (when-let* ((change (and s (t3-shell-workspace-branch-change s))))
+   (when-let* ((change (and s (t3-shell-workspace-branch-change s)))
+               ((not (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread s))))))
      `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
-   (when (and s (t3-shell-agent-resumable-run s))
-     '(("Resume the stopped turn" t3-shell-resume-turn)))
-   (when (and s (t3-shell-agent-goal-can-p s 'canResume))
-     '(("Resume the agent's goal" t3-shell-goal-resume)))
-   (when (and s (t3-shell-agent-goal-can-p s 'canClear))
-     '(("Clear the agent's goal" t3-shell-goal-clear)))
+   ;; The last element names what is acted on: a choice made for one goal or turn
+   ;; does not go to the next.
+   (when-let* ((run (and s (t3-shell-agent-resumable-run s))))
+     `(("Resume the stopped turn" t3-shell-resume-turn nil nil ,run)))
+   (when-let* ((goal (and s (t3-shell-agent-goal s))) (objective (alist-get 'objective goal)))
+     (append (when (t3-shell-agent-goal-can-p s 'canResume)
+               `(("Resume the agent's goal" t3-shell-goal-resume nil nil ,objective)))
+             (when (t3-shell-agent-goal-can-p s 'canClear)
+               `(("Clear the agent's goal" t3-shell-goal-clear nil nil ,objective)))))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's project" t3-shell-set-destination)))
    (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))
    (when s (append (t3-shell-actions--thread-choices s) (t3-shell-actions--settings-choices s)))
+   (when (derived-mode-p 't3-shell-diff-mode) (t3-shell-diff-choices))
    (when (t3-shell-actions--waiting-children)
      '(("Open waiting child (inspect only)" t3-shell-open-waiting-child)))
    (when (and s (t3-shell-actions--waiting-p s))
@@ -461,7 +482,10 @@ identifies the targets.
                  ("Show or hide tool calls" t3-shell-set-tool-visibility)))
              '(("Return to this thread's shell" t3-shell-viewport-toggle)
                ("Show available keys" t3-shell-viewport-help))))
-    ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode) (t3-shell-pull-request-choices))
+    ((derived-mode-p 't3-shell-forge-mode 't3-shell-forge-detail-mode 't3-shell-pull-diff-mode)
+     (or (t3-shell-pull-request-choices) (t3-shell-issue-choices)))
+    ((bound-and-true-p t3-shell-dashboard-choices-function)
+     (mapcar (pcase-lambda (`(,label ,command)) (list label command nil 'here)) (funcall t3-shell-dashboard-choices-function)))
     ((t3-shell-actions--project-row-p)
      '(("Browse threads in this project" t3-shell-projects-open)
        ("New draft in this project" t3-shell-projects-new-thread)
@@ -509,7 +533,9 @@ identifies the targets.
      ("Browse issues" t3-shell-issues)
      ("Manage scheduled tasks" t3-shell-scheduled-tasks)
      ("Inspect usage and account limits" t3-shell-usage)
-     ("Manage providers and server settings" t3-shell-settings))
+     ("Manage providers and server settings" t3-shell-settings)
+     ("Manage the MCP servers of a server" t3-shell-mcp-servers)
+     ("Manage who can connect to a server, and linked machines" t3-shell-access))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
    '(("Connect to a server" t3-shell-connect))
    (when (t3-shell--environments-on) '(("Disconnect a server" t3-shell-disconnect)))))
