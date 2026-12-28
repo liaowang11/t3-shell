@@ -491,6 +491,10 @@ With T3's setting to compact an idle Claude thread "When you return", a prompt
 to a thread left long enough with a large context compacts it first, and a
 message says so. Queue the prompt explicitly to send it into the full history.
 
+T3 takes at most 120,000 characters in one prompt. For a longer one, T3 Shell
+offers to attach the text as a file, and you say in the prompt what to do
+with it.
+
 If a send fails, T3 Shell restores the unsent text and files to an empty
 draft. If you have started another draft, recalled a prompt or opened a queue
 edit, it saves the failed message separately. Press `C-c M-s` in an empty

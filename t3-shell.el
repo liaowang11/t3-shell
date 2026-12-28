@@ -1464,6 +1464,9 @@ prompt, this saves the edit."
       (pcase (downcase (string-trim-left raw))
         ("/fork" (user-error "Cannot fork now.  Wait for a completed response and answer pending requests"))
         ("/usage-limits" (user-error "No usage limits reported for this provider"))))
+    ;; T3 sets no limit to an answer.
+    (unless (or builtin (and (not mode) (t3-shell-session-thread-id session) (t3-shell--pending-question session)))
+      (t3-shell-compose-check-length))
     ;; Stock: /side where side chats are unavailable is refused, not sent as text.
     (unless t3-shell-compose--editing (t3-shell-lifecycle-check-side-command session raw))
     (cond

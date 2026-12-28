@@ -695,6 +695,30 @@ After an empty item, end the list instead.  Pasted text is left alone."
     (let ((coding-system-for-write 'binary)) (write-region data nil file nil 'silent))
     (t3-shell-compose--stage file t)))
 
+;; PROVIDER_SEND_TURN_MAX_INPUT_CHARS.  T3 counts quoted replies in full, which
+;; only it can do; it then refuses the prompt itself.
+(defconst t3-shell-compose--max-length 120000
+  "How many characters T3 takes in one prompt.")
+
+(defun t3-shell-compose-check-length ()
+  "Refuse to send this composer's prompt when it is longer than T3 takes.
+Offer to attach it as a text file, which leaves room to say what it is."
+  (let* ((text (string-trim (substring-no-properties (t3-shell-prompt-text))))
+         ;; T3 counts UTF-16 units.
+         (excess (and (> (* 2 (length text)) t3-shell-compose--max-length)
+                      (- (+ (length text) (cl-count-if (lambda (char) (> char #xffff)) text)) t3-shell-compose--max-length))))
+    (when (and excess (> excess 0))
+      (let ((problem (format "The prompt is %s characters over T3's limit of 120,000"
+                             (replace-regexp-in-string "\\([0-9]\\)\\(\\(?:[0-9]\\{3\\}\\)+\\)\\'" "\\1,\\2" (number-to-string excess)))))
+        (unless (and (not t3-shell-compose--editing)
+                     (y-or-n-p (concat problem ".  Attach its text as a file? ")))
+          (user-error "%s; not sent" problem))
+        (let ((file (t3-shell-compose--temp-file ".txt" "prompt-")) (coding-system-for-write 'utf-8-unix))
+          (write-region text nil file nil 'silent)
+          (delete-region t3-shell--input-start (point-max))
+          (t3-shell-compose--stage file t)
+          (user-error "Attached the prompt as %s.  Say what to do with it, then send" (file-name-nondirectory file)))))))
+
 (defun t3-shell-paste-image ()
   "Attach the image on the clipboard."
   (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)

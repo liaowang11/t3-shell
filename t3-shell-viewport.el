@@ -1414,6 +1414,8 @@ MODE `queue' queues it behind the running turn."
                       (t3-shell-viewport--newest-prompt (t3-shell-viewport-pages t3-shell-viewport--session))))
         refused)
     (when (and (string-blank-p string) (null files)) (user-error "Type a prompt first"))
+    ;; A file made of the prompt belongs to this page, not to the shell.
+    (unless (and (not mode) (t3-shell--pending-question t3-shell-viewport--session)) (t3-shell-compose-check-length))
     ;; Transfer before dispatch, which can invoke hooks or wait for input.
     (setq t3-shell-compose--files nil)
     (condition-case err
