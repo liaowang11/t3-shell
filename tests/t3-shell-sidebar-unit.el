@@ -27,7 +27,12 @@
      (t3-shell--apply-rows env ,rows)
      (with-temp-buffer
        (t3-shell-sidebar-mode)
+       ;; Every row is drawn, unless a test folds something.
+       (setq t3-shell-sidebar--folded nil)
        ,@body)))
+
+(defun t3-shell-sidebar-unit--first-row ()
+  (goto-char (car (t3-shell-sidebar--row-starts))))
 
 (defun t3-shell-sidebar-unit--lines ()
   (split-string (buffer-substring-no-properties (point-min) (point-max)) "\n"))
@@ -120,7 +125,7 @@
       (should-not (string-search "Gone" text))
       ;; Stock's status label on the title line: the question is Input, the unread completion Done.
       (should (string-match-p "Asks +Input$" text))
-      (should (string-match-p "Done one +Done$" text))
+      (should (string-match-p "Done one ▾ +Done$" text))
       (should (string-match-p "Broke +Failed$" text))
       ;; Details: the last message on one line, the error, the wake time.
       (should (string-search "All tests pass." text))
@@ -130,7 +135,7 @@
       (let ((parent (seq-position lines "Done one" (lambda (s line) (string-search line s))))
             (child (seq-position lines "Side of done" (lambda (s line) (string-search line s)))))
         (should (and parent child (< parent child)))
-        (should (string-prefix-p "   " (nth child lines))))
+        (should (string-prefix-p "  ✓" (nth child lines))))
       (should (< (funcall pos "Side of done") (funcall pos "Snoozed")))
       ;; Unread is bold; the header line counts who needs you.
       (should (eq 't3-shell-sidebar-unread (get-text-property (1+ (funcall pos "Done one")) 'face)))
@@ -141,8 +146,7 @@
       (list (t3-shell-sidebar-unit--row "a" "First" 'latestVisibleMessage '((text . "detail line")))
             (t3-shell-sidebar-unit--row "b" "Second" 'latestVisibleMessage '((text . "more detail"))))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (should (equal "a" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
     ;; The detail and project lines belong to the same row: one step reaches the next thread.
     (t3-shell-sidebar-next-row)
@@ -170,9 +174,9 @@
       (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
     (t3-shell-sidebar-render)
     (goto-char (point-min))
-    (t3-shell-sidebar-next-row 2)
+    (t3-shell-sidebar-next-row)
     (should (equal "b" (alist-get 'id (cdr (t3-shell-sidebar--entry-at-point)))))
-    ;; "a" moves to Pinned, above "b"; point stays on "b".
+    ;; "a" is pinned, above "b"; point stays on "b".
     (t3-shell--apply-rows env (list (t3-shell-sidebar-unit--row "a" "First" 'shelf "pinned")
                                     (t3-shell-sidebar-unit--row "b" "Second")))
     (t3-shell-sidebar-render)
@@ -212,7 +216,7 @@
             (t3-shell-sidebar-unit--row "c" "Parked" 'shelf "settled"))
     (t3-shell-sidebar-render)
     (let ((text (buffer-string)))
-      (should (< (string-search "Inbox" text) (string-search "Working" text) (string-search "Settled" text)))
+      (should (< (string-search "Finished" text) (string-search "Working" text) (string-search "Settled" text)))
       (should (string-match-p "Runs +Working$" text)))))
 
 ;; Snoozed and settled rows are one quiet line each, as stock's shelves draw them.
@@ -256,8 +260,7 @@
             (t3-shell-sidebar-unit--row "b" "Plain"))
     (t3-shell-sidebar-render)
     (should (string-match-p "Woken +Woke$" (buffer-string)))
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (let (calls opened)
       (cl-letf (((symbol-function 't3-shell-thread-call)
                  (lambda (_env id method params callback) (push (list id method params) calls) (funcall callback nil nil)))
@@ -322,8 +325,7 @@
     (t3-shell-sidebar-render)
     (let (asked)
       (cl-letf (((symbol-function 'yes-or-no-p) (lambda (prompt) (push prompt asked) nil)))
-        (goto-char (point-min))
-        (t3-shell-sidebar-next-row)
+        (t3-shell-sidebar-unit--first-row)
         (should-error (t3-shell-sidebar-delete) :type 'user-error)
         (setq t3-shell-sidebar--marks '(("unit" . "a") ("unit" . "b")))
         (should-error (t3-shell-sidebar-delete) :type 'user-error))
@@ -371,7 +373,7 @@
       (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second")
             (t3-shell-sidebar-unit--row "c" "Third"))
     (t3-shell-sidebar-render)
-    (let ((first (lambda () (goto-char (point-min)) (t3-shell-sidebar-next-row))))
+    (let ((first (lambda () (t3-shell-sidebar-unit--first-row))))
       (funcall first)
       ;; m marks (never unmarks) and moves on.
       (t3-shell-sidebar-mark)
@@ -395,10 +397,9 @@
 (ert-deftest t3-shell-sidebar-context-server-is-the-row-at-point ()
   (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First"))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (should (eq env (t3-shell-context-environment)))
-    (goto-char (point-min))
+    (goto-char (point-max))
     (should-not (t3-shell-sidebar--entry-at-point))
     (should-not (t3-shell-context-environment))))
 
@@ -479,13 +480,11 @@
           (t3-shell-sidebar-dispatch "hello"))
         (should (equal (list env "launch" '((projectId . "proj-7") (text . "hello"))) (pop calls)))
         ;; With a prefix argument, choose; the shell's server and project are the defaults.
-        (cl-letf (((symbol-function 't3-shell-read-environment)
-                   (lambda (_prompt &optional _c _envs default _all) (push default defaults) other))
-                  ((symbol-function 't3-shell-read-project)
-                   (lambda (_env &optional default) (push default defaults) '((id . "proj-9")))))
+        (cl-letf (((symbol-function 't3-shell-read-checkout)
+                   (lambda (_prompt _checkouts &optional default) (push default defaults) (cons other "proj-9"))))
           (let ((current-prefix-arg '(4)))
             (call-interactively (lambda (choose) (interactive "P") (t3-shell-sidebar-dispatch "again" choose)))))
-        (should (equal (list env nil) (reverse defaults)))
+        (should (equal (list (cons env "proj-7")) defaults))
         (should (equal (list other "launch" '((projectId . "proj-9") (text . "again"))) (pop calls)))))))
 
 (ert-deftest t3-shell-sidebar-custom-snooze-rejects-a-bad-time ()
@@ -512,8 +511,7 @@
       (list (t3-shell-sidebar-unit--row "a" "One" 'canGroup t 'group '((id . "g1") (name . "Batch")))
             (t3-shell-sidebar-unit--row "b" "Two" 'canGroup t 'group '((id . "g1") (name . "Batch"))))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (let (asked applied)
       (cl-letf (((symbol-function 't3-shell-sidebar--apply)
                  (lambda (verb action targets &rest _) (push (list verb action (length targets)) applied)))
@@ -563,7 +561,7 @@
            (parent (seq-position lines "Live parent" (lambda (s line) (string-search line s))))
            (child (seq-position lines "Old side chat" (lambda (s line) (string-search line s)))))
       (should (and parent child (< parent child)))
-      (should (string-prefix-p "   " (nth child lines)))
+      (should (string-prefix-p "  ✓" (nth child lines)))
       (should-not (seq-some (lambda (line) (string-search line "Settled"))
                             (seq-subseq lines parent child))))))
 
@@ -588,8 +586,7 @@
                    (push (list choices default) offered)
                    (if (equal default "Never") "Follow settings" "Never"))))
         (let ((calls (t3-shell-sidebar-unit--calls
-                      (goto-char (point-min))
-                      (t3-shell-sidebar-next-row) (t3-shell-sidebar-auto-settle)
+                      (t3-shell-sidebar-unit--first-row) (t3-shell-sidebar-auto-settle)
                       (t3-shell-sidebar-next-row) (t3-shell-sidebar-auto-settle)
                       (t3-shell-sidebar-next-row)
                       (should-error (t3-shell-sidebar-auto-settle) :type 'user-error))))
@@ -609,15 +606,13 @@
              t3-shell--projects)
     (cl-letf (((symbol-function 't3-shell-request) (lambda (&rest _) nil)))
       (t3-shell-sidebar-render)
-      (goto-char (point-min))
-      (t3-shell-sidebar-next-row)
+      (t3-shell-sidebar-unit--first-row)
       (t3-shell-sidebar-filter-by-project)
       (should (string-search "First" (buffer-string)))
       (should (string-search "Related" (buffer-string)))
       (should-not (string-search "Other" (buffer-string)))
       (should (string-search "first" header-line-format))
-      (goto-char (point-min))
-      (t3-shell-sidebar-next-row)
+      (t3-shell-sidebar-unit--first-row)
       (t3-shell-sidebar-filter-by-project)
       (should (string-search "Other" (buffer-string))))))
 
@@ -640,8 +635,7 @@
         (should (string-search "octocat/Spoon-Knife · main" text))
         (should (string-search "unrelated" text))
         (should-not (string-search "first" text)))
-      (goto-char (point-min))
-      (t3-shell-sidebar-next-row)
+      (t3-shell-sidebar-unit--first-row)
       (should (assoc "Filter by octocat/Spoon-Knife" (t3-shell-sidebar--menu-items (t3-shell-sidebar--entry))))
       (t3-shell-sidebar-filter-by-project)
       (should (string-search "in octocat/Spoon-Knife" header-line-format)))))
@@ -674,8 +668,7 @@
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Target") (t3-shell-sidebar-unit--row "b" "Elsewhere"))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (let (opened searched)
       (cl-letf (((symbol-function 't3-shell-request-sync)
                  (lambda (_env method params &rest _)
@@ -829,7 +822,7 @@
         (setq keys (list ?2 ?1))
         (t3-shell-sidebar-jump-by-key)
         (should (equal '("c") opened))
-        (should (equal (nreverse seen) '(("11" "12" "21") (nil nil "1"))))
+        (should (equal (nreverse seen) '(("11" "12" "21") (nil nil " 1"))))
         (should (equal (nreverse prompts) '("Jump to thread (key): " "Jump to thread (key): 2")))
         (should-not (overlays-in (point-min) (point-max)))
         ;; A second key that completes no label signals and cleans up.
@@ -837,12 +830,137 @@
         (should-error (t3-shell-sidebar-jump-by-key) :type 'user-error)
         (should-not (overlays-in (point-min) (point-max)))))))
 
+(defun t3-shell-sidebar-unit--with-jump-key (check key)
+  "Run `t3-shell-sidebar-jump-by-key', calling CHECK while it reads, then press KEY.
+Return the id of the thread it opened."
+  (let (opened)
+    (cl-letf (((symbol-function 't3-shell-sidebar--open-entry)
+               (lambda (entry &rest _) (setq opened (alist-get 'id (cdr entry)))))
+              ((symbol-function 'read-key) (lambda (&rest _) (funcall check) (if (eq key 'quit) (signal 'quit nil) key))))
+      (condition-case nil (t3-shell-sidebar-jump-by-key) (quit (setq opened 'quit))))
+    opened))
+
+(defun t3-shell-sidebar-unit--dimmed (buffer)
+  "Overlays that dim BUFFER."
+  (with-current-buffer buffer
+    (seq-filter (lambda (o) (eq 't3-shell-sidebar-jump-dimmed (overlay-get o 'face)))
+                (overlays-in (point-min) (point-max)))))
+
+;; As in agent-shell-vertico: you stay where you are while the key is read, the rest of the
+;; frame is dimmed, and a sidebar shown only for the jump goes again.
+(ert-deftest t3-shell-sidebar-jump-by-key-stays-in-your-window ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "First") (t3-shell-sidebar-unit--row "b" "Second"))
+    (let ((t3-shell-sidebar--current nil)
+          (t3-shell-sidebar--buffer-name " *t3 sidebar unit*")
+          (t3-shell-sidebar-jump-keys '(?1 ?2))
+          (window-selection-change-functions nil) (window-buffer-change-functions nil)
+          (t3-shell-client-state-functions nil)
+          (file (generate-new-buffer "file")))
+      (unwind-protect
+          (save-window-excursion
+            (delete-other-windows)
+            (switch-to-buffer file)
+            ;; More than a window of text: showing the sidebar can scroll it after it is dimmed.
+            (dotimes (_ 200) (insert "some text\n"))
+            (let* ((home (selected-window))
+                   (shown (lambda () (get-buffer-window t3-shell-sidebar--buffer-name)))
+                   (check (lambda ()
+                            (should (eq home (selected-window)))
+                            (should (eq file (window-buffer home)))
+                            (should (funcall shown))
+                            (should (equal '("1" "2")
+                                           (with-current-buffer t3-shell-sidebar--buffer-name
+                                             (mapcar #'car (t3-shell-sidebar-unit--label-displays)))))
+                            (let ((dimmed (t3-shell-sidebar-unit--dimmed file)))
+                              (should (= 1 (length dimmed)))
+                              (should (eq home (overlay-get (car dimmed) 'window)))
+                              (with-current-buffer file
+                                (should (= (point-min) (overlay-start (car dimmed))))
+                                (should (= (point-max) (overlay-end (car dimmed))))
+                                ;; Output that arrives meanwhile is dimmed too.
+                                (goto-char (point-max))
+                                (insert "more\n")
+                                (should (= (point-max) (overlay-end (car dimmed))))))
+                            ;; Both rows have a key, so neither is dimmed.
+                            (should-not (t3-shell-sidebar-unit--dimmed t3-shell-sidebar--buffer-name))))
+                   (after (lambda (visible)
+                            (should (eq home (selected-window)))
+                            (should (eq visible (and (funcall shown) t)))
+                            (should-not (t3-shell-sidebar-unit--dimmed file)))))
+              (should (equal "b" (t3-shell-sidebar-unit--with-jump-key check ?2)))
+              (funcall after nil)
+              (should (eq 'quit (t3-shell-sidebar-unit--with-jump-key check 'quit)))
+              (funcall after nil)
+              ;; A sidebar that was open stays, with its point where it was.
+              (t3-shell-sidebar)
+              (t3-shell-sidebar--goto-key '("unit" . "b"))
+              (let ((point (point)))
+                (select-window home)
+                (should (equal "a" (t3-shell-sidebar-unit--with-jump-key check ?1)))
+                (funcall after t)
+                (should (= point (window-point (funcall shown)))))
+              (let ((t3-shell-sidebar-jump-dim-others nil))
+                (t3-shell-sidebar-unit--with-jump-key
+                 (lambda () (should-not (t3-shell-sidebar-unit--dimmed file))) ?1))))
+        (kill-buffer file)
+        (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
+
+;; A key takes the status glyph's cell, which a marked row's star takes too.
+(ert-deftest t3-shell-sidebar-jump-keys-line-up-on-the-status-glyph ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Plain")
+            (t3-shell-sidebar-unit--row "b" "Parent")
+            (t3-shell-sidebar-unit--row "c" "Child" 'lineage '((sideChat . t) (parentThreadId . "b")))
+            (t3-shell-sidebar-unit--row "d" "Marked"))
+    (setq t3-shell-sidebar--marks '(("unit" . "d")) t3-shell-sidebar--expanded '(("unit" . "b")))
+    (t3-shell-sidebar-render)
+    (let* ((drawn (lambda ()
+                    ;; (KEY FACE COLUMN-OF-LAST-KEY COLUMN-OF-TITLE), top first.
+                    (mapcar (lambda (o)
+                              (goto-char (overlay-start o))
+                              (let* ((start (current-column)) (display (overlay-get o 'display)))
+                                (list display (overlay-get o 'face)
+                                      (+ start -1 (length display))
+                                      (- (+ start (length display) (progn (re-search-forward "Plain\\|Parent\\|Child\\|Marked")
+                                                                          (- (match-beginning 0) (overlay-end o))))
+                                         0))))
+                            (sort (seq-filter (lambda (o) (overlay-get o 't3-shell-sidebar-jump-key))
+                                              (overlays-in (point-min) (point-max)))
+                                  :key #'overlay-start))))
+           (key 't3-shell-sidebar-jump-key)
+           seen)
+      (let ((t3-shell-sidebar-jump-keys '(?1 ?2 ?3 ?4)))
+        (t3-shell-sidebar-unit--with-jump-key (lambda () (setq seen (funcall drawn))) ?1)
+        (should (equal `(("1" ,key 0 2) ("2" ,key 0 2) ("3" ,key 2 4) ("4" ,key 0 2)) seen)))
+      ;; Two keys move every title by one.
+      (let ((t3-shell-sidebar-jump-keys '(?1 ?2)))
+        (t3-shell-sidebar-unit--with-jump-key (lambda () (unless seen (setq seen (funcall drawn)))) (progn (setq seen nil) ?1))
+        (should (equal `(("11" ,key 1 3) ("12" ,key 1 3) ("21" ,key 3 5) ("22" ,key 1 3)) seen))))))
+
+(ert-deftest t3-shell-sidebar-jump-dims-rows-without-a-key ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "One") (t3-shell-sidebar-unit--row "b" "Two" 'lastError "why" 'status "failed"))
+    (save-window-excursion
+      (delete-other-windows)
+      (switch-to-buffer (current-buffer))
+      (t3-shell-sidebar-render)
+      (let ((t3-shell-sidebar-jump-keys '(?1)) (buffer (current-buffer)) seen)
+        (t3-shell-sidebar-unit--with-jump-key
+         (lambda () (setq seen (mapcar (lambda (o) (buffer-substring-no-properties (overlay-start o) (overlay-end o)))
+                                       (t3-shell-sidebar-unit--dimmed buffer))))
+         ?1)
+        (should (= 1 (length seen)))
+        ;; The whole row, its detail lines too.
+        (should (string-match-p "\\`.*Two.*\n\\(?:.*\n\\)+\\'" (car seen)))
+        (should-not (string-search "One" (car seen)))
+        (should-not (t3-shell-sidebar-unit--dimmed buffer))))))
+
 (ert-deftest t3-shell-sidebar-dispatch-launches-without-a-buffer ()
   (t3-shell-sidebar-unit--with-rows
       (list (t3-shell-sidebar-unit--row "a" "Here" 'projectId "p1"))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (let (sent (buffers (length (buffer-list))))
       (cl-letf (((symbol-function 't3-shell-request)
                  (lambda (_env method params &optional callback &rest _)
@@ -889,8 +1007,7 @@
     (let ((sidebar (current-buffer)) shown)
       (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) (setq shown t) (get-buffer-create " unit shell")))
                 ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
-        (goto-char (point-min))
-        (t3-shell-sidebar-next-row)
+        (t3-shell-sidebar-unit--first-row)
         (let* ((peek (t3-shell-sidebar-peek))
                (text (with-current-buffer peek (buffer-string))))
           (should (eq sidebar (current-buffer)))
@@ -932,8 +1049,7 @@
       (t3-shell-sidebar-render)
       (cl-letf (((symbol-function 't3-shell-open-thread) (lambda (&rest _) (get-buffer-create " unit shell")))
                 ((symbol-function 'display-buffer-in-side-window) (lambda (buffer &rest _) buffer)))
-        (goto-char (point-min))
-        (t3-shell-sidebar-next-row)
+        (t3-shell-sidebar-unit--first-row)
         (let* ((peek (t3-shell-sidebar-peek))
                (refresh (symbol-function 't3-shell-sidebar-peek-refresh)))
           (unwind-protect
@@ -967,11 +1083,12 @@
       (setf (t3-shell-env-name two) nickname)
       (let (launched)
         (cl-letf (((symbol-function 'completing-read)
-                   (lambda (_prompt choices &rest _)
-                     (should (length= choices 2))
-                     (should-not (equal (caar choices) (caadr choices)))
-                     (should (string-match-p nickname (caadr choices)))
-                     (caadr choices)))
+                   (lambda (_prompt table &rest _)
+                     (let ((choices (all-completions "" table)))
+                       (should (length= choices 2))
+                       (should-not (equal (car choices) (cadr choices)))
+                       (should (string-match-p nickname (cadr choices)))
+                       (cadr choices))))
                   ((symbol-function 't3-shell-new)
                    (lambda (env project &rest _) (setq launched (cons env project)))))
           (with-temp-buffer
@@ -980,6 +1097,25 @@
           (should (eq (car launched) two))
           (should (equal (cdr launched) "p1")))))))
 
+(ert-deftest t3-shell-sidebar-new-uses-the-row-at-point ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "One" 'projectId "p2"))
+    (t3-shell-sidebar-render)
+    (let (opened asked)
+      (cl-letf (((symbol-function 't3-shell-new) (lambda (e id &rest _) (push (cons e id) opened)))
+                ((symbol-function 't3-shell-sidebar--main-window) #'selected-window)
+                ((symbol-function 't3-shell--new-here) (lambda (&optional choose) (push choose asked))))
+        (goto-char (point-min))
+        (search-forward "One")
+        (save-current-buffer (t3-shell-sidebar-new))
+        (should (equal (list (cons env "p2")) opened))
+        (should-not asked)
+        ;; Off a row, and with C-u, it is `t3-shell-new-thread'.
+        (save-current-buffer (t3-shell-sidebar-new '(4)))
+        (goto-char (point-max))
+        (save-current-buffer (t3-shell-sidebar-new))
+        (should (equal '(nil (4)) asked))
+        (should (length= opened 1))))))
+
 ;; Rows move while a prompt is typed; the project must be the one shown when it began.
 (ert-deftest t3-shell-sidebar-dispatch-settles-the-project-before-the-prompt ()
   (t3-shell-sidebar-unit--with-rows
@@ -987,8 +1123,7 @@
             (t3-shell-sidebar-unit--row "b" "There" 'projectId "p2"))
     (puthash "unit" '(((id . "p1") (title . "alpha")) ((id . "p2") (title . "beta"))) t3-shell--projects)
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (let ((project (alist-get 'projectId (cdr (t3-shell-sidebar--entry-at-point)))) sent prompt)
       (cl-letf (((symbol-function 'read-string)
                  (lambda (p &rest _) (setq prompt p) (t3-shell-sidebar-next-row) "Do it"))
@@ -1176,6 +1311,8 @@
      (t3-shell--apply-rows peer ,peer)
      (with-temp-buffer
        (t3-shell-sidebar-mode)
+       ;; Every row is drawn, unless a test folds something.
+       (setq t3-shell-sidebar--folded nil)
        ,@body)))
 
 (ert-deftest t3-shell-sidebar-hides-moved-copies-only-when-the-destination-is-listed ()
@@ -1228,7 +1365,6 @@
       (list (t3-shell-sidebar-unit--row "q" "Running member" 'shelf "working" 'group '((id . "g") (name . "Review")))
             (t3-shell-sidebar-unit--row "s" "Settled member" 'shelf "settled" 'group '((id . "g") (name . "Review"))))
     (t3-shell-sidebar-render)
-    (should (string-search "Inbox · 2" (buffer-string)))
     (should-not (string-search "Working ·" (buffer-string)))
     (search-forward "Review · 2")
     (t3-shell-sidebar-toggle-group)
@@ -1236,7 +1372,7 @@
     (should-not (string-search "Running member" (buffer-string)))
     (t3-shell-sidebar-toggle-group)
     (should (search-forward "Running member" nil t))
-    (should (< (point) (save-excursion (search-forward "Inbox"))))
+    (should (< (point) (save-excursion (search-forward "Ungrouped"))))
     (should-not (string-search "Settled member" (buffer-string)))
     (search-forward "Review · 1")
     (t3-shell-sidebar-toggle-group)
@@ -1251,8 +1387,7 @@
       (list (t3-shell-sidebar-unit--row "r" "Run" 'activityRunStatus "running"))
     (let ((t3-shell-working-shelf nil))
       (t3-shell-sidebar-render)
-      (should (string-search "Inbox · 1" (buffer-string)))
-      (should (string-match-p "Run +Working$" (buffer-string)))
+      (should (string-match-p "\\`◔ Run +Working$" (buffer-string)))
       (should-not (string-search "Working ·" (buffer-string))))))
 
 (ert-deftest t3-shell-sidebar-group-change-carries-preconditions ()
@@ -1528,8 +1663,8 @@
 (ert-deftest t3-shell-sidebar-dispatch-sends-project-id ()
   (let ((env (t3-shell-env--make :url "http://127.0.0.1:1" :name "local" :state 'connected :id "e1"))
         calls)
-    (cl-letf (((symbol-function 't3-shell-read-environment) (lambda (&rest _) env))
-              ((symbol-function 't3-shell-read-project) (lambda (&rest _) '((id . "proj-42") (title . "App"))))
+    (cl-letf (((symbol-function 't3-shell-read-checkout) (lambda (&rest _) (cons env "proj-42")))
+              ((symbol-function 't3-shell-connected-environments) (lambda () (list env)))
               ((symbol-function 't3-shell-project-name) (lambda (_e id) id))
               ((symbol-function 't3-shell-request)
                (lambda (_e method params &optional cb _timeout)
@@ -1670,62 +1805,96 @@
 
 (ert-deftest t3-shell-sidebar-backtab-cycles-visible-groups ()
   (t3-shell-sidebar-unit--with-rows
-      (list (t3-shell-sidebar-unit--row "a" "First thread" 'shelf "pinned")
+      (list (t3-shell-sidebar-unit--row "p" "Kept" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "a" "First thread" 'shelf "snoozed")
             (t3-shell-sidebar-unit--row "b" "Second thread" 'shelf "settled"))
-    (setq t3-shell-sidebar--folded '(pinned))
+    (setq t3-shell-sidebar--folded '(snoozed))
     (t3-shell-sidebar-render)
     (search-forward "Second thread")
     (let ((cycle (key-binding (kbd "<backtab>"))))
       (call-interactively cycle)
       (should (looking-at "Settled"))
       (should-not (string-search "thread" (buffer-string)))
+      ;; Threads without a heading stay.
+      (should (string-search "Kept" (buffer-string)))
       (t3-shell-sidebar-toggle-view)
       (should (string-search "First thread" (buffer-string)))
       (call-interactively cycle)
       (should-not (string-search "thread" (buffer-string)))
       (t3-shell-sidebar-toggle-view)
       (should-not (string-search "thread" (buffer-string)))
+      ;; Also from a row under no heading.
+      (t3-shell-sidebar-unit--first-row)
       (call-interactively cycle)
       (should (string-search "First thread" (buffer-string)))
       (should (string-search "Second thread" (buffer-string))))))
 
 (ert-deftest t3-shell-sidebar-tab-keeps-point-on-the-same-header ()
   (t3-shell-sidebar-unit--with-rows
-      (list (t3-shell-sidebar-unit--row "a" "Pinned" 'shelf "pinned")
+      (list (t3-shell-sidebar-unit--row "a" "Parked" 'shelf "settled")
             (t3-shell-sidebar-unit--row "b" "Complete"))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (let ((key (get-text-property (point) 't3-shell-sidebar-group)))
-      (should key)
-      (dotimes (_ 2)
-        (t3-shell-sidebar-toggle-group)
-        (should (equal key (get-text-property (point) 't3-shell-sidebar-group))))
-      (should-not (member key t3-shell-sidebar--folded)))))
+    (search-forward "Settled")
+    (dotimes (_ 2)
+      (t3-shell-sidebar-toggle-group)
+      (should (eq 'settled (get-text-property (point) 't3-shell-sidebar-group))))
+    (should-not (member 'settled t3-shell-sidebar--folded))
+    ;; The Inbox has no heading: TAB says so and stays.
+    (search-backward "Complete")
+    (let ((point (point)))
+      (should (equal '(user-error "Nothing to fold here") (should-error (t3-shell-sidebar-toggle-group))))
+      (should (= point (point))))))
 
 ;; j/k used to hop between thread rows only, so a folded section (a header with no
 ;; rows) was unreachable and, with one other row, the cursor looked stuck.
 (ert-deftest t3-shell-sidebar-row-motion-reaches-folded-section-headers ()
   (t3-shell-sidebar-unit--with-rows
-      (list (t3-shell-sidebar-unit--row "a" "Pinned one" 'shelf "pinned")
-            (t3-shell-sidebar-unit--row "b" "Done b")
-            (t3-shell-sidebar-unit--row "c" "Done c"))
-    (setq t3-shell-sidebar--folded '(inbox))
+      (list (t3-shell-sidebar-unit--row "a" "Active")
+            (t3-shell-sidebar-unit--row "b" "Later" 'shelf "snoozed")
+            (t3-shell-sidebar-unit--row "c" "Parked" 'shelf "settled"))
+    (setq t3-shell-sidebar--folded '(snoozed settled))
     (t3-shell-sidebar-render)
     (goto-char (point-min))
-    (let (stops)
-      (dotimes (_ 2)
-        (t3-shell-sidebar-next-row)
-        (push (buffer-substring-no-properties (line-beginning-position) (line-end-position)) stops))
-      (should (string-search "Pinned one" (nth 1 stops)))
-      (should (string-match-p "\\`Inbox · 2 ⋯" (nth 0 stops)))
+    (let ((line (lambda () (buffer-substring-no-properties (line-beginning-position) (line-end-position)))))
+      (t3-shell-sidebar-next-row)
+      (should (equal "Snoozed · 1 ⋯" (funcall line)))
+      (t3-shell-sidebar-next-row)
+      (should (equal "Settled · 1 ⋯" (funcall line)))
       ;; Backwards reaches them too, and TAB unfolds the section from its header.
-      (t3-shell-sidebar-previous-row)
-      (should (string-search "Pinned one" (buffer-substring (line-beginning-position) (line-end-position))))
-      (t3-shell-sidebar-previous-row)
-      (should (string-prefix-p "Pinned · 1" (buffer-substring (line-beginning-position) (line-end-position))))
+      (t3-shell-sidebar-previous-row 2)
+      (should (string-search "Active" (funcall line)))
       (t3-shell-sidebar-next-row 2)
       (t3-shell-sidebar-toggle-group)
-      (should (string-search "Done b" (buffer-string))))))
+      (should (string-search "Parked" (buffer-string)))
+      (should-not (string-search "Later" (buffer-string))))))
+
+;; As stock lists them: the pinned threads first, marked with a pin and under no heading, then
+;; the active ones; Snoozed and Settled are closed until you open them.
+(ert-deftest t3-shell-sidebar-opens-as-stock-lists-threads ()
+  (t3-shell-sidebar-unit--with-rows
+      (list (t3-shell-sidebar-unit--row "a" "Kept" 'shelf "pinned")
+            (t3-shell-sidebar-unit--row "b" "Active")
+            (t3-shell-sidebar-unit--row "r" "Runs" 'shelf "working" 'activityRunStatus "running")
+            (t3-shell-sidebar-unit--row "c" "Later" 'shelf "snoozed")
+            (t3-shell-sidebar-unit--row "d" "Parked" 'shelf "settled"))
+    (t3-shell-sidebar-mode)
+    (t3-shell-sidebar-render)
+    (should (string-match-p (concat "\\`✓ Kept +⚲ [0-9]+m\n  alpha\n✓ Active +[0-9]+m\n  alpha\n\n"
+                                    "Working · 1\n◔ Runs +Working\n  alpha\n\nSnoozed · 1 ⋯\n\nSettled · 1 ⋯\n+\\'")
+                            (buffer-string)))
+    ;; A filter shows what it matches there too, and folds nothing.
+    (t3-shell-sidebar-filter "parked")
+    (should (string-match-p "\\`Settled · 1\n✓ Parked" (buffer-string)))
+    (goto-char (point-min))
+    (dolist (command (list #'t3-shell-sidebar-toggle-group #'t3-shell-sidebar-cycle-all))
+      (should-error (funcall command) :type 'user-error))
+    (t3-shell-sidebar-filter "")
+    (should-not (string-search "Parked" (buffer-string)))
+    ;; Folding never changes the setting itself.
+    (t3-shell-sidebar-cycle-all)
+    (t3-shell-sidebar-cycle-all)
+    (should (string-search "Parked" (buffer-string)))
+    (should (equal '(snoozed settled) t3-shell-sidebar-folded-sections))))
 
 ;;;; Hosts that are not Ready while another server is connected
 
@@ -1988,7 +2157,7 @@
                  (lambda (&rest _) (list (list (list :env env :thread "a" :title "One" :project "p1")))))
                 ((symbol-function 't3-shell-recall-open) (lambda (&rest args) (push args sent))))
         (dolist (command (list #'t3-shell-sidebar-group-threads #'t3-shell-sidebar-group-menu #'t3-shell-sidebar-menu
-                               #'t3-shell-sidebar-new #'t3-shell-sidebar-snooze
+                               #'t3-shell-sidebar-snooze
                                (lambda () (t3-shell-sidebar-search "query"))))
           (should (equal (list command "Nothing chosen")
                          (list command (cadr (should-error (funcall command) :type 'user-error))))))
@@ -2265,8 +2434,7 @@
   "A reply or dispatched prompt T3 did not take is not lost."
   (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "Here"))
     (t3-shell-sidebar-render)
-    (goto-char (point-min))
-    (t3-shell-sidebar-next-row)
+    (t3-shell-sidebar-unit--first-row)
     (let ((kill-ring nil) (interprogram-cut-function nil) said)
       (cl-letf (((symbol-function 't3-shell-request)
                  (lambda (_env _method _params &optional callback &rest _) (funcall callback nil "socket closed")))

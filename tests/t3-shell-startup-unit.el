@@ -244,10 +244,11 @@
          asked)
     (dolist (env (list fast late)) (puthash (t3-shell-env-url env) env t3-shell--environments))
     (puthash (t3-shell-env-url fast) t t3-shell--projects-loaded)
-    (cl-letf (((symbol-function 'y-or-n-p) (lambda (prompt &rest _) (setq asked prompt) nil))
+    (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) (ert-fail "Guessed a host")))
+              ((symbol-function 'completing-read) (lambda (prompt &rest _) (setq asked prompt) ""))
               ((symbol-function 't3-shell-new) (lambda (&rest _) (ert-fail "Opened a draft on the wrong host"))))
       (should-error (t3-shell '(4)) :type 'user-error)
-      (should (string-match-p "unavailable on PN50; use Mac" asked)))))
+      (should (string-match-p "projects unavailable on PN50" asked)))))
 
 (ert-deftest t3-shell-directory-picker-distinguishes-same-named-hosts ()
   (let ((a (t3-shell-env--make :url "https://a.example" :name "work" :state 'connected))

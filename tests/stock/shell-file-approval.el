@@ -1,6 +1,7 @@
 ;;; shell-file-approval.el --- Reviewing a change before and after it is made -*- lexical-binding: t; -*-
 ;; Two agents ask to change a file.  An ACP agent sends the diff with its request, so the full
-;; request view shows it; Codex's reaches T3 clients only after the answer, and the view says so.
+;; request view shows it.  Codex's comes with the request since T3 0.1.18; before, it reached
+;; clients only after the answer, and the view says so.
 ;; Then the turn's recorded diff: RET to the file, on this host, on a host whose checkout is
 ;; mapped and on one that is not, and a comment for the agent.
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
@@ -18,6 +19,12 @@
                                  t)))
           (codex (funcall draft "codex" "fake-codex-main"))
           (shell (funcall draft "acpStub" "stub-model"))
+          (codex-diff (with-current-buffer (url-retrieve-synchronously
+                                            (concat (getenv "T3_TEST_URL") "/.well-known/t3/environment") t)
+                        (goto-char (point-min))
+                        (re-search-forward "\r?\n\r?\n")
+                        (version<= "0.1.18" (replace-regexp-in-string
+                                             "-.*" "" (alist-get 'serverVersion (json-parse-buffer :object-type 'alist))))))
           (contents (lambda () (with-temp-buffer (insert-file-contents file) (buffer-string))))
           (ask (lambda (shell expected)
                  (t3-shell-test-type shell "Change the file")
@@ -43,10 +50,13 @@
                     (t3-shell-test-wait said (lambda () (t3-shell-test-text shell said)) 60)
                     (t3-shell-test-wait "the end of the turn" (lambda () (eq 'done (t3-shell-test-status shell))) 30))))
      ;; Codex, declined.
-     (funcall ask codex '("The word reads better." "The agent sent no diff with this request."))
+     (funcall ask codex (cons "The word reads better."
+                              (if codex-diff '("-  1)" "+  \"One, as a word.\")")
+                                '("The agent sent no diff with this request."))))
      (funcall answer codex "n" "CODEX-LEFT")
      (unless (string-search "  1)" (funcall contents)) (error "The declined change was made"))
-     (princ "Codex: the request view showed its reason and said that no diff came; n left the file alone.\n")
+     (princ (format "Codex: the request view showed its reason and %s; n left the file alone.\n"
+                    (if codex-diff "the coloured diff" "said that no diff came")))
      ;; The ACP agent, declined, then allowed.
      (funcall ask shell '("-  1)" "+  \"One, as a word.\")"))
      (t3-stock-snap "01-request-diff")

@@ -961,7 +961,7 @@ STEPS, by default `t3-shell--header-steps', is the order of giving way."
                                      (propertize (if (plist-get parts :movable)
                                                      (t3-shell--header-segment
                                                       where #'t3-shell-set-destination
-                                                      "Change where this draft goes: server, project, checkout")
+                                                      "Change the project this draft goes to")
                                                    where)
                                                  'face 'bold)))
                          (pr (and (not (memq 'pr drop)) (plist-get parts :pr)))
@@ -2326,9 +2326,6 @@ and says when DRAFT's directory is in no project."
   (let ((choice (t3-shell-resume-read
                  env project-id
                  (list (cons "New thread" :new)
-                       (cons "New thread in a new worktree…" :new-worktree)
-                       (cons "New thread in another project…" :new-other)
-                       (cons "New scratch thread (no project)" :new-scratch)
                        (cons "Switch to a shell buffer…" :switch))
                  (format "T3 Shell — %s · %s%s: " (t3-shell-env-label env)
                          (if project-id (t3-shell-project-name env project-id) "no project")
@@ -2336,12 +2333,101 @@ and says when DRAFT's directory is in no project."
                              (format " (no project holds %s)" (abbreviate-file-name (directory-file-name dir)))
                            "")))))
     (pcase choice
-      (:new (t3-shell-new env project-id draft t))
-      (:new-other (t3-shell-new env (alist-get 'id (t3-shell-read-project env)) nil t))
-      (:new-worktree (t3-shell-new-worktree env project-id))
-      (:new-scratch (t3-shell-new-scratch env))
+      ;; PROJECT-ID is a guess when no project holds the directory.
+      (:new (if-let* ((dir (plist-get draft :directory-unmatched)))
+                (t3-shell--new-chosen dir (cons env project-id))
+              (t3-shell-new env project-id draft t)))
       (:switch (t3-shell-other-buffer))
       (row (t3-shell-open-thread env (alist-get 'id row) t)))))
+
+;;;; Choosing a project, on any server
+
+(defun t3-shell--checkout (env project-id)
+  "(ENV . PROJECT-ID), with nil for T3's scratch project."
+  (cons env (unless (t3-shell-truthy (alist-get 'scratch (t3-shell-project env project-id))) project-id)))
+
+(defun t3-shell--session-checkout ()
+  "(ENV . PROJECT-ID) of this shell or viewport, or nil elsewhere."
+  (when-let* ((session (ignore-errors (t3-shell-current-session))))
+    (t3-shell--checkout (t3-shell-session-env session) (t3-shell-session-project-id session))))
+
+(defun t3-shell-checkouts (&optional scratch)
+  "Every connected server's projects as (ENV . PROJECT-ID), last used first.
+With SCRATCH, end with (ENV . nil), no project, for each server."
+  (let ((envs (seq-filter #'t3-shell-env-ready-p (t3-shell-connected-environments))) found)
+    (dolist (env envs)
+      (let ((used (make-hash-table :test #'equal)))
+        (maphash (lambda (_id row)
+                   (let ((project (alist-get 'projectId row)) (at (or (alist-get 'updatedAt row) "")))
+                     (when (string> at (gethash project used "")) (puthash project at used))))
+                 (t3-shell-rows env))
+        (dolist (project (t3-shell-projects env))
+          (unless (or (t3-shell-truthy (alist-get 'archived project)) (t3-shell-truthy (alist-get 'scratch project)))
+            (let ((id (alist-get 'id project)))
+              (push (cons (gethash id used "") (cons env id)) found))))))
+    (append (mapcar #'cdr (sort (nreverse found) (lambda (a b) (string> (car a) (car b)))))
+            (and scratch (mapcar #'list envs)))))
+
+(defun t3-shell-read-checkout (prompt checkouts &optional default)
+  "Read one of CHECKOUTS with PROMPT; a single one is returned directly.
+Each is (ENV . PROJECT-ID), where a nil PROJECT-ID means no project.
+DEFAULT is the one offered first.  Servers are named when there are several."
+  (let* ((several (cdr (seq-uniq (mapcar #'car checkouts) #'eq)))
+         (labels (mapcar (pcase-lambda (`(,env . ,id))
+                           (concat (if id (t3-shell-project-name env id) "No project (scratch)")
+                                   (and several (concat " · " (t3-shell-env-label env)))
+                                   (when-let* ((root (alist-get 'workspaceRoot (t3-shell-project env id))))
+                                     (propertize (concat "  " (abbreviate-file-name root)) 'face 't3-shell-dim))))
+                         checkouts))
+         ;; Neither nicknames nor titles are unique, so the choice keeps its own server and project.
+         (choices (cl-mapcar (lambda (label checkout)
+                               (cons (if (> (cl-count label labels :test #'equal) 1)
+                                         (format "%s [%s, %s]" label (t3-shell-env-url (car checkout)) (cdr checkout))
+                                       label)
+                                     checkout))
+                             labels checkouts))
+         (preset (car (rassoc default choices))))
+    (cond ((null checkouts) (user-error "No project on a connected T3 server"))
+          ((null (cdr checkouts)) (car checkouts))
+          (t (cdr (assoc (t3-shell-read-choice prompt (t3-shell-table-in-order choices) nil preset) choices))))))
+
+(defun t3-shell--new-chosen (&optional outside default unavailable)
+  "Read a project of any connected server, or none, and open a new draft there.
+DEFAULT, an (ENV . PROJECT-ID), is offered first.  The prompt says when no
+project holds the directory OUTSIDE, and names the servers UNAVAILABLE."
+  (let* ((notes (delq nil (list (and outside (format "no project holds %s"
+                                                     (abbreviate-file-name (directory-file-name outside))))
+                                (and unavailable (format "projects unavailable on %s"
+                                                         (mapconcat #'t3-shell-env-label unavailable ", "))))))
+         (target (t3-shell-read-checkout
+                  (format "New thread in%s: " (if notes (format " (%s)" (string-join notes "; ")) ""))
+                  (t3-shell-checkouts t) default)))
+    (t3-shell-new (car target) (cdr target) nil t)))
+
+(defun t3-shell--new-here (&optional choose)
+  "Open a draft in the project of this thread or directory.
+With CHOOSE, or without such a project, ask for one."
+  (let ((here (t3-shell--session-checkout)))
+    (cond (choose (t3-shell 'choose t))
+          (here (t3-shell-new (car here) (cdr here) nil t))
+          (t (t3-shell '(4) t)))))
+
+(declare-function t3-shell-sidebar-new "t3-shell-sidebar")
+(declare-function t3-shell-projects-new-thread "t3-shell-projects")
+
+;;;###autoload
+(defun t3-shell-new-thread (&optional choose)
+  "Open a draft for a new thread in the project you are in.
+That is the project of this thread, of the sidebar or project row at point,
+or the one that holds the current directory.  Without any, or with a prefix
+argument (CHOOSE), pick one from every connected server's projects.  Until
+you send it, \[t3-shell-set-destination] moves the draft to another project
+and \[t3-shell-set-checkout] to another branch or a new worktree."
+  (interactive "P")
+  (cond (choose (t3-shell--new-here t))
+        ((derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-new))
+        ((derived-mode-p 't3-shell-projects-mode) (t3-shell-projects-new-thread))
+        (t (t3-shell--new-here))))
 
 (defun t3-shell-read-project (env &optional default)
   "Read one of ENV's projects; DEFAULT is the id of the one offered first."
@@ -2448,11 +2534,14 @@ as `t3-shell' does."
 (defun t3-shell (&optional arg interactive)
   "Open a T3 Code shell for the current project.
 Without ARG follow `t3-shell-session-strategy'; with \\[universal-argument]
-start a new thread; with \\[universal-argument] \\[universal-argument] pick.
+start a new thread, asking for the project when none holds the directory;
+with \\[universal-argument] \\[universal-argument] pick.
+From Lisp, `choose' always asks for the project.
 When no server is connected, offer the ways to reach one, but only when
 INTERACTIVE."
   (interactive "P\np")
   (let ((directory default-directory)
+        (here (t3-shell--session-checkout))
         (candidates (seq-filter (lambda (env) (memq (t3-shell-env-state env) '(connected connecting)))
                                 (t3-shell-environments)))
         (strategy (pcase arg ('(4) 'new) ('(16) 'prompt) (_ t3-shell-session-strategy))))
@@ -2465,33 +2554,34 @@ INTERACTIVE."
             ((and interactive (null candidates))
              (t3-shell--first-run (lambda () (let ((default-directory directory)) (t3-shell arg)))))
             (t (message "T3 Shell: no connected server; run M-x t3-shell-connect-configured or M-x t3-shell-connect")))
-         (let* ((env (t3-shell--environment-for-directory
-                      directory envs (seq-difference candidates envs #'eq)))
-                (matched (cdr (t3-shell-project-for-directory directory env)))
-                (project (or matched
-                             (and t3-shell-default-project-function
-                                  (funcall t3-shell-default-project-function env))))
-                (project-id (alist-get 'id project))
-                ;; The directory autofills the destination; a draft remembers when it matched nothing.
-                (draft (append (list :origin-directory directory)
-                               (unless matched (list :directory-unmatched directory))))
-                (report (lambda ()
-                          (unless matched
-                            (message "T3 Shell: no project holds %s; showing %s on %s"
-                                     (abbreviate-file-name (directory-file-name directory))
-                                     (if project-id (t3-shell-project-name env project-id) "threads without a project")
-                                     (t3-shell-env-label env)))))
-                (live (seq-find (lambda (b) (let ((s (buffer-local-value 't3-shell--session b)))
-                                              (and s (eq (t3-shell-session-env s) env)
-                                                   (equal (t3-shell-session-project-id s) project-id))))
-                                (t3-shell-buffers))))
-           (pcase strategy
-             ('new (t3-shell-new env project-id draft t))
-             ('latest (if live (progn (t3-shell--display-buffer live) (funcall report))
-                        (if-let* ((row (car (t3-shell--recent-rows env project-id))))
-                            (progn (t3-shell-open-thread env (alist-get 'id row) t) (funcall report))
-                          (t3-shell-new env project-id draft t))))
-             (_ (t3-shell--pick env project-id draft))))))
+         (if (or (eq arg 'choose) (and (equal arg '(4)) (not (t3-shell-project-for-directory directory))))
+             (t3-shell--new-chosen (unless (eq arg 'choose) directory) here (seq-difference candidates envs #'eq))
+           (let* ((env (t3-shell--environment-for-directory
+			directory envs (seq-difference candidates envs #'eq)))
+                  (matched (cdr (t3-shell-project-for-directory directory env)))
+                  (project (or matched
+                               (and t3-shell-default-project-function
+                                    (funcall t3-shell-default-project-function env))))
+                  (project-id (alist-get 'id project))
+                  ;; The directory autofills the destination; a draft remembers when it matched nothing.
+                  (draft (unless matched (list :directory-unmatched directory)))
+                  (report (lambda ()
+                            (unless matched
+                              (message "T3 Shell: no project holds %s; showing %s on %s"
+                                       (abbreviate-file-name (directory-file-name directory))
+                                       (if project-id (t3-shell-project-name env project-id) "threads without a project")
+                                       (t3-shell-env-label env)))))
+                  (live (seq-find (lambda (b) (let ((s (buffer-local-value 't3-shell--session b)))
+						(and s (eq (t3-shell-session-env s) env)
+                                                     (equal (t3-shell-session-project-id s) project-id))))
+                                  (t3-shell-buffers))))
+             (pcase strategy
+               ('new (t3-shell-new env project-id draft t))
+               ('latest (if live (progn (t3-shell--display-buffer live) (funcall report))
+                          (if-let* ((row (car (t3-shell--recent-rows env project-id))))
+                              (progn (t3-shell-open-thread env (alist-get 'id row) t) (funcall report))
+                            (t3-shell-new env project-id draft t))))
+               (_ (t3-shell--pick env project-id draft)))))))
      directory)))
 
 ;;;###autoload
@@ -2667,7 +2757,7 @@ holds this directory is a choice too, and the one used when no shell is open."
                                                   (file-equal-p root path)))))
                                      shells)))
            (home (and create root (t3-shell-project-for-directory dir)))
-           (new (lambda () (t3-shell-new (car home) (alist-get 'id (cdr home)) (list :origin-directory dir)))))
+           (new (lambda () (t3-shell-new (car home) (alist-get 'id (cdr home))))))
       (cond ((and (null shells) home) (funcall new))
             ((null shells)
              (user-error (if create "No open T3 Shell buffer, and no T3 project holds this directory"

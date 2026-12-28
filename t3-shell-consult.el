@@ -109,7 +109,7 @@ search from, or nil for the block start), :occurrence (of :line after the
 anchor), :open (fold keys hiding the line), :header (the line's own fold key)
 and :kind (`prompt', `response', `activity' or nil)."
   (let ((pos 0) (end (length text)) (stack '()) (counts (make-hash-table :test #'equal)) (records '())
-        (type (t3-shell-viewport--block-type text)) (first t))
+        (type (alist-get 'type (t3-shell-viewport--block-item text))) (first t))
     (while (< pos end)
       (let* ((eol (or (string-search "\n" text pos) end))
              (line (substring-no-properties text pos eol)))

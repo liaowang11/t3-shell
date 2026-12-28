@@ -32,6 +32,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 't3-shell)
+(require 't3-shell-markdown-preview)
 
 (declare-function t3-shell-imenu-create-index "t3-shell")
 (declare-function t3-shell-review-work "t3-shell-review")
@@ -63,6 +64,8 @@
 (defvar-local t3-shell-viewport--pages-cache nil "Cached (KEY . PAGES) for `t3-shell-viewport-pages'.")
 (defvar-local t3-shell-viewport--compose-snapshot nil
   "A parked compose draft: plist (:string :files :point).")
+(defvar-local t3-shell-viewport--steered nil
+  "The newest prompt's id when this viewport sent a steer, until the steer shows.")
 (defvar-local t3-shell-viewport--position nil "(INDEX . TOTAL) of the page shown, 1-based.")
 (defvar-local t3-shell-viewport--shown nil
   "(INPUTS . BLOCKS) of the earlier page shown, or nil.
@@ -176,10 +179,10 @@ and header can have changed, and those it already shows."
 
 ;;;; Pages
 
-(defun t3-shell-viewport--block-type (text)
-  "The item type of the transcript row in block TEXT, or nil."
+(defun t3-shell-viewport--block-item (text)
+  "The item of the transcript row in block TEXT, or nil."
   (when-let* ((pos (text-property-not-all 0 (length text) 't3-shell-row nil text)))
-    (alist-get 'type (alist-get 'item (get-text-property pos 't3-shell-row text)))))
+    (alist-get 'item (get-text-property pos 't3-shell-row text))))
 
 (defun t3-shell-viewport--shell-view (session)
   "SESSION's shell tool visibility and Zen reveal, as (VISIBILITY . REVEALED).
@@ -189,6 +192,13 @@ Both are set per shell buffer; its viewport pages follow them."
         (cons (buffer-local-value 't3-shell-ui-tool-visibility shell)
               (buffer-local-value 't3-shell-ui-revealed-message shell))
       (cons t3-shell-ui-tool-visibility t3-shell-ui-revealed-message))))
+
+(defun t3-shell-viewport--page-start-p (item before)
+  "Whether user message ITEM starts a page; BEFORE is the one before it, or nil.
+A steer stays on the page of the turn it joined."
+  (not (and before
+            (member (alist-get 'inputIntent item) '("steer" "promoted_queued_to_steer"))
+            (member (alist-get 'runId item) (list nil (alist-get 'runId before))))))
 
 (defun t3-shell-viewport--page-style ()
   "Widths and label functions used by cached page blocks."
@@ -209,7 +219,7 @@ when following the newest page, or when the shown page cannot be found."
               (projection (t3-shell-session-projection session)))
     (let* ((view (t3-shell-viewport--shell-view session))
            (zen (eq (car view) 'zen))
-           ids page before current found last-unassigned)
+           ids page before current found last-unassigned prompt)
       ;; Rows before the first prompt join the first page.
       (dolist (row (alist-get 'visibleTurnItems projection))
         (let ((item (alist-get 'item row)))
@@ -217,7 +227,8 @@ when following the newest page, or when the shown page cannot be found."
           ;; final id matters here, so streaming its text can still skip.
           (when (and zen (not (alist-get 'runId item)) (equal (alist-get 'type item) "assistant_message"))
             (setq last-unassigned (alist-get 'id item)))
-          (when (equal (alist-get 'type item) "user_message")
+          (when (and (equal (alist-get 'type item) "user_message")
+                     (prog1 (t3-shell-viewport--page-start-p item prompt) (setq prompt item)))
             (when ids
               (cond ((equal (car ids) id) (setq page current found t))
                     ((not found) (setq before current)))
@@ -263,11 +274,13 @@ when following the newest page, or when the shown page cannot be found."
          (t3-shell-ui-tool-visibility (car view))
          (t3-shell-ui-revealed-message (cdr view))
          (blocks (and projection (t3-shell-ui-blocks projection (t3-shell-session-history session) working session)))
-         (pages '()) (current nil) (id nil) (leading '()))
+         (pages '()) (current nil) (id nil) (leading '()) prompt)
     (dolist (block blocks)
       (cond
        ((equal (car block) "history"))
-       ((equal (t3-shell-viewport--block-type (cdr block)) "user_message")
+       ((when-let* ((item (t3-shell-viewport--block-item (cdr block)))
+                    ((equal (alist-get 'type item) "user_message")))
+          (prog1 (t3-shell-viewport--page-start-p item prompt) (setq prompt item)))
         (when id (push (cons id (nreverse current)) pages))
         ;; `current' is built newest first; rows before the first prompt lead its page.
         (setq id (car block) current (cons block leading) leading nil))
@@ -283,10 +296,10 @@ when following the newest page, or when the shown page cannot be found."
 
 (defun t3-shell-viewport-pages (session)
   "SESSION's loaded interactions as a list of (ID . BLOCKS), oldest first.
-ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt and
-its response, rendered with the current buffer's folds.  Rows before the first
-loaded prompt join the first page.  The newest page also carries the prompt
-queue and, while the agent works, a working line."
+ID is the prompt's item id; BLOCKS are the transcript blocks of the prompt, its
+response and any steers that joined its turn, rendered with the current buffer's
+folds.  Rows before the first loaded prompt join the first page.  The newest
+page also carries the prompt queue and, while the agent works, a working line."
   (if (and (derived-mode-p 't3-shell-viewport-view-mode)
            (eq session t3-shell-viewport--session)
            (not t3-shell-ui-all-open))
@@ -327,7 +340,8 @@ queue and, while the agent works, a working line."
 (defun t3-shell-viewport--index (pages)
   "Index in PAGES of the page to show."
   (or (and t3-shell-viewport--page
-           (seq-position pages t3-shell-viewport--page (lambda (page id) (equal (car page) id))))
+           ;; A steer that led a page joins an earlier one when more history loads.
+           (seq-position pages t3-shell-viewport--page (lambda (page id) (assoc id (cdr page)))))
       (max 0 (1- (length pages)))))
 
 (defun t3-shell-viewport--more-history-p ()
@@ -509,6 +523,12 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
               (setq pos (+ p1 (- offset pre))))))
         (min pos (max (point-min) (1- t3-shell-ui--end)))))))
 
+(defun t3-shell-viewport--newest-prompt (pages)
+  "The id of the last prompt or steer in PAGES, or nil."
+  (car (seq-find (lambda (block)
+                   (equal "user_message" (alist-get 'type (t3-shell-viewport--block-item (cdr block)))))
+                 (reverse (cdr (car (last pages)))))))
+
 (defun t3-shell-viewport--render (&optional goto)
   "Show the current page.  GOTO is `top', `remembered' or (KEY . OFFSET)."
   (t3-shell-rendered t3-shell-viewport--session)
@@ -519,9 +539,11 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
     (when t3-shell-viewport--pending-earlier
       (let* ((pending t3-shell-viewport--pending-earlier)
              (history (t3-shell-session-history session))
-             (at (seq-position pages (car pending) (lambda (p id) (equal (car p) id)))))
-        (cond ((and at (> at 0))
-               (setq t3-shell-viewport--page (car (nth (1- at) pages))
+             (at (seq-position pages (car pending) (lambda (p id) (assoc id (cdr p)))))
+             ;; A steer that led the page shown has joined the page of its turn.
+             (joined (and at (not (equal (car pending) (car (nth at pages)))))))
+        (cond ((and at (or joined (> at 0)))
+               (setq t3-shell-viewport--page (car (nth (if joined at (1- at)) pages))
                      t3-shell-viewport--pending-earlier nil
                      goto 'top)
                (message nil))
@@ -531,6 +553,12 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
                     (or (not (t3-shell-viewport--more-history-p))
                         (not (equal (cdr pending) (alist-get 'historyCursor history)))))
                (setq t3-shell-viewport--pending-earlier nil)))))
+    ;; The steer just sent has arrived: show it where it joined its page.
+    (when t3-shell-viewport--steered
+      (let ((newest (t3-shell-viewport--newest-prompt pages)))
+        (cond ((or goto t3-shell-viewport--page) (setq t3-shell-viewport--steered nil))
+              ((not (equal newest t3-shell-viewport--steered))
+               (setq t3-shell-viewport--steered nil goto (cons newest 0))))))
     (let* ((index (t3-shell-viewport--index pages))
            (page (nth index pages)))
       (setq t3-shell-viewport--position (and pages (cons (1+ index) (length pages))))
@@ -1076,6 +1104,12 @@ instead."
 
 ;;;; Compose mode
 
+(defcustom t3-shell-viewport-markdown-preview t
+  "Whether the compose page shows Markdown as a transcript does while you type.
+See `t3-shell-markdown-preview-mode'."
+  :type 'boolean
+  :group 't3-shell)
+
 (defun t3-shell-viewport--submit-hints ()
   "Hints for this compose page's submit and cancel keys, as shown.
 While the agent works, name what each submit key does: steer or queue."
@@ -1133,6 +1167,7 @@ While the agent works, name what each submit key does: steer or queue."
   (setq-local t3-shell-context-environment-function #'t3-shell-viewport--context-env)
   (t3-shell-compose-setup-attachments)
   (t3-shell-compose-continue-lists)
+  (when t3-shell-viewport-markdown-preview (t3-shell-markdown-preview-mode 1))
   (add-hook 'post-command-hook #'t3-shell-suggest-update nil t)
   (add-hook 'completion-at-point-functions #'t3-shell-viewport--completion-at-point nil t)
   (add-hook 'kill-buffer-hook #'t3-shell-viewport--kill nil t))
@@ -1250,6 +1285,8 @@ MODE `queue' queues it behind the running turn."
         (viewport (current-buffer))
         (string (buffer-string))
         (files t3-shell-compose--files)
+        (steered (and (not mode) (eq (t3-shell-session-status t3-shell-viewport--session) 'working)
+                      (t3-shell-viewport--newest-prompt (t3-shell-viewport-pages t3-shell-viewport--session))))
         refused)
     (when (and (string-blank-p string) (null files)) (user-error "Type a prompt first"))
     ;; Transfer before dispatch, which can invoke hooks or wait for input.
@@ -1269,7 +1306,8 @@ MODE `queue' queues it behind the running turn."
           (setq t3-shell-viewport--compose-snapshot nil t3-shell-viewport--page nil)
           (t3-shell-compose--history-end)
           (let ((inhibit-read-only t)) (erase-buffer))
-          (t3-shell-viewport--enter-view 'top))))))
+          (t3-shell-viewport--enter-view (if steered 'remembered 'top))
+          (setq t3-shell-viewport--steered steered))))))
 
 (defun t3-shell-viewport-compose-queue ()
   "Queue the compose page's prompt behind the running turn."

@@ -2,8 +2,8 @@
 ;; Not a scenario: run-all.sh skips files ending in -lib.el.
 (eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
 (require 't3-shell-sidebar)
-;; Scenarios below exercise the split attention/completed layout.
-(setq t3-shell-sidebar-layout 'sections)
+;; Scenarios below exercise the split attention/completed layout, with every section open.
+(setq t3-shell-sidebar-layout 'sections t3-shell-sidebar-folded-sections nil)
 
 (defun t3-sidebar-test-goto (sidebar title)
   "Put point on the sidebar row titled TITLE; return the position or nil."
@@ -19,9 +19,10 @@
   (with-current-buffer sidebar
     (save-excursion
       (when (t3-sidebar-test-goto sidebar title)
-        (while (and (not (bobp)) (not (get-text-property (point) 't3-shell-sidebar-group)))
-          (forward-line -1))
-        (get-text-property (point) 't3-shell-sidebar-group)))))
+        (if (eq t3-shell-sidebar--view 'sections)
+            ;; The pinned threads have no heading.
+            (cadr (assoc (get-text-property (point) 't3-shell-sidebar-row) (t3-shell-sidebar--display-places)))
+          (t3-shell-sidebar--goto-header))))))
 
 (defun t3-sidebar-test-in (sidebar title fn)
   "Call FN in SIDEBAR with point on TITLE's row."

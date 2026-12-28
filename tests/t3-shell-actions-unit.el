@@ -330,7 +330,7 @@
       ;; Each of these would only signal a user error here.
       (dolist (label '("Fork from the latest response" "Fork from the response at point" "Restore this archived thread"
                        "Rewind to before the prompt at point" "Open the parent thread" "Merge this fork back into its source"
-                       "Choose this draft's branch" "Create a branch for this draft"))
+                       "Change this draft's checkout: branch or new worktree" "Create a branch for this draft"))
         (should-not (member label labels)))
       (should-not (rassoc '(t3-shell-set-destination) (t3-shell-actions--choices))))
     (t3-actions-test--completed-response session)
@@ -374,20 +374,20 @@
           (progn
             (with-current-buffer (car buffers)
               (let ((labels (t3-actions-test--labels)))
-                (dolist (label (append '("Change this draft's destination: server, project, checkout"
-                                         "Choose this draft's branch" "Create a branch for this draft")
+                (dolist (label (append '("Change this draft's project"
+                                         "Change this draft's checkout: branch or new worktree" "Create a branch for this draft")
                                        t3-actions-test--model-labels))
                   (should (member label labels)))
                 (dolist (label t3-actions-test--thread-labels) (should-not (member label labels))))
               (setf (t3-shell-session-draft draft)
                     (plist-put (t3-shell-session-draft draft) :workspace-strategy '((type . "worktree") (baseRef . "main"))))
-              (should (member "Choose this draft's branch" (t3-actions-test--labels)))
+              (should (member "Change this draft's checkout: branch or new worktree" (t3-actions-test--labels)))
               (should-not (member "Create a branch for this draft" (t3-actions-test--labels))))
             (with-current-buffer (cadr buffers)
               (let ((labels (t3-actions-test--labels)))
                 (should (member "Change model" labels))
-                (dolist (label (append '("Change this draft's destination: server, project, checkout"
-                                         "Choose this draft's branch" "Create a branch for this draft")
+                (dolist (label (append '("Change this draft's project"
+                                         "Change this draft's checkout: branch or new worktree" "Create a branch for this draft")
                                        t3-actions-test--thread-labels))
                   (should-not (member label labels))))))
         (mapc #'kill-buffer buffers)))

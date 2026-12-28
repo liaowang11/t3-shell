@@ -22,7 +22,7 @@
   :doc "T3 Shell commands for any buffer.  Bind it to a key of your own."
   "t" (cons "shell" #'t3-shell)
   "o" (cons "show or hide shell" #'t3-shell-toggle)
-  "n" (cons "new draft" #'t3-shell-new-thread)
+  "n" (cons "new thread" #'t3-shell-new-thread)
   "s" (cons "switch thread" #'t3-shell-switch)
   "b" (cons "sidebar" #'t3-shell-sidebar)
   "p" (cons "projects" #'t3-shell-projects-index)
@@ -35,13 +35,6 @@
 ;; The symbol is a prefix command too, so a quoted binding can be autoloaded.
 (fset 't3-shell-command-map t3-shell-command-map)
 ;;;###autoload (autoload 't3-shell-command-map "t3-shell-menu" nil nil 'keymap)
-
-;;;###autoload
-(defun t3-shell-new-thread ()
-  "Start a new draft for the current directory's project.
-This is \\[universal-argument] \\[t3-shell]."
-  (interactive)
-  (t3-shell '(4)))
 
 ;;;; Menus
 

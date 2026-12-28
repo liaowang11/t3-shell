@@ -219,15 +219,15 @@ Optional integrations (opt-in):
 ## Use
 
 1. **Connect.** Open the sidebar or Projects and press `@` for **T3 Connections**. Choose a host with `RET` for the available actions, or choose **Connect or pair…** for a new address. Opening either view does not connect automatically. `M-x t3-shell` without a connected server offers the same choices and then opens the shell.
-2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the host, project and checkout in the header before sending. Use a new worktree for parallel edits.
+2. **Choose where work runs.** In a project, run `M-x t3-shell` to resume or start; use `C-u M-x t3-shell` for a new draft. Check the host, project and checkout in the header before sending. For parallel edits, choose a new worktree with `C-c C-x b`.
 3. **Find the next action.** Press `C-c .` in the shell, either viewport, sidebar or Projects to open **T3 Actions**. The menu names what each choice does, including steering a running turn, queuing a new prompt, opening a waiting thread and reading a transcript without editing. Existing shortcuts still work.
 4. **Review and finish.** In the thread shell, `C-c C-x v` opens **Review work** for the current host and checkout. Inspect working-tree changes, a recorded checkpoint or a linked PR; then choose whether to settle or archive the conversation. The worktree cleanup check is read-only. Review branch/PR merge state and ignored files on the owning host before removing a checkout. Sending fork context back to a conversation does not merge Git changes.
 
 | Command | Action |
 | --- | --- |
-| `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. The picker's prompt names the server and project. When no project holds the directory, the prompt and the new draft say so; `C-c C-x t` changes the destination. |
+| `M-x t3-shell` | Open a shell for the current directory's project. `C-u` starts a new thread and asks for the project when none holds the directory; `C-u C-u` picks one. `t3-shell-session-strategy` sets the default. The picker's prompt names the server and project. When no project holds the directory, the prompt and the new draft say so; `C-c C-x t` changes the destination. |
 | `M-x t3-shell-toggle` | Hide the shell on this frame, or show this project's most recent one. |
-| `M-x t3-shell-sidebar` | Pinned, Inbox, Working, Snoozed and Settled. `V` splits the inbox into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
+| `M-x t3-shell-sidebar` | Your threads in T3's order: pinned (`⚲`), active, Working, Snoozed and Settled. `V` splits the active threads into Needs input and Completed. `W` toggles Working. `=` switches to projects. A server that is not ready while another is connected is listed at the top with its state (`RET` retries, connects or pairs), and the header counts it as offline; the mode-line count adds it unless you left that server disconnected. |
 | `M-x t3-shell-pull-requests`, `M-x t3-shell-issues` | Browse one server’s projects, search with `/`, filter with `f` and page with `]` or `RET` on the last line. Open details with `RET` and the web page with `b`. In details, `c` writes a comment in a buffer (`C-c C-c` posts after a confirmation, `C-c C-k` cancels) that stays until the server accepts it, and `s` changes the state after a confirmation. Merging requires the reviewed head commit. |
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own host, `s` asks before stopping a running agent. |
 | `M-x t3-shell-scheduled-tasks` | List tasks, with times in the server’s time zone. `c` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r`, delete with `D` or open the task’s thread with `o`. |
@@ -391,15 +391,19 @@ the text under it.
 | `C-c C-w`, `C-c M-w`, `C-c M-y` | Link menu (thread, message, prompt links, quote, reply, transcript); copy the message; yank a pasted reference. Above the prompt, `r` replies to the response at point or quotes the region. |
 | `C-c C-i` | Toggle the live details panel in the shell or viewport. It follows the selected thread and shows its host, checkout, model, tasks and context usage when reported. |
 | `C-c C-o` | Toggle the viewport: one page per interaction, with a compose page. |
-| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), branches (`b`, `B`, `n`), draft destination (`t`), checkpoint patch (`c`), export plan (`e`), dictation (`V`). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
+| `C-c C-x` | Thread commands: fork (`f`, `F` at point), side chat (`s`, `S` list, `p` parent, `m` merge back, `M` put a summary in the parent's draft), rename (`r`, `R` regenerate), archive (`a`, `u`), delete (`d`), rewind (`w`), draft project (`t`), draft checkout (`b`), new branch (`B`), new thread on this branch (`n`), checkpoint patch (`c`), export plan (`e`), dictation (`V`). In the viewport the commands run in the thread's shell, on the message at point of a view page. |
 
-An unsent draft can still change where it goes. `C-c C-x t`
+`M-x t3-shell-new-thread` opens a draft at once, in the project you are in:
+this thread's, the sidebar or project row's, or the one that holds the
+current directory. It asks only when there is none, or with `C-u`: one list
+of every connected server's projects, last used first, that ends with "No
+project" for a scratch workspace.
+
+Until you send it, the draft can still change where it goes. `C-c C-x t`
 (`t3-shell-set-destination`), a click on the header's `To:` segment, or the
-entry in `C-c .` asks for the server (when several are connected), the
-project, and the checkout: the project checkout, a chosen branch, or a new
-worktree from a base branch. The draft's own values are the defaults; on
-another server the project defaults to the one that holds the directory the
-draft was opened from. The typed prompt, its `@` mentions and staged
+entry in `C-c .` shows the same list. `C-c C-x b` (`t3-shell-set-checkout`)
+lists where it runs: the project checkout, a new worktree, which asks for its
+base, or a branch. The typed prompt, its `@` mentions and staged
 attachments stay in place, and the models are reloaded for a new server or
 project: the chosen model is kept when the new project offers it, otherwise
 the project's default is used. A started thread, a side chat and a draft
@@ -436,7 +440,9 @@ are unchanged. For explicit queuing regardless of the profile, use
 
 ### Viewport
 
-`C-c C-o` switches between a shell and its viewport. On a view page:
+`C-c C-o` switches between a shell and its viewport. Each prompt starts a page.
+A steer stays on the page of the turn it joined, and the page moves to it when
+you send one. On a view page:
 
 | Key | Action |
 | --- | --- |
@@ -459,13 +465,20 @@ discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 draft is kept, and `M-n` past the newest prompt brings it back. `C-c ?` lists
 the keys.
 
+The compose page draws your Markdown as you type it, quoted replies included:
+bold, italics, code, links, headings, lists and quotes look as they do in the
+transcript, and their markup shows only around point (with Evil, only outside
+normal state). The text that is sent does not change. Tables, images and code
+fences stay as typed. Set `t3-shell-viewport-markdown-preview` to nil to turn
+it off, or use `t3-shell-markdown-preview-mode` for one buffer.
+
 With Evil, a card's letters stay Evil's in normal state: `g y`, `g !`, `g n` and `g v` answer it, and `g a` goes to it. The digits still choose an option. View pages also get `g f`/`g b` (pages), `] ]`/`[ [` (items),
 `g r`/`g R` (reply), `g m` (follow up), `g a` (pending request) and `g y`,
 `g !`, `g n`, `g v` (request responses). `TAB` and `RET` keep their meaning.
 
 ### Sidebar
 
-The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
+The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. Pinned threads come first and show `⚲`; they and the active threads have no heading. Snoozed and Settled start folded (`t3-shell-sidebar-folded-sections`), and a filter shows its matches in them too. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
 
 **Settled** combines all connected servers, most recently settled first. The displayed age measures time since the last user message or thread update. Both Settled and the project index include older threads outside the loaded page and count each family once. Settled starts with ten parents. Press `]` or `RET` on **Show 25 more** to see the next page. Expanding children keeps every parent on the page.
 
@@ -473,7 +486,7 @@ Press `G` on a thread to group it or the marked threads. On a named group headin
 
 | Sidebar key | Action |
 | --- | --- |
-| `V` | Switch between Inbox and separate Needs input and Completed sections. Set `t3-shell-sidebar-layout` to `sections` to start split. |
+| `V` | Switch between one list of active threads and separate Needs input and Completed sections. Set `t3-shell-sidebar-layout` to `sections` to start split. |
 | `W` | Toggle Working for this session. Grouped threads stay with their group. |
 | `C-c C-r`, `C-c C-e`, `C-c C-u` | Open pull requests, issues or usage. |
 | `/` or `f` | Filter loaded rows by plain words. `status:`, `name:`, `project:`, `agent:` and `output:` limit a word to one field. The project index takes the same words. Empty the prompt to clear the filter. |
@@ -481,7 +494,7 @@ Press `G` on a thread to group it or the marked threads. On a named group headin
 
 In Evil normal state the lists (sidebar, peek, project index, clones and transcript reader) keep their own action keys, such as `RET`, `TAB`, `m`, `P` and `f`; in the peek `y`, `n`, `!` and the digits answer. Evil keeps the keys that move, search and select: `j`/`k`/`h`/`l`, `/`, `gg`, `G`, `v`, `V`, `w`, `C-o`, and `y` outside the peek. The sidebar has these commands under `g` instead: `g j` for the next request, `g p` to peek, `g k` to delete, `g f` to filter, `g s` to search and `g U` to undo. `g r` refreshes a list in Evil and `g` does in standard Emacs.
 
-In the standard Emacs keymap, `RET` opens a thread, `C-o` previews it, `.` opens its menu and `C-c C-a` (or `C-c .`) opens Actions. `n`/`p` move between rows. Marks work as in Dired: `m` marks, `u` unmarks, `U` unmarks all, `t` toggles. `P`/`e`/`z`/`*`/`A`/`D` pin, settle, snooze, mark unread, archive and delete the marked rows or the row at point, and `r` renames the row at point; `undo` (`C-/`) takes back the last settle, snooze, unpin or archive within 5 seconds. Deleting is permanent. `P` pins, and unpins only when every target is pinned. After a bulk action, the rows it failed on stay marked. `s` searches and `c` starts a new thread. `?` (`describe-mode`) lists the rest.
+In the standard Emacs keymap, `RET` opens a thread, `C-o` previews it, `.` opens its menu and `C-c C-a` (or `C-c .`) opens Actions. `n`/`p` move between rows. Marks work as in Dired: `m` marks, `u` unmarks, `U` unmarks all, `t` toggles. `P`/`e`/`z`/`*`/`A`/`D` pin, settle, snooze, mark unread, archive and delete the marked rows or the row at point, and `r` renames the row at point; `undo` (`C-/`) takes back the last settle, snooze, unpin or archive within 5 seconds. Deleting is permanent. `P` pins, and unpins only when every target is pinned. After a bulk action, the rows it failed on stay marked. `s` searches and `c` starts a new thread in the project of the row at point (`C-u c` asks for the project). `?` (`describe-mode`) lists the rest.
 
 With Consult installed, `(require 't3-shell-consult)` and `t3-shell-consult-setup` remap `consult-line` and `consult-imenu` in shell buffers.
 

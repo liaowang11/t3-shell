@@ -115,7 +115,7 @@
                          (t3-shell-make-session (t3-shell-env--make :url "unit") nil nil)))
     (let ((buffer (t3-shell--session-buffer session)))
       (unwind-protect
-          (with-current-buffer buffer (should-error (t3-shell-choose-branch) :type 'user-error))
+          (with-current-buffer buffer (should-error (t3-shell-set-checkout) :type 'user-error))
         (kill-buffer buffer)))))
 
 (ert-deftest t3-shell-lifecycle-archived-rows ()
@@ -295,26 +295,6 @@
     (cl-letf (((symbol-function 't3-shell-request-sync) (lambda (&rest _) []))
               ((symbol-function 'completing-read) (lambda (&rest _) (ert-fail "Asked with no branches"))))
       (should-error (t3-shell-lifecycle--read-worktree-strategy env "p") :type 'user-error))))
-
-(ert-deftest t3-shell-lifecycle-choose-branch-offers-the-current-one ()
-  (let* ((session (t3-lifecycle-unit--draft '(:workspace-strategy ((type . "root") (branch . "dev")))))
-         (buffer (t3-shell--session-buffer session))
-         offered)
-    (unwind-protect
-        (with-current-buffer buffer
-          (cl-letf (((symbol-function 't3-shell-request-sync)
-                     (lambda (&rest _) [((name . "main") (current . t)) ((name . "dev"))]))
-                    ((symbol-function 'completing-read)
-                     (lambda (prompt _choices _pred _req _init _hist default) (push (cons prompt default) offered) default))
-                    ((symbol-function 't3-shell-request) #'ignore))
-            (t3-shell-choose-branch)
-            (should (equal '(("Branch (default dev): " . "dev")) offered))
-            ;; With no chosen branch, the checkout's current one.
-            (setq offered nil)
-            (t3-shell-lifecycle--set-strategy session nil)
-            (t3-shell-choose-branch)
-            (should (equal '(("Branch (default main (current)): " . "main (current)")) offered))))
-      (kill-buffer buffer))))
 
 (ert-deftest t3-shell-lifecycle-archive-messages-name-the-thread ()
   (let* ((session (t3-shell-make-session (t3-shell-env--make :url "unit") "t1"))

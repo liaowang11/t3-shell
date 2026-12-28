@@ -39,8 +39,7 @@
                                  (lambda () (t3-shell--pick env project))
                                  (t3-recall-test-answer "Show archived" "Gamma"))
      (pcase-let ((`(,second-read ,first-read) t3-recall-test-reads))
-       (let ((head '("New thread" "New thread in a new worktree…" "New thread in another project…"
-                     "New scratch thread (no project)" "Switch to a shell buffer…")))
+       (let ((head '("New thread" "Switch to a shell buffer…")))
          ;; First read: actions, the two listed threads newest first, then the archive entry.
          (unless (equal (append head '("Beta" "Alpha" "Show archived threads…")) (mapcar #'car first-read))
            (error "First read offered %S" first-read))
