@@ -125,7 +125,12 @@ ANSWERS is an alist (REGEXP . VALUE); a VALUE for a choice is a regexp too."
          (dolist (row (t3-shell-row-list env))
            (unless (member (alist-get 'id row) (list asker-id reader-id))
              (t3-shell-request-sync env "thread-organize" `((threadId . ,(alist-get 'id row)) (action . "visit")) 20)))
-         (t3-shell-test-wait "the unread mark" (lambda () (t3-shell-truthy (alist-get 'unread (t3-shell-row env reader-id)))) 20)
+         (t3-shell-test-wait "one unread thread besides the one that asks"
+                             (lambda () (equal (list reader-id)
+                                               (delete asker-id (mapcar (lambda (row) (alist-get 'id row))
+                                                                        (seq-filter (lambda (row) (t3-shell-truthy (alist-get 'unread row)))
+                                                                                    (t3-shell-row-list env))))))
+                             20)
          (call-interactively #'t3-shell-sidebar-jump-to-attention)
          (unless (equal asker-id (funcall here)) (error "The first jump opened %S" (window-buffer)))
          (call-interactively #'t3-shell-sidebar-jump-to-attention)
