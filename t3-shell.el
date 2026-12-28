@@ -159,6 +159,7 @@ This is the shell's `t3-shell-context-environment-function'."
 (defvar-local t3-shell--buffer-subscriptions nil "Subscription tokens this buffer owns.")
 (defvar-local t3-shell--launch-options nil "Cached launch options (models, defaults).")
 (defvar-local t3-shell--options-stale nil "Non-nil once the cached launch options may be out of date.")
+(defvar-local t3-shell--options-changes 0 "How often launch options went out of date.")
 (defvar-local t3-shell--options-requested nil "Non-nil once launch options were requested for the header.")
 (defvar-local t3-shell--base-buffer-name nil "Last un-uniquified buffer name requested for this shell.")
 (defvar t3-shell--destination-loading) ; Defined with the draft destination code below.
@@ -1398,6 +1399,15 @@ It is never in the editable text."
    ((get-text-property (point) 't3-shell-link) (t3-shell-markdown-follow-link))
    (t (goto-char (point-max)))))
 
+(defmacro t3-shell--or-settle (buffer composition &rest body)
+  "Run BODY, which sends COMPOSITION from BUFFER.
+When it cannot even start, give the prompt back and signal why."
+  (declare (indent 2))
+  `(condition-case err (progn ,@body)
+     ((error quit)
+      (t3-shell-compose-settle ,buffer ,composition (error-message-string err))
+      (signal (car err) (cdr err)))))
+
 (defun t3-shell-send-input (&optional mode)
   "Send the prompt.  While the agent works, steer it (or queue with MODE `queue').
 A lone built-in command such as /model runs here instead; while editing a queued
@@ -1466,22 +1476,23 @@ prompt, this saves the edit."
         ;; Keep the composition's text properties: M-p brings back its references and mentions.
         (unless (string-blank-p text) (ring-insert t3-shell--input-ring (string-trim-right (plist-get composition :string))))
         (t3-shell--emit "input-submitted" session (list :text text))
-        (cond
-         ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session)
-               (not (string-blank-p text)) (null (plist-get composition :files)))
-          ;; Stock's composer: typed text is your own answer to the pending question.
-          (let* ((item (t3-shell--pending-question session))
-                 (question (car (alist-get 'questions item))))
-            (t3-shell-session-call session "answer-questions"
-                                   `((requestId . ,(alist-get 'requestId item))
-                                     (answers . ((,(intern (alist-get 'id question)) . ,text))))
-                                   (lambda (_r failure)
-                                     (if failure (message "T3: %s" failure)
-                                       (t3-shell--emit "question-response" session))
-                                     (t3-shell-compose-settle buffer composition failure)))))
-         ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-approvals session))
-          (t3-shell--answer-approvals-with session buffer composition))
-         (t (t3-shell--dispatch-input session buffer composition mode))))))))
+        (t3-shell--or-settle buffer composition
+          (cond
+           ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session)
+                 (not (string-blank-p text)) (null (plist-get composition :files)))
+            ;; Stock's composer: typed text is your own answer to the pending question.
+            (let* ((item (t3-shell--pending-question session))
+                   (question (car (alist-get 'questions item))))
+              (t3-shell-session-call session "answer-questions"
+                                     `((requestId . ,(alist-get 'requestId item))
+                                       (answers . ((,(intern (alist-get 'id question)) . ,text))))
+                                     (lambda (_r failure)
+                                       (if failure (message "T3: %s" failure)
+                                         (t3-shell--emit "question-response" session))
+                                       (t3-shell-compose-settle buffer composition failure)))))
+           ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-approvals session))
+            (t3-shell--answer-approvals-with session buffer composition))
+         (t (t3-shell--dispatch-input session buffer composition mode)))))))))
 
 (defun t3-shell--pending-question (session)
   "SESSION's pending single-question user-input item, or nil."
@@ -1583,6 +1594,7 @@ MODE is nil, \"steer\" or \"queue\"."
                                              ,@(and fresh '((freshContext . t)))
                                              ,@(t3-shell-compose-params composition))
                             (lambda (_result failure)
+                              (setq failure (t3-shell-sending-verdict composition failure))
                               (when failure (message "T3: %s" failure))
                               ;; Like stock, the arm ends only when the fresh message went through.
                               (when (and fresh (not failure) (buffer-live-p buffer))
@@ -1987,7 +1999,8 @@ answer comes after the user went elsewhere, only say that it is there."
          (shown (window-buffer (selected-window)))
          (command this-command)
          (env (t3-shell-session-env session))
-         (project (t3-shell-session-project-id session)))
+         (project (t3-shell-session-project-id session))
+         (changes t3-shell--options-changes))
     (if (and t3-shell--launch-options (or background (not t3-shell--options-stale)))
         (funcall callback t3-shell--launch-options)
       (t3-shell-request env "launch-options" (and project `((projectId . ,project)))
@@ -2003,7 +2016,9 @@ answer comes after the user went elsewhere, only say that it is there."
                                                                (with-current-buffer buffer (t3-shell--options callback background))))))
                                 (t
                                  (with-current-buffer buffer
-                                   (setq t3-shell--launch-options result t3-shell--options-stale nil)
+                                   (setq t3-shell--launch-options result
+                                         ;; They can change while the answer is on its way.
+                                         t3-shell--options-stale (/= changes t3-shell--options-changes))
                                    (t3-shell--continue-later #'t3-shell--options-ready buffer callback result
                                                              (unless background (list shown command)))))))))))
 
@@ -2056,7 +2071,9 @@ through its label."
 Until then the header keeps the names it knows."
   (dolist (session t3-shell--sessions)
     (when (and (eq env (t3-shell-session-env session)) (t3-shell-session-live-p session))
-      (with-current-buffer (t3-shell-session-buffer session) (setq t3-shell--options-stale t)))))
+      (with-current-buffer (t3-shell-session-buffer session)
+        (setq t3-shell--options-stale t)
+        (cl-incf t3-shell--options-changes)))))
 
 (add-hook 't3-shell-client-event-functions
           (defun t3-shell--on-settings-changed (env frame)
@@ -2099,9 +2116,11 @@ The current model is the default.  T3's model pickers list favorites first."
   (t3-shell--in-session-shell
     (t3-shell--options
      (lambda (options)
-       (let* ((env (t3-shell-session-env t3-shell--session))
+       (let* ((session t3-shell--session)
               (model (t3-shell-read-model "Add or remove favorite model" (alist-get 'models options)
-                                          (car (t3-shell--settings t3-shell--session))))
+                                          (car (t3-shell--settings session))))
+              ;; Another server can take its place during the question.
+              (env (t3-shell-session-check-server session))
               (favorite (not (t3-shell-truthy (alist-get 'favorite model)))))
          (t3-shell-request
           env "model-favorite" `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))

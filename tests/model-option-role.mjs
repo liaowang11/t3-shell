@@ -210,6 +210,9 @@ function buildProviders(legacy = legacyRolesOnly) {
             },
           ],
         },
+      }, {
+        // Two models can go by one name.
+        slug: "gemini-4-carbon-preview", name: "Gemini 4 Carbon", isCustom: false, capabilities: { optionDescriptors: [] },
       }],
       workspaceSnapshots: [{
         cwd: WORKSPACE_ROOT,
@@ -779,6 +782,8 @@ try {
     (entry) => entry.instanceId === "antigravity" && entry.model === "gemini-4-carbon",
   );
   assert.ok(antigravityModel, "Antigravity model with mode option must remain in catalog");
+  assert.deepEqual(options.result.models.filter(({ instanceId }) => instanceId === "antigravity").map(({ label }) => label),
+    ["Antigravity / Gemini 4 Carbon (antigravity, gemini-4-carbon)", "Antigravity / Gemini 4 Carbon (antigravity, gemini-4-carbon-preview)"]);
   assert.deepEqual(antigravityModel.supportedRuntimeModes, ["approval-required"]);
   const descriptors = antigravityModel.capabilities.optionDescriptors;
   assert.equal(descriptors[0].role, "mode");

@@ -1805,10 +1805,15 @@ async function launchOptions(
   const catalog = config.providers.filter((provider) => provider.enabled &&
     resolveProjectProviderInstanceEnabled(config.settings, id ?? null, provider.instanceId));
   const places = modelPlaces(config.settings, catalog as readonly ServerProvider[]);
+  const label = (provider: typeof catalog[number], model: typeof provider.models[number]) =>
+    `${provider.displayName ?? provider.instanceId} / ${model.name}`;
+  // Two providers can go by one name; their models are chosen by label, so it must tell them apart.
+  const labels = catalog.flatMap((provider) => provider.models.map((model) => label(provider, model)));
+  const unique = (text: string) => labels.indexOf(text) === labels.lastIndexOf(text);
   const models = catalog.flatMap((provider) => provider.models.map((model) => ({
     instanceId: provider.instanceId,
     model: model.slug,
-    label: `${provider.displayName ?? provider.instanceId} / ${model.name}`,
+    label: unique(label(provider, model)) ? label(provider, model) : `${label(provider, model)} (${provider.instanceId}, ${model.slug})`,
     // Stock's composer trigger names: the provider, and the model's short name within its family.
     providerName: provider.displayName ?? STOCK_PROVIDER_LABELS[provider.driver] ?? provider.instanceId,
     name: model.name,
@@ -2146,6 +2151,10 @@ function draftWorkspace(session: Session, params: Params): string {
   return strategy && typeof strategy === "object" && "type" in strategy && strategy.type === "existing_worktree" &&
     "worktreePath" in strategy && typeof strategy.worktreePath === "string" ? strategy.worktreePath : project.workspaceRoot;
 }
+
+/** Whether the thread's agent works on a turn, as opposed to one that waits in the queue. */
+const hasActiveRun = ({ runs }: { readonly runs: readonly { readonly status: string }[] }) =>
+  runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status));
 
 function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): string {
   const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
@@ -2777,7 +2786,7 @@ async function rewindTarget(session: ConnectedSession, detail: Detail & { projec
     run = projection.runs.find(({ id }) => id === item.runId);
   }
   if (!run || run.userMessageId !== item.messageId || !rewindSettled(run)) throw new HelperError(stale);
-  if (projection.runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status))) {
+  if (hasActiveRun(projection)) {
     throw new HelperError("Stop the active turn before rewinding.");
   }
   const provider = projection.providerThreads.find(({ id }) => id === projection.thread.activeProviderThreadId);
@@ -5157,6 +5166,9 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      if (params.busy !== true && hasActiveRun(projection)) {
+        throw new HelperError("The agent has started to work. Restart it again to stop that.");
+      }
       for (const { id: providerSessionId } of projection.providerSessions) {
         await dispatch(session, { type: "provider-session.detach", commandId: CommandId.make(randomUUID()), threadId: id,
           providerSessionId, reason: "client-requested" });
