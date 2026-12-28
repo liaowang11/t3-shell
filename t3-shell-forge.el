@@ -58,6 +58,11 @@ Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
                       'follow-link t 'action (lambda (_) (call-interactively command)))
   (insert "\n"))
 
+(defun t3-shell-forge--time (row)
+  "The time that this list is sorted by, of ROW."
+  (or (and (equal "created" (alist-get 'sort t3-shell-forge--filters)) (alist-get 'createdAt row))
+      (alist-get 'updatedAt row)))
+
 (defun t3-shell-forge--list (result append-page)
   "Merge RESULT into this query when APPEND-PAGE is non-nil."
   (let ((known (make-hash-table :test #'equal)))
@@ -67,7 +72,7 @@ Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
           t3-shell-forge--problems (list (assq 'errors result) (assq 'truncated result))
           t3-shell-forge--scopes (or (alist-get 'scopes result) t3-shell-forge--scopes)
           t3-shell-forge--rows (sort (hash-table-values known)
-                                     :key (lambda (row) (list (alist-get 'updatedAt row) (t3-shell-forge--label row)))
+                                     :key (lambda (row) (list (t3-shell-forge--time row) (t3-shell-forge--label row)))
                                      :reverse t :in-place t))
     (t3-shell-dashboard-redraw 't3-shell-forge-row #'t3-shell-forge--reference
                                (lambda () (t3-shell-forge--insert-list result)))))
@@ -94,7 +99,7 @@ Its keys are those of `t3-shell-forge--filter-kinds'; `labels' is a list.")
               (propertize (t3-shell--one-line (alist-get 'title row)) 'face 'bold) "\n  "
               (string-join (delq nil (list (t3-shell-forge--state-label row) (t3-shell-get row 'author 'login)
                                            (alist-get 'reviewDecision row) (alist-get 'checksState row)
-                                           (alist-get 'host row) (t3-shell-age (alist-get 'updatedAt row)))) " · ") "\n")
+                                           (alist-get 'host row) (t3-shell-age (t3-shell-forge--time row)))) " · ") "\n")
       (add-text-properties start (point) `(t3-shell-forge-row ,row mouse-face highlight))))
   (when t3-shell-forge--cursors (t3-shell-forge--insert-more "Load more" #'t3-shell-forge-next-page))
   (when (and (null t3-shell-forge--cursors) (t3-shell-truthy (alist-get 'truncated result)))
@@ -185,6 +190,7 @@ problems of every page: T3 reports each only with the page it met it on."
 
 (defun t3-shell-forge--set-filter (key value)
   "Narrow this list to VALUE of KEY, or not by KEY if nil."
+  (t3-shell-dashboard-host)
   (setf (alist-get key t3-shell-forge--filters nil t) value)
   (t3-shell-forge--query))
 
@@ -209,6 +215,7 @@ KEY is `author', `assignee' or `labels'."
           (lambda ()
             (when (eq list (window-buffer))
               (with-current-buffer list
+                (t3-shell-dashboard-host)
                 (t3-shell-forge--set-filter
                  key (if (eq key 'labels) (delete "" (completing-read-multiple "Labels, all to match (empty for any): " names))
                        (t3-shell-string (completing-read (format "%s (empty for any): " (capitalize (symbol-name key))) names nil nil)))))))))))))
