@@ -447,6 +447,8 @@ either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses one the agent does not wait for). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
 
+After you stop a turn, **Resume turn** below the transcript lets the agent go on where it stopped, and the queued prompts behind it follow. At an empty prompt `RET` (`C-c C-c` on the compose page) does the same while that notice shows. **Actions** has it too, also during a usage limit.
+
 A goal set with `/goal` shows its state, objective, tokens and time below the transcript. **Resume goal** and **Clear goal** appear where the provider takes them.
 A delegated approval names the child thread and server that will receive your decision. For a child question, use `C-c .` → **Open waiting child (inspect only)** from the parent shell, viewport, or sidebar row, then answer in the child. Opening it does not answer anything or send the parent’s staged draft.
 

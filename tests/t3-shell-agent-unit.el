@@ -72,5 +72,81 @@
     (should-not (string-search "oal" (buffer-string)))
     (should-error (t3-shell-goal-clear) :type 'user-error)))
 
+;;;; Resuming a stopped turn
+
+(defun t3-agent-test--hint ()
+  (and t3-shell--busy-hint (overlay-get t3-shell--busy-hint 'after-string)))
+
+(defun t3-agent-test--key (key)
+  (call-interactively (key-binding (kbd key) t)))
+
+(ert-deftest t3-shell-agent-resumes-a-stopped-turn ()
+  (t3-agent-test--with '((resumableRunId . "r1"))
+    (goto-char (point-max))
+    (t3-shell--update-busy-hint)
+    (should (string-search "RET: resume the stopped turn" (t3-agent-test--hint)))
+    (should (member "Resume the stopped turn" (t3-agent-test--labels)))
+    ;; Typed text is what RET sends.
+    (insert "go left")
+    (t3-shell--update-busy-hint)
+    (should-not (t3-agent-test--hint))
+    (t3-agent-test--key "RET")
+    (should (equal "send" (caar calls)))
+    (setq calls nil)
+    (cl-letf (((symbol-function 't3-shell-request) (lambda (_e method params &rest _) (push (cons method params) calls))))
+      (t3-agent-test--key "RET")
+      (should (equal '("resume-turn" (threadId . "t1") (runId . "r1")) (car calls)))
+      ;; While the request is on its way there is nothing more to press.
+      (should-not (string-search "[ Resume turn ]" (buffer-string)))
+      (should-error (t3-agent-test--key "RET") :type 'user-error)
+      (should (= 1 (length calls))))))
+
+(ert-deftest t3-shell-agent-offers-resume-again-after-a-failure ()
+  (t3-agent-test--with '((resumableRunId . "r1"))
+    (setq reply '(nil "no"))
+    (t3-agent-test--press "Resume turn")
+    (should (string-search "[ Resume turn ]" (buffer-string)))
+    (setq reply nil)
+    (t3-agent-test--press "Resume turn")
+    (should (= 2 (length calls)))
+    (should-not (string-search "[ Resume turn ]" (buffer-string)))
+    ;; The next turn was stopped too.
+    (setf (alist-get 'resumableRunId (t3-shell-session-projection session)) "r2")
+    (t3-shell-rerender)
+    (should (string-search "[ Resume turn ]" (buffer-string)))))
+
+(ert-deftest t3-shell-agent-empty-ret-without-a-stopped-turn-sends-nothing ()
+  (t3-agent-test--with nil
+    (goto-char (point-max))
+    (should-error (t3-agent-test--key "RET") :type 'user-error)
+    (should-error (t3-shell-resume-turn) :type 'user-error)
+    (should-not (member "Resume the stopped turn" (t3-agent-test--labels)))
+    (should-not calls)))
+
+(ert-deftest t3-shell-agent-resumes-from-the-viewport ()
+  (t3-agent-test--with '((resumableRunId . "r1"))
+    (with-current-buffer (t3-agent-test--viewport shell)
+      (should (string-search "[ Resume turn ]" (buffer-string)))
+      (t3-shell-viewport-reply)
+      (should (string-search "resume the stopped turn" (substring-no-properties (string-join (t3-shell-viewport--submit-hints nil) " "))))
+      (insert "text")
+      (should-not (string-search "resume" (substring-no-properties (string-join (t3-shell-viewport--submit-hints nil) " "))))
+      (erase-buffer)
+      (t3-agent-test--key "C-c C-c")
+      (should (equal "resume-turn" (caar calls)))
+      (should (derived-mode-p 't3-shell-viewport-view-mode)))))
+
+(ert-deftest t3-shell-agent-usage-limit-has-its-own-resume ()
+  "Before the reset only the limit's own buttons show, and an empty RET sends nothing."
+  (t3-agent-test--with '((resumableRunId . "r1"))
+    (cl-letf (((symbol-function 't3-shell-limit--state) (lambda (_) '(:run "r1" :reset "2030-01-01T00:00:00Z" :schedule t))))
+      (t3-shell-rerender)
+      (should-not (string-search "[ Resume turn ]" (buffer-string)))
+      (goto-char (point-max))
+      (should-error (t3-agent-test--key "RET") :type 'user-error)
+      ;; The command still works, for an account with new credit.
+      (t3-shell-resume-turn)
+      (should (equal "resume-turn" (caar calls))))))
+
 (provide 't3-shell-agent-unit)
 ;;; t3-shell-agent-unit.el ends here

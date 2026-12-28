@@ -1170,7 +1170,10 @@ While the agent works, name what each submit key does: steer or queue."
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
                   `((t3-shell-viewport-compose-submit
-                     . ,(or request (if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit")))))))
+                     . ,(or request
+                            (cond ((t3-shell-viewport--fresh-p) "submit to a fresh session")
+                                  ((t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session) "resume the stopped turn")
+                                  (t "submit"))))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
                                               (append specs '((t3-shell-viewport-compose-cancel . "cancel")))))))
@@ -1356,7 +1359,10 @@ The draft is the parked one and what the shell's prompt holds."
 (defun t3-shell-viewport-compose-submit ()
   "Submit with the primary key action, as RET at the shell prompt."
   (interactive (t3-shell-viewport--ensure-compose) t3-shell-viewport-compose-mode)
-  (t3-shell-viewport--submit-key nil))
+  (if (not (t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session))
+      (t3-shell-viewport--submit-key nil)
+    (t3-shell-resume-turn)
+    (t3-shell-viewport--enter-view 'remembered)))
 
 (defun t3-shell-viewport-compose-alternate-submit ()
   "Submit with the alternate key action, as M-RET in the shell."

@@ -38,6 +38,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 | Usage limit | Limit and viewport parity ERT, `shell-limit` | The shell and latest reading page show the reset time and offer to resume or snooze the thread. |
 | The agent's goal (`/goal`) | Agent ERT, helper fixture `thread-state` | The shell and latest reading page show the goal's state, objective, tokens and time, with Resume goal and Clear goal where the provider takes them, as the web banner. |
+| Resume a stopped turn | Agent ERT, helper fixture `thread-state` | A notice with Resume turn, as the web composer's Resume. `RET` at an empty prompt does the same while the notice shows, and the key hint says so. The held queue follows the turn. A usage limit that resets keeps its own card. |
 | Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
 | Launch defaults and project list | Destination ERT, `shell-server-config`, `shell-lifecycle-branches` | A draft follows T3's model, access, checkout and origin defaults. An explicit project checkout overrides a worktree default. A branch change finishes before the first send. |
 | Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |

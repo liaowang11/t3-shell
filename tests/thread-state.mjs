@@ -66,3 +66,26 @@ async function scenario(name, projection, body) {
       assert.deepEqual([canClear, canResume], [true, false]);
     });
 }
+
+{
+  const request = { id: "q1", nodeId: "n1", providerTurnId: null, nativeRequestRef: null, kind: "user_input", status: "pending",
+    responseCapability: { type: "message" }, createdAt: AT, resolvedAt: null };
+  await scenario("A stopped turn can go on, and the queue behind it.", { providerThreads: [provider()],
+    runs: [run("r1", 1, "interrupted"), run("r2", 2, "queued", { queueHeld: true, queuePosition: 1 })] },
+  async ({ helper, shown, change, commands }) => {
+    assert.equal((await shown()).resumableRunId, "r1");
+    assert.match((await helper.request("resume-turn", { threadId: "a", runId: "r0" })).error, /no longer be resumed/);
+    assert.deepEqual(commands, []);
+    assert.equal((await helper.request("resume-turn", { threadId: "a", runId: "r1" })).error, undefined);
+    assert.deepEqual(commands.map(({ type, manualContinuationOfRunId, text, dispatchMode }) => [type, manualContinuationOfRunId, text, dispatchMode?.type]),
+      [["message.dispatch", "r1", "Continue where you left off.", "start_immediately"], ["queue.resume", undefined, undefined, undefined]]);
+    const mark = change("run.created", run("r3", 3, "running", { manualContinuationOfRunId: "r1" }));
+    assert.equal((await shown(mark)).resumableRunId, undefined);
+  });
+  for (const [name, projection] of [
+    ["A finished turn has nothing to resume.", { runs: [run("r1", 1, "completed")] }],
+    ["A turn that waits for an answer is not resumed.", { runs: [run("r1", 1, "interrupted")], runtimeRequests: [request] }],
+  ]) {
+    await scenario(name, projection, async ({ shown }) => assert.equal((await shown()).resumableRunId, undefined));
+  }
+}

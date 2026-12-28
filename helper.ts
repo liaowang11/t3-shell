@@ -2,7 +2,7 @@ import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
-import { threadNotices } from "./thread-notices.ts";
+import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -5108,6 +5108,21 @@ async function handle(method: unknown, params: Params) {
         dispatchMode: { type: mode === "queue" ? "queue_after_active" : "start_immediately" },
       });
     }
+    case "resume-turn": {
+      // As the web client's Resume: go on with the stopped turn, then let the queue behind it follow.
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const runId = resumableRun(projection);
+      if (runId === undefined || runId !== params.runId) throw new HelperError("This turn can no longer be resumed.");
+      const result = await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
+        messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId,
+        // Only a server that cannot continue a turn itself reads the text.
+        text: "Continue where you left off.", attachments: [], createdBy: "user", creationSource: "web",
+        dispatchMode: { type: "start_immediately" } });
+      return queueHeld(projection)
+        ? dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id }) : result;
+    }
     case "queued-prompt-edit":
     case "save-queued-prompt": {
       const session = attached();
@@ -5166,7 +5181,7 @@ async function handle(method: unknown, params: Params) {
           throw new HelperError("Queued prompts can only be started here while the thread is idle and not archived.");
         }
         if (method === "resume-queue") {
-          if (!projection.runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true)) {
+          if (!queueHeld(projection)) {
             throw new HelperError("This T3 thread has no held queue to resume.");
           }
           return dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id });

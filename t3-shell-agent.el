@@ -4,7 +4,8 @@
 
 ;; What T3 lets you do with a thread's agent besides sending it prompts.  Its
 ;; goal, which /goal sets in the providers that have one, shows as a notice with
-;; the changes the provider takes.
+;; the changes the provider takes.  A turn that was stopped shows one too, and the
+;; empty prompt then resumes it, as the web client's composer does.
 
 ;;; Code:
 
@@ -13,6 +14,13 @@
 (require 't3-shell-ui)
 
 (declare-function t3-shell-current-session "t3-shell")
+(declare-function t3-shell-rerender "t3-shell" (&optional interactive))
+(declare-function t3-shell-lifecycle-check-rewind "t3-shell-lifecycle")
+(declare-function t3-shell-limit--state "t3-shell-limit" (session))
+(defvar t3-shell--input-start)
+(defvar t3-shell-compose--files)
+(defvar t3-shell-compose--editing)
+(defvar t3-shell-compose--fresh)
 
 ;;;; Goal
 
@@ -62,6 +70,63 @@
   (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
   (interactive)
   (t3-shell-agent--change-goal 'canClear "/goal clear"))
+
+;;;; Resuming a stopped turn
+
+(defvar t3-shell-agent--resuming (make-hash-table :test #'eq :weakness 'key)
+  "Maps a session to the stopped run that a request of ours resumes.
+The run stays the resumable one until T3 reports the turn that continues it.")
+
+(defun t3-shell-agent-resumable-run (session)
+  "The id of the stopped run that T3 would continue in SESSION now, or nil."
+  (when-let* ((run (t3-shell-string (alist-get 'resumableRunId (t3-shell-session-projection session)))))
+    (and (not (equal run (gethash session t3-shell-agent--resuming)))
+         (eq (t3-shell-env-state (t3-shell-session-env session)) 'connected)
+         run)))
+
+(defun t3-shell-agent-resume-shown-p (session)
+  "Non-nil while SESSION shows the notice of a stopped turn.
+A usage limit that resets has a notice with its own way to resume."
+  (and (t3-shell-agent-resumable-run session)
+       (not (plist-get (t3-shell-limit--state session) :schedule))))
+
+(defun t3-shell-agent-resume-block (session)
+  "The notice of a stopped turn in SESSION, or nil."
+  (when (t3-shell-agent-resume-shown-p session)
+    (concat (t3-shell-ui--indent
+             (concat (propertize "⏹ This turn stopped before it was done" 'face 't3-shell-dim) "  "
+                     (t3-shell-ui-button "Resume turn" #'t3-shell-resume-turn "Let the agent go on where it stopped")))
+            "\n\n")))
+
+(defun t3-shell-agent-empty-prompt-resumes-p (session)
+  "Non-nil when submitting this buffer's empty prompt resumes SESSION's turn."
+  (and session (= t3-shell--input-start (point-max)) (null t3-shell-compose--files)
+       (t3-shell-agent-resume-shown-p session)
+       (let ((shell (t3-shell-session-buffer session)))
+         (and (buffer-live-p shell)
+              (not (buffer-local-value 't3-shell-compose--editing shell))
+              (not (buffer-local-value 't3-shell-compose--fresh shell))))))
+
+;;;###autoload
+(defun t3-shell-resume-turn ()
+  "Let this thread's agent go on with the turn that was stopped.
+Prompts held in the queue behind it follow."
+  (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
+  (interactive)
+  (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
+         (run (or (t3-shell-agent-resumable-run session) (user-error "This thread has no stopped turn to resume"))))
+    (t3-shell-lifecycle-check-rewind)
+    (puthash session run t3-shell-agent--resuming)
+    (condition-case err
+        (t3-shell-session-call
+         session "resume-turn" `((runId . ,run))
+         (lambda (_result failure)
+           (when failure
+             (message "T3: %s" failure)
+             (remhash session t3-shell-agent--resuming)
+             (t3-shell--emit "notices-changed" session))))
+      ((error quit) (remhash session t3-shell-agent--resuming) (signal (car err) (cdr err))))
+    (t3-shell--emit "notices-changed" session)))
 
 (provide 't3-shell-agent)
 ;;; t3-shell-agent.el ends here

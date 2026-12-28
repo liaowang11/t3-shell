@@ -230,7 +230,7 @@ Commands at point are offered in the shell and on a view page."
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
      t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
-     t3-shell-limit-resume t3-shell-limit-snooze t3-shell-goal-resume t3-shell-goal-clear
+     t3-shell-limit-resume t3-shell-limit-snooze t3-shell-resume-turn t3-shell-goal-resume t3-shell-goal-clear
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
@@ -386,6 +386,8 @@ identifies the targets.
              (unless (plist-get limit :passed)
                `((,(if (plist-get limit :snoozed) "Wake this thread" "Snooze until the usage limit resets")
                   t3-shell-limit-snooze)))))
+   (when (and s (t3-shell-agent-resumable-run s))
+     '(("Resume the stopped turn" t3-shell-resume-turn)))
    (when (and s (t3-shell-agent-goal-can-p s 'canResume))
      '(("Resume the agent's goal" t3-shell-goal-resume)))
    (when (and s (t3-shell-agent-goal-can-p s 'canClear))

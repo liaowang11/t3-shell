@@ -599,6 +599,8 @@ Interactively (INTERACTIVE non-nil), first forget the rendering it caches."
       (push (cons "move" move) blocks))
     (when-let* ((limit (t3-shell-limit-block session)))
       (push (cons "limit" limit) blocks))
+    (when-let* ((stopped (t3-shell-agent-resume-block session)))
+      (push (cons "stopped-turn" stopped) blocks))
     (when-let* ((goal (t3-shell-agent-goal-block session)))
       (push (cons "goal" goal) blocks))
     (when-let* ((shelf (t3-shell--shelf-block session)))
@@ -1340,9 +1342,18 @@ Avoid copying the draft on redisplay."
 
 (defvar-local t3-shell--busy-hint nil "Display-only overlay below the prompt.")
 
+(defun t3-shell--prompt-key-hint (actions)
+  "What the submit keys do now, for ACTIONS as `t3-shell--update-busy-hint' has it."
+  (substitute-command-keys
+   (if (consp actions)
+       (format "\\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s" (car actions) (cdr actions))
+     "\\<t3-shell-mode-map>\\[t3-shell-return]: resume the stopped turn")))
+
 (defun t3-shell--update-busy-hint ()
-  "Show the active bindings below a busy prompt, never in the editable text."
-  (if-let* ((actions (t3-shell--busy-key-actions))
+  "Show what the submit keys do below a busy prompt, or an empty one that resumes.
+It is never in the editable text."
+  (if-let* ((actions (or (t3-shell--busy-key-actions)
+                         (and (t3-shell-agent-empty-prompt-resumes-p t3-shell--session) 'resume)))
             ((t3-shell--in-input-p))
             ((not (t3-shell--slash-input-p))))
       (progn
@@ -1356,17 +1367,15 @@ Avoid copying the draft on redisplay."
                        ;; The space holds the cursor, which redisplay else draws after the hint.
                        (concat
                         (propertize " " 'cursor t)
-                        (propertize
-                         (format (substitute-command-keys
-                                  "\n  \\<t3-shell-mode-map>\\[t3-shell-return]: %s · \\[t3-shell-alternate-return]: %s")
-                                 (car actions) (cdr actions))
-                         'face 't3-shell-dim)))))
+                        (propertize (concat "\n  " (t3-shell--prompt-key-hint actions)) 'face 't3-shell-dim)))))
     (when (overlayp t3-shell--busy-hint)
       (delete-overlay t3-shell--busy-hint)
       (setq t3-shell--busy-hint nil))))
 
 (defun t3-shell--submit-key (alternate)
-  (if (t3-shell--key-queues-p alternate) (t3-shell-queue-input) (t3-shell-send-input)))
+  (cond ((and (not alternate) (t3-shell-agent-empty-prompt-resumes-p t3-shell--session)) (t3-shell-resume-turn))
+        ((t3-shell--key-queues-p alternate) (t3-shell-queue-input))
+        (t (t3-shell-send-input))))
 
 (defun t3-shell-alternate-return ()
   "Use the alternate submit action; see `t3-shell-busy-key-profile'."
