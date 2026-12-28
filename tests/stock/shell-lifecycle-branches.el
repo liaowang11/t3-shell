@@ -74,6 +74,21 @@ With WORKTREE, choose a new worktree from it.  Return (REF FAILURE LABELS)."
        (pcase-let ((`(,ref ,failure ,_) (t3-lc-pick-branch shell "shadow")))
          (unless (and (equal "shadow" ref) (null failure)) (error "Local branch: %S %S" ref failure)))
        (unless (equal "shadow" (t3-lc-git root "branch" "--show-current")) (error "shadow is not checked out"))
+       ;; The thread that ran on remote-only shares this checkout: its header says where a prompt goes now.
+       (let ((first (seq-find (lambda (b) (equal "remote-only" (alist-get 'branch (t3-shell-session-thread (t3-shell-test-session b)))))
+                              (t3-shell-buffers))))
+         (switch-to-buffer first)
+         (setq t3-shell--branch-checked 0)
+         (cl-letf (((symbol-function 'frame-focus-state) (lambda (&rest _) t))) (t3-shell--visit-shown))
+         (t3-shell-test-wait "the changed branch in the header"
+                             (lambda () (string-search "shadow (was remote-only)" (with-current-buffer first (t3-shell--header-line)))) 30)
+         (let ((session (t3-shell-test-session first)) result)
+           (t3-shell-session-call session "review-checkout-diff" `((checkout . ,(t3-shell--context-workspace session)) (base . t))
+                                  (lambda (reply failure) (setq result (list reply failure))))
+           (t3-shell-test-wait "the diff against the base branch" (lambda () result) 30)
+           (when (cadr result) (error "Diff against base: %s" (cadr result)))
+           (princ (format "The header of the thread of remote-only named shadow; the branch diff compared with %S.\n"
+                          (alist-get 'base (car result))))))
        (unless (equal '((type . "root") (branch . "shadow")) (t3-lc-strategy shell)) (error "Strategy %S" (t3-lc-strategy shell)))
        (kill-buffer shell)
        (princ "Existing local branch: checked out in the project root.\n"))
