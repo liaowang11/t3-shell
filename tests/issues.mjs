@@ -27,6 +27,7 @@ async function scenario(name, answers, run, options = {}) {
   const calls = [];
   const server = await startServer({
     descriptor: { ...environment, capabilities },
+    permissions: ["orchestration:read", "orchestration:operate", "source-control:write"],
     rpc(frame, _send, reply, fail) {
       const answer = answers[frame.tag];
       if (!answer) return false;
@@ -59,7 +60,7 @@ const reading = { "issues.detail": () => detail, "issues.linkedThreads": () => (
 
 await scenario("The page says what this account may do, and names the threads that work on the issue.", reading, async ({ ok, calls }) => {
   const page = await ok("issue-detail", ref);
-  assert.deepEqual(page.can, { edit: true, labels: true, assignees: false });
+  assert.deepEqual(page.can, { edit: true, labels: true, assignees: false, comment: true, state: true });
   assert.deepEqual(page.threads, [linkedThread]);
   assert.equal(page.linkedPullRequests[0].number, 8);
   assert.deepEqual(calls.find(([tag]) => tag === "issues.linkedThreads")[1], key);
@@ -68,9 +69,38 @@ await scenario("The page says what this account may do, and names the threads th
 await scenario("An issue outside the projects is read-only; a page without its threads still opens.", {
   "issues.detail": () => ({ ...detail, writable: false }), "issues.linkedThreads": () => failed("no") }, async ({ ok }) => {
   const page = await ok("issue-detail", ref);
-  assert.deepEqual(page.can, { edit: false, labels: false, assignees: false });
+  assert.deepEqual(page.can, { edit: false, labels: false, assignees: false, comment: false, state: false });
   assert.deepEqual(page.threads, []);
 });
+
+await scenario("A session that may not write to source control may not change an issue.", reading, async ({ ok }) => {
+  assert.deepEqual((await ok("issue-detail", ref)).can, { edit: false, labels: false, assignees: false, comment: false, state: false });
+}, { permissions: ["orchestration:read"] });
+
+{
+  // T3 answers from a cache unless asked to refresh; NOW is what the tracker has.
+  let now = detail;
+  await scenario("What someone else changed meanwhile is kept, also when T3 still has the old issue.", {
+    "issues.detail": ({ refresh }) => refresh ? now : detail, "issues.update": () => null,
+    "issues.candidates": () => {
+      now = { ...now, assignees: [...now.assignees, person("late")] };
+      return { labels: [], assignees: [{ ...person("cy"), id: "id-cy" }], truncated: false };
+    } }, async ({ ok, refused, last, calls }) => {
+    now = { ...detail, labels: [...detail.labels, { name: "theirs", color: null }] };
+    await ok("issue-set-labels", { ...ref, add: ["docs"], remove: [] });
+    assert.deepEqual(last(), ["issues.update", { ...ref, labels: ["bug", "theirs", "docs"] }]);
+    await ok("issue-set-assignees", { ...ref, add: ["cy"], remove: [] });
+    assert.deepEqual(last(), ["issues.update", { ...ref, assignees: ["Ann", "late", "id-cy"] }]);
+    now = { ...detail, title: "Theirs", body: "" };
+    calls.length = 0;
+    assert.match(await refused("issue-update", { ...ref, title: "Mine", was: { title: detail.title } }), /changed the title/);
+    assert.match(await refused("issue-update", { ...ref, body: "Mine", was: { body: detail.body } }), /changed the description/);
+    assert.equal(calls.some(([tag]) => tag === "issues.update"), false);
+    await ok("issue-update", { ...ref, title: "Mine", was: { title: "Theirs" } });
+    await ok("issue-update", { ...ref, body: "Mine", was: { body: "" } });
+    assert.deepEqual(last(), ["issues.update", { ...ref, body: "Mine" }]);
+  });
+}
 
 await scenario("A server that cannot list the threads of an issue is not asked.", { "issues.detail": () => detail }, async ({ ok, calls }) => {
   assert.deepEqual((await ok("issue-detail", ref)).threads, []);
@@ -118,7 +148,7 @@ await scenario("The prompt for work on an issue keeps its title on one line and 
 {
   const sent = [];
   let unreadable = false;
-  const answers = { ...reading, "issues.detail": () => unreadable ? failed("no") : detail, 
+  const answers = { ...reading, "issues.detail": () => unreadable ? failed("no") : detail,
     "vcs.listRefs": () => ({ isRepo: false, refs: [], hasPrimaryRemote: false, nextCursor: null, totalCount: 0 }),
     "projects.readFile": () => ({ relativePath: "t3.json", exists: false, contents: "", byteLength: 0, truncated: false }),
     "orchestration.launchThread": () => ({ threadId: "th-new", projection: threadProjection("th-new", 0), resumed: false }),

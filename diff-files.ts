@@ -16,7 +16,8 @@ export function testFiles(patch: string): string[] {
     const moved = line("(?:rename|copy) to");
     return (moved === undefined ? undefined : unquoteGitPatchPath(moved)) ?? side(line("\\+\\+\\+")) ?? side(line("---"))
       // A file without text changes: both names are its own.
-      ?? /^diff --git a\/(.+) b\/\1$/m.exec(header)?.[1];
+      ?? /^diff --git a\/(.+) b\/\1$/m.exec(header)?.[1]
+      ?? side(/^diff --git ("a\/(.+)") "b\/\2"$/m.exec(header)?.[1]);
   });
   return paths.filter((path) => path !== undefined && isTestChangedFile(path)) as string[];
 }

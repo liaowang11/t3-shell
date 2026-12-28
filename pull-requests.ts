@@ -21,7 +21,7 @@ export interface PullRequestAccess {
   /** The folder of a checkout in its repository, where it is not the repository's root. */
   readonly folder: (cwd: string) => Promise<string | undefined>;
   /** Makes the kind of error whose message reaches the user. */
-  readonly error: (message: string) => Error;
+  readonly error: (message: string, code?: string) => Error;
 }
 
 const tagOf = (error: unknown) =>
@@ -33,6 +33,15 @@ const TOOL_NOISE = [/^[\w ]{0,20}(cli|api)?\s*(command\s*)?failed\.?$/iu, /^exit
 const MAX_DETAIL = 320;
 const TRACKER_FAILURES = ["PullRequestOperationError", "PullRequestUnavailableError", "IssueOperationError", "IssueUnavailableError"];
 const GIT_FAILURES = ["GitCommandError", "GitManagerError", "SourceControlProviderError", "SourceControlRepositoryError"];
+
+/** Refuse a change that began from the text in WAS when NOW, read since, has another. */
+export function refuseStaleText(error: PullRequestAccess["error"], now: { readonly title: string; readonly body?: string | null }, was: unknown) {
+  if (!was || typeof was !== "object") return;
+  for (const [name, text] of Object.entries(was)) {
+    if (name !== "title" && name !== "body" || (now[name] ?? "") === text) continue;
+    throw error(`Someone changed the ${name === "title" ? "title" : "description"} meanwhile. Your text is kept; send it again to replace theirs.`, "text_changed");
+  }
+}
 
 /** What T3 says went wrong, as its own pages show it; HINT when it says nothing useful. */
 export function pullRequestFailure(error: unknown, hint: string): string {
@@ -281,9 +290,16 @@ export async function pullRequestRequest(access: PullRequestAccess, method: Pull
       }
       return null;
     }
-    case "pr-update":
-      await run(client[WS_METHODS.pullRequestsUpdate](read(PullRequestUpdateInput)), unsure("Change"));
+    case "pr-update": {
+      const input = read(PullRequestUpdateInput);
+      if (params.was !== undefined) {
+        const reference = read(PullRequestRef);
+        await access.run(client[WS_METHODS.pullRequestsInvalidate]({ reference })).catch(() => null);
+        refuseStaleText(access.error, await run(client[WS_METHODS.pullRequestsDetail](reference), "Could not read this pull request."), params.was);
+      }
+      await run(client[WS_METHODS.pullRequestsUpdate](input), unsure("Change"));
       return null;
+    }
     case "pr-update-comment":
       await run(client[WS_METHODS.pullRequestsUpdateComment](read(PullRequestCommentUpdateInput)), unsure("Change"));
       return null;

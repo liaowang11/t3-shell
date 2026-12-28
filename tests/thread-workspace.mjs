@@ -1,6 +1,7 @@
 // Where a started thread runs: its branch, its checkout, its project and its folder, through the
 // built helper against an in-process stand-in for T3 (no T3 daemon).
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { environment, project, startHelper, startServer, thread, threadProjection, TOKEN } from "./fixture-server.mjs";
 
 const ROOT = project.workspaceRoot;
@@ -63,6 +64,11 @@ async function scenario(name, { fields = {}, projection = {}, git = {}, permissi
   }
 }
 
+const until = async (what, test) => {
+  for (let i = 0; i < 200; i++) { if (test()) return; await new Promise((resolve) => setTimeout(resolve, 20)); }
+  assert.fail(`Timed out: ${what}`);
+};
+
 const update = (fields) => ({ type: "thread.metadata.update", threadId: "a", ...fields });
 
 const running = (id, fields = {}) => ({ ...thread, id, title: `Thread ${id}`, status: "running", latestRunId: `${id}-run`, activeRunId: `${id}-run`, ...fields });
@@ -102,7 +108,7 @@ await scenario("A run in another folder does not stop a restore.", { fields: { b
 await scenario("The branch T3 really checked out is recorded.", { fields: { branch: "origin/topic" },
   git: { switchTo: () => ({ refName: "topic" }) } }, async ({ helper, updates }) => {
   assert.deepEqual((await restore(helper, { branch: "origin/topic" })).result, { refName: "topic" });
-  assert.deepEqual(updates(), [update({ branch: "topic", worktreePath: null })]);
+  assert.deepEqual(updates(), [update({ branch: "topic", expectedBranch: "origin/topic" })]);
 });
 
 await scenario("A restore goes only to the branch that was asked about.", { fields: { branch: "elsewhere" } }, async ({ helper, sent }) => {
@@ -118,7 +124,7 @@ await scenario("A restore needs permission to change branches.", { fields: { bra
 
 await scenario("A prompt sent on another branch records that branch first.", { fields: { branch: "topic" } }, async ({ helper, updates }) => {
   assert.equal((await helper.request("send", { threadId: "a", text: "go on", branch: "main" })).error, undefined);
-  assert.deepEqual(updates()[0], update({ branch: "main" }));
+  assert.deepEqual(updates()[0], update({ branch: "main", expectedBranch: "topic" }));
   assert.equal(updates()[1].type, "message.dispatch");
   await helper.request("send", { threadId: "a", text: "and on" });
   assert.equal(updates().length, 3);
@@ -134,7 +140,7 @@ await scenario("A started thread switches branches where it runs.", { fields: { 
   assert.deepEqual(listed.map(({ name, current }) => [name, current]), [["main", true], ["topic", false], ["in-tree", false]]);
   assert.deepEqual((await pick(helper, "topic")).result, { refName: "topic", worktreePath: null });
   assert.deepEqual(sent("vcs.switchRef"), [{ cwd: ROOT, refName: "topic" }]);
-  assert.deepEqual(updates(), [update({ branch: "topic", worktreePath: null })]);
+  assert.deepEqual(updates(), [update({ branch: "topic", expectedBranch: "main" })]);
 });
 
 await scenario("A branch that a worktree holds takes the thread there.", { fields: { branch: "main" }, git: { refs, heads: { ...trees } } },
@@ -142,14 +148,14 @@ await scenario("A branch that a worktree holds takes the thread there.", { field
     assert.match((await pick(helper, "in-tree", { keepCheckout: true })).error, /file mentions/);
     assert.deepEqual((await pick(helper, "in-tree")).result, { refName: "in-tree", worktreePath: TREE });
     assert.deepEqual(sent("vcs.switchRef"), []);
-    assert.deepEqual(updates(), [update({ branch: "in-tree", worktreePath: TREE })]);
+    assert.deepEqual(updates(), [update({ branch: "in-tree", worktreePath: TREE, expectedBranch: "main" })]);
   });
 
 const inTree = { branch: "in-tree", worktreePath: TREE };
 await scenario("The default branch takes a thread from its worktree back to the project folder.", { fields: inTree,
   git: { refs, heads: { [ROOT]: "topic", [TREE]: "in-tree" } } }, async ({ helper, server, updates }) => {
   assert.deepEqual((await pick(helper, "main", { checkout: TREE })).result, { refName: "main", worktreePath: null });
-  assert.deepEqual(updates(), [update({ branch: "main", worktreePath: null })]);
+  assert.deepEqual(updates(), [update({ branch: "main", worktreePath: null, expectedBranch: "in-tree" })]);
   // T3 can refuse the move, so it comes before Git changes a folder that others share.
   const order = server.calls.map((call) => call.tag).filter((tag) => tag === "vcs.switchRef" || tag === "orchestration.dispatchCommand");
   assert.deepEqual(order, ["orchestration.dispatchCommand", "vcs.switchRef"]);
@@ -166,9 +172,11 @@ await scenario("A working thread cannot change worktrees, but can change branche
   server: { threads: [running("a", { branch: "main" })] } }, async ({ helper, sent, updates }) => {
   assert.match((await pick(helper, "in-tree")).error, /[Ss]top the current turn/);
   // Someone works here: say so before Git changes the files under them.
-  assert.deepEqual((await pick(helper, "topic")).result, { working: "Thread a" });
+  assert.deepEqual((await pick(helper, "topic")).result, { working: "Thread a", turn: "a-run" });
   assert.deepEqual([sent("vcs.switchRef"), updates()], [[], []]);
-  assert.equal((await pick(helper, "topic", { busy: true })).result.refName, "topic");
+  // The answer was about that turn, not a later one.
+  assert.equal((await pick(helper, "topic", { busy: "another-run" })).result.working, "Thread a");
+  assert.equal((await pick(helper, "topic", { busy: "a-run" })).result.refName, "topic");
 });
 
 await scenario("A started thread gets a new branch in its own checkout.", { fields: inTree, git: { refs, heads: { ...trees } } },
@@ -176,7 +184,7 @@ await scenario("A started thread gets a new branch in its own checkout.", { fiel
     const reply = await helper.request("thread-create-ref", { threadId: "a", checkout: TREE, refName: "next step" });
     assert.deepEqual(reply.result, { refName: "next-step", worktreePath: TREE });
     assert.deepEqual(sent("vcs.createRef"), [{ cwd: TREE, refName: "next-step", switchRef: true }]);
-    assert.deepEqual(updates(), [update({ branch: "next-step", worktreePath: TREE })]);
+    assert.deepEqual(updates(), [update({ branch: "next-step", expectedBranch: "in-tree" })]);
   });
 
 await scenario("An archived thread keeps its branch.", { fields: { branch: "main", archivedAt: "2026-12-08T00:00:00.000Z" }, git: { refs } }, async ({ helper, sent }) => {
@@ -184,6 +192,91 @@ await scenario("An archived thread keeps its branch.", { fields: { branch: "main
   assert.match((await restore(helper)).error, /Unarchive/);
   assert.deepEqual(sent("vcs.switchRef"), []);
 });
+
+// Two requests about one checkout overlap.
+/** An `rpc' that keeps the answer to TAG in `held' until it is called. */
+const hold = (tag) => {
+  const held = [];
+  return { held, rpc(frame, _send, reply, fail, world) {
+    if (frame.tag !== tag) return false;
+    held.push(() => reply(tag === "vcs.switchRef" ? world.switchTo(frame.payload.cwd, frame.payload.refName)
+      : tag === "vcs.refreshStatus" ? { isRepo: true, hasPrimaryRemote: false, isDefaultRef: false, refName: world.heads[frame.payload.cwd], hasWorkingTreeChanges: false,
+        workingTree: { rootPath: frame.payload.cwd, files: [], insertions: 0, deletions: 0 }, hasUpstream: false, aheadCount: 0, behindCount: 0, pr: null }
+      : tag === "vcs.listRefs" ? { refs: world.refs.map((ref) => ({ isDefault: false, worktreePath: null, current: false, ...ref })), isRepo: true, hasPrimaryRemote: true, nextCursor: null, totalCount: 3 }
+      : tag === "attachments.createUploadUrl" ? { attachmentId: "up1", relativeUrl: "/api/attachments/upload/up1", expiresAt: Date.now() + 60_000 }
+      : { sequence: 9 }));
+    return true;
+  } };
+};
+const other = { ...thread, id: "b", title: "Thread b", branch: "main" };
+/** Another client gives thread "a" FIELDS. */
+const elsewhere = async (helper, world, fields) => {
+  const { thread: known } = threadProjection("a", 2);
+  world.thread({ kind: "event", sequence: 2, event: { id: "e2", threadId: "a", type: "thread.metadata-updated", occurredAt: "2026-12-08T01:00:00.000Z", payload: { ...known, ...fields } } });
+  await helper.event((event) => event.event === "thread" && event.projection.thread.worktreePath === fields.worktreePath);
+};
+
+{
+  const { held, rpc } = hold("vcs.switchRef");
+  await scenario("No turn starts in a checkout while its branch changes, whichever thread asks.", { fields: { branch: "topic" }, rows: [other], rpc,
+    projection: { queueState: "held" } }, async ({ helper, updates }) => {
+    assert.equal((await helper.request("open", { threadId: "b", keep: true })).error, undefined);
+    const restoring = restore(helper);
+    await until("the switch", () => held.length === 1);
+    for (const threadId of ["a", "b"]) assert.match((await helper.request("send", { threadId, text: "go" })).error, /changing this checkout/);
+    assert.match((await helper.request("side-chat-create", { threadId: "a", text: "go" })).error, /changing this checkout/);
+    assert.deepEqual(updates(), []);
+    held[0]();
+    assert.deepEqual((await restoring).result, { refName: "topic" });
+    assert.equal((await helper.request("send", { threadId: "b", text: "go" })).error, undefined);
+  });
+}
+
+{
+  const { held, rpc } = hold("orchestration.dispatchCommand");
+  await scenario("A checkout keeps its branch while a turn is on its way there.", { fields: { branch: "topic" }, rows: [other], git: { refs }, rpc },
+    async ({ helper, sent }) => {
+      assert.equal((await helper.request("open", { threadId: "b", keep: true })).error, undefined);
+      const sending = helper.request("send", { threadId: "b", text: "go" });
+      await until("the prompt", () => held.length === 1);
+      assert.match((await restore(helper)).error, /on its way/);
+      assert.match((await helper.request("thread-create-ref", { threadId: "a", checkout: ROOT, refName: "new" })).error, /on its way/);
+      assert.match((await pick(helper, "main")).error, /on its way/);
+      held[0]();
+      assert.equal((await sending).error, undefined);
+      assert.deepEqual([sent("vcs.switchRef"), sent("vcs.createRef")], [[], []]);
+      assert.equal((await restore(helper)).error, undefined);
+    });
+}
+
+for (const [what, tag, ask] of [["restore", "vcs.refreshStatus", (helper) => restore(helper)], ["switch", "vcs.listRefs", (helper) => pick(helper, "main")]]) {
+  const { held, rpc } = hold(tag);
+  await scenario(`A ${what} stops when the thread moved meanwhile.`, { fields: { branch: "topic" }, git: { refs }, rpc }, async ({ helper, world, sent, updates }) => {
+    const asked = ask(helper);
+    await until("the question to T3", () => held.length === 1);
+    await elsewhere(helper, world, { branch: "in-tree", worktreePath: TREE });
+    held[0]();
+    assert.match((await asked).error, /changed meanwhile/);
+    assert.deepEqual([sent("vcs.switchRef"), updates()], [[], []]);
+  });
+}
+
+{
+  const { held, rpc } = hold("attachments.createUploadUrl");
+  const file = fileURLToPath(new URL("fixture-server.mjs", import.meta.url));
+  await scenario("A prompt whose thread moved during its upload is not sent, and its file is deleted.", { fields: { branch: "topic" },
+    rpc: (frame, send, reply, fail, world) => frame.tag === "attachments.delete" ? (reply(null), true) : rpc(frame, send, reply, fail, world),
+    server: { http: (req, res) => req.url === "/api/attachments/upload/up1" && (req.resume(), res.writeHead(204).end(), true) } },
+  async ({ helper, world, sent, updates }) => {
+    const sending = helper.request("send", { threadId: "a", text: "read this", branch: "main", files: [{ path: file, mimeType: "text/plain" }] });
+    await until("the upload", () => held.length === 1);
+    await elsewhere(helper, world, { branch: "in-tree", worktreePath: TREE });
+    held[0]();
+    assert.match((await sending).error, /changed meanwhile/);
+    assert.deepEqual(updates(), []);
+    assert.deepEqual(sent("attachments.delete"), [{ attachmentId: "up1" }]);
+  });
+}
 
 // A thread changes its project or its folder.
 const moves = { ...environment, capabilities: { ...environment.capabilities, threadWorkspaceMoves: true, threadProjectFromScratch: true } };
@@ -267,10 +360,6 @@ await scenario("A later turn that ran clears the failure.", { projection: { ...f
 const stage = (id, status, more = {}) => ({ id, status, startedAt: null, endedAt: null, percent: null, detail: null, tail: [], ...more });
 const setup = (stages, more = {}) => ({ threadId: "a", phase: "running", startedAt: NOW, endedAt: null, branch: "t3/x", baseRef: "main", worktreePath: null,
   setupScript: { name: "Install", command: "npm ci", terminalId: "t" }, stages, error: null, sequence: 1, attemptId: "one", ...more });
-const until = async (what, test) => {
-  for (let i = 0; i < 200; i++) { if (test()) return; await new Promise((resolve) => setTimeout(resolve, 20)); }
-  assert.fail(`Timed out: ${what}`);
-};
 const setups = (helper) => helper.events.filter((event) => event.event === "worktree-setup").map((event) => event.setup);
 /** Thread "a" with RUNS and FIELDS whose setup streams first say FIRST, one entry for each stream. */
 const settingUp = (runs, first, fields = {}) => {
@@ -322,6 +411,21 @@ const runEvent = (sequence, value) => ({ kind: "event", sequence, event: { id: `
     streams[1].send(setup([stage("fetch", "running")], { attemptId: "two" }));
     await until("the new setup", () => setups(helper).at(-1).phase === "running");
     assert.equal(server.interrupts.includes(streams[1].id), false);
+  });
+}
+
+for (const [what, ended, last] of [
+  ["A setup that fails at once is still reported.", run("r1", 1, "failed"), setup([stage("fetch", "failed")], { phase: "failed", error: "No such ref", endedAt: NOW })],
+  ["A script that runs on after a quick start is still reported.", run("r1", 1, "running"), setup([stage("setup-script", "running"), stage("agent", "done")])],
+]) {
+  const { streams, options } = settingUp([run("r1", 1, "preparing")], [null]);
+  await scenario(what, options, async ({ helper, world }) => {
+    await until("the watch", () => streams.length === 1);
+    // The thread hears of it first.
+    world.thread(runEvent(2, ended));
+    streams[0].send(last);
+    await until("the report", () => setups(helper).length === 1);
+    assert.equal(setups(helper)[0].phase, last.phase);
   });
 }
 

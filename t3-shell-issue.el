@@ -55,16 +55,24 @@
   (unless (eq t3-shell-forge--kind 'issue) (user-error "Not an issue"))
   (list (t3-shell-dashboard-host) (or t3-shell-forge--ref (t3-shell-forge--reference (t3-shell-forge--row)))))
 
+(defun t3-shell-issue--check-target (env ref)
+  "Signal a user error unless this is still about the issue REF of ENV."
+  (pcase-let ((`(,now ,shown) (t3-shell-issue--target)))
+    (unless (and (eq env now) (equal ref shown)) (user-error "This page shows something else now. Choose again"))))
+
 (defun t3-shell-issue-link ()
   "Link this issue to a thread, or unlink one that is linked."
   (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode)
   (pcase-let* ((`(,env ,ref) (t3-shell-issue--target)) (rows (t3-shell-issue--rows env))
-               (choices (mapcar (lambda (row)
-                                  (let ((linked (t3-shell-issue--linked-p ref row)))
-                                    (list (concat (if linked "Unlink: " "") (t3-shell-pull-request--thread-name row rows)) row linked)))
-                                rows))
+               (choices (t3-shell-distinct-choices
+                         (mapcar (lambda (row)
+                                   (let ((linked (t3-shell-issue--linked-p ref row)))
+                                     (list (concat (if linked "Unlink: " "") (alist-get 'title row)) row linked)))
+                                 rows)
+                         (lambda (value) (alist-get 'id (car value)))))
                (_ (unless choices (user-error "%s has no threads" (t3-shell-env-display-label env))))
                (`(,_ ,row ,linked) (assoc (t3-shell-read-choice "Thread: " (mapcar #'car choices)) choices))
+               (_ (t3-shell-issue--check-target env ref))
                (id `(threadId . ,(alist-get 'id row))))
     (t3-shell-forge--request env (if linked "thread-issue-unlink" "thread-issue-link")
                              (if linked (cons id (t3-shell-issue--key ref)) `(,id (issue . ,ref)))
@@ -90,6 +98,7 @@ A new thread is linked to the issue once you send its prompt."
                (places (cons '("New thread") (mapcar (lambda (row) (cons (concat "In thread: " (t3-shell-pull-request--thread-name row threads)) row))
                                                      threads)))
                (thread (and (cdr places) (cdr (assoc (t3-shell-read-choice "Where: " places) places))))
+               (_ (t3-shell-issue--check-target env ref)) (id (t3-shell-env-id env))
                (window (selected-window)) (origin (current-buffer)))
     (t3-shell-request
      env "issue-work" ref
@@ -97,8 +106,9 @@ A new thread is linked to the issue once you send its prompt."
        (if failure (message "T3: %s" failure)
          (t3-shell--continue-later
           (lambda ()
+            (t3-shell-pull-request--check-server env id)
             ;; By then the user may be elsewhere.
-            (let ((show (and (window-live-p window) (eq origin (window-buffer window))))
+            (let ((show (and (eq window (selected-window)) (eq origin (window-buffer window))))
                   (shell (if thread (t3-shell-open-thread env (alist-get 'id thread))
                            (t3-shell-new env (alist-get 'projectId ref) (list :issue ref)))))
               (t3-shell--stage-text shell (alist-get 'prompt result) nil nil show)
@@ -111,7 +121,8 @@ A new thread is linked to the issue once you send its prompt."
   "Choose an issue of this thread to read or unlink, or link one."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let* ((session (t3-shell-current-session)) (_ (t3-shell--require-thread-id session)) (env (t3-shell-session-env session))
-         (choices (mapcar (lambda (issue) (cons (t3-shell-issue-label issue) issue)) (t3-shell-issues-of session)))
+         (choices (t3-shell-distinct-choices (mapcar (lambda (issue) (cons (t3-shell-issue-label issue) issue)) (t3-shell-issues-of session))
+                                             (lambda (issue) (concat (alist-get 'host issue) "/" (alist-get 'scope issue)))))
          (choice (and choices (t3-shell-read-choice "Issue: " (append (mapcar #'car choices) '("Link another issue")))))
          (issue (cdr (assoc choice choices))))
     (if (null issue)
@@ -132,10 +143,11 @@ A new thread is linked to the issue once you send its prompt."
     (when (or detail (get-text-property (point) 't3-shell-forge-row))
       `(("Work on this issue" t3-shell-issue-work)
         ("Link this issue to a thread, or unlink it" t3-shell-issue-link)
-        ,@(when detail '(("Change state" t3-shell-forge-change-state) ("Comment on this issue" t3-shell-forge-comment)))
-        ,@(when (funcall can 'edit) '(("Edit the title or description" t3-shell-pull-request-edit)))
+        ,@(when (funcall can 'state) '(("Change state" t3-shell-forge-change-state nil issue)))
+        ,@(when (funcall can 'comment) '(("Comment on this issue" t3-shell-forge-comment nil issue)))
+        ,@(when (funcall can 'edit) '(("Edit the title or description" t3-shell-pull-request-edit nil issue)))
         ,@(when (funcall can 'assignees) '(("Edit the assignees" t3-shell-issue-set-assignees)))
-        ,@(when (funcall can 'labels) '(("Edit the labels" t3-shell-pull-request-set-labels)))))))
+        ,@(when (funcall can 'labels) '(("Edit the labels" t3-shell-pull-request-set-labels nil issue)))))))
 
 (provide 't3-shell-issue)
 ;;; t3-shell-issue.el ends here

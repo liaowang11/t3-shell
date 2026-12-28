@@ -420,11 +420,19 @@ It must be in a checkout on this machine or one that
   "Edit TEXT, titled TITLE, in a buffer and send it as KEY by METHOD with EXTRA."
   (let ((ref t3-shell-forge--ref) (env (t3-shell-dashboard-host)) (page (current-buffer)) (source t3-shell-forge--source))
     (t3-shell-dashboard-compose
-     env (format "%s · %s · %s" title (alist-get 'host ref) (t3-shell-forge--label ref)) "save"
+     env (format "%s · %s · %s" title (alist-get 'host ref) (t3-shell-forge--label (append ref t3-shell-forge--detail))) "save"
      (lambda (new done)
        (when (eq key 'title) (setq new (string-join (split-string new) " ")))
        (when (and (string-blank-p new) (not (eq key 'body))) (user-error "Write a title first"))
-       (t3-shell-forge--request env method `(,@ref ,@extra (,key . ,new)) page source done))
+       (let ((editor (current-buffer)) (was (and (null extra) t3-shell-dashboard--original)))
+         (t3-shell-forge--request
+          env method `(,@ref ,@extra (,key . ,new) ,@(when was `((was . ((,key . ,was)))))) page source
+          (lambda (failure)
+            (when (and failure (equal "text_changed" (t3-shell-env-last-error-code env)))
+              ;; The user is told; sent again, it replaces the other text.
+              (when (buffer-live-p editor) (with-current-buffer editor (setq t3-shell-dashboard--original nil)))
+              (when (buffer-live-p page) (with-current-buffer page (t3-shell-dashboard-refresh))))
+            (funcall done failure)))))
      text (null extra))))
 
 (defun t3-shell-pull-request-edit ()
@@ -462,12 +470,13 @@ The buffer keeps the text until the server accepts it."
 
 (defun t3-shell-pull-request--read-names (what write result)
   "Ask which of RESULT's names are the WHAT to be, and send the change by WRITE."
-  (let* ((plain (lambda (names) (seq-remove (lambda (name) (string-search "," name)) names)))
+  (let* ((ref t3-shell-forge--ref) (plain (lambda (names) (seq-remove (lambda (name) (string-search "," name)) names)))
          ;; A name with a comma cannot be given here, so it is neither added nor removed.
          (current (funcall plain (alist-get 'current result)))
          (chosen (delete "" (completing-read-multiple (format "%s (comma separated): " what) (funcall plain (alist-get 'names result))
                                                       nil nil (mapconcat (lambda (name) (concat name ",")) current))))
          (add (seq-difference chosen current)) (remove (seq-difference current chosen)))
+    (unless (equal ref t3-shell-forge--ref) (user-error "This page shows something else now. Choose again"))
     (if (not (or add remove)) (message "Nothing changed")
       (t3-shell-forge--write write `((add . ,(vconcat add)) (remove . ,(vconcat remove))) nil))))
 
@@ -531,7 +540,7 @@ TASK is \"checkout\", \"ask\", \"fix\" or \"conflicts\".  Nothing is sent."
        (if failure (message "T3: %s" failure)
          (t3-shell--continue-later #'t3-shell-pull-request--deliver env id ref place result
                                    ;; By then the user may be elsewhere.
-                                   (and (window-live-p window) (eq origin (window-buffer window))))))
+                                   (and (eq window (selected-window)) (eq origin (window-buffer window))))))
      150)))
 
 (defun t3-shell-pull-request--deliver (env id ref place result show)

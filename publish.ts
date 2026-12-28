@@ -8,6 +8,11 @@ import { type PullRequestAccess, pullRequestFailure } from "./pull-requests.ts";
 
 type Access = Omit<PullRequestAccess, "fetch" | "folder">;
 
+// Where T3's hosts differ: Azure DevOps names a project, whose permissions decide who sees the
+// repository; Cursor Origin has private ones only; GitLab's groups can be nested.
+const visibilities = (kind: string) => kind === "azure-devops" ? [] : kind === "cursor-origin" ? ["private"] : ["private", "public"];
+const nested = (kind: string) => kind === "gitlab";
+
 /** The hosts that can take the repository in CWD, with the account's name there. */
 export async function publishHosts({ client, run, error }: Access, cwd: string, offered: OfferedSourceControlProviders | undefined) {
   const { sourceControlProviders } = await run(client[WS_METHODS.serverDiscoverSourceControl]({}))
@@ -22,10 +27,15 @@ export async function publishHosts({ client, run, error }: Access, cwd: string, 
   }
   return Promise.all(ready.map(async ({ definition, found }) => {
     const account = found!.auth;
-    const fixed = definition.publishHost(Option.getOrNull(account.host));
+    const signedIn = Option.getOrNull(account.host);
+    // T3's definition of GitHub names github.com even when the server uses GitHub Enterprise.
+    const named = definition.kind === "github" && signedIn ? signedIn : definition.publishHost(signedIn);
+    // For a server that is not known it has only a phrase.
+    const fixed = named?.includes(" ") ? null : named;
     // T3 must then use the server the user was shown.
     const chosen = fixed ?? await checkoutHost(client, run, cwd, definition.kind);
-    return { provider: definition.kind, label: definition.pickerLabel, host: chosen, owner: Option.getOrNull(account.account),
+    return { provider: definition.kind, label: definition.pickerLabel, host: chosen, path: definition.repositoryPathHint, nested: nested(definition.kind),
+      owner: definition.kind === "azure-devops" ? null : Option.getOrNull(account.account), visibilities: visibilities(definition.kind),
       ...(fixed === null && chosen ? { expectedHost: chosen } : {}) };
   }));
 }
@@ -48,7 +58,10 @@ export async function publishRepository({ client, run, error }: Access, cwd: str
   } catch {
     throw error("This repository's name or host is incomplete. Choose them again.");
   }
-  if (!/^[^/]+\/.*[^/]$/.test(input.repository)) throw error("Name the repository as owner/name.");
+  // A host or URL in the name could send it elsewhere than the user confirmed.
+  if (!(nested(input.provider) ? /^[^/\s:]+(\/[^/\s:]+)+$/ : /^[^/\s:]+\/[^/\s:]+$/).test(input.repository)) {
+    throw error("Name the repository as owner/name.");
+  }
   return run(client[WS_METHODS.sourceControlPublishRepository](input), 170_000).catch((cause: unknown) => {
     throw error(pullRequestFailure(cause, "T3 did not confirm the new repository: the name may be taken, or this account may not create it. "
       + "Look at the host and this checkout's remotes before trying again."));
