@@ -140,7 +140,9 @@ Prompts held in the queue behind it follow."
   (interactive)
   (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
          (run (or (t3-shell-agent-resumable-run session) (user-error "This thread has no stopped turn to resume"))))
-    (t3-shell-lifecycle-check-rewind)
+    ;; The shell knows of the rewind, also when a viewport asks.
+    (when (buffer-live-p (t3-shell-session-buffer session))
+      (with-current-buffer (t3-shell-session-buffer session) (t3-shell-lifecycle-check-rewind)))
     (puthash session run t3-shell-agent--resuming)
     (condition-case err
         (t3-shell-session-call
@@ -155,8 +157,9 @@ Prompts held in the queue behind it follow."
 ;;;; Restarting the agent
 
 (defun t3-shell-agent--running-p (session)
-  "Non-nil when SESSION's open thread has a run at work."
-  (seq-some (lambda (run) (member (alist-get 'status run) '("preparing" "starting" "running" "waiting")))
+  "The ids of the runs at work in SESSION's open thread, or nil."
+  (seq-keep (lambda (run) (and (member (alist-get 'status run) '("preparing" "starting" "running" "waiting"))
+                               (alist-get 'id run)))
             (alist-get 'runs (t3-shell-session-projection session))))
 
 (defun t3-shell-agent--working-p (session)
@@ -173,11 +176,12 @@ when the agent is at work: that would stop."
   (declare (modes t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode))
   (interactive)
   (let* ((session (or (t3-shell-current-session) (user-error "Not in a T3 thread")))
-         (busy (progn (t3-shell--require-thread-id session) (t3-shell-agent--working-p session))))
+         (busy (progn (t3-shell--require-thread-id session) (t3-shell-agent--working-p session)))
+         (runs (t3-shell-agent--running-p session)))
     (when (and busy (not (y-or-n-p "The agent is at work; restarting stops that.  Restart it? ")))
       (user-error "Cancelled"))
     (t3-shell-session-call
-     session "restart-agent" (and busy '((busy . t)))
+     session "restart-agent" (and runs `((runs . ,(vconcat runs))))
      (lambda (result failure)
        (if failure (message "T3: %s" failure)
          (t3-shell-compose-forget-commands session)

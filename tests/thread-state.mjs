@@ -192,7 +192,9 @@ await scenario("A queued prompt moves before another or to the end.", {
     providerThreads: [provider()] }, async ({ helper, commands }) => {
     assert.match((await helper.request("restart-agent", { threadId: "a" })).error, /started to work/);
     assert.deepEqual(commands, []);
-    assert.equal((await helper.request("restart-agent", { threadId: "a", busy: true })).error, undefined);
+    assert.equal((await helper.request("restart-agent", { threadId: "a", runs: ["r0"] })).error !== undefined, true);
+    assert.deepEqual(commands, []);
+    assert.equal((await helper.request("restart-agent", { threadId: "a", runs: ["r1"] })).error, undefined);
     assert.equal(commands[0].type, "provider-session.detach");
   }, (frame, reply) => frame.tag === "server.refreshProviders" && (reply({ providers: [] }), true));
 }

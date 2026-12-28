@@ -2153,8 +2153,8 @@ function draftWorkspace(session: Session, params: Params): string {
 }
 
 /** Whether the thread's agent works on a turn, as opposed to one that waits in the queue. */
-const hasActiveRun = ({ runs }: { readonly runs: readonly { readonly status: string }[] }) =>
-  runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status));
+const isActiveRun = ({ status }: { readonly status: string }) => ["preparing", "starting", "running", "waiting"].includes(status);
+const hasActiveRun = ({ runs }: { readonly runs: readonly { readonly status: string }[] }) => runs.some(isActiveRun);
 
 function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): string {
   const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
@@ -5166,7 +5166,9 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
       if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
-      if (params.busy !== true && hasActiveRun(projection)) {
+      // The user agreed to stop these runs, not one that started since.
+      const agreed = Array.isArray(params.runs) ? params.runs : [];
+      if (projection.runs.some((run) => isActiveRun(run) && !agreed.includes(run.id))) {
         throw new HelperError("The agent has started to work. Restart it again to stop that.");
       }
       for (const { id: providerSessionId } of projection.providerSessions) {
