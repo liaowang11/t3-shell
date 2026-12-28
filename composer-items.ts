@@ -100,16 +100,19 @@ export async function mentionItems(access: ComposerItemAccess, input: MentionInp
   const linkedEnvironments = linkedEnvironmentNames({ links, environments: machines });
   const models = providers.filter((provider) => provider.enabled && provider.installed && provider.status !== "disabled")
     .flatMap((provider) => provider.models.filter((model) => !model.isLegacy).map((model) => ({ provider, model })));
+  // T3 0.1.19 wraps each match with the text it matched.
+  type Model = (typeof models)[number];
+  const matchedModels = (rankComposerModelMentions(models, query, ({ provider, model }) => ({
+    name: model.name, slug: model.slug, driverKind: provider.driver, providerDisplayName: provider.displayName ?? provider.instanceId,
+    ...(model.shortName ? { shortName: model.shortName } : {}), ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+  })) as ReadonlyArray<Model | { readonly candidate: Model }>).map((match) => "candidate" in match ? match.candidate : match);
   const items: ComposerItem[] = [
     ...threadItems({ ...input, environmentId, excludeThreadId: threadId, home: environmentId }),
     ...(offersMachines ? matchComposerEnvironmentItems({ query, environmentId, linkedEnvironments,
       environments: machines.map((machine) => ({ ...machine, machine: "server" as const })) }) : [])
       .map(({ environmentId, label }) => ({ kind: "machine" as const, label: lineOf(label), detail: "",
         ...withRecord(environmentContextRecord(environmentId, label)) })),
-    ...rankComposerModelMentions(models, query, ({ provider, model }) => ({
-      name: model.name, slug: model.slug, driverKind: provider.driver, providerDisplayName: provider.displayName ?? provider.instanceId,
-      ...(model.shortName ? { shortName: model.shortName } : {}), ...(model.subProvider ? { subProvider: model.subProvider } : {}),
-    })).map(({ provider, model }) => ({ kind: "model" as const, label: lineOf(model.name),
+    ...matchedModels.map(({ provider, model }) => ({ kind: "model" as const, label: lineOf(model.name),
       detail: model.subProvider ?? provider.displayName ?? provider.instanceId,
       text: formatComposerModelMention(provider.instanceId, model.slug), records: [] })),
     ...matchComposerProjectItems({ query, environmentId, projects: input.projects.map((project) => ({ ...project, environmentId })) })
