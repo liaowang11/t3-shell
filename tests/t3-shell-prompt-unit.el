@@ -199,6 +199,8 @@ An answer is the text to return, or `default' for what RET would take."
       (t3-shell-prompt-test--choosing (list "Tests, docs" "Types" 'default)
         (t3-shell-answer "q1"))
       (should (equal '((what . ["both" "Types"])) (alist-get 'answers (cdar calls))))
+      ;; Nothing replies here; the first answer would be on its way for good.
+      (setf (t3-shell-session-answering session) nil)
       (setq calls nil)
       (t3-shell-prompt-test--choosing (list 'default)
         (should-error (t3-shell-answer "q1") :type 'user-error))
