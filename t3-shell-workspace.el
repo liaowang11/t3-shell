@@ -57,7 +57,8 @@
         (and id (t3-shell-workspace--held-p (t3-shell-session-env session) id)))))
 
 (defun t3-shell-workspace--check-free (env id)
-  "Signal a `user-error' while thread ID's checkout, or a prompt for it, moves.\nIts server is ENV."
+  "Signal a `user-error' while thread ID's checkout, or a prompt for it, moves.
+Its server is ENV."
   (when (t3-shell-workspace--held-p env id) (user-error "Wait for the checkout to change"))
   (mapc #'t3-shell-workspace--check-still (t3-shell-workspace--sessions env id)))
 
@@ -82,7 +83,8 @@ on its way, or another change."
 
 (defun t3-shell-workspace--thread (env id &optional row)
   "What is known now of thread ID on ENV, or nil.
-ROW stands in for an older settled thread, which only the page that lists it knows."
+ROW stands in for an older settled thread, which only the page that lists it
+knows."
   (or (seq-some (lambda (session) (and (t3-shell-session-opened session) (t3-shell-session-thread session)))
                 (t3-shell-workspace--sessions env id))
       (t3-shell-row env id) row))
@@ -98,7 +100,8 @@ ROW is as in `t3-shell-workspace--thread'."
   "Return a function that refuses once thread ID on ENV is elsewhere.
 A question about a thread takes a while to answer; call it after each one.
 With SESSION, whose shell asks, that shell must stay open and what is known of
-its missing folder must stay the same.  ROW is as in `t3-shell-workspace--thread'."
+its missing folder must stay the same.  ROW is as in
+`t3-shell-workspace--thread'."
   (let ((place (t3-shell-workspace--place env id row))
         (shell (and session (t3-shell-session-buffer session)))
         (folder (and session (t3-shell-workspace-missing session) (t3-shell-session-folder session))))
