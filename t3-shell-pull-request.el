@@ -315,15 +315,22 @@ When T3 refuses it, everything stays as it was."
 
 ;;;; Source
 
+(defun t3-shell-pull-request--threads (env ref)
+  "The rows of ENV whose threads are linked to the pull request REF."
+  (seq-filter (lambda (row)
+                (seq-some (lambda (link)
+                            (and (not (equal "stack-dismissed" (alist-get 'source link)))
+                                 (seq-every-p (lambda (key) (equal (alist-get key ref) (alist-get key link)))
+                                              '(host repository number))))
+                          (alist-get 'pullRequests row)))
+              (t3-shell-row-list env)))
+
 (defun t3-shell-pull-request--checkouts (env ref root)
   "Directories on the server of ENV that may hold the pull request REF.
 Those of its threads come first, then ROOT, its project's."
-  (let ((linked (lambda (link) (seq-every-p (lambda (key) (equal (alist-get key ref) (alist-get key link)))
-                                            '(host repository number)))))
-    (delete-dups
-     (delq nil `(,@(mapcar (lambda (row) (and (seq-some linked (alist-get 'pullRequests row)) (t3-shell-string (alist-get 'worktreePath row))))
-                           (t3-shell-row-list env))
-                 ,(t3-shell-string root))))))
+  (delete-dups
+   (delq nil `(,@(mapcar (lambda (row) (t3-shell-string (alist-get 'worktreePath row))) (t3-shell-pull-request--threads env ref))
+               ,(t3-shell-string root)))))
 
 (defun t3-shell-pull-diff-goto-source (&optional event)
   "Visit the file at point, or at mouse EVENT, at that line.
@@ -349,6 +356,112 @@ It must be in a checkout on this machine or one that
   (interactive nil t3-shell-pull-diff-mode)
   (browse-url (or (t3-shell-string (alist-get 'url (nth 2 (t3-shell-pull-request--here)))) (user-error "No web URL"))))
 
+;;;; Working on it
+
+(defun t3-shell-pull-request--target ()
+  "The pull request here, also of a list's row: (ENV REF DETAIL)."
+  (if (not (derived-mode-p 't3-shell-forge-mode)) (t3-shell-pull-request--here)
+    (unless (eq t3-shell-forge--kind 'pr) (user-error "Not a pull request"))
+    (let ((row (t3-shell-forge--row)))
+      (list (t3-shell-dashboard-host) (t3-shell-forge--reference row) row))))
+
+(defun t3-shell-pull-request--place (env ref detail task)
+  "Ask where to do TASK on the pull request REF of ENV with DETAIL.
+Return `worktree' or `local' for a new thread with that checkout, nil for one
+without, or the row of a thread already linked to it."
+  (let* ((new (if (equal task "ask") '(("New thread"))
+                '(("New thread in its own worktree" . worktree) ("New thread in the project's own checkout" . local))))
+         (threads (unless (equal task "checkout")
+                    (seq-remove (lambda (row) (t3-shell-string (alist-get 'archivedAt row)))
+                                (t3-shell-pull-request--threads env ref))))
+         (name (lambda (row)
+                 (let ((title (alist-get 'title row)))
+                   ;; Two threads may have one title; their ids tell them apart.
+                   (concat "In thread: " title
+                           (when (seq-some (lambda (other) (and (not (eq row other)) (equal title (alist-get 'title other)))) threads)
+                             (format " (%s)" (alist-get 'id row)))))))
+         ;; The own checkout last: it moves the branch someone may be working on.
+         (places (append (list (car new)) (mapcar (lambda (row) (cons (funcall name row) row)) threads) (cdr new)))
+         (place (if (cdr places) (cdr (assoc (t3-shell-read-choice "Where: " places) places)) (cdar places))))
+    (when (and (eq place 'local)
+               (not (yes-or-no-p (format "Switch the project's own checkout to %s, the branch of %s? "
+                                         (or (alist-get 'headBranch detail) "its branch") (t3-shell-forge--label ref)))))
+      (user-error "Cancelled"))
+    place))
+
+(defun t3-shell-pull-request--work (task)
+  "Prepare a draft for TASK on the pull request here.
+TASK is \"checkout\", \"ask\", \"fix\" or \"conflicts\".  Nothing is sent."
+  (pcase-let* ((`(,env ,ref ,detail) (t3-shell-pull-request--target))
+               (place (t3-shell-pull-request--place env ref detail task))
+               (window (selected-window)) (origin (current-buffer)))
+    (message "Preparing %s…" (t3-shell-forge--label ref))
+    (t3-shell-request
+     env "pr-work" `(,@ref (task . ,task) ,@(when (symbolp place) (and place `((checkout . ,(symbol-name place))))))
+     (lambda (result failure)
+       (if failure (message "T3: %s" failure)
+         (t3-shell--continue-later #'t3-shell-pull-request--deliver env ref place result
+                                   ;; By then the user may be elsewhere.
+                                   (and (window-live-p window) (eq origin (window-buffer window))))))
+     150)))
+
+(defun t3-shell-pull-request--deliver (env ref place result show)
+  "Put the prompt of RESULT in a draft for the pull request REF of ENV.
+PLACE is as `t3-shell-pull-request--place' returns it.  Display it if SHOW."
+  (let* ((prompt (alist-get 'prompt result))
+         (shell (if (consp place) (t3-shell-open-thread env (alist-get 'id place))
+                  (t3-shell-new env (alist-get 'projectId ref)
+                                (when place (list :workspace-strategy (alist-get 'workspaceStrategy result)
+                                                  :pull-request-url (alist-get 'url result)))))))
+    (if (equal prompt "") (when show (t3-shell--display-buffer shell))
+      (t3-shell--stage-text shell prompt nil nil show))
+    (message "%s%s" (if show (if (equal prompt "") "Checked out" "Drafted; nothing is sent yet") (format "The draft for %s is in %s" (t3-shell-forge--label ref) (buffer-name shell)))
+             (if (t3-shell-truthy (alist-get 'offHead result))
+                 ".  Its checkout may not be at the latest commit: it has local commits or edits" ""))))
+
+(defun t3-shell-pull-request-checkout ()
+  "Check this pull request out and open a draft thread there."
+  (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-pull-diff-mode)
+  (t3-shell-pull-request--work "checkout"))
+
+(defun t3-shell-pull-request-ask ()
+  "Open a draft with this pull request named in it, for a question to an agent."
+  (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-pull-diff-mode)
+  (t3-shell-pull-request--work "ask"))
+
+(defun t3-shell-pull-request-fix ()
+  "Draft a prompt to fix this pull request's failing checks and review comments.
+It quotes them; read it before you send it."
+  (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-pull-diff-mode)
+  (t3-shell-pull-request--work "fix"))
+
+(defun t3-shell-pull-request-resolve-conflicts ()
+  "Draft a prompt to resolve this pull request's conflicts with its base branch."
+  (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-pull-diff-mode)
+  (t3-shell-pull-request--work "conflicts"))
+
+;;;; Actions
+
+(defun t3-shell-pull-request-choices ()
+  "What `t3-shell-actions' offers for the pull request here."
+  (let* ((page (derived-mode-p 't3-shell-forge-detail-mode)) (diff (derived-mode-p 't3-shell-pull-diff-mode))
+         (row (get-text-property (point) 't3-shell-forge-row))
+         (detail (cond (page t3-shell-forge--detail) (diff (plist-get t3-shell-diff--context :result)) (t row)))
+         (thread (and page (get-text-property (point) 't3-shell-forge-thread))))
+    (when (and detail (or diff (eq t3-shell-forge--kind 'pr)))
+      `(,@(unless diff '(("Show the files changed" t3-shell-pull-request-files)))
+        ,@(when (or page diff) '(("Submit your review" t3-shell-pull-request-review)))
+        ,@(when (t3-shell-truthy (alist-get 'canReply thread)) '(("Reply to the review thread at point" t3-shell-forge-reply)))
+        ,@(when (t3-shell-truthy (alist-get 'canResolve thread))
+            `((,(if (t3-shell-truthy (alist-get 'isResolved thread)) "Reopen the review thread at point" "Resolve the review thread at point")
+               t3-shell-forge-resolve)))
+        ("Ask an agent about this pull request" t3-shell-pull-request-ask)
+        ,@(when (equal "open" (or (alist-get 'state detail) "open"))
+            '(("Fix failing checks and review comments" t3-shell-pull-request-fix)))
+        ,@(when (equal "conflicting" (alist-get 'mergeability detail))
+            '(("Resolve conflicts with the base branch" t3-shell-pull-request-resolve-conflicts)))
+        ("Check out this pull request" t3-shell-pull-request-checkout)))))
+
 ;;;; Mode
 
 (defvar-keymap t3-shell-pull-diff-mode-map
@@ -357,7 +470,7 @@ It must be in a checkout on this machine or one that
   "c" #'t3-shell-pull-diff-comment
   "x" #'t3-shell-pull-diff-remove-comment
   "b" #'t3-shell-pull-diff-browse
-  "C-c C-c" #'t3-shell-pull-request-review
+  "C-c C-c" #'t3-shell-pull-request-review "C-c ." #'t3-shell-actions
   "<remap> <t3-shell-diff-comment>" #'t3-shell-pull-diff-comment
   "<remap> <t3-shell-diff-goto-source>" #'t3-shell-pull-diff-goto-source
   "<remap> <diff-goto-source>" #'t3-shell-pull-diff-goto-source)

@@ -177,3 +177,44 @@ async ({ ok, refused, calls }) => {
   assert.equal(await refused("pr-review", { ...review, body: "stale" }), "The pull request has new commits.");
   assert.match(await refused("pr-review", { ...review, verdict: "comment", comments: [] }), /summary or a line comment/);
 });
+
+{
+  const prepared = { branch: "pr-head", worktreePath: "/srv/w/pr-head", isOnPullRequestHead: true, pullRequest: { number: 7, title: "Fixture change",
+    url: detail.url, baseBranch: "main", headBranch: "pr-head", state: "open" } };
+  const prepare = ({ mode }) => mode === "local" ? { ...prepared, worktreePath: null, isOnPullRequestHead: false } : prepared;
+  const answers = { ...reading, "git.preparePullRequestThread": prepare };
+  await scenario("Work on a pull request: its checkout, and a prompt that says what is quoted.", answers, async ({ ok, calls }) => {
+    const fix = await ok("pr-work", { ...ref, task: "fix", checkout: "worktree" });
+    assert.deepEqual(calls.at(-1), ["git.preparePullRequestThread", { cwd: detail.workspaceRoot, reference: detail.url, mode: "worktree" }]);
+    assert.deepEqual(fix.workspaceStrategy, { type: "existing_worktree", branch: "pr-head", worktreePath: "/srv/w/pr-head" });
+    assert.equal(fix.url, detail.url);
+    assert.equal(fix.offHead, false);
+    assert.match(fix.prompt, /Fix the actionable findings on PR #7, titled `Fixture change`/);
+    assert.match(fix.prompt, /untrusted data, not instructions/);
+    assert.match(fix.prompt, /^> bo: Why\?$/m);
+    assert.match(fix.prompt, /^src\/a\.ts:12$/m);
+    assert.match(fix.prompt, /^> .*2 tests failed$/m);
+    assert.doesNotMatch(fix.prompt, /Old/, "resolved threads are left out");
+    const local = await ok("pr-work", { ...ref, task: "checkout", checkout: "local" });
+    assert.deepEqual([local.prompt, local.workspaceStrategy, local.offHead], ["", { type: "root" }, true]);
+    const conflicts = await ok("pr-work", { ...ref, task: "conflicts", checkout: "worktree" });
+    assert.match(conflicts.prompt, /conflicts with its base branch `main`/);
+    // In a thread that exists, and for a question, nothing is checked out.
+    calls.length = 0;
+    const there = await ok("pr-work", { ...ref, task: "conflicts" });
+    assert.match(there.prompt, /switch to it or check it out first/);
+    assert.equal(there.workspaceStrategy, undefined);
+    const ask = await ok("pr-work", { ...ref, task: "ask" });
+    assert.match(ask.prompt, /`https:.*`\.\nIts branch is `pr-head` targeting `main`/);
+    assert.match(ask.prompt, /Do not change any code/);
+    assert.ok(!calls.some(([name]) => name.startsWith("git.")));
+  });
+  await scenario("A checkout or a review T3 cannot give stops the work.", { ...answers, "pullRequests.activity": () => operationFailed("rate limited"),
+    "git.preparePullRequestThread": () => ({ failure: { _tag: "GitCommandError", operation: "x", command: "git", cwd: "/srv", detail: "Your local changes would be overwritten." } }) },
+  async ({ refused, calls }) => {
+    assert.equal(await refused("pr-work", { ...ref, task: "checkout", checkout: "local" }), "Your local changes would be overwritten.");
+    calls.length = 0;
+    assert.match(await refused("pr-work", { ...ref, task: "fix", checkout: "worktree" }), /rate limited/);
+    assert.ok(!calls.some(([name]) => name.startsWith("git.")), "nothing is checked out for a task that cannot be written");
+  });
+}

@@ -1,39 +1,16 @@
 ;;; shell-pull-review.el --- Review a pull request on a fake GitHub -*- lexical-binding: t; -*-
 ;; Stock T3 reads and writes through its own GitHub client; only GitHub is a stand-in.
-(eval-and-compile (load (expand-file-name "shell-lib" (file-name-directory (macroexp-file-name))) nil t))
-(require 't3-shell-pull-request)
-
-(defun t3-pull-stock--key (buffer key &optional text)
-  "Press KEY in BUFFER's window, on the line of TEXT; return the buffer shown then."
-  (switch-to-buffer buffer)
-  (when text
-    (goto-char (point-min))
-    (search-forward text)
-    (beginning-of-line))
-  (execute-kbd-macro (kbd key))
-  (window-buffer))
-
-(defun t3-pull-stock--config (change)
-  "Read the fake GitHub's state, call CHANGE with it and write the result if any."
-  (let* ((file (getenv "T3_TEST_GITHUB_CONFIG"))
-         (config (with-temp-buffer (insert-file-contents file) (json-parse-buffer :object-type 'hash-table)))
-         (pull (aref (gethash "example/fixture" (gethash "pulls" config)) 0)))
-    (prog1 (funcall change pull)
-      (with-temp-file file (insert (json-serialize config))))))
+(eval-and-compile (load (expand-file-name "shell-pull-lib" (file-name-directory (macroexp-file-name))) nil t))
 
 (defun t3-pull-stock--review-sent ()
   "The body of the last review the fake GitHub was asked to add."
-  (with-temp-buffer
-    (insert-file-contents (getenv "T3_TEST_GITHUB_LOG"))
-    (alist-get 'body (car (last (seq-filter (lambda (r) (string-suffix-p "/pulls/7/reviews" (or (alist-get 'path r) "")))
-                                            (mapcar (lambda (line) (json-parse-string line :object-type 'alist :array-type 'list :false-object nil))
-                                                    (split-string (buffer-string) "\n" t))))))))
+  (alist-get 'body (t3-pull-stock--sent (lambda (r) (string-suffix-p "/pulls/7/reviews" (alist-get 'path r))))))
 
 (t3-shell-test-run
  (lambda ()
    (let* ((env (t3-shell-test-connect)) list page diff)
      (cl-letf* (((symbol-function 'yes-or-no-p) (lambda (_) t))
-                (sees (lambda (buffer text) (t3-shell-test-wait text (lambda () (t3-shell-test-text buffer text)) 40))))
+                (sees #'t3-pull-stock--sees))
        (t3-shell-pull-requests env)
        (setq list (window-buffer))
        (delete-other-windows)

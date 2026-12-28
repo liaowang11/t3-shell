@@ -465,7 +465,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
   "f" #'t3-shell-forge-filter "/" #'t3-shell-forge-search
   "d" #'t3-shell-pull-request-files
   "RET" #'t3-shell-forge-detail "<mouse-1>" #'t3-shell-forge-detail "b" #'t3-shell-forge-browse "]" #'t3-shell-forge-next-page
-  "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row)
+  "n" #'t3-shell-dashboard-next-row "p" #'t3-shell-dashboard-previous-row "C-c ." #'t3-shell-actions)
 (define-derived-mode t3-shell-forge-mode special-mode "T3 Tracker"
   "Search and browse a server's project trackers.
 
@@ -480,7 +480,7 @@ QUESTION is asked first.  The buffer keeps the text until T3 accepts it."
   "RET" #'t3-shell-forge-visit "d" #'t3-shell-pull-request-files "C-c C-c" #'t3-shell-pull-request-review
   "r" #'t3-shell-forge-reply "x" #'t3-shell-forge-resolve
   "c" #'t3-shell-forge-comment "s" #'t3-shell-forge-change-state
-  "b" #'t3-shell-forge-browse)
+  "b" #'t3-shell-forge-browse "C-c ." #'t3-shell-actions)
 (define-derived-mode t3-shell-forge-detail-mode special-mode "T3 Review"
   "Review an item, post comments and change its state with confirmation.
 

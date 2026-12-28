@@ -1,6 +1,6 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
-import { isPullRequestMethod, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
+import { isPullRequestMethod, pullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
@@ -2253,9 +2253,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
     !("type" in workspaceStrategy) || workspaceStrategy.type !== "root")) {
     throw new HelperError("Only a Git project can use worktrees.");
   }
-  const checkout = typeof params.pullRequestUrl === "string"
-    ? parseNewThreadLink(new URLSearchParams({ pr: params.pullRequestUrl }).toString()) : null;
-  const pullRequest = checkout?.ok && checkout.value.kind === "pull-request" ? checkout.value.pullRequest : null;
+  const pullRequest = typeof params.pullRequestUrl === "string" ? pullRequestLink(params.pullRequestUrl) : null;
   let input: OrchestrationV2ThreadLaunchInput;
   try {
     input = decodeLaunch({
@@ -2293,13 +2291,9 @@ async function launchThread(session: ConnectedSession, params: Params) {
       : "T3 could not confirm thread creation. Refresh the thread list before retrying.")))).catch((error) => {
       throw new HelperError(message(error, "T3 did not acknowledge thread creation. Refresh the thread list before retrying."));
     });
-  if (pullRequest !== null && input.workspaceStrategy.type === "existing_worktree") {
+  if (pullRequest !== null) {
     try {
-      await dispatch(session, {
-        type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId,
-        host: "github.com", repository: repositoryPath(pullRequestRepository(pullRequest)), number: pullRequest.number,
-        url: promptLinkPullRequestUrl(pullRequest), source: "manual",
-      });
+      await dispatch(session, { type: "thread.pull-request.link", commandId: CommandId.make(randomUUID()), threadId: result.threadId, ...pullRequest });
     } catch {
       return { threadId: result.threadId, warning: "T3 created the thread but did not confirm the pull-request link." };
     }
@@ -3091,8 +3085,10 @@ function scheduledView(task: ScheduledTask) {
 
 function pullRequestAccess(session: ConnectedSession) {
   if (!session.pullRequests) throw new HelperError("This server does not support pull requests.");
-  return { client: session.client, run: <A, E>(request: Effect.Effect<A, E>) => runRpc(session, request),
-    fetch: (path: string, init: RequestInit) => authedFetch(session, path, init), error: (text: string) => new HelperError(text) };
+  return { client: session.client,
+    run: <A, E>(request: Effect.Effect<A, E>, timeout?: number) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }),
+    // A large diff takes longer than a request that is only acknowledged.
+    fetch: (path: string, init: RequestInit) => authedFetch(session, path, { ...init, signal: rpcSignal(session, 60_000) }), error: (text: string) => new HelperError(text) };
 }
 
 async function handle(method: unknown, params: Params) {
