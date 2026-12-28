@@ -157,6 +157,17 @@ await scenario("A branch that a worktree holds takes the thread there.", { field
   });
 
 const inTree = { branch: "in-tree", worktreePath: TREE };
+// T3 lists the branch of every checkout with its folder, the thread's own too.
+for (const [where, cwd, worktreePath] of [["the project folder", ROOT, null], ["its worktree", TREE, TREE]]) {
+  await scenario(`A thread takes the branch that is now checked out in ${where}.`, { fields: { branch: "main", worktreePath },
+    git: { refs: [{ name: "main", isDefault: true }, { name: "topic", worktreePath: cwd }], heads: { [ROOT]: "main", [cwd]: "topic" } } },
+  async ({ helper, sent, updates }) => {
+    assert.deepEqual((await pick(helper, "topic", { checkout: cwd })).result, { refName: "topic", worktreePath });
+    assert.deepEqual(sent("vcs.switchRef"), []);
+    assert.deepEqual(updates(), [update({ branch: "topic", worktreePath, expectedBranch: "main" })]);
+  });
+}
+
 await scenario("The default branch takes a thread from its worktree back to the project folder.", { fields: inTree,
   git: { refs, heads: { [ROOT]: "topic", [TREE]: "in-tree" } } }, async ({ helper, server, updates }) => {
   assert.deepEqual((await pick(helper, "main", { checkout: TREE })).result, { refName: "main", worktreePath: null });
