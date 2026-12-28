@@ -129,19 +129,36 @@ The shell is on SESSION's environment."
                            (sourceItemId . ,(alist-get 'sourceItemId row)))
                          (t3-shell-lifecycle--open-result session)))
 
+(defun t3-shell-lifecycle--take-selection ()
+  "Deactivate the region of the selected window and return its text, or nil.
+A viewport runs commands in its shell, so the current buffer is not enough.
+Selected prompt text does not count."
+  (with-current-buffer (window-buffer)
+    (when (and (use-region-p)
+               (or (null t3-shell--input-start) (< (region-beginning) t3-shell--input-start)))
+      (prog1 (string-trim (buffer-substring-no-properties (region-beginning) (region-end)))
+        (deactivate-mark)))))
+
 (defun t3-shell-side-chat (&optional text)
   "Ask a side question about this thread in a new side-chat shell.
-With TEXT, send it at once; interactively, open an unsent side-chat draft."
+With TEXT, send it at once; interactively, open an unsent side-chat draft,
+which quotes the selected text."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((session (t3-shell-lifecycle--live-session)))
     (when-let* ((reason (t3-shell-lifecycle-side-refusal session))) (user-error "Side chat not started: %s" reason))
     (if text
         (t3-shell-session-call session "side-chat-create" `((text . ,text)) (t3-shell-lifecycle--open-result session))
-      (pcase-let ((`(,model ,runtime ,interaction) (t3-shell--settings session)))
-        (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
-                      (list :side-parent (t3-shell-session-thread-id session)
-                            :model-selection model :runtime-mode runtime :interaction-mode interaction)
-                      t)))))
+      (pcase-let* ((`(,model ,runtime ,interaction) (t3-shell--settings session))
+                   (selection (t3-shell-lifecycle--take-selection))
+                   (shell (t3-shell-new (t3-shell-session-env session) (t3-shell-session-project-id session)
+                                        (list :side-parent (t3-shell-session-thread-id session)
+                                              :model-selection model :runtime-mode runtime
+                                              :interaction-mode interaction))))
+        (when (t3-shell-string selection)
+          (with-current-buffer shell
+            (t3-shell--set-input (concat (replace-regexp-in-string "^" "> " selection) "\n\n"))))
+        (t3-shell--display-buffer shell)
+        shell))))
 
 (defun t3-shell-lifecycle-side-refusal (session)
   "Why SESSION cannot start a side chat now, or nil.
