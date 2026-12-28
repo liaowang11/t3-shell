@@ -4,14 +4,16 @@ import { providerVersionRow } from "@t3tools/client-runtime/provider-page-text";
 import { readProviderConfigString } from "@t3tools/client-runtime/provider-settings-form";
 import { providerVersionState } from "@t3tools/client-runtime/provider-update";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
-import { AuthProvidersManageScope, type AuthSessionState, ProviderInstallCancelInput, type ProviderInstallState, ProviderInstanceId,
-  type ServerProvider, sessionGrantsScope, type ScheduledTask, ScheduledTaskGetWebhookDeliveryInput, ScheduledTaskListWebhookDeliveriesInput,
+import { AuthEnvironmentMaintainScope, AuthProvidersManageScope, type AuthSessionState, type ExecutionEnvironmentCapabilities, ProviderInstallCancelInput, type ProviderInstallState, ProviderInstanceId,
+  type ServerInstallation, type ServerProvider, type ServerSettings, ServerSelfUpdateInput, sessionGrantsScope, type ScheduledTask, ScheduledTaskGetWebhookDeliveryInput, ScheduledTaskListWebhookDeliveriesInput,
   type ScheduledTaskWebhookEndpoint, WS_METHODS } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { mSource } from "gt-i18n";
+import { compareSemverVersions } from "@t3tools/shared/semver";
+import { crossesReleaseTrack, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import type { Client } from "./helper.ts";
 
 export interface AdminAccess {
@@ -20,8 +22,12 @@ export interface AdminAccess {
   /** FAILURE replaces an error that T3 did not write for the user. */
   readonly run: <A, E>(request: Effect.Effect<A, E>, failure: string, timeout?: number) => Promise<A>;
   readonly auth: () => Promise<AuthSessionState | null>;
-  readonly providers: () => Promise<readonly ServerProvider[]>;
+  readonly server: { readonly version: string; readonly capabilities: ExecutionEnvironmentCapabilities };
+  readonly config: () => Promise<{ readonly settings: ServerSettings; readonly providers: readonly ServerProvider[] }>;
   readonly tasks: () => Promise<readonly ScheduledTask[]>;
+  /** Whether the connection that ERROR came from is gone. */
+  readonly lost: (error: unknown) => boolean;
+  readonly emit: (event: Readonly<Record<string, unknown>>) => void;
   /** Makes the kind of error whose message reaches the user. */
   readonly error: (message: string) => Error;
 }
@@ -94,10 +100,32 @@ const installStep = (state: ProviderInstallState | undefined) => state ? {
   downloaded: state.phase === "downloading" ? `${megabytes.format(state.downloadedBytes / 1_000_000)} MB` : null,
 } : null;
 
+// The web client's command for a server that cannot update itself.
+function updateCommand(version: string, installation: ServerInstallation | undefined) {
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  switch (installation?.kind) {
+    case "npm-global": return `npm install --global --prefix ${quote(installation.prefix)} t3@${version}`;
+    case "t3-launcher": return `${quote(installation.launcher)} update --base-dir ${quote(installation.baseDir)} ${version}`;
+    default: return `${installation?.kind === "pnpm-dlx" ? "pnpm dlx" : installation?.kind === "bunx" ? "bunx" : "npx"} t3@${version}`;
+  }
+}
+
+/** How this session can bring the server to VERSION. */
+async function updateWay({ server: { capabilities }, auth }: AdminAccess, version: string) {
+  const { serverSelfUpdate: self } = capabilities;
+  if (!self) return { how: "copy", command: updateCommand(version, capabilities.serverInstallation) };
+  if (self === "desktop-managed" && !capabilities.desktopAppUpdate)
+    return { how: "explain", text: "Update the desktop app on that machine to update this server." };
+  const session = await auth();
+  if (!session || !sessionGrantsScope(session, AuthEnvironmentMaintainScope))
+    return { how: "explain", text: "This session lacks permission to update the server." };
+  return { how: self === "desktop-managed" ? "desktop" : "update" };
+}
+
 const METHODS: Readonly<Record<string, (access: AdminAccess, params: Params) => Promise<unknown>>> = {
   async "provider-update"(access, params) {
     const instanceId = Schema.decodeUnknownSync(ProviderInstanceId)(params.instanceId);
-    const provider = (await access.providers()).find((item) => item.instanceId === instanceId);
+    const provider = (await access.config()).providers.find((item) => item.instanceId === instanceId);
     if (!provider) throw access.error("T3 no longer lists this provider.");
     await access.run(access.client[WS_METHODS.serverUpdateProvider]({ provider: provider.driver, instanceId,
       ...(typeof params.targetVersion === "string" ? { targetVersion: params.targetVersion } : {}) }),
@@ -114,6 +142,44 @@ const METHODS: Readonly<Record<string, (access: AdminAccess, params: Params) => 
         Schema.decodeUnknownSync(ProviderInstallCancelInput)({ instanceId, operationId: params.operationId })), failure));
       case "remove": return installStep(await access.run(access.client[WS_METHODS.providerInstallRemove]({ instanceId }), failure));
       default: throw access.error("Unknown installation action.");
+    }
+  },
+  /** The newer release of the server's own track and how to get it; null when there is none or the server cannot tell. */
+  async "server-release"(access) {
+    const { version: current, capabilities } = access.server;
+    if (!capabilities.npmReleaseLookup) return null;
+    const release = await access.run(access.client[WS_METHODS.serverGetNpmRelease]({ spec: desktopUpdateChannelOf(current) }),
+      "This server could not check for a newer T3.");
+    if (!release || compareSemverVersions(release.version, current) <= 0 || crossesReleaseTrack(current, release.version)) return null;
+    const way = await updateWay(access, release.version);
+    return { version: release.version, ...way,
+      resumes: capabilities.serverUpdateThreadContinuation === true && (await access.config()).settings.continueThreadsAfterServerUpdate === true };
+  },
+  /** Returns once the server is about to restart. */
+  async "server-update"(access, params) {
+    const input = Schema.decodeUnknownSync(ServerSelfUpdateInput)({ targetVersion: params.version });
+    const failure = "T3 did not confirm the update. The server may still restart.";
+    const { client, server, run } = access;
+    let accepted = false;
+    try {
+      const updated = server.capabilities.serverSelfUpdateProgress
+        ? await run(client[WS_METHODS.serverUpdateServerWithProgress](input).pipe(
+          Stream.tap((step) => Effect.sync(() => {
+            if (step.type !== "progress") return;
+            accepted = true;
+            access.emit({ event: "server-update", stage: step.stage });
+          })),
+          Stream.takeUntil(({ type }) => type === "complete"), Stream.runLast, Effect.map(Option.getOrUndefined)), failure, UPDATE_TIMEOUT_MS)
+        : { type: "complete" as const, result: await run(client[WS_METHODS.serverUpdateServer](input), failure, UPDATE_TIMEOUT_MS) };
+      if (updated?.type !== "complete") throw access.error(failure);
+      accepted = true;
+      const { desktopUpdateToken, targetVersion } = updated.result;
+      if (desktopUpdateToken) await run(client[WS_METHODS.serverCommitDesktopUpdate]({ requestId: desktopUpdateToken }), failure, UPDATE_TIMEOUT_MS);
+      return { version: targetVersion };
+    } catch (error) {
+      // An accepted update may restart the server before it answers.
+      if (accepted && access.lost(error)) return { version: input.targetVersion };
+      throw error;
     }
   },
   async "webhook-url"(access, { id }) {

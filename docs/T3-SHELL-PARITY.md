@@ -38,7 +38,8 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Webhook tasks | Scheduled tasks ERT, helper fixture `server-admin`, `shell-webhook` | Copy the URL (kill ring only, never shown), renew it, and read recent requests with the prompt each became. |
 | Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp`, `shell-browser-watch` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), view unmapped remote text files read-only via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
 | Dictation | Attachment controls ERT | A user-supplied local program prints text for review in the original draft. No automatic submission. |
-| Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. Installing a provider, and a sign-in that needs a terminal, stay in T3 Code. |
+| Provider and server preferences | Settings ERT, helper fixture, `shell-git`, `shell-provider-errors`, `shell-provider-sign-in` | Inspect and refresh providers, enable or disable them and change server defaults. Lists MCP servers that did not start and signs in to them. Signs in to and out of a provider: a page that comes back by itself, a pasted code or address, a device code, or fields such as an API key. A sign-in that needs a terminal stays in T3 Code. |
+| Provider and server updates | Settings and connections ERT, helper fixture `server-admin` | Update, install, cancel and remove a provider with progress. Each server's T3 version, the newest release of its own track, and an update with progress where the server can do it; else the command to run there. Switching between Stable and Nightly stays in T3 Code. |
 | Git changes and publication | Review work ERT, helper fixture, `shell-git` | Mark files to commit. Push existing commits separately or choose a combined action. The stock scenario uses a local remote. |
 | Usage limit | Limit and viewport parity ERT, `shell-limit` | The shell and latest reading page show the reset time and offer to resume or snooze the thread. |
 | The agent's goal (`/goal`) | Agent ERT, helper fixture `thread-state` | The shell and latest reading page show the goal's state, objective, tokens and time, with Resume goal and Clear goal where the provider takes them, as the web banner. |
@@ -178,8 +179,8 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 T3's own workflow runs (their page, definitions and questions) are off by default in T3 and have no
 view here. Which files of a pull request were viewed stays in T3 Code.
 
-Emacs manages appearance and keybindings. T3 Code handles provider installation,
-secret stores, devices, guest links, mobile notifications, background service and updates.
+Emacs manages appearance and keybindings. T3 Code handles secret stores,
+devices, guest links, mobile notifications and the background service.
 The Emacs workflows bridge Ghostel to T3 Code's server PTY when Ghostel is installed
 (falling back to an Emacs `shell`), open browser previews and signed file-asset previews in
 the system browser, display remote unmapped text files read-only via T3 Code's file RPCs,

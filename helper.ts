@@ -65,6 +65,7 @@ import {
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   CommandId,
   ExecutionEnvironmentDescriptor,
+  type ExecutionEnvironmentCapabilities,
   MessageId,
   ProjectId,
   ProjectScript,
@@ -453,6 +454,7 @@ interface Session {
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
   threadPullRequestWatch?: boolean;
+  capabilities?: ExecutionEnvironmentCapabilities;
   issues?: boolean;
   scheduling?: { once: boolean; modes: boolean; gate: boolean };
   threadGroups?: boolean;
@@ -856,6 +858,7 @@ async function prepareSocket(session: Session): Promise<string> {
   }
   session.environmentId = descriptor.environmentId;
   session.serverVersion = descriptor.serverVersion;
+  session.capabilities = descriptor.capabilities;
   session.threadStop = descriptor.capabilities.threadStop === true;
   session.projectOrganization = descriptor.capabilities.projectOrganization === true;
   session.freshContext = descriptor.capabilities.freshContext === true;
@@ -3360,18 +3363,27 @@ function scheduledView(task: ScheduledTask) {
 }
 
 // T3 writes these for the user; they hold no code, address or token.
-const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError"]);
+const WRITTEN_ERRORS = new Set(["ProviderSetupError", "ServerProviderUpdateError", "ServerSelfUpdateError", "ServerNpmReleaseError"]);
 
 function adminAccess(session: ConnectedSession): AdminAccess {
   return { client: session.client, origin: session.origin,
     auth: () => readAuthSession(session),
-    providers: async () => (await readServerConfig(session)).providers as readonly ServerProvider[],
+    server: { version: session.serverVersion ?? "", capabilities: session.capabilities ?? { repositoryIdentity: false } },
+    config: () => readServerConfig(session) as ReturnType<AdminAccess["config"]>, emit,
     tasks: async () => (await scheduledTasks(session)).tasks,
-    run: (request, failure, timeout) => Effect.runPromise(request, { signal: rpcSignal(session, timeout) }).catch((error: unknown) => {
-      if (error instanceof HelperError) throw error;
-      throw new HelperError(tag(error) === "EnvironmentAuthorizationError" ? "This session lacks permission for this."
-        : typeof tag(error) === "string" && WRITTEN_ERRORS.has(tag(error) as string) && error instanceof Error && error.message ? error.message : failure);
-    }),
+    run: (request, failure, timeout) => {
+      const signal = rpcSignal(session, timeout);
+      return Effect.runPromise(request, { signal }).catch((error: unknown) => {
+        if (error instanceof HelperError) throw error;
+        const kind = tag(error);
+        if (kind === "EnvironmentAuthorizationError") throw new HelperError("This session lacks permission for this.");
+        if (typeof kind === "string" && WRITTEN_ERRORS.has(kind) && error instanceof Error && error.message) throw new HelperError(error.message);
+        // A closing connection interrupts its requests, before its session is known to be over.
+        const lost = session.lifetime.signal.aborted || kind === "RpcClientError" || kind === undefined && !signal.aborted;
+        throw new HelperError(failure, lost ? "lost" : undefined);
+      });
+    },
+    lost: (error) => error instanceof HelperError && error.code === "lost",
     error: (text) => new HelperError(text) };
 }
 

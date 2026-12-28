@@ -123,3 +123,59 @@ const providers = [catalog("codex", behind(true)), catalog("grok", behind(false)
     assert.equal((await program("antigravity")), null);
   }, { providers, permissions });
 }
+
+{
+  const permissions = ["environment:maintain"];
+  const capabilities = { ...environment.capabilities, npmReleaseLookup: true, serverSelfUpdate: "respawn", serverSelfUpdateProgress: true,
+    serverUpdateThreadContinuation: true };
+  const descriptor = { ...environment, serverVersion: "0.1.18", capabilities };
+  let latest = "0.1.19", finish;
+  const answers = {
+    "server.getNpmRelease": ({ spec }, { reply }) => reply(spec === "latest" ? { version: latest } : null),
+    "server.updateServerWithProgress": ({ targetVersion }, { send, reply, fail }) => {
+      if (targetVersion !== "0.1.19") return fail({ _tag: "ServerSelfUpdateError", reason: "That release does not exist." });
+      send({ type: "progress", stage: "downloading" });
+      send({ type: "progress", stage: "installing" });
+      finish = () => { send({ type: "complete", result: { targetVersion, method: "respawn" } }); reply(null); };
+    },
+    "server.updateServer": ({ targetVersion }, { reply }) => reply({ targetVersion, method: "desktop-app", desktopUpdateToken: "token" }),
+    "server.commitDesktopUpdate": (_, { reply }) => reply({ targetVersion: "0.1.19", method: "desktop-app" }),
+  };
+  await scenario("A server says which release is newer, and updates itself with progress.", answers, async ({ ask, helper, server, calls }) => {
+    assert.deepEqual(await ask("server-release"), { version: "0.1.19", how: "update", resumes: true });
+    const mark = helper.events.length;
+    const updating = ask("server-update", { version: "0.1.19" });
+    await helper.event((event) => event.event === "server-update" && event.stage === "installing", mark);
+    assert.deepEqual(helper.events.slice(mark).filter(({ event }) => event === "server-update").map(({ stage }) => stage), ["downloading", "installing"]);
+    finish();
+    assert.deepEqual(await updating, { version: "0.1.19" });
+    assert.match((await helper.request("server-update", { version: "0.1.99" })).error, /That release does not exist/);
+    latest = "0.1.18";
+    assert.equal(await ask("server-release"), null, "a current server has no update");
+    latest = "0.1.19";
+    permissions.length = 0;
+    const { how, text } = await ask("server-release");
+    assert.equal(how, "explain");
+    assert.match(text, /permission/);
+    const last = helper.events.length;
+    const cut = ask("server-update", { version: "0.1.19" });
+    await helper.event((event) => event.event === "server-update" && event.stage === "installing", last);
+    server.drop();
+    assert.deepEqual(await cut, { version: "0.1.19" }, "the connection that a restart cuts is no failure");
+  }, { descriptor, permissions, settings: { continueThreadsAfterServerUpdate: true } });
+
+  const scenarios = [
+    [{ serverSelfUpdate: "desktop-managed", desktopAppUpdate: true }, { how: "desktop" }],
+    [{ serverSelfUpdate: "desktop-managed" }, { how: "explain", text: "Update the desktop app on that machine to update this server." }],
+    [{ serverInstallation: { kind: "npm-global", prefix: "/opt/it's" } }, { how: "copy",
+      command: "npm install --global --prefix '/opt/it'\\''s' t3@0.1.19" }],
+    [{}, { how: "copy", command: "npx t3@0.1.19" }]];
+  for (const [fields, expected] of scenarios) {
+    await scenario(`Another kind of server is updated its own way: ${expected.how}.`, answers, async ({ ask, calls }) => {
+      assert.deepEqual(await ask("server-release"), { version: "0.1.19", resumes: false, ...expected });
+      if (expected.how !== "desktop") return;
+      await ask("server-update", { version: "0.1.19" });
+      assert.deepEqual(calls.slice(-2), [["server.updateServer", { targetVersion: "0.1.19" }], ["server.commitDesktopUpdate", { requestId: "token" }]]);
+    }, { permissions: ["environment:maintain"], descriptor: { ...descriptor, capabilities: { ...environment.capabilities, npmReleaseLookup: true, ...fields } } });
+  }
+}
