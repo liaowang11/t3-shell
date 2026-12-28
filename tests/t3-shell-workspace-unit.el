@@ -464,6 +464,11 @@
     (t3-shell--set-input "Keep me")
     (should (string-search "/srv/alpha" (cadr (should-error (t3-shell-send-input) :type 'user-error))))
     (should (equal "Keep me" (t3-shell--input)))
+    ;; Nor may a queued prompt start.
+    (dolist (action '("start" "resume"))
+      (should (string-search "/srv/alpha" (cadr (should-error (t3-shell-queue-action action "r2") :type 'user-error)))))
+    (t3-shell-queue-action "cancel" "r2")
+    (should (equal "cancel-queued-prompt" (caar sent)))
     ;; Saving a queued prompt's edit starts no turn.
     (let ((t3-shell-compose--editing t) saved)
       (cl-letf (((symbol-function 't3-shell-compose-save-edit) (lambda () (setq saved t))))
