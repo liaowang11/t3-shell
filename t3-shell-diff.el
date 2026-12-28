@@ -211,6 +211,7 @@ so several comments can go to the agent as one message."
   "TAB" #'diff-hunk-next
   "<backtab>" #'diff-hunk-prev
   "M-g f" #'t3-shell-diff-goto-file
+  "C-c ." #'t3-shell-actions
   "<remap> <diff-goto-source>" #'t3-shell-diff-goto-source
   "<remap> <diff-apply-hunk>" #'t3-shell-diff-refuse
   "<remap> <diff-apply-buffer>" #'t3-shell-diff-refuse

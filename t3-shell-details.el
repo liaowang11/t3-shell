@@ -225,6 +225,7 @@
 
 (defvar-keymap t3-shell-details-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "q" #'kill-current-buffer
   "RET" #'t3-shell-details-open-child
   "s" #'t3-shell-details-stop-agent

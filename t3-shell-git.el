@@ -266,6 +266,7 @@ FAILURE is its error, if any; COMMITTED says it committed the marked files."
 
 (defvar-keymap t3-shell-git-mode-map
   :parent special-mode-map
+  "C-c ." #'t3-shell-actions
   "m" #'t3-shell-git-mark "u" #'t3-shell-git-unmark "U" #'t3-shell-git-unmark-all
   "t" #'t3-shell-git-toggle-marks "d" #'t3-shell-git-diff "RET" #'t3-shell-git-diff
   "a" #'t3-shell-git-action "b" #'t3-shell-git-open-pr
