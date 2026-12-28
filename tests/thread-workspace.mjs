@@ -156,6 +156,26 @@ await scenario("A branch that a worktree holds takes the thread there.", { field
     assert.deepEqual(updates(), [update({ branch: "in-tree", worktreePath: TREE, expectedBranch: "main" })]);
   });
 
+// T3 records the branch of a worktree too when it sees the change, often before this request does.
+for (const [what, act, branch] of [["switch", (helper) => pick(helper, "topic", { checkout: TREE }), "topic"],
+  ["new branch", (helper) => helper.request("thread-create-ref", { threadId: "a", checkout: TREE, refName: "fresh" }), "fresh"]]) {
+  for (const recorded of [branch, "someone-else"]) {
+    const rpc = ({ tag, payload }, _send, reply, fail, world) => {
+      if (tag !== "orchestration.dispatchCommand") return false;
+      world.commands.push(payload);
+      if (payload.expectedBranch === recorded) reply({ sequence: 9 });
+      else fail({ _tag: "OrchestrationV2DispatchCommandError", commandId: payload.commandId, commandType: payload.type, message: "no" });
+      return true;
+    };
+    await scenario(`A ${what} whose thread T3 has put on ${recorded === branch ? "that branch already is done" : "another branch says so"}.`,
+      { fields: { branch: "main", worktreePath: TREE }, git: { refs, heads: { [ROOT]: "main", [TREE]: "main" } }, rpc }, async ({ helper }) => {
+        const { result, error } = await act(helper);
+        if (recorded === branch) assert.deepEqual(result, { refName: branch, worktreePath: TREE }, error);
+        else assert.match(error, /T3 rejected the thread change/);
+      });
+  }
+}
+
 const inTree = { branch: "in-tree", worktreePath: TREE };
 // T3 lists the branch of every checkout with its folder, the thread's own too.
 for (const [where, cwd, worktreePath] of [["the project folder", ROOT, null], ["its worktree", TREE, TREE]]) {
