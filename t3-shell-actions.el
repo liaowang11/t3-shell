@@ -18,6 +18,7 @@
 (autoload 't3-shell-pull-requests "t3-shell-forge" nil t)
 (autoload 't3-shell-issues "t3-shell-forge" nil t)
 (autoload 't3-shell-pull-request-choices "t3-shell-pull-request")
+(autoload 't3-shell-thread-pull-requests "t3-shell-pull-request" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
@@ -251,7 +252,7 @@ Commands at point are offered in the shell and on a view page."
     ("Project and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
-     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
+     t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-thread-pull-requests t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
     ("Copy and link" t3-shell-links-menu t3-shell-links-copy t3-shell-links-copy-message t3-shell-copy-block
      t3-shell-export-plan)
@@ -382,7 +383,8 @@ identifies the targets.
              ("Open terminal in checkout" t3-shell-terminal)
              ("Preview in system browser" t3-shell-browser)))
    (when (and s (t3-shell-session-thread-id s))
-     '(("Watch the agent's browser tab" t3-shell-browser-watch)))
+     '(("Watch the agent's browser tab" t3-shell-browser-watch)
+       ("Pull requests of this thread: read, link, watch or unlink" t3-shell-thread-pull-requests)))
    (when (and s (t3-shell-session-thread-id s) (t3-shell--context-workspace s))
      '(("Git status and actions" t3-shell-git)))
    (when-let* ((limit (and s (t3-shell-limit--state s))) ((plist-get limit :schedule)))

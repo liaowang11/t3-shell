@@ -380,3 +380,62 @@ rename to new.ts
         (should (equal "ann,new," initial))
         ;; Nothing changed, so nothing is sent.
         (should-not (assoc "pr-set-labels" t3-pull-unit--requests))))))
+
+(defmacro t3-pull-unit--with-thread (links row &rest body)
+  "Run BODY in the shell of a thread with LINKS and ROW's other properties."
+  (declare (indent 2))
+  `(let* ((env (t3-shell-env--make :url "https://h.invalid" :name "Host" :id "one" :state 'connected
+                                   :capabilities '((threadPullRequestWatch . t))))
+          (session (t3-shell-make-session env "thread"))
+          (row (append ,row `((id . "thread") (projectId . "p") (pullRequests ,@,links)))) requests)
+     (with-temp-buffer
+       (setq-local t3-shell--session session major-mode 't3-shell-mode)
+       (setf (t3-shell-session-buffer session) (current-buffer))
+       (cl-letf (((symbol-function 't3-shell-session-row) (lambda (_) row))
+                 ((symbol-function 't3-shell-request)
+                  (lambda (_ method params &optional callback &rest _) (push (cons method params) requests) (when callback (funcall callback nil nil)))))
+         ,@body))))
+
+(ert-deftest t3-pull-request-thread-links-are-listed-watched-and-unlinked ()
+  (let ((open '((host . "h") (repository . "o/r") (number . 7) (url . "https://h/7") (source . "manual") (snapshot (title . "First") (state . "open"))))
+        (watched '((host . "h") (repository . "o/r") (number . 8) (url . "https://h/8") (watch (startedAt . "x")) (snapshot (title . "Second") (state . "open"))))
+        (gone '((host . "h") (repository . "o/r") (number . 9) (url . "https://h/9") (source . "stack-dismissed"))))
+    (t3-pull-unit--with-thread (list open watched gone) nil
+      (cl-flet ((act (&rest answers)
+                  (let (asked)
+                    (cl-letf (((symbol-function 'completing-read)
+                               (lambda (_ table &rest _) (push (all-completions "" table) asked) (pop answers))))
+                      (call-interactively #'t3-shell-thread-pull-requests))
+                    (nreverse asked))))
+        (should (equal '(("#7: First · Open" "#8: Second · Open · Watched" "Link another pull request")
+                         ("Read it here" "Open it in the browser" "Watch it for changes" "Unlink it from this thread"))
+                       (act "#7: First · Open" "Watch it for changes")))
+        (should (equal '("thread-pr-watch" (threadId . "thread") (host . "h") (repository . "o/r") (number . 7) (watching . t)) (car requests)))
+        (should (member "Stop watching it" (nth 1 (act "#8: Second · Open · Watched" "Stop watching it"))))
+        (should (equal :false (alist-get 'watching (cdar requests))))
+        (act "#7: First · Open" "Unlink it from this thread")
+        (should (equal '("thread-pr-unlink" (threadId . "thread") (host . "h") (repository . "o/r") (number . 7)) (car requests)))
+        (cl-letf (((symbol-function 'read-string) (lambda (&rest _) " #12 "))) (act "Link another pull request"))
+        (should (equal '("thread-pr-link" (threadId . "thread") (reference . "#12")) (car requests)))))))
+
+(ert-deftest t3-pull-request-watching-needs-a-server-and-a-thread-that-can ()
+  (let ((links '(((host . "h") (repository . "o/r") (number . 7) (url . "https://h/7") (snapshot (title . "First") (state . "open"))))) offered)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_ table &rest _) (setq offered (all-completions "" table)) (if (member "Read it here" offered) "" (car offered)))))
+      (dolist (row '(((shelf . "settled")) ((archivedAt . "2026-12-01T00:00:00Z")) ((lineage (relationshipToParent . "subagent")))))
+        (t3-pull-unit--with-thread links row
+          (ignore-error user-error (t3-shell-thread-pull-requests))
+          (should (member "Unlink it from this thread" offered))
+          (should-not (member "Watch it for changes" offered))))
+      (t3-pull-unit--with-thread links nil
+        (setf (t3-shell-env-capabilities env) nil)
+        (ignore-error user-error (t3-shell-thread-pull-requests))
+        (should-not (member "Watch it for changes" offered))))))
+
+(ert-deftest t3-pull-request-unlinked-one-does-not-come-back-from-its-branch ()
+  (let ((branch '((repository . "O/r") (number . 9) (title . "Mine") (url . "https://h/9") (state . "open")))
+        (dismissed '((host . "h") (repository . "o/r") (number . 9) (url . "https://h/9") (source . "stack-dismissed"))))
+    (cl-letf (((symbol-function 't3-shell-session-thread) (lambda (_) `((pullRequests ,dismissed) (branchPullRequest . ,branch)))))
+      (t3-pull-unit--with-thread nil nil (should-not (t3-shell--pull-request session))))
+    (cl-letf (((symbol-function 't3-shell-session-thread) (lambda (_) `((branchPullRequest . ,branch)))))
+      (t3-pull-unit--with-thread nil nil (should (equal 9 (alist-get 'number (t3-shell--pull-request session))))))))

@@ -2,6 +2,7 @@
 // Emacs offers only what the server would accept.
 import { allowedPullRequestMergeMethods, allowedPullRequestUpdateMethods, canPerformPullRequestAction } from "@t3tools/client-runtime/pull-request-actions";
 import { canEditPullRequestChangeRequest, canEditPullRequestComment, canResolvePullRequestThread } from "@t3tools/client-runtime/pull-request-editing";
+import { pullRequestLinkProject, resolveLinkPullRequestInput } from "@t3tools/client-runtime/pull-request-link-input";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
   PullRequestAction, PullRequestActionInput, PullRequestCommentUpdateInput, PULL_REQUEST_CHANGE_BATCH_LIMIT, PullRequestFilterOptionsInput, PullRequestOperationError, type PullRequestActivity, type PullRequestConversationThread, type PullRequestDetail,
@@ -119,6 +120,13 @@ async function readDiff(access: PullRequestAccess, ref: PullRequestRef) {
 export function pullRequestLink(url: string) {
   const link = sourceControlClients.parseChangeRequestUrl(url)?.link;
   return link ? { host: link.host, repository: link.repository, number: link.number, url, source: "manual" as const } : null;
+}
+
+/** The pull request REFERENCE names, a URL or a number of the repository IDENTITY; or why it names none. */
+export function resolvePullRequestLink(reference: string, identity: Parameters<typeof pullRequestLinkProject>[0]) {
+  const resolved = resolveLinkPullRequestInput({ reference, project: pullRequestLinkProject(identity), hasProject: () => true });
+  if (resolved === null) return { error: "Give the URL or number of a pull request." };
+  return "error" in resolved ? resolved : { link: { ...resolved.link, source: "manual" as const } };
 }
 
 const FINDING_LIMIT = 20;

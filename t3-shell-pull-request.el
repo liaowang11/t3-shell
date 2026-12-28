@@ -506,6 +506,65 @@ It quotes them; read it before you send it."
   (interactive nil t3-shell-forge-mode t3-shell-forge-detail-mode t3-shell-pull-diff-mode)
   (t3-shell-pull-request--work "conflicts"))
 
+;;;; Those of a thread
+
+(defun t3-shell-pull-request--thread-links (session)
+  "The pull requests SESSION's thread is linked to, as T3 lists them."
+  (seq-remove (lambda (link) (equal "stack-dismissed" (alist-get 'source link)))
+              (or (alist-get 'pullRequests (t3-shell-session-thread session))
+                  (alist-get 'pullRequests (t3-shell-session-row session)))))
+
+(defun t3-shell-pull-request--watchable-p (session link)
+  "Non-nil when T3 can start watching LINK for SESSION's thread."
+  (let ((thread (append (t3-shell-session-thread session) (t3-shell-session-row session))))
+    (and (t3-shell-truthy (alist-get 'threadPullRequestWatch (t3-shell-env-capabilities (t3-shell-session-env session))))
+         (equal "open" (or (t3-shell-get link 'snapshot 'state) "open"))
+         (not (t3-shell-string (alist-get 'archivedAt thread)))
+         (not (equal "settled" (t3-shell-session-shelf session)))
+         (not (equal "subagent" (t3-shell-get thread 'lineage 'relationshipToParent))))))
+
+(defun t3-shell-pull-request--change-link (session method params done)
+  "Call METHOD with PARAMS on SESSION's thread, then say DONE."
+  (t3-shell-session-call session method params
+                         (lambda (_ failure) (message "T3: %s" (or failure done)))))
+
+(defun t3-shell-pull-request--link (session)
+  "Read a pull request and link it to SESSION's thread."
+  (let* ((branch (alist-get 'branchPullRequest (t3-shell-session-thread session)))
+         (default (and (null (t3-shell-pull-request--thread-links session)) (t3-shell-string (alist-get 'url branch))))
+         (reference (string-trim (read-string (format-prompt "Link the pull request (URL or number)" default) nil nil default))))
+    (when (string-empty-p reference) (user-error "No pull request given"))
+    (t3-shell-pull-request--change-link session "thread-pr-link" `((reference . ,reference)) "Pull request linked")))
+
+;;;###autoload
+(defun t3-shell-thread-pull-requests ()
+  "Choose a pull request of this thread to read, watch or unlink, or link one.
+While a pull request is watched, T3 wakes the agent when its checks finish,
+someone comments or it conflicts with its base branch."
+  (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
+  (let* ((session (t3-shell-current-session)) (links (progn (t3-shell--require-thread-id session)
+                                                            (t3-shell-pull-request--thread-links session)))
+         (places (seq-uniq (mapcar (lambda (link) (alist-get 'repository link)) links)))
+         (choices (mapcar (lambda (link)
+                            ;; Numbers repeat across repositories.
+                            (cons (concat (when (cdr places) (concat (alist-get 'repository link) " ")) (t3-shell-pull-request-label link)) link))
+                          links))
+         (choice (and links (t3-shell-read-choice "Pull request: " (append (mapcar #'car choices) '("Link another pull request")))))
+         (link (cdr (assoc choice choices))))
+    (if (null link) (t3-shell-pull-request--link session)
+      (let* ((key (mapcar (lambda (name) (assq name link)) '(host repository number)))
+             (watch (lambda (on done) (t3-shell-pull-request--change-link session "thread-pr-watch" `(,@key (watching . ,on)) done)))
+             (actions
+              `(("Read it here" . ,(lambda () (t3-shell-forge-open-pull-request (t3-shell-session-env session)
+                                                                              (t3-shell-session-project-id session) link)))
+                ("Open it in the browser" . ,(lambda () (browse-url (alist-get 'url link))))
+                ,@(cond ((alist-get 'watch link) `(("Stop watching it" . ,(lambda () (funcall watch :false "No longer watched")))))
+                        ((t3-shell-pull-request--watchable-p session link)
+                         `(("Watch it for changes" . ,(lambda () (funcall watch t "Watched: the agent is told what changes"))))))
+                ("Unlink it from this thread"
+                 . ,(lambda () (t3-shell-pull-request--change-link session "thread-pr-unlink" key "Pull request unlinked"))))))
+        (funcall (cdr (assoc (t3-shell-read-choice (concat choice ": ") actions) actions)))))))
+
 ;;;; Actions
 
 (defun t3-shell-pull-request-choices ()

@@ -1153,16 +1153,20 @@ modelled: a stack's top is approximated by its newest link."
 
 (defun t3-shell--pull-request (session)
   "The pull request SESSION's thread shows.
-That is its current link, else its branch's pull request."
-  (let ((thread (t3-shell-session-thread session)))
-    (or (t3-shell-current-pull-request (or (alist-get 'pullRequests thread)
-                                           (alist-get 'pullRequests (t3-shell-session-row session))))
+That is its current link, else its branch's pull request, unless it was
+unlinked: T3 keeps such a link and marks it as dismissed."
+  (let* ((thread (t3-shell-session-thread session))
+         (links (or (alist-get 'pullRequests thread) (alist-get 'pullRequests (t3-shell-session-row session))))
+         (name (lambda (pr) (list (alist-get 'number pr) (downcase (or (alist-get 'repository pr) ""))))))
+    (or (t3-shell-current-pull-request links)
         (let ((branch (alist-get 'branchPullRequest thread)))
-          (and (alist-get 'number branch) (t3-shell-string (alist-get 'url branch)) branch)))))
+          (and (alist-get 'number branch) (t3-shell-string (alist-get 'url branch))
+               (not (member (funcall name branch) (mapcar name links)))
+               branch)))))
 
 (defun t3-shell-pull-request-label (pr)
   "Stock's thread-panel row for PR: \"#N: TITLE\" and its state.
-The state is Open, Draft, Merged or Closed."
+The state is Open, Draft, Merged or Closed; one that is watched says so."
   (let* ((snapshot (alist-get 'snapshot pr))
          (title (t3-shell-string (string-trim (or (alist-get 'title snapshot) (alist-get 'title pr) ""))))
          (state (or (alist-get 'state snapshot) (alist-get 'state pr))))
@@ -1171,7 +1175,8 @@ The state is Open, Draft, Merged or Closed."
             (if (stringp state)
                 (concat " · " (if (and (equal state "open") (t3-shell-truthy (or (alist-get 'isDraft snapshot) (alist-get 'isDraft pr))))
                                   "Draft" (capitalize state)))
-              ""))))
+              "")
+            (if (alist-get 'watch pr) " · Watched" ""))))
 
 (defun t3-shell-open-pull-request ()
   "Open the pull request this thread is linked to in the browser."

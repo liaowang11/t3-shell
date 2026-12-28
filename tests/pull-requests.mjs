@@ -1,7 +1,7 @@
 // Reading, reviewing and changing a pull request through the built helper, against an
 // in-process stand-in for a T3 server.
 import assert from "node:assert/strict";
-import { environment, project, startHelper, startServer, TOKEN } from "./fixture-server.mjs";
+import { environment, project, startHelper, startServer, THREAD_ID, TOKEN } from "./fixture-server.mjs";
 
 const NOW = "2026-12-08T00:00:00.000Z";
 const descriptor = { ...environment, capabilities: { ...environment.capabilities, pullRequests: true, threadPullRequestWatch: true } };
@@ -268,4 +268,33 @@ async ({ ok, refused, calls }) => {
     await ok("pr-set-labels", { ...ref, add: ["docs"], remove: ["bug"] });
     assert.deepEqual(calls.map(([, { labels, applied }]) => [labels, applied]), [[["docs"], true], [["bug"], false]]);
   });
+}
+
+{
+  const sent = [];
+  const answers = { "orchestration.dispatchCommand": ({ commandId, ...command }) => { sent.push(command); return { sequence: sent.length }; } };
+  const threadId = THREAD_ID, key = { host: "github.com", repository: "example/fixture", number: 12 };
+  await scenario("A thread's links: by URL or number, watched and taken away.", answers, async ({ ok, refused, connected }) => {
+    assert.equal(connected.capabilities.threadPullRequestWatch, true);
+    await ok("thread-pr-link", { threadId, reference: " https://gitlab.com/group/sub/app/-/merge_requests/3 " });
+    assert.deepEqual(sent.at(-1), { type: "thread.pull-request.link", threadId, host: "gitlab.com", repository: "group/sub/app", number: 3,
+      url: "https://gitlab.com/group/sub/app/-/merge_requests/3", source: "manual" });
+    // This project has no known repository, so a number names nothing.
+    assert.match(await refused("thread-pr-link", { threadId, reference: "#12" }), /full pull request URL/);
+    assert.match(await refused("thread-pr-link", { threadId, reference: "the other one" }), /URL or number/);
+    await ok("thread-pr-watch", { threadId, ...key, watching: true });
+    assert.deepEqual(sent.at(-1), { type: "thread.pull-request.watch", threadId, ...key, watching: true });
+    await ok("thread-pr-unlink", { threadId, ...key });
+    assert.deepEqual(sent.at(-1), { type: "thread.pull-request.unlink", threadId, ...key });
+    assert.equal(sent.length, 3);
+  });
+  project.repositoryIdentity = { canonicalKey: "github.com/example/fixture", provider: "github", displayName: "example/fixture",
+    locator: { source: "git-remote", remoteName: "origin", remoteUrl: "https://github.com/example/fixture.git" }, webUrl: "https://github.com/example/fixture" };
+  await scenario("A number is one of the thread's project; a server without watching refuses it.", answers, async ({ ok, refused, connected }) => {
+    await ok("thread-pr-link", { threadId, reference: "#12" });
+    assert.deepEqual(sent.at(-1), { type: "thread.pull-request.link", threadId, ...key, url: "https://github.com/example/fixture/pull/12", source: "manual" });
+    assert.equal(connected.capabilities.threadPullRequestWatch, false);
+    assert.match(await refused("thread-pr-watch", { threadId, ...key, watching: true }), /cannot watch/);
+  }, { descriptor: environment });
+  project.repositoryIdentity = null;
 }

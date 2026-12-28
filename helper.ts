@@ -1,6 +1,6 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
-import { isPullRequestMethod, pullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
+import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
@@ -99,7 +99,7 @@ import {
   PullRequestListInput,
   PullRequestRef,
  
-  PullRequestCommentInput,
+  PullRequestCommentInput, ThreadPullRequestKey,
   IssueListInput,
   IssueRef,
   IssueCommentsPageInput,
@@ -436,6 +436,7 @@ interface Session {
   freshContext?: boolean;
   threadAutoSettleOptOut?: boolean;
   pullRequests?: boolean;
+  threadPullRequestWatch?: boolean;
   issues?: boolean;
   scheduling?: { once: boolean; modes: boolean; gate: boolean };
   threadGroups?: boolean;
@@ -543,7 +544,7 @@ function subscriptionError(error: unknown, fallback: string): HelperError {
 function serverSupport(session: Session) {
   return { serverVersion: session.serverVersion, missingMethods: [...missingMethods(session.serverVersion ?? "")],
     capabilities: { freshContext: session.freshContext, threadGroups: session.threadGroups,
-      serverBrowser: session.serverBrowser } };
+      serverBrowser: session.serverBrowser, threadPullRequestWatch: session.threadPullRequestWatch } };
 }
 
 function closeSession(session: Session, reason: string, code?: string): void {
@@ -840,6 +841,7 @@ async function prepareSocket(session: Session): Promise<string> {
   session.shellOlderSettled = descriptor.capabilities.shellOlderSettled === true;
   session.serverBrowser = descriptor.capabilities.serverBrowser === true;
   session.pullRequests = descriptor.capabilities.pullRequests === true;
+  session.threadPullRequestWatch = descriptor.capabilities.threadPullRequestWatch === true;
   session.issues = descriptor.capabilities.issues === true;
   session.scheduling = { once: descriptor.capabilities.oneTimeSchedules === true,
     modes: descriptor.capabilities.scheduledTaskThreadModes === true,
@@ -3409,6 +3411,23 @@ async function handle(method: unknown, params: Params) {
         await runRpc(session, session.client[WS_METHODS.issuesSetState](input), "Issue change not acknowledged. Refresh before trying again.");
       }
       return null;
+    }
+    case "thread-pr-link":
+    case "thread-pr-unlink":
+    case "thread-pr-watch": {
+      const session = attached();
+      const target = { commandId: CommandId.make(randomUUID()), threadId: ThreadId.make(stringParam(params, "threadId")) };
+      if (method === "thread-pr-link") {
+        const projectId = session.details.get(target.threadId)?.projection?.thread.projectId ?? session.rows.get(target.threadId)?.row.projectId;
+        const resolved = resolvePullRequestLink(stringParam(params, "reference"),
+          projectId == null ? null : session.projects.get(projectId)?.repositoryIdentity);
+        if ("error" in resolved) throw new HelperError(resolved.error);
+        return dispatch(session, { ...target, type: "thread.pull-request.link", ...resolved.link });
+      }
+      const key = Schema.decodeUnknownSync(ThreadPullRequestKey)(params);
+      if (method === "thread-pr-unlink") return dispatch(session, { ...target, type: "thread.pull-request.unlink", ...key });
+      if (!session.threadPullRequestWatch) throw new HelperError("This T3 server cannot watch pull requests.");
+      return dispatch(session, { ...target, type: "thread.pull-request.watch", ...key, watching: params.watching === true });
     }
     case "pr-list":
     case "pr-detail":
