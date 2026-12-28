@@ -44,3 +44,16 @@
         (should (equal "pn-project" (t3-shell-session-project-id session))))
       (dolist (method '("connect" "projects" "threads" "launch-options"))
         (should (= 1 (cl-count method methods :test #'equal)))))))
+
+;; In another test, something may have loaded grep.el before.
+(ert-deftest t3-shell-cold-search-in-a-checkout-here ()
+  (require 't3-shell-files)
+  (let ((directory (file-name-as-directory (make-temp-file "t3-cold-search" t))) asked)
+    (write-region "hello\n" nil (expand-file-name "a.txt" directory) nil 'silent)
+    (unwind-protect
+        (cl-letf (((symbol-function 't3-shell-files--checkout) #'ignore)
+                  ((symbol-function 't3-shell-files--directory) (lambda (_) directory))
+                  ((symbol-function 'read-from-minibuffer) (lambda (&rest _) (setq asked t) "nowhere")))
+          (should (string-search "No matches" (cadr (should-error (t3-shell-search-files nil) :type 'user-error))))
+          (should asked))
+      (delete-directory directory t))))

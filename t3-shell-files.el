@@ -144,6 +144,8 @@ visits the matches."
   (let ((checkout (t3-shell-files--checkout)))
     (if-let* ((directory (t3-shell-files--directory checkout)))
         (t3-shell-files--in-project directory
+          ;; `project-find-regexp' reads with the history of this file, but does not load it first.
+          (require 'grep)
           (let (current-prefix-arg) (call-interactively #'project-find-regexp)))
       (t3-shell-files--ready checkout)
       (let* ((symbol (thing-at-point 'symbol t))
