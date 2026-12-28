@@ -439,6 +439,8 @@ Actions wait in `actions' as (PARAMS CALLBACK); `status' may be replaced."
         (t3-shell-git-action)
         (should (equal "git-init" (car sent)))
         (should (equal "r1" (alist-get 'revision (cadr sent))))
+        ;; No commit yet: nil would reach the helper as an object, not as nothing.
+        (should-not (assq 'expectedHead (cadr sent)))
         (setq status (t3-shell-review-test--status "r2" nil))
         (funcall (nth 2 sent) nil nil)
         (should (string-search "Git repository created" (buffer-string)))
