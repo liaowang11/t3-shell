@@ -10,7 +10,7 @@ import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { field, type PullRequestAccess, pullRequestFailure } from "./pull-requests.ts";
 
-export type IssueAccess = Omit<PullRequestAccess, "fetch">;
+export type IssueAccess = Omit<PullRequestAccess, "fetch" | "folder">;
 
 /** What Emacs shows of an issue; THREADS are those that T3 says it is linked to. */
 export async function issuePage({ client, run }: IssueAccess, detail: IssueDetail, listsThreads: boolean) {

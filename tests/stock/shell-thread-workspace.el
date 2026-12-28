@@ -123,7 +123,7 @@
                     (t3-shell-test-type shell "workspace: into the void")
                     (t3-shell-test-wait "the missing folder" (lambda () (string-search "Workspace folder missing" (t3-ws-notices shell))) 60)
                     (t3-shell-test-wait "the failed turn" (lambda () (eq 'failed (t3-shell-test-status shell))) 30)))
-            (found (lambda () (t3-shell-test-wait "the notice to go" (lambda () (not (string-search "Workspace folder missing" (t3-ws-notices shell)))) 30)))
+            (found (lambda () (t3-shell-test-wait "the notice to go" (lambda () (not (string-match-p "\\(?:Workspace folder missing\\|Looking for the workspace folder\\)" (t3-ws-notices shell)))) 30)))
             (gone (funcall folder)))
        (funcall lose)
        (t3-lc-snap "04-missing-folder" :path (t3-shell-test-web-path shell))

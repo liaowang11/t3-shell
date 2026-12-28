@@ -946,8 +946,17 @@ SAVING is the queued edit being saved, if any.  Never retry the send."
 
 (defun t3-shell-compose-settle (buffer composition failure &optional saving)
   "Finish a send or queued edit SAVING from BUFFER.  Recover on FAILURE.
-Only release COMPOSITION's files after delivery or a separate recovery."
-  (t3-shell-sending-end composition failure)
+Only release COMPOSITION's files after delivery or a separate recovery.
+A composition is settled once; what T3 already shows has not failed."
+  (unless (plist-get composition :settled)
+    (plist-put composition :settled t)
+    (let ((failure (t3-shell-sending-verdict composition failure)))
+      (t3-shell-sending-end composition failure)
+      (t3-shell-compose--settle buffer composition failure saving))))
+
+(defun t3-shell-compose--settle (buffer composition failure saving)
+  "Do the work of `t3-shell-compose-settle' with its arguments.
+These are BUFFER, COMPOSITION, FAILURE and SAVING."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))

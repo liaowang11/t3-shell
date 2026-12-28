@@ -52,12 +52,17 @@
 (defvar t3-shell-git--session)
 (defvar t3-shell-details--session)
 (defvar t3-shell-diff--context)
+(defvar t3-shell-browser-watch--state)
+(declare-function t3-shell-browser-watch--state-session "t3-shell-browser-watch" (state) t)
 
 (defun t3-shell-actions--view-session ()
-  "The session of the thread this Git, details or diff view is about, or nil.
+  "The session of the thread this view of one is about, or nil.
 Its shell must be open: that is where the thread's commands run."
   (when-let* ((session (cond ((derived-mode-p 't3-shell-git-mode) t3-shell-git--session)
                              ((derived-mode-p 't3-shell-details-mode) t3-shell-details--session)
+                             ((derived-mode-p 't3-shell-browser-watch-mode)
+                              (and t3-shell-browser-watch--state
+                                   (t3-shell-browser-watch--state-session t3-shell-browser-watch--state)))
                              ((derived-mode-p 't3-shell-diff-mode) (plist-get t3-shell-diff--context :session)))))
     (if (t3-shell-session-live-p session) session
       (let ((reopened (t3-shell-find-session (t3-shell-session-env session) (t3-shell-session-thread-id session))))
@@ -212,7 +217,8 @@ Commands at point are offered in the shell and on a view page."
          (if (t3-shell-string (alist-get 'archivedAt thread))
              '(("Unarchive this thread" t3-shell-unarchive t3-shell-undo))
            (t3-shell-actions--organize-choices s))
-         (when (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
+         (when (and (member (alist-get 'state (alist-get 'handoff (t3-shell-session-row s))) '(nil "failed"))
+                    (t3-shell-env-has-p (t3-shell-session-env s) "threadHandoff.options"))
            '(("Move this thread to another machine" t3-shell-move-thread)))
          '(("Delete this thread" t3-shell-delete))
          (when (and row (equal (alist-get 'sourceThreadId row) (t3-shell-session-thread-id s))
@@ -436,14 +442,18 @@ identifies the targets.
                    (t3-shell-workspace-folder-choices s)))
    (when (and s (t3-shell-truthy (alist-get 'cancellable (t3-shell-workspace-setup s))))
      '(("Cancel setting up this thread's worktree" t3-shell-cancel-setup)))
-   (when-let* ((change (and s (t3-shell-workspace-branch-change s))))
+   (when-let* ((change (and s (t3-shell-workspace-branch-change s)))
+               ((not (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread s))))))
      `((,(format "Restore this thread's branch: %s" (car change)) t3-shell-restore-branch)))
-   (when (and s (t3-shell-agent-resumable-run s))
-     '(("Resume the stopped turn" t3-shell-resume-turn)))
-   (when (and s (t3-shell-agent-goal-can-p s 'canResume))
-     '(("Resume the agent's goal" t3-shell-goal-resume)))
-   (when (and s (t3-shell-agent-goal-can-p s 'canClear))
-     '(("Clear the agent's goal" t3-shell-goal-clear)))
+   ;; The last element names what is acted on: a choice made for one goal or turn
+   ;; does not go to the next.
+   (when-let* ((run (and s (t3-shell-agent-resumable-run s))))
+     `(("Resume the stopped turn" t3-shell-resume-turn nil nil ,run)))
+   (when-let* ((goal (and s (t3-shell-agent-goal s))) (objective (alist-get 'objective goal)))
+     (append (when (t3-shell-agent-goal-can-p s 'canResume)
+               `(("Resume the agent's goal" t3-shell-goal-resume nil nil ,objective)))
+             (when (t3-shell-agent-goal-can-p s 'canClear)
+               `(("Clear the agent's goal" t3-shell-goal-clear nil nil ,objective)))))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's project" t3-shell-set-destination)))
    (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))

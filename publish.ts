@@ -6,7 +6,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { type PullRequestAccess, pullRequestFailure } from "./pull-requests.ts";
 
-type Access = Omit<PullRequestAccess, "fetch">;
+type Access = Omit<PullRequestAccess, "fetch" | "folder">;
 
 /** The hosts that can take the repository in CWD, with the account's name there. */
 export async function publishHosts({ client, run, error }: Access, cwd: string, offered: OfferedSourceControlProviders | undefined) {

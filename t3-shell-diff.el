@@ -167,6 +167,12 @@ SIDE is `new' for the changed file or `old' for the one before."
           ((t3-shell-find-session (t3-shell-session-env session) (t3-shell-session-thread-id session)))
           (t (user-error "Reopen the thread of these changes first")))))
 
+(defun t3-shell-diff--checkout-path (path)
+  "PATH as the checkout names it; Git names it from its repository's root."
+  (if-let* ((folder (t3-shell-string (plist-get t3-shell-diff--context :folder))))
+      (file-relative-name (concat "/" path) (concat "/" folder))
+    path))
+
 (defun t3-shell-diff-goto-source (&optional event)
   "Open the file of the change at point, or at mouse EVENT, at that line.
 The line is the changed file's; a removed line opens where it was.
@@ -175,9 +181,7 @@ argument offers the same choices."
   (interactive (list last-nonmenu-event) t3-shell-diff-mode)
   (when (mouse-event-p event) (mouse-set-point event))
   (let* ((path (t3-shell-diff--path)) (line (nth 2 (t3-shell-diff--line (point))))
-         ;; Git names files from the repository's root, links from the checkout.
-         (folder (t3-shell-string (plist-get t3-shell-diff--context :folder)))
-         (path (if folder (file-relative-name (concat "/" path) (concat "/" folder)) path))
+         (path (t3-shell-diff--checkout-path path))
          (session (t3-shell-diff--session)) (source (plist-get t3-shell-diff--context :source)))
     (t3-shell--follow-source-link
      ;; File links are URLs: escape what a path may hold and a URL may not.
@@ -206,7 +210,7 @@ they had before."
                 (_ (push after new) (cl-incf before) (cl-incf after)))))
           (forward-line 1))))
     (let ((lines (or new old (user-error "Move to a changed line"))))
-      (cons (format "@%s:L%d%s%s" path (apply #'min lines)
+      (cons (format "@%s:L%d%s%s" (t3-shell-diff--checkout-path path) (apply #'min lines)
                     (if (cdr lines) (format "-L%d" (apply #'max lines)) "")
                     (if new "" " (removed)"))
             (string-trim-right (buffer-substring-no-properties beg end) "\n+")))))
@@ -344,9 +348,9 @@ The file that was asked for stays."
 NAME names a new buffer.  SESSION owns the comments made in it, and SOURCE is
 the thread whose files it changes.  READ is called with a function that
 takes the diff text, a header, an error message, the checkout's folder in
-its repository and the paths of its test files.  When CALLBACK is given, call
-it with the buffer and an error message instead of showing the buffer.  Start
-at PATH's changes, if given.
+its repository, the paths of its test files and what to keep as :result.  When
+CALLBACK is given, call it with the buffer and an error message instead of
+showing the buffer.  Start at PATH's changes, if given.
 MORE is added to `t3-shell-diff--context'."
   (let ((buffer (or (seq-find (lambda (b) (equal key (plist-get (buffer-local-value 't3-shell-diff--context b) :key)))
                               (buffer-list))
@@ -385,7 +389,7 @@ MORE is added to `t3-shell-diff--context'."
     (setq mode-line-process " Loading…")
     (force-mode-line-update)
     (funcall (plist-get t3-shell-diff--context :read)
-             (lambda (text header failure &optional folder tests)
+             (lambda (text header failure &optional folder tests result)
                (when (and (buffer-live-p buffer)
                           (= generation (plist-get (buffer-local-value 't3-shell-diff--context buffer) :generation)))
                  (with-current-buffer buffer
@@ -396,6 +400,7 @@ MORE is added to `t3-shell-diff--context'."
                      (setf (plist-get t3-shell-diff--context :folder) folder
                            (plist-get t3-shell-diff--context :tests) tests
                            (plist-get t3-shell-diff--context :whitespace-hidden) whitespace-hidden)
+                     (when result (setf (plist-get t3-shell-diff--context :result) result))
                      (t3-shell-diff--show text header))
                    (when done (funcall done failure))))))))
 
