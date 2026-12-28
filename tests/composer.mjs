@@ -1,6 +1,9 @@
 // What a prompt can name with `@` and `#`, and what travels with it.
 import assert from "node:assert/strict";
-import { ENVIRONMENT_ID, TOKEN, environment, project, serverConfig, startHelper, startServer, thread } from "./fixture-server.mjs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { ENVIRONMENT_ID, TOKEN, environment, project, serverConfig, startHelper, startServer, thread, threadProjection } from "./fixture-server.mjs";
 
 const provider = { instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true, installed: true, version: "1.0.0", status: "ready",
   auth: { status: "authenticated" }, checkedAt: "2026-12-08T00:00:00.000Z", slashCommands: [], skills: [],
@@ -119,3 +122,46 @@ await connected({
   assert.ok(!JSON.stringify(helper.events).includes(KEY));
   console.log("A secret is stored by T3 and leaves its file's name.");
 });
+
+{
+  const AT = "2026-12-08T01:00:00.000Z";
+  const base = threadProjection("a", 0);
+  const item = { ...threadProjection("a", 1).turnItems[0], id: "ask", type: "user_input_request", requestId: "q", status: "waiting",
+    questions: [{ id: "where", header: "Where", question: "Where?", options: [] }] };
+  const commands = [];
+  const uploads = [];
+  const directory = mkdtempSync(path.join(tmpdir(), "t3-answer-"));
+  writeFileSync(path.join(directory, "map.txt"), "here");
+  await connected({
+    rpc(frame, send, reply) {
+      if (frame.tag === "orchestration.dispatchCommand") { commands.push(frame.payload); reply({ sequence: 1 }); return true; }
+      if (frame.tag === "attachments.createUploadUrl") {
+        reply({ attachmentId: "up1", relativeUrl: "/api/attachments/upload/up1", expiresAt: Date.now() + 60_000 });
+        return true;
+      }
+      if (frame.tag !== "orchestration.subscribeThread") return false;
+      send({ kind: "snapshot", snapshotSequence: 1, projection: { ...base, turnItems: [item],
+        visibleTurnItems: [{ position: 0, visibility: "local", sourceThreadId: "a", sourceItemId: "ask", item }],
+        runtimeRequests: [{ id: "q", nodeId: "n1", providerTurnId: null, nativeRequestRef: null, kind: "user_input", status: "pending",
+          responseCapability: { type: "message" }, createdAt: AT, resolvedAt: null }] } }, { kind: "synchronized" });
+      return true;
+    },
+    http(req, res) {
+      if (req.method !== "POST" || !req.url.includes("attachments")) return false;
+      uploads.push(req.url);
+      req.resume().on("end", () => res.writeHead(200, { "Content-Type": "application/json" })
+        .end("{}"));
+      return true;
+    },
+  }, async ({ ask }) => {
+    await ask("open", { threadId: "a", keep: true });
+    const record = { version: 1, kind: "thread", contextId: "thread-b", label: "Other", environmentId: ENVIRONMENT_ID, threadId: "b", title: "Other" };
+    await ask("answer-questions", { threadId: "a", requestId: "q", answers: { where: "As in [Other](t3-context://v1/thread/thread-b)" },
+      threadReferences: [record], files: { where: [{ path: path.join(directory, "map.txt"), mimeType: "text/plain" }] } });
+    const [{ answers, attachmentsByQuestionId }] = commands;
+    assert.match(answers.where, /^As in \[Other\]\(t3-thread:/, "an answer carries a thread's link");
+    assert.deepEqual(attachmentsByQuestionId.where.map(({ name }) => name), ["map.txt"]);
+    assert.equal(uploads.length, 1);
+    console.log("An answer carries its files, and links to the threads it names.");
+  }).finally(() => rmSync(directory, { recursive: true, force: true }));
+}

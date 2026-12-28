@@ -787,6 +787,19 @@ ARG is as in `yank'.  From the transcript it goes to the end of the prompt."
       (unless (seq-some (lambda (other) (equal (plist-get other :temp-dir) dir)) remaining)
         (ignore-errors (delete-directory dir))))))
 
+(defun t3-shell-compose-file-names (files)
+  "The names of staged FILES, for a sentence."
+  (mapconcat (lambda (file) (file-name-nondirectory (plist-get file :path))) files ", "))
+
+(defun t3-shell-compose-unstage (buffer files)
+  "Forget FILES staged in BUFFER, once they were delivered."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq t3-shell-compose--files (seq-difference t3-shell-compose--files files #'eq))
+      (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))
+      (t3-shell-rerender)
+      (force-mode-line-update))))
+
 (defun t3-shell-compose--staged-choices (files)
   "Build unique (LABEL . FILE) choices for staged FILES."
   (let ((counts (make-hash-table :test #'equal)))

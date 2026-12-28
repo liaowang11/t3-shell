@@ -62,6 +62,7 @@
 (autoload 't3-shell-links-copy-thread-link "t3-shell-links" nil t)
 (autoload 't3-shell-links-yank "t3-shell-links" nil t)
 (autoload 't3-shell-links-adopt-yank "t3-shell-links")
+(autoload 't3-shell-links--references-params "t3-shell-links")
 (autoload 't3-shell-links-quote "t3-shell-links" nil t)
 (autoload 't3-shell-links-reply "t3-shell-links" nil t)
 (autoload 't3-shell-links-bookmark-jump "t3-shell-links")
@@ -1445,8 +1446,8 @@ prompt, this saves the edit."
     (unless builtin (t3-shell-requests-check-moved session))
     ;; Saving the edit of a queued prompt starts no turn.
     (unless (or builtin t3-shell-compose--editing) (t3-shell-workspace-check-folder session))
-    (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing) (not (string-blank-p raw))
-                           (null t3-shell-compose--files) (t3-shell-session-thread-id session)
+    (when-let* ((item (and (not mode) (not builtin) (not t3-shell-compose--editing)
+                           (or t3-shell-compose--files (not (string-blank-p raw))) (t3-shell-session-thread-id session)
                            (t3-shell--pending-question session)))
                 ((t3-shell-ui-question-closed-p (car (alist-get 'questions item)))))
       (user-error "The question above takes only its options: press the number of one; your text was not sent"))
@@ -1484,14 +1485,16 @@ prompt, this saves the edit."
         (unless (string-blank-p text) (ring-insert t3-shell--input-ring (string-trim-right (plist-get composition :string))))
         (t3-shell--emit "input-submitted" session (list :text text))
         (cond
-         ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session)
-               (not (string-blank-p text)) (null (plist-get composition :files)))
-          ;; Stock's composer: typed text is your own answer to the pending question.
+         ((and (t3-shell-session-thread-id session) (not mode) (t3-shell--pending-question session))
+          ;; Stock's composer: typed text is your own answer to the pending question,
+          ;; and the attachments go with it.
           (let* ((item (t3-shell--pending-question session))
                  (question (car (alist-get 'questions item))))
             (t3-shell-session-call session "answer-questions"
                                    `((requestId . ,(alist-get 'requestId item))
-                                     (answers . ((,(intern (alist-get 'id question)) . ,text))))
+                                     (answers . ((,(intern (alist-get 'id question)) . ,text)))
+                                     ,@(t3-shell--answer-files question (plist-get composition :files))
+                                     ,@(t3-shell-links--references-params composition))
                                    (lambda (_r failure)
                                      (if failure (message "T3: %s" failure)
                                        (t3-shell--emit "question-response" session))
@@ -1767,11 +1770,29 @@ Return the window that shows it."
             (mapcar (lambda (row) (alist-get 'item row))
                     (alist-get 'visibleTurnItems (t3-shell-session-projection t3-shell--session)))))
 
-(defun t3-shell--send-answers (request-id answers)
-  (let ((session t3-shell--session))
-    (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers))
+(defun t3-shell--answer-files (question files)
+  "Params that send FILES with the answer to QUESTION."
+  (when-let* ((sent (alist-get 'files (t3-shell-compose-params (list :files files)))))
+    `((files . ((,(intern (alist-get 'id question)) . ,sent))))))
+
+(defun t3-shell--answer-files-question (questions files)
+  "The one of QUESTIONS that FILES go with: the one at point, or ask."
+  (when files
+    (or (and (null (cdr questions)) (car questions))
+        (let ((id (get-text-property (point) 't3-shell-question)))
+          (seq-find (lambda (question) (equal id (alist-get 'id question))) questions))
+        (let ((choices (mapcar (lambda (question) (cons (alist-get 'question question) question)) questions)))
+          (cdr (assoc (completing-read (format "%s goes with the answer to: " (t3-shell-compose-file-names files)) choices nil t)
+                      choices))))))
+
+(defun t3-shell--send-answers (request-id answers &optional files question)
+  "Send ANSWERS to REQUEST-ID, and the staged FILES with the one to QUESTION."
+  (let ((session t3-shell--session) (buffer (current-buffer)))
+    (t3-shell-session-call session "answer-questions" `((requestId . ,request-id) (answers . ,answers)
+                                                        ,@(and files (t3-shell--answer-files question files)))
                            (lambda (_result failure)
                              (if failure (message "T3: %s" failure)
+                               (when files (t3-shell-compose-unstage buffer files))
                                (setf (t3-shell-session-picks session)
                                      (assoc-delete-all request-id (copy-sequence (t3-shell-session-picks session))))
                                (t3-shell--emit "question-response" session)
@@ -1784,7 +1805,8 @@ Return the window that shows it."
          (option (nth (1- n) (alist-get 'options question))))
     (unless option (user-error "No option %d" n))
     (t3-shell--send-answers request-id
-                            `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option)))))))
+                            `((,(intern (alist-get 'id question)) . ,(or (alist-get 'value option) (alist-get 'label option))))
+                            t3-shell-compose--files question)))
 
 (defun t3-shell-pick-answer (request-id question-id n)
   "Choose option N of QUESTION-ID on the card of REQUEST-ID, to send later.
@@ -1886,8 +1908,11 @@ an answer you choose: a stray RET must not give it."
 
 (defun t3-shell-answer (request-id)
   "Send the answers to REQUEST-ID's questions.
-Read those not chosen on its card in the minibuffer."
+Read those not chosen on its card in the minibuffer.  Staged attachments go
+with the answer to the question at point."
   (let* ((questions (alist-get 'questions (t3-shell--question-item request-id)))
+         (files t3-shell-compose--files)
+         (target (t3-shell--answer-files-question questions files))
          (picks (cdr (assoc request-id (t3-shell-session-picks t3-shell--session))))
          (answers
           (seq-remove (lambda (answer) (eq 'skip (cdr answer)))
@@ -1895,7 +1920,9 @@ Read those not chosen on its card in the minibuffer."
                                 (cons (intern (alist-get 'id question))
                                       (t3-shell--read-question question (cdr (assoc (alist-get 'id question) picks)))))
                               questions))))
-    (t3-shell--send-answers request-id answers)))
+    (when (and target (not (assq (intern (alist-get 'id target)) answers)))
+      (push (cons (intern (alist-get 'id target)) "") answers))
+    (t3-shell--send-answers request-id answers files target)))
 
 (defvar t3-shell--html-render-dirs nil
   "Temporary directories created for downloaded html_render pages.")

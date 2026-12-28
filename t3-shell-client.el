@@ -1312,7 +1312,8 @@ the bytes at 64 KiB/s for each attached file, and 30 s for each open thread a
 connect replays.  A shorter wait reports a timeout for work that then runs."
   (+ t3-shell-request-timeout
      (cl-loop for file across (let ((files (and (listp params) (alist-get 'files params))))
-                                (if (vectorp files) files []))
+                                ;; Answers name theirs per question.
+                                (if (consp files) (apply #'vconcat (mapcar #'cdr files)) (or files [])))
               for path = (alist-get 'path file)
               for size = (and path (condition-case nil
                                        (file-attribute-size (file-attributes (file-truename path)))

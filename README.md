@@ -524,8 +524,9 @@ shells and inserts one at point. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
 request on its page. `C-c ?` lists the keys. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
-feedback, or declines and sends a new message. A file is not a text answer
-or feedback.
+feedback, or declines and sends a new message. Files you attach go with your
+answer; with several questions on the card, with the one at point. A file is
+not feedback.
 
 The compose page draws your Markdown as you type it, quoted replies included:
 bold, italics, code, links, headings, lists and quotes look as they do in the

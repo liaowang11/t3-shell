@@ -1,7 +1,7 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
-import { mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
+import { answerText, mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
 import { pastedSecret, pastedSecretName, pastedSecretReference } from "./pasted-secret.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
@@ -5637,6 +5637,8 @@ async function handle(method: unknown, params: Params) {
       const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
       if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
       const answers = new Map<string, string | string[]>();
+      const typed = Object.values(params.answers ?? {}).filter((answer) => typeof answer === "string").join("\n");
+      const references = await submittedThreadContext(session, typed, params.threadReferences);
       const filesByQuestionId = new Map<string, readonly unknown[]>();
       const input = params.answers;
       const files = params.files;
@@ -5648,7 +5650,7 @@ async function handle(method: unknown, params: Params) {
         if (typeof answer !== "string" && !(Array.isArray(answer) && answer.every((value) => typeof value === "string"))) {
           throw new HelperError("Each T3 question requires an answer.");
         }
-        answers.set(question.id, answer);
+        answers.set(question.id, typeof answer === "string" ? answerText(answer, references) : answer);
         const entries = files && typeof files === "object" && Object.hasOwn(files, question.id)
           ? (files as Params)[question.id] : undefined;
         if (Array.isArray(entries) && entries.length) filesByQuestionId.set(question.id, entries);

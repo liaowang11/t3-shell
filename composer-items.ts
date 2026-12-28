@@ -14,10 +14,11 @@ import {
 } from "@t3tools/contracts";
 import { composerPullRequestsFromLinks, filterComposerPullRequestMatches, withLinkedComposerPullRequestsFirst } from "@t3tools/shared/composerPullRequestMatches";
 import {
-  environmentContextRecord, formatComposerContextReference, threadContextRecord, toKindScopedComposerContextId,
+  environmentContextRecord, formatComposerContextReference, projectComposerContextForProvider, replaceComposerContextReferences, threadContextRecord, toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import { matchesPullRequestQuery } from "@t3tools/shared/pullRequestComposerTrigger";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import type * as Effect from "effect/Effect";
 import type { Client } from "./helper.ts";
 
@@ -186,3 +187,14 @@ const pullRequestItem = ({ number, title, url, headBranch, baseBranch, state, is
   kind: "pull-request", label: `#${number} ${lineOf(title)}`, detail: isDraft && state === "open" ? "draft" : state,
   ...withRecord(pullRequestComposerContext({ number, title, url, headBranch, baseBranch, state, isDraft }, toKindScopedComposerContextId("review-comment", `pr-reference:${url}`))),
 });
+
+/** TEXT as the answer to a question, which carries no records: a thread as its link, the rest spelled out. */
+export function answerText(text: string, records: readonly ComposerContextRecord[]) {
+  const byId = new Map(records.map((record) => [record.contextId as string, record]));
+  return replaceComposerContextReferences(text, (reference) => {
+    const record = byId.get(reference.contextId);
+    if (record?.kind !== reference.kind) return reference.source;
+    return record.kind === "thread" && "threadId" in record ? formatThreadLink(record, reference.label)
+      : projectComposerContextForProvider({ text: reference.source, records: [record] });
+  });
+}

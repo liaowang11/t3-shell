@@ -1285,9 +1285,10 @@ Add them to KEYMAP and ACTIONS, for as many as there are OPTIONS, up to 9."
                                    (funcall choose n)))))
      box)))
 
-(defun t3-shell-ui-question-block (item pending &optional owner picks)
+(defun t3-shell-ui-question-block (item pending &optional owner picks files)
   "Question form for ITEM.  PENDING is its runtime request; OWNER labels it.
-PICKS maps the ids of its questions to the labels chosen so far."
+PICKS maps the ids of its questions to the labels chosen so far, and FILES are
+the names of the staged attachments."
   (let ((questions (append (alist-get 'questions item) nil))
         (request-id (alist-get 'requestId item)))
     (if (not pending)
@@ -1311,7 +1312,13 @@ PICKS maps the ids of its questions to the labels chosen so far."
                          (single "Type your answer at the prompt.")
                          (options "Press numbers to choose, then answer.")))
              (box (t3-shell-ui--box "? Question" (append (when owner (list (concat "Answer goes to: " owner)))
-                                                         lines buttons
+                                                         lines
+                                                         (and files
+                                                              (list (concat (propertize "◈ " 'face 't3-shell-dim) (string-join files "  ")
+                                                                            (propertize (if (cdr questions) "  goes with the question at point"
+                                                                                          "  goes with your answer")
+                                                                                        'face 't3-shell-dim))))
+                                                         buttons
                                                          (and hint (list (propertize hint 'face 't3-shell-dim))))))
              (map (make-sparse-keymap))
              (actions `((accept . ,(lambda () (t3-shell-answer request-id)))
@@ -2218,7 +2225,8 @@ only for the newest turn while it runs), :final (non-nil for the newest turn),
                             (t3-shell-ui-approval-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner))
                            ("user_input_request"
                             (t3-shell-ui-question-block item (t3-shell-ui--pending-request projection (alist-get 'requestId item)) owner
-                                                        (cdr (assoc (alist-get 'requestId item) (plist-get context :picks)))))
+                                                        (cdr (assoc (alist-get 'requestId item) (plist-get context :picks)))
+                                                        (plist-get context :staged)))
                            ("error" (t3-shell-ui--error-block item))
                            ("checkpoint" (t3-shell-ui--checkpoint-block item))
                            ("run_interrupt_request" (t3-shell-ui--stop-request item projection))
@@ -2330,7 +2338,8 @@ PAGES and SENT are the projection's html pages and sent messages by source."
           ("system_notice" (push (t3-shell-ui--mcp-signed-in-p item) details))
           ("run_interrupt_request" (push (t3-shell-ui--stoppable-run (plist-get context :projection)) details)))
         (when (member (alist-get 'type item) '("approval_request" "user_input_request"))
-          (push (cons (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+          (push (list (t3-shell-ui--pending-request (plist-get context :projection) (alist-get 'requestId item))
+                      (plist-get context :staged)
                       (cdr (assoc (alist-get 'requestId item) (plist-get context :picks))))
                 requests))))
     (list rows
@@ -2401,6 +2410,8 @@ reuse their blocks."
          (t3-shell-ui--checkout (t3-shell-ui--session-checkout session))
          (context (list :projection projection :session session :owner owner :pages pages :sent sent
                         :picks (and session (t3-shell-session-picks session))
+                        :staged (mapcar (lambda (file) (file-name-nondirectory (plist-get file :path)))
+                                        (bound-and-true-p t3-shell-compose--files))
                         :runs-by-id runs-by-id :items-by-run items-by-run :latest-run latest-run
                         :worked (t3-shell-ui--worked-runs rows pages sent) :timed timed
                         :previous previous-markdown))

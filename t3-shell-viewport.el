@@ -1149,8 +1149,8 @@ See `t3-shell-markdown-preview-mode'."
              (not (and (t3-shell--slash-input-p)
                        (let ((text (t3-shell--input)))
                          (or (t3-shell-compose-builtin-at-submit text session) (t3-shell-compose-side-question text))))))
-    ;; Match `t3-shell-send-input': files cannot be a text answer or feedback.
-    (if-let* (((not t3-shell-compose--files)) (item (t3-shell--pending-question session)))
+    ;; Match `t3-shell-send-input': files cannot be feedback.
+    (if-let* ((item (t3-shell--pending-question session)))
         (if (t3-shell-ui-question-closed-p (car (alist-get 'questions item))) "options only" "answer")
       (when-let* ((approvals (t3-shell--pending-approvals session)))
         (cond ((and (not t3-shell-compose--files)
