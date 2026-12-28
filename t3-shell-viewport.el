@@ -1250,20 +1250,20 @@ While the agent works, name what each submit key does: steer or queue."
               :point (or (plist-get t3-shell-viewport--compose-snapshot :point) 1))
         t3-shell-compose--files nil))
 
+(defun t3-shell-viewport--park-text (text &optional files)
+  "Keep TEXT and FILES for the next compose page if no draft is parked."
+  (unless t3-shell-viewport--compose-snapshot
+    (setq t3-shell-viewport--compose-snapshot (list :string text :files files :point (1+ (length text))))))
+
 (defun t3-shell-viewport-take-back (viewport composition)
-  "Make COMPOSITION, sent from VIEWPORT and refused, its draft again.
+  "Restore the refused COMPOSITION in VIEWPORT.
 Return nil when VIEWPORT is gone or already has another draft."
   (when (buffer-live-p viewport)
     (with-current-buffer viewport
       (let ((string (plist-get composition :string)) (files (plist-get composition :files)))
         (cond
-         ;; Refused at once: the page still shows it, and `t3-shell-viewport-compose-send' keeps it.
-         ((eq viewport t3-shell-compose-origin) (setq t3-shell-compose-origin 'refused))
-         ((derived-mode-p 't3-shell-viewport-view-mode)
-          (unless t3-shell-viewport--compose-snapshot
-            (setq t3-shell-viewport--compose-snapshot
-                  (list :string string :files files :point (1+ (length string))))))
-         ((and (= (point-min) (point-max)) (null t3-shell-compose--files))
+         ((derived-mode-p 't3-shell-viewport-view-mode) (t3-shell-viewport--park-text string files))
+         ((and (zerop (buffer-size)) (null t3-shell-compose--files))
           (insert string)
           (setq t3-shell-compose--files files)
           (force-mode-line-update)
@@ -1377,7 +1377,8 @@ prompt.  When the send is refused later, take STRING out of SHELL and signal."
   (with-current-buffer shell
     (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
       (user-error "Start the thread first"))
-    (let ((aside (t3-shell-viewport--take-shell-draft shell)))
+    (let ((aside (t3-shell-viewport--take-shell-draft shell))
+          (t3-shell-compose--dispatch (list shell)))
       (unwind-protect
           (progn
             (t3-shell--set-input string)
@@ -1532,14 +1533,6 @@ The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
 (defvar t3-shell-viewport--follow-up-history nil
   "Minibuffer history while reading a follow-up: this thread's prompts.")
 
-(defun t3-shell-viewport--park-text (text)
-  "Keep TEXT as the compose draft, after any draft already parked."
-  (let ((old (plist-get t3-shell-viewport--compose-snapshot :string)))
-    (setq t3-shell-viewport--compose-snapshot
-          (list :string (if (t3-shell-string old) (concat old "\n\n" text) text)
-                :files (plist-get t3-shell-viewport--compose-snapshot :files)
-                :point (1+ (+ (length text) (if (t3-shell-string old) (+ 2 (length old)) 0)))))))
-
 (defun t3-shell-viewport--follow-up-target (shell)
   "Return SHELL's follow-up action, thread ID and targeted request IDs."
   (with-current-buffer shell
@@ -1566,7 +1559,7 @@ The unsent draft is kept, as with \\[t3-shell-viewport-compose-previous-input]."
 It goes through the shell like the compose page's submit key: while the
 agent works it steers or queues as the busy-key profile says, and with a
 pending question or approval it answers it.  The thread's draft stays as it
-is; a send that is refused adds TEXT to the compose draft."
+is.  A refusal restores TEXT to an empty draft or saves it separately."
   (interactive nil t3-shell-viewport-view-mode)
   (t3-shell-viewport--ensure-view)
   (let* ((shell (t3-shell-viewport--live-shell))
@@ -1578,25 +1571,20 @@ is; a send that is refused adds TEXT to the compose draft."
         (setq text (read-string (t3-shell-viewport--follow-up-prompt (car target)) nil
                                 't3-shell-viewport--follow-up-history))))
     (when (string-blank-p text) (user-error "Type a follow-up first"))
-    (condition-case err
-        (progn
-          (t3-shell-viewport--ensure-view)
-          (unless (and (eq shell (t3-shell-viewport--live-shell))
-                       (equal target (t3-shell-viewport--follow-up-target shell)))
-            (user-error "The follow-up action or destination changed while you were typing"))
-          ;; A refusal belongs here, even while the shell prompt is set aside.
-          (let ((t3-shell-compose-origin viewport))
-            (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue"))
-            (when (eq t3-shell-compose-origin 'refused)
-              (t3-shell-viewport--park-text text))))
-      (quit (with-current-buffer viewport (t3-shell-viewport--park-text text))
-            (signal (car err) (cdr err)))
-      (error
-       (when (buffer-live-p viewport)
-         (with-current-buffer viewport
-           (t3-shell-viewport--park-text text)
-           (force-mode-line-update)))
-       (user-error "%s; the follow-up is kept on the compose page" (error-message-string err))))))
+    (let* ((draft (list :string text :origin viewport :thread (cadr target)))
+           (recover (lambda () (t3-shell-compose-recover shell draft))))
+      (condition-case err
+          (progn
+            (t3-shell-viewport--ensure-view)
+            (unless (and (eq shell (t3-shell-viewport--live-shell))
+                         (equal target (t3-shell-viewport--follow-up-target shell)))
+              (user-error "The follow-up action or destination changed while you were typing"))
+            (let ((t3-shell-compose-origin viewport))
+              (t3-shell-viewport--dispatch shell text nil (and (eq (car target) 'queue) "queue"))
+              (when (eq t3-shell-compose-origin 'refused) (funcall recover))))
+        (quit (funcall recover) (signal (car err) (cdr err)))
+        (error (user-error "%s; %s" (error-message-string err)
+                           (or (funcall recover) "the follow-up is kept on the compose page")))))))
 
 ;;;; Shell commands, run from the viewport
 

@@ -38,7 +38,7 @@ Prompts saved when their shell died have a limit of their own, this many too.")
 
 (defun t3-shell-stash-entries ()
   "Stashed prompts, newest first: plists (:id :created :string :files :thread).
-THREAD is the id of the thread whose shell died with the prompt unsent."
+THREAD identifies a draft saved on close or after a failed send."
   (let ((file (t3-shell-stash--index-file)))
     (when (file-readable-p file)
       (with-temp-buffer
@@ -112,7 +112,7 @@ Those are mentions and references."
 (defun t3-shell-stash-save-composition (composition)
   "Save COMPOSITION (:string :files :thread) to the stash.
 The prompt stays as it is.  Past `t3-shell-stash-max-entries' the
-oldest entry of the same kind, stashed or saved when its shell died,
+oldest entry of the same kind, stashed by hand or saved for a thread,
 makes room.  Returns the entries count."
   (let ((string (or (plist-get composition :string) ""))
         (files (plist-get composition :files)))

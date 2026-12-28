@@ -3,6 +3,7 @@
 (require 'ert)
 (require 't3-shell)
 (require 't3-shell-viewport)
+(require 't3-shell-stash)
 
 (defvar t3-viewport-unit--requests nil "Helper requests made during a test: (METHOD . PARAMS), oldest first.")
 
@@ -29,6 +30,7 @@
     `(let* ((env (t3-shell-env--make :url "viewport-unit" :state 'connected))
             (,session (t3-shell-make-session env "t1"))
             (t3-viewport-unit--requests nil)
+            (t3-shell-stash-directory (make-temp-file "t3-viewport-stash-" t))
             (,shell nil))
        (cl-letf (((symbol-function 't3-shell-request)
                   (lambda (_env method params &optional callback _timeout)
@@ -38,7 +40,8 @@
          (setq ,shell (t3-shell--session-buffer ,session))
          (unwind-protect (progn ,@body)
            (when-let* ((viewport (t3-shell-viewport-buffer ,shell t))) (kill-buffer viewport))
-           (kill-buffer ,shell))))))
+           (kill-buffer ,shell)
+           (delete-directory t3-shell-stash-directory t))))))
 
 (defun t3-viewport-unit--shows (buffer text)
   (with-current-buffer buffer (save-excursion (goto-char (point-min)) (search-forward text nil t))))
@@ -952,14 +955,17 @@
           (should (equal "" (with-current-buffer shell (t3-shell--input))))
           (t3-shell-viewport-reply)
           (should (equal "MY DRAFT" (buffer-string)))
-          ;; Something else is being written there: it goes where it was sent from, the shell.
+          ;; Another draft owns the page: the shell would merge the two on a toggle.
           (setq reply nil)
           (t3-shell-viewport-compose-submit)
           (t3-shell-viewport-reply)
           (insert "next")
           (funcall reply nil "Overloaded")
           (should (equal "next" (buffer-string)))
-          (should (equal "MY DRAFT" (with-current-buffer shell (t3-shell--input)))))))))
+          (should (equal "" (with-current-buffer shell (t3-shell--input))))
+          (should (equal '("MY DRAFT") (mapcar (lambda (entry) (plist-get entry :string)) (t3-shell-stash-entries))))
+          (t3-shell-viewport-toggle)
+          (should (equal "next" (t3-shell--input))))))))
 
 (ert-deftest t3-shell-viewport-send-through-a-narrowed-shell ()
   (t3-viewport-unit--with-shell (session shell '(((id . "u") (type . "user_message") (text . "old"))
@@ -1403,9 +1409,13 @@
             (unless immediate (funcall reply nil "Refused"))
             (should (equal "unrelated" (with-current-buffer shell (t3-shell--input))))
             (should (equal files (buffer-local-value 't3-shell-compose--files shell)))
-            (should (equal "keep me" (plist-get t3-shell-viewport--compose-snapshot :string)))
-            (should-not (plist-get t3-shell-viewport--compose-snapshot :files)))
-          (setq t3-shell-viewport--compose-snapshot nil))
+            (should-not t3-shell-viewport--compose-snapshot)
+            (let ((entry (car (t3-shell-stash-entries))))
+              (should (equal "keep me" (plist-get entry :string)))
+              (should-not (plist-get entry :files)))
+            (t3-shell-viewport-reply)
+            (should (equal "unrelated" (buffer-string)))
+            (should (equal files t3-shell-compose--files))))
         (with-current-buffer shell (t3-shell--set-input "") (setq t3-shell-compose--files nil))))))
 
 (ert-deftest t3-shell-viewport-follow-up-never-discards-a-draft ()
@@ -1443,7 +1453,8 @@
         (cl-letf (((symbol-function 't3-shell-send-input) (lambda (&rest _) (user-error "Refused"))))
           (t3-viewport-unit--reading "keep me too"
             (should-error (call-interactively #'t3-shell-viewport-follow-up) :type 'user-error)))
-        (should (equal '("shell draft" nil "keep me too") (t3-viewport-unit--drafts shell)))
+        (should (equal '("shell draft" nil nil) (t3-viewport-unit--drafts shell)))
+        (should (equal "keep me too" (plist-get (car (t3-shell-stash-entries)) :string)))
         ;; An edit of a queued prompt is no draft: refuse before reading.
         (with-current-buffer shell (setq t3-shell-compose--editing (list :run-id "q")))
         (t3-viewport-unit--reading "unused"

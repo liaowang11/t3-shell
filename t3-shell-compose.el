@@ -32,14 +32,17 @@
 (declare-function t3-shell--input "t3-shell")
 (declare-function t3-shell--set-input "t3-shell")
 (declare-function t3-shell--in-input-p "t3-shell")
+(declare-function t3-shell--context-viewport-draft-p "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
 (declare-function t3-shell--require-shell "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell--shell-read "t3-shell")
+(declare-function t3-shell--selected-viewport "t3-shell")
 (declare-function t3-shell-viewport--give-draft "t3-shell-viewport")
 (declare-function t3-shell-set-model "t3-shell")
 (declare-function t3-shell-new "t3-shell")
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
+(declare-function t3-shell-stash-entries "t3-shell-stash")
 (autoload 't3-shell-stash-entry-for-thread "t3-shell-stash")
 (declare-function t3-shell-ui-strip-bootstrap "t3-shell-ui")
 (defvar t3-shell--session)
@@ -760,18 +763,23 @@ A negative N moves to later prompts and, past the newest, back to the draft."
   "The viewport whose compose page the shell is sending from, or nil.
 It is `refused' once T3 Shell could not even start that send.")
 
+(defvar t3-shell-compose--dispatch nil
+  "Unique (SHELL) token while a viewport borrows the shell prompt for a send.
+An older callback arriving inside that send must not refuse it instead.")
+
 (declare-function t3-shell-viewport-take-back "t3-shell-viewport" (viewport composition))
 (declare-function t3-shell-viewport-park-files "t3-shell-viewport" ())
 
 (defun t3-shell-compose-take ()
   "Empty the prompt and return what it held.
-The value is a plist (:text :string :mentions :files :origin :buffer-temp-dir)."
+The plist keeps the text, files, mentions and origin for delivery and recovery."
   (let* ((string (t3-shell-prompt-text))
          (composition (list :text (string-trim-right (substring-no-properties string))
                             :string string
                             :mentions (t3-shell-compose-mentions)
                             :files t3-shell-compose--files
-                            :origin t3-shell-compose-origin
+                            :origin t3-shell-compose-origin :dispatch t3-shell-compose--dispatch
+                            :thread (and t3-shell--session (t3-shell-session-thread-id t3-shell--session))
                             :buffer-temp-dir t3-shell-compose--temp-dir)))
     (setq t3-shell-compose--files nil t3-shell-compose--stashed nil)
     (cl-incf t3-shell-compose--sending)
@@ -807,17 +815,24 @@ The additions come from `t3-shell-compose-params-functions'."
         (unless (t3-shell-compose--retained-dir-p dir)
           (ignore-errors (delete-directory dir t)))))))
 
-(defun t3-shell-compose--stash-or-retain (buffer composition saved)
-  "Stash BUFFER's COMPOSITION and say SAVED.
-Failing that, retain it, including its files, for an explicit retry."
+(defun t3-shell-compose--stash-or-retain (buffer composition saved &optional offer)
+  "Stash BUFFER's COMPOSITION and say SAVED.  Return the recovery notice.
+With OFFER, make this entry the default when restoring from BUFFER.
+If writing fails, retain the prompt and its files for an explicit retry."
   (condition-case err
       (progn (require 't3-shell-stash)
-             (t3-shell-stash-save-composition composition)
-             (message "T3: %s" saved))
+             (t3-shell-stash-save-composition composition))
     (error
      (push (cons buffer composition) t3-shell-compose--unsaved)
-     (message "T3: stash failed (%s); draft retained in Emacs, use M-x t3-shell-retry-unsent-stash"
-              (error-message-string err)))))
+     (setq offer nil
+           saved (format "stash failed (%s); draft retained in Emacs, use M-x t3-shell-retry-unsent-stash"
+                         (error-message-string err)))))
+  (when (and offer (buffer-live-p buffer))
+    (with-current-buffer buffer
+      (setq t3-shell-compose--stashed (plist-get (car (t3-shell-stash-entries)) :id))
+      (t3-shell-rerender)))
+  (message "T3: %s" saved)
+  saved)
 
 ;;;###autoload
 (defun t3-shell-retry-unsent-stash ()
@@ -847,37 +862,58 @@ After a write error, the recovery entries live in this Emacs session."
                               (mapconcat (lambda (file) (file-name-nondirectory (plist-get file :path))) gone ", "))
                ""))))
 
-(defun t3-shell-compose-settle (buffer composition failure)
-  "After a send from BUFFER, restore or stash COMPOSITION on FAILURE."
-  (let ((files (plist-get composition :files))
-        (dead-dir (plist-get composition :buffer-temp-dir)))
-    (if (buffer-live-p buffer)
-        (with-current-buffer buffer
-          (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))
-          (if failure
-              (cond
-               ((when-let* ((viewport (plist-get composition :origin)))
-                  (t3-shell-viewport-take-back viewport composition)))
-               ((and (string-empty-p (t3-shell--input)) (null t3-shell-compose--files))
-                (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
-                  (save-excursion
-                    (save-restriction
-                      (widen)
-                      (goto-char (point-max))
-                      (insert (plist-get composition :string))))
-                  (unless reading (goto-char (point-max))))
-                (setq t3-shell-compose--files (append files t3-shell-compose--files))
-                (t3-shell-rerender))
-               (t
-                (t3-shell-compose--stash-or-retain buffer composition
-                                                   "send failed; saved the unsent prompt to stash")
-                (dolist (file files)
-                  (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
-            (dolist (file files) (t3-shell-compose--cleanup-temp-file file t3-shell-compose--files))))
-      (when failure
-        (t3-shell-compose--stash-or-retain buffer composition "send failed; saved the unsent prompt to stash"))
-      (dolist (file files) (t3-shell-compose--cleanup-temp-file file))
-      (t3-shell-compose--release-dead-temp-dir dead-dir))))
+(defun t3-shell-compose--restore (composition saving)
+  "Restore COMPOSITION only if both editors are free.  Return non-nil if so.
+SAVING is the queued edit whose own save failed, not a new edit."
+  (cond
+   ;; A synchronous refusal leaves the original compose text in place.  A
+   ;; minibuffer follow-up is recovered after the borrowed prompt is back.
+   ((and (eq (current-buffer) (car t3-shell-compose--dispatch))
+         (eq t3-shell-compose--dispatch (plist-get composition :dispatch))
+         (buffer-live-p (plist-get composition :origin)))
+    (setq t3-shell-compose-origin 'refused))
+   ((or (eq (current-buffer) (car t3-shell-compose--dispatch))
+        t3-shell-compose--opening-edit (and t3-shell-compose--editing (not (eq t3-shell-compose--editing saving)))
+        t3-shell-compose--history t3-shell-compose--files (not (string-empty-p (t3-shell--input)))
+        (t3-shell--context-viewport-draft-p (current-buffer))) nil)
+   ;; Follow an editor switch.  Otherwise restore where the draft came from.
+   ((and (not saving) (not (eq (window-buffer (selected-window)) (current-buffer)))
+         (when-let* ((viewport (or (t3-shell--selected-viewport) (plist-get composition :origin))))
+           (t3-shell-viewport-take-back viewport composition))))
+   (t
+    (let ((inhibit-read-only t) (reading (< (point) t3-shell--input-start)))
+      (save-excursion
+        (save-restriction
+          (widen)
+          (goto-char (point-max))
+          (insert (plist-get composition :string))))
+      (unless reading (goto-char (point-max))))
+    (setq t3-shell-compose--files (plist-get composition :files))
+    (t3-shell-rerender)
+    t)))
+
+(defun t3-shell-compose-recover (buffer composition &optional saving)
+  "Restore BUFFER's failed COMPOSITION, or return a separate recovery notice.
+SAVING is the queued edit being saved, if any.  Never retry the send."
+  (unless (and (buffer-live-p buffer)
+               (with-current-buffer buffer (t3-shell-compose--restore composition saving)))
+    (t3-shell-compose--stash-or-retain
+     buffer composition
+     (substitute-command-keys "unsent prompt saved separately; \\<t3-shell-mode-map>\\[t3-shell-stash] in an empty draft restores it")
+     t)))
+
+(defun t3-shell-compose-settle (buffer composition failure &optional saving)
+  "Finish a send or queued edit SAVING from BUFFER.  Recover on FAILURE.
+Only release COMPOSITION's files after delivery or a separate recovery."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq t3-shell-compose--sending (max 0 (1- t3-shell-compose--sending)))))
+  (when (or (not failure) (t3-shell-compose-recover buffer composition saving))
+    (dolist (file (plist-get composition :files))
+      (t3-shell-compose--cleanup-temp-file file (and (buffer-live-p buffer)
+                                                    (buffer-local-value 't3-shell-compose--files buffer)))))
+  (unless (buffer-live-p buffer)
+    (t3-shell-compose--release-dead-temp-dir (plist-get composition :buffer-temp-dir))))
 
 ;;;; Drafts whose composer dies
 
@@ -1067,7 +1103,7 @@ Otherwise drop a fresh session armed by /clear and keep the current one."
                     editing (append t3-shell-compose--files (plist-get composition :files)))
                    (or (plist-get editing :stash-files) (not (string-blank-p (plist-get editing :stash)))))
           (message "T3: %s; previous draft saved to stash" failure))
-        (t3-shell-compose-settle buffer composition failure))
+        (t3-shell-compose-settle buffer composition failure editing))
        (t
         (t3-shell-compose-settle buffer composition nil)
         (message "Saved the queued prompt")

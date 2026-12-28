@@ -40,7 +40,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Suggested next prompt | Suggestion ERT, `shell-suggest` | Gray text at the empty prompt; `M-n` takes it. Needs the server switch. |
 | Launch defaults and project list | Destination ERT, `shell-server-config`, `shell-lifecycle-branches` | A draft follows T3's model, access, checkout and origin defaults. An explicit project checkout overrides a worktree default. A branch change finishes before the first send. |
 | Pairing and renewal | Pairing ERT, `shell-pairing` | One-time link, renewal, revocation, and a change between pairing and bearer. |
-| Reading in the viewport | Viewport and kept-draft ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. Steers stay with their turn. Switching editors keeps the whole prompt, attachments and hidden draft. A refused follow-up leaves the shell draft intact. |
+| Reading in the viewport | Viewport and kept-draft ERT, `shell-viewport-reading` | Item motion across pages, figures, follow-up and compose history by key. Steers stay with their turn. Switching editors keeps the whole prompt, attachments and hidden draft. A failed send or follow-up restores into an empty draft. With other input in either editor, including a parked draft, history or queue edit, `C-c M-s` recovers the failed message separately. |
 | Notices, editor context, desktop restore, menus, diff comments | ERT of each module | Staging editor context brings the whole draft to the shell. Diff comments join an open compose page. Desktop notifications were not sent in a test. |
 
 ## Shell buffer (M2)

@@ -450,6 +450,11 @@ newline there. Idle primary submission, queued edits and request responses
 are unchanged. For explicit queuing regardless of the profile, use
 `M-x t3-shell-queue-input` (in the viewport: `C-c C-q`).
 
+If a send fails, T3 Shell restores the unsent text and files to an empty
+draft. If you have started another draft, recalled a prompt or opened a queue
+edit, it saves the failed message separately. Press `C-c M-s` in an empty
+prompt or compose page to restore it. T3 Shell never retries a send for you.
+
 ### Viewport
 
 `C-c C-o` switches between a shell and its viewport. Each prompt starts a page.
@@ -465,7 +470,7 @@ you send one. On a view page:
 | `f`, `b`, `<`, `>` | Next, previous, first and newest page. |
 | `RET` | Act on the button, fold or link at point. |
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
-| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or pending request changes while you type, your text joins the draft for review. |
+| `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or request changes while you type, the follow-up returns to an empty draft or goes to the stash. |
 | `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page. `C-c C-c` rejects the permission at point or, elsewhere, stops the running turn. |
 | `C-c /` | Find a message in this thread and show its page. |
 | `C-c C-w`, `C-c M-w`, `C-c M-c` | Link actions, copy the message, or copy the code block or table at point. |

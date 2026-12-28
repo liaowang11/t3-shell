@@ -2906,8 +2906,8 @@ holds this directory is a choice too, and the one used when no shell is open."
   (when-let* (((featurep 't3-shell-viewport)) (view (t3-shell-viewport-buffer shell t)))
     (with-current-buffer view
       (or (bound-and-true-p t3-shell-viewport--compose-snapshot)
-          (and (derived-mode-p 't3-shell-viewport-compose-mode)
-               (or (/= (point-min) (point-max)) t3-shell-compose--files))))))
+          t3-shell-compose--history t3-shell-compose--files
+          (and (derived-mode-p 't3-shell-viewport-compose-mode) (> (buffer-size) 0))))))
 
 (defvar t3-shell-context-mapped-root)
 
