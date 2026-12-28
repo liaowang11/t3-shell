@@ -237,6 +237,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL. `C-u` skips discovery. |
 | `M-x t3-shell-browser-watch` | Watch the browser tab that the thread's agent has open, as a live picture in a buffer. The header names the page, its address, the connection and who has control. It only watches: nothing you do there reaches the page. `t` switches tabs, `g` reconnects, `o` opens the page in the system browser, `w` copies its address, `q` closes. It follows a popup and returns when that closes. Pictures stop while no window shows the buffer. `t3-shell-browser-watch-frame-rate` (10 a second) and `t3-shell-browser-watch-max-size` (2560 pixels) limit them. In a terminal frame it opens the page in the system browser. Works with T3 Code 0.1.11 and later; versions up to 0.1.14 do not say what opened a popup, so choose it with `t`. |
 | `M-x t3-shell-terminal` | Open or reuse a Ghostel buffer bridged to T3 Code's server PTY for the current thread (`C-u` opens another terminal; `t3-shell-terminal-clear`, `-restart`, and `-close` via `M-x` or `C-c .`), falling back to an Emacs `shell` when Ghostel or bridge support is unavailable (`t3-shell-terminal-backend`). When an installed Ghostel is too old or lacks its module, the echo area says so. Fallback shells use `t3-shell-remote-file-name-function` with path `.`. |
+| `M-x t3-shell-find-file`, `t3-shell-search-files` | Find a file of the thread's or project's checkout, or search the text of its files (`C-u` for a regexp). A checkout that Emacs can reach uses Emacs's own project commands. On another server T3 completes and searches there; `next-error` visits the matches, and the file opens as [below](#files-on-another-server). |
 | `M-x t3-shell-settings` | Choose a server. `RET` confirms a change to one provider or preference, including default models, worktrees and automatic settling. An MCP server that did not start, or needs a sign-in, is listed under its provider; `RET` there signs in. `r` refreshes a provider, `C` opens Emacs customization. A provider that is not signed in says so and has a button: it opens the page, and the row under the provider shows what to do next, such as a code to enter or to paste. `s` signs in, `S` signs out for every client of that server. A shell whose provider cannot start links here. Use T3 Code to install a provider. |
 | `M-x t3-shell-usage` | Usage and account limits for a selected server. `d` switches between day and model (the costliest first), `r` changes the date range. Point at a token count for the exact number. A plus sign marks partial pricing. |
 | `M-x t3-shell-projects-index` | Projects and checkouts on every connected server. `a` adds a folder, `C` clones by URL, `H` clones from a signed-in host such as GitHub, `I` imports Claude and Codex sessions, `i` lists and imports an ACP agent's sessions (`C-u i` deletes one), `S` edits project settings. `c` starts a thread in the project at point, `f` or `/` filters, `n`/`p` move. |
@@ -332,11 +333,24 @@ When the connected helper supports remote file access (`remoteFileAccess`),
 such as HTML, PDF, images, audio and video) in your system browser via a
 short-lived same-origin `/api/assets/...` URL (falling back to any mapped
 file on failure), opens mapped workspace files in Emacs, and opens unmapped
-workspace files or safe remote host paths (`/tmp/...`, `~/...`) read-only in
-Emacs via T3 Code's `projects.readFile` (`g` refresh, `b` browser preview,
-`w` copy location, `q` quit). Press `C-u RET` to choose explicitly (or copy
-location), and legacy helpers continue offering **Copy location** / **Cancel**
-for unmapped workspace links. Web links need no mapping.
+workspace files or safe remote host paths (`/tmp/...`, `~/...`) through T3
+Code. Press `C-u RET` to choose explicitly (or copy location), and legacy
+helpers continue offering **Copy location** / **Cancel** for unmapped workspace
+links. Web links need no mapping.
+
+#### Files on another server
+
+A file that Emacs cannot reach by a path opens for reading. `e` or `C-x C-q`
+edits it, `C-x C-s` saves it on the server and `C-x C-q` returns to reading.
+When the file changed there after you opened it, T3 Shell asks: show the
+difference, save your text over it, or take the server's text. A save that
+fails, for example while the server is away, leaves your text in the buffer.
+Files outside the checkout, longer than 1 MB or under `.git` stay read-only,
+with the reason.
+
+`c` puts a comment on the line or region in the thread's draft, as in a diff.
+`d` downloads the file, `g` reads it again, `b` previews it in the browser,
+`w` copies its location and `q` closes it.
 
 ### Events
 
