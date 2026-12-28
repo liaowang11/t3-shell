@@ -17,7 +17,8 @@ function jpeg(width, height, mark) {
   return Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0,
     0xff, 0xc0, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 0x11, 0, mark, 0xff, 0xd9]);
 }
-const markOf = (path) => readFileSync(path).at(-3);
+// The helper may delete an older picture at any moment.
+const markOf = (path) => { try { return readFileSync(path).at(-3); } catch { return undefined; } };
 
 const tab = (tabId, url, title, more = {}) => ({ threadId: THREAD, tabId, navStatus: { _tag: "Success", url, title },
   canGoBack: false, canGoForward: false, runtime: "server", updatedAt: NOW, ...more });
@@ -126,7 +127,7 @@ await scenario("Pictures become private files, the newest at the asked rate, and
     viewer.frame(mark);
     await sleep(8);
   }
-  await until("the last picture", () => mine("frame").some(({ path }) => existsSync(path) && markOf(path) === 60));
+  await until("the last picture", () => mine("frame").some(({ path }) => markOf(path) === 60));
   const seconds = (Date.now() - started) / 1000;
   const frames = mine("frame");
   assert.equal(viewer.acks, 61, "every message is acknowledged, shown or not");
