@@ -40,6 +40,7 @@
 (require 't3-shell-context)
 
 (autoload 't3-shell-actions "t3-shell-actions" nil t)
+(autoload 't3-shell-connections "t3-shell-connections" nil t)
 (autoload 't3-shell-queue "t3-shell-queue" nil t)
 (autoload 't3-shell-recall-input "t3-shell-recall" nil t)
 (autoload 't3-shell-recall-read "t3-shell-recall" nil t)
@@ -128,17 +129,32 @@ Neither preset changes an idle submission, request answer or explicit command."
 (autoload 't3-shell-subagents "t3-shell-details" nil t)
 (defvar t3-shell-viewport--session)
 
+(defun t3-shell--need-shell ()
+  "Explain how to open a T3 buffer when a command needs one."
+  (user-error "Open a T3 shell with M-x t3-shell"))
+
+(defun t3-shell--require-thread-id (session)
+  "Return SESSION's thread ID or explain how to start its unsent draft."
+  (or (t3-shell-session-thread-id session) (user-error "Send the first prompt to start this thread")))
+
+(defun t3-shell--not-connected (&optional server)
+  "Explain how to connect SERVER, a server object, ID or URL."
+  (let ((env (if (stringp server) (t3-shell-env-by-id server) server)))
+    (concat (if server (format "Server %s is not connected" (if env (t3-shell-env-display-label env) server))
+              "No T3 server is connected")
+            ". Run M-x t3-shell-connections")))
+
 (defun t3-shell-current-session ()
   "Current thread or draft in a shell or either viewport."
   (or (and (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
            (bound-and-true-p t3-shell-viewport--session))
       (bound-and-true-p t3-shell--session)
-      (user-error "Open a T3 shell or viewport first")))
+      (t3-shell--need-shell)))
 
 (defun t3-shell--require-shell ()
   "Return this shell's session; signal a `user-error' outside a T3 shell."
   (or (and (derived-mode-p 't3-shell-mode) (bound-and-true-p t3-shell--session))
-      (user-error "Open a T3 shell first")))
+      (t3-shell--need-shell)))
 
 (defun t3-shell--context-env ()
   "The server of this buffer's thread or draft.
@@ -1349,10 +1365,8 @@ prompt, this saves the edit."
          (buffer (current-buffer))
          (raw (string-trim-right (t3-shell--input)))
          (builtin (t3-shell-compose-builtin-at-submit raw session)))
-    ;; Stock's composer keeps the draft and says "Not connected: message not sent".
     (unless (or builtin (t3-shell-env-ready-p (t3-shell-session-env session)))
-      (user-error "Not connected: message not sent.  Reconnecting to %s; try again once it is connected"
-                  (t3-shell-env-label (t3-shell-session-env session))))
+      (user-error "Message not sent. %s" (t3-shell--not-connected (t3-shell-session-env session))))
     ;; Validate the destination before either a launch or a send takes ownership
     ;; of the composition, including its attachments and text properties.
     (let ((bound (t3-shell-session-env-id session))
@@ -1524,7 +1538,7 @@ MODE is nil, \"steer\" or \"queue\"."
 (defun t3-shell-queue-input ()
   "Queue the input to run after the current turn."
   (interactive nil t3-shell-mode)
-  (unless (t3-shell-session-thread-id (t3-shell--require-shell)) (user-error "Start the thread first"))
+  (t3-shell--require-thread-id (t3-shell--require-shell))
   (t3-shell-send-input "queue"))
 
 (defun t3-shell-previous-input (n)
@@ -1623,7 +1637,7 @@ From a compose page, keep the draft and show the request's page.
 QUIET skips the message."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
-    (user-error "Open a T3 shell or viewport page first"))
+    (t3-shell--need-shell))
   (when (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode)
     (t3-shell-viewport--show-request-page))
   (let ((pos nil) (p (point-min)))
@@ -2078,7 +2092,7 @@ Interactively, the mode not in use is the default."
 
 (defun t3-shell-open-attachment (id)
   "Open sent attachment ID in a browser, through a download link T3 mints for it."
-  (let ((session (or t3-shell--session (user-error "Not a T3 Shell buffer"))))
+  (let ((session (or t3-shell--session (t3-shell--need-shell))))
     (t3-shell-request (t3-shell-session-env session) "attachment-url" `((attachmentId . ,id))
                       (lambda (result failure)
                         (if failure (message "T3: %s" failure)
@@ -2942,13 +2956,14 @@ Leave an open compose page in place for background additions."
 (defun t3-shell--stage-text (shell text &optional send prompt show)
   "Append TEXT to SHELL's draft, or SEND it after PROMPT.
 With SHOW, display SHELL at the end of the prompt afterwards."
-  (when (and send (not (t3-shell-env-ready-p (t3-shell-session-env (t3-shell-buffer-session shell)))))
-    (user-error "This server is not connected; nothing sent"))
   (with-current-buffer shell
-    (let ((owner (t3-shell-session-env-id t3-shell--session))
-          (now (t3-shell-env-id (t3-shell-session-env t3-shell--session))))
+    (let* ((env (t3-shell-session-env t3-shell--session))
+           (owner (t3-shell-session-env-id t3-shell--session))
+           (now (t3-shell-env-id env)))
+      (when (and send (not (t3-shell-env-ready-p env)))
+        (user-error "Message not sent. %s" (t3-shell--not-connected env)))
       (when (and owner now (not (equal owner now)))
-        (user-error "Target shell belongs to the previous environment at this URL")))
+        (user-error "Target shell belongs to the previous server at this URL")))
     (when (or t3-shell-compose--editing t3-shell-compose--opening-edit)
       (user-error "Finish editing the queued prompt first; nothing changed"))
     (when (and send (or (not (string-empty-p (t3-shell--input))) t3-shell-compose--files

@@ -177,6 +177,7 @@ ACTION is one of edit, steer, start, view, remove; RUN-ID may be `resume' or
   (interactive)
   (let* ((buffer (t3-shell-queue--shell))
          (session (t3-shell-buffer-session buffer))
+         (_ (t3-shell--require-thread-id session))
          (candidates (t3-shell-queue--candidates session)))
     (unless candidates (user-error "No queued prompts"))
     (setq t3-shell-queue--buffer buffer)

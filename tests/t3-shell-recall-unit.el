@@ -798,7 +798,8 @@ synchronously by `t3-shell-recall-unit--answers'.  Shell buffers are killed afte
         (should-error (call-interactively command) :type 'user-error))))
   (with-temp-buffer
     (t3-shell-mode)
-    (setq t3-shell--find-state '(:query "needle" :index 0 :total 2))
+    (setq t3-shell--session (t3-shell-session--make :thread-id "t1" :env (t3-shell-env--make :url "unit"))
+          t3-shell--find-state '(:query "needle" :index 0 :total 2))
     (let (asked)
       (cl-letf (((symbol-function 'read-string)
                  (lambda (prompt _init hist default &rest _) (setq asked (list prompt hist default)) default)))

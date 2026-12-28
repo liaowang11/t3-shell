@@ -35,6 +35,7 @@
 (declare-function t3-shell--context-viewport-draft-p "t3-shell")
 (declare-function t3-shell-rerender "t3-shell")
 (declare-function t3-shell--require-shell "t3-shell")
+(autoload 't3-shell--need-shell "t3-shell")
 (declare-function t3-shell-current-session "t3-shell")
 (declare-function t3-shell--shell-read "t3-shell")
 (declare-function t3-shell--selected-viewport "t3-shell")
@@ -490,7 +491,7 @@ After an empty item, end the list instead.  Pasted text is left alone."
 (defun t3-shell-compose--require-composer ()
   "Signal a `user-error' unless this buffer is a T3 shell or viewport composer."
   (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-compose-mode)
-    (user-error "Open a T3 shell or viewport composer first")))
+    (t3-shell--need-shell)))
 
 (defun t3-shell-attach-file (file)
   "Attach local FILE to the next prompt."

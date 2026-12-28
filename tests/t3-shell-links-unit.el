@@ -287,7 +287,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (with-current-buffer (t3-shell-links-unit--shell env "t1" (t3-shell-links-unit--projection))
         (t3-shell-links-open "https://app.t3.codes/threads/e2/t2" (lambda (_ f) (setq failure f))))
       (should (t3-shell-links-unit--spin (lambda () failure)))
-      (should (string-match-p "not connected" failure))
+      (should (equal "Server u2 is not connected. Run M-x t3-shell-connections" failure))
       (should (= 1 (length (t3-shell-buffers)))))))
 
 (ert-deftest t3-shell-links-prompt-link-opens-an-unsent-draft ()
@@ -350,7 +350,7 @@ Helper requests are recorded in `requests' as (ENV METHOD . PARAMS) and answered
       (setq result nil)
       (t3-shell-links-open "t3-citation://v1/abc" (lambda (pos f) (setq result (or pos f))))
       (should (t3-shell-links-unit--spin (lambda () result)))
-      (should (string-match-p "no longer connected" result)))))
+      (should (equal "Server u2 is not connected. Run M-x t3-shell-connections" result)))))
 
 (ert-deftest t3-shell-links-open-at-point-follows-a-sent-reference ()
   (t3-shell-links-unit--with-envs

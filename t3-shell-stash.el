@@ -136,7 +136,7 @@ makes room.  Returns the entries count."
 (defun t3-shell-stash--require-prompt ()
   "Signal a `user-error' unless this buffer has a T3 Shell prompt."
   (unless (bound-and-true-p t3-shell--input-start)
-    (user-error "Open a T3 shell first")))
+    (t3-shell--need-shell)))
 
 (defun t3-shell-stash-prompt ()
   "Set the prompt, its mentions, references and attachments aside.

@@ -86,7 +86,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
   (or (seq-find (lambda (buffer) (eq (buffer-local-value 't3-shell-viewport--shell buffer) shell))
                 (buffer-list))
       (unless existing-only
-        (let ((session (or (t3-shell-buffer-session shell) (user-error "Not a T3 Shell buffer")))
+        (let ((session (or (t3-shell-buffer-session shell) (t3-shell--need-shell)))
               (buffer (generate-new-buffer (concat (buffer-name shell) t3-shell-viewport--suffix))))
           (with-current-buffer buffer
             (setq t3-shell-viewport--shell shell
@@ -125,7 +125,7 @@ INPUTS is `t3-shell-viewport--page-inputs' when it was drawn, BLOCKS the
   "The shell buffer of the current shell or viewport buffer."
   (cond ((derived-mode-p 't3-shell-mode) (current-buffer))
         (t3-shell-viewport--shell (t3-shell-viewport--live-shell))
-        (t (user-error "Not in a T3 Shell or viewport buffer"))))
+        (t (t3-shell--need-shell))))
 
 (defun t3-shell-viewport--discard-clipboard ()
   "Release unsent clipboard files in this viewport, not the shell's directory."
@@ -1375,8 +1375,7 @@ A draft in SHELL is there again afterwards.  Refuse while SHELL edits a queued
 prompt.  When the send is refused later, take STRING out of SHELL and signal."
   (t3-shell-viewport--check-no-edit shell)
   (with-current-buffer shell
-    (when (and (equal mode "queue") (not (t3-shell-session-thread-id t3-shell--session)))
-      (user-error "Start the thread first"))
+    (when (equal mode "queue") (t3-shell--require-thread-id t3-shell--session))
     (let ((aside (t3-shell-viewport--take-shell-draft shell))
           (t3-shell-compose--dispatch (list shell)))
       (unwind-protect
@@ -1710,7 +1709,7 @@ compose page, to its prompt.  The unsent draft goes where you can write it."
       (let ((pos (with-current-buffer shell (if (t3-shell--in-input-p) (point) (point-max)))))
         (switch-to-buffer shell)
         (goto-char pos))))
-   (t (user-error "Not in a T3 Shell or viewport buffer"))))
+   (t (t3-shell--need-shell))))
 
 (provide 't3-shell-viewport)
 ;;; t3-shell-viewport.el ends here

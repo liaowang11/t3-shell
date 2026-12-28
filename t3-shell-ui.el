@@ -24,6 +24,7 @@
 (require 't3-shell-markdown)
 (require 't3-shell-figures)
 
+(autoload 't3-shell--need-shell "t3-shell")
 (declare-function t3-shell-checkpoint-patch "t3-shell-lifecycle")
 (declare-function t3-shell-export-plan "t3-shell-lifecycle")
 
@@ -1074,7 +1075,7 @@ detail arrives."
          (owner-id (t3-shell-env-id env))
          (check-owner (lambda ()
                         (unless (and (equal owner-id (t3-shell-env-id env)) (t3-shell-env-ready-p env))
-                          (user-error "Child environment changed or is offline; reopen its request"))))
+                          (user-error "The child thread's server changed or is offline; reopen its request"))))
          (respond (lambda (decision)
                     (funcall check-owner)
                     (let* ((child (t3-shell-find-session env id))
@@ -2684,7 +2685,7 @@ stay on the text they are on; one after the last line stays there."
 
 (defun t3-shell-ui-toggle (&optional event)
   "Expand or collapse the fragment at point (or at mouse EVENT)."
-  (interactive (progn (unless (derived-mode-p 't3-shell-mode) (user-error "Not in a T3 Shell"))
+  (interactive (progn (unless (derived-mode-p 't3-shell-mode) (t3-shell--need-shell))
                       (list last-nonmenu-event))
                t3-shell-mode)
   (when (mouse-event-p event) (mouse-set-point event))
@@ -2757,7 +2758,7 @@ requests.  A request card is one item: nothing inside it stops."
 (defun t3-shell-ui--ensure-transcript ()
   "Signal a user error unless this is a shell or a viewport's view page."
   (unless (derived-mode-p 't3-shell-mode 't3-shell-viewport-view-mode)
-    (user-error "Not in a T3 Shell or viewport")))
+    (t3-shell--need-shell)))
 
 (defun t3-shell-ui-next-item (&optional n)
   "Move to the next item: a prompt, response, fragment, link, button or request.

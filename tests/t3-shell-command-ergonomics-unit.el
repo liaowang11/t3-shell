@@ -401,5 +401,46 @@
         (should (eq env (t3-shell--environment-for-directory temporary-file-directory (list env other))))
         (should (equal (list "Server: " (list env other)) asked))))))
 
+(ert-deftest t3-shell-ergo-thread-errors-name-the-next-step-before-prompting ()
+  (require 't3-shell-recall)
+  (require 't3-shell-links)
+  (let ((open "Open a T3 shell with M-x t3-shell")
+        (draft "Send the first prompt to start this thread"))
+    (t3-ergo-test--without-prompts
+      (with-temp-buffer
+        (dolist (command '(t3-shell-send-input t3-shell-attach-file t3-shell-stash t3-shell-recall-reader
+                           t3-shell-links-copy-thread-link t3-shell-find t3-shell-viewport-toggle t3-shell-ui-next-item))
+          (ert-info ((symbol-name command))
+            (should (equal open (cadr (should-error (call-interactively command) :type 'user-error)))))))
+      (t3-ergo-test--with-shell
+        (setf (t3-shell-session-thread-id session) nil)
+        (dolist (buffer (list shell (t3-shell-viewport-buffer shell)))
+          (with-current-buffer buffer
+            (dolist (command '(t3-shell-recall-reader t3-shell-links-copy-thread-link t3-shell-find t3-shell-queue))
+              (ert-info ((symbol-name command))
+                (should (equal draft (cadr (should-error (call-interactively command) :type 'user-error))))))))
+        (should (equal draft (cadr (should-error (t3-shell-queue-input) :type 'user-error))))
+        (with-current-buffer (t3-shell-viewport-buffer shell)
+          (t3-shell-viewport-reply)
+          (insert "keep this")
+          (should (equal draft (cadr (should-error (t3-shell-viewport-compose-queue) :type 'user-error))))
+          (should (equal "keep this" (buffer-string))))
+        (should-not calls)))))
+
+(ert-deftest t3-shell-ergo-offline-send-and-link-errors-name-the-server-and-remedy ()
+  (require 't3-shell-links)
+  (t3-ergo-test--with-shell
+    (let ((kill-ring '("paste")) (interprogram-paste-function nil))
+      (setf (t3-shell-env-state env) 'disconnected)
+      (t3-shell--set-input "draft")
+      (dolist (command '(t3-shell-send-input t3-shell-links-yank))
+        (let ((why (cadr (should-error (call-interactively command) :type 'user-error))))
+          (should (string-search "Ergo is not connected" why))
+          (should (string-search "M-x t3-shell-connections" why))
+          (should (commandp 't3-shell-connections))
+          (should-not (string-search "Reconnecting" why))))
+      (should (equal "draft" (t3-shell--input)))
+      (should-not calls))))
+
 (provide 't3-shell-command-ergonomics-unit)
 ;;; t3-shell-command-ergonomics-unit.el ends here
