@@ -875,6 +875,14 @@ A close queued while offline reaches the helper only after replay."
   "Signal that SERVER cannot take a command now, and say what to do."
   (user-error "%s" (t3-shell--not-connected server)))
 
+(defun t3-shell-check-server (env id remedy)
+  "Signal a `user-error' unless ENV takes commands and is still the server ID.
+Ask this again after a prompt or a slow answer: another server may have
+taken over the address.  REMEDY says what helps then."
+  (unless (t3-shell-env-ready-p env) (t3-shell-not-connected env))
+  (unless (equal id (t3-shell-env-id env))
+    (user-error "A different T3 server now answers at %s.  %s" (t3-shell-env-url env) remedy)))
+
 (defun t3-shell-thread-call (env thread-id method &optional params callback)
   "Call thread METHOD on ENV for THREAD-ID with PARAMS; no open buffer is needed.
 For row-level actions (thread-organize, thread-link, search) from lists and
