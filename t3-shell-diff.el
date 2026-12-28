@@ -275,7 +275,8 @@ NAME names a new buffer.  SESSION owns the comments made in it, and SOURCE is
 the thread whose files it changes.  READ is called with a function that
 takes the diff text, a header, an error message, the checkout's folder in
 its repository and what to keep as :result.  When CALLBACK is given, call it
-with the buffer and an error message instead of showing the buffer.  Start at PATH's changes, if given.
+with the buffer and an error message instead of showing the buffer.  Start at
+PATH's changes, if given.
 MORE is added to `t3-shell-diff--context'."
   (let ((buffer (or (seq-find (lambda (b) (equal key (plist-get (buffer-local-value 't3-shell-diff--context b) :key)))
                               (buffer-list))
