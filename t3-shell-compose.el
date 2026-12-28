@@ -51,6 +51,8 @@
 (defvar t3-shell--launch-options)
 (autoload 't3-shell-add-secret "t3-shell-secret" nil t)
 (autoload 't3-shell-secret-notice-yank "t3-shell-secret")
+(autoload 't3-shell-secret-check-prompt "t3-shell-secret")
+(autoload 't3-shell-secret-redact "t3-shell-secret")
 (autoload 't3-shell-links--insert-reference "t3-shell-links")
 (declare-function t3-shell-stash-save-composition "t3-shell-stash")
 (declare-function t3-shell-stash-entries "t3-shell-stash")
@@ -874,6 +876,12 @@ ARG is as in `yank'.  From the transcript it goes to the end of the prompt."
       (t3-shell-secret-notice-yank (mark t) (point)))))
 (put 't3-shell-yank 'delete-selection 'yank)
 
+(defun t3-shell-compose-check-keys (&optional verb)
+  "Refuse to use this prompt while it holds a pasted key.
+VERB is as in `t3-shell-secret-check-prompt'."
+  (when (save-restriction (widen) (text-property-not-all t3-shell--input-start (point-max) 't3-shell-pasted-key nil))
+    (t3-shell-secret-check-prompt verb)))
+
 (defun t3-shell-compose-drop (uri _action)
   "`dnd-protocol-alist' handler: attach the dropped local file at URI."
   (when-let* ((file (dnd-get-local-file-name uri t)))
@@ -1030,7 +1038,7 @@ Prompts sent from its shell come first, then those the thread has loaded."
 (defun t3-shell-compose--history-end ()
   "End this composer's history cycle; its unsent draft goes to the kill ring."
   (when-let* ((draft (plist-get t3-shell-compose--history :draft)) ((not (string-blank-p draft))))
-    (kill-new (substring-no-properties draft))
+    (kill-new (substring-no-properties (t3-shell-secret-redact draft)))
     (message "Your earlier draft is in the kill ring"))
   (setq t3-shell-compose--history nil))
 

@@ -25,6 +25,8 @@
 (declare-function t3-shell-viewport--live-shell "t3-shell-viewport")
 (declare-function t3-shell-links--input-chips "t3-shell-links")
 (declare-function t3-shell-links-records "t3-shell-links")
+(declare-function t3-shell-compose-check-keys "t3-shell-compose" (&optional verb))
+(autoload 't3-shell-secret-redact "t3-shell-secret")
 
 (defcustom t3-shell-stash-directory (locate-user-emacs-file "t3-shell/stash/")
   "Where stashed prompts and copies of their attachments are kept."
@@ -114,7 +116,7 @@ Those are mentions and references."
 The prompt stays as it is.  Past `t3-shell-stash-max-entries' the
 oldest entry of the same kind, stashed by hand or saved for a thread,
 makes room.  Returns the entries count."
-  (let ((string (or (plist-get composition :string) ""))
+  (let ((string (t3-shell-secret-redact (or (plist-get composition :string) "")))
         (files (plist-get composition :files)))
     (when (and (string-blank-p string) (null files))
       (user-error "Nothing to stash"))
@@ -143,6 +145,7 @@ makes room.  Returns the entries count."
 This is stock's composer stash."
   (interactive nil t3-shell-mode t3-shell-viewport-compose-mode)
   (t3-shell-stash--require-prompt)
+  (t3-shell-compose-check-keys "stashed")
   (let* ((string (t3-shell-prompt-text))
          (files t3-shell-compose--files)
          (count (t3-shell-stash-save-composition (list :string string :files files))))

@@ -1407,6 +1407,7 @@ prompt.  When the send is refused later, take STRING out of SHELL and signal."
 MODE `queue' queues it behind the running turn."
   (interactive (progn (t3-shell-viewport--ensure-compose) nil) t3-shell-viewport-compose-mode)
   (t3-shell-viewport--ensure-compose)
+  (t3-shell-compose-check-keys)
   (let ((shell (t3-shell-viewport--live-shell))
         (viewport (current-buffer))
         (string (t3-shell-prompt-text))
