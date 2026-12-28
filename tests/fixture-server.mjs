@@ -200,7 +200,7 @@ export function threadProjection(id, count, size = 60) {
 // SETTINGS add to the server settings, PROVIDERS are its catalog and PERMISSIONS what the session may do.  PREVIEW takes the upgrade requests of the browser stream, and
 // TICKET (PATH) the requests for a ticket other than the RPC one; it returns a body, or nothing for a 404.
 // THREADS and PROJECTS replace the listed ones.
-export async function startServer({ rpc, history, readThread, preview, ticket, answer, permissions = [], threads = [thread], projects = [project],
+export async function startServer({ rpc, history, readThread, preview, ticket, http: answer, permissions = [], threads = [thread], projects = [project],
   settings = {}, providers = [], descriptor = environment, port = 0 } = {}) {
   const config = { ...serverConfig, providers, settings: { ...serverConfig.settings, ...settings } };
   const sockets = new Set();

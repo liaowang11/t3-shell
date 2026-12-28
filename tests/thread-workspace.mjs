@@ -266,7 +266,7 @@ for (const [what, tag, ask] of [["restore", "vcs.refreshStatus", (helper) => res
   const file = fileURLToPath(new URL("fixture-server.mjs", import.meta.url));
   await scenario("A prompt whose thread moved during its upload is not sent, and its file is deleted.", { fields: { branch: "topic" },
     rpc: (frame, send, reply, fail, world) => frame.tag === "attachments.delete" ? (reply(null), true) : rpc(frame, send, reply, fail, world),
-    server: { answer: (req, res) => req.url === "/api/attachments/upload/up1" && (req.resume(), res.writeHead(204).end(), true) } },
+    server: { http: (req, res) => req.url === "/api/attachments/upload/up1" && (req.resume(), res.writeHead(204).end(), true) } },
   async ({ helper, world, sent, updates }) => {
     const sending = helper.request("send", { threadId: "a", text: "read this", branch: "main", files: [{ path: file, mimeType: "text/plain" }] });
     await until("the upload", () => held.length === 1);
