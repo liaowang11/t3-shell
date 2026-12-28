@@ -1162,7 +1162,8 @@ See `t3-shell-markdown-preview-mode'."
 (defun t3-shell-viewport--submit-hints (request)
   "Name the submit and cancel keys, including the action on a pending REQUEST.
 While the agent works, name what each submit key does: steer or queue."
-  (let* ((actions (and (not request) (buffer-live-p t3-shell-viewport--shell)
+  (let* ((resumes (and (not request) (t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session)))
+         (actions (and (not request) (not resumes) (buffer-live-p t3-shell-viewport--shell)
                        (not (t3-shell--slash-input-p))
                        (with-current-buffer t3-shell-viewport--shell
                          (t3-shell--busy-key-actions))))
@@ -1172,7 +1173,7 @@ While the agent works, name what each submit key does: steer or queue."
                   `((t3-shell-viewport-compose-submit
                      . ,(or request
                             (cond ((t3-shell-viewport--fresh-p) "submit to a fresh session")
-                                  ((t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session) "resume the stopped turn")
+                                  (resumes "resume the stopped turn")
                                   (t "submit"))))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
