@@ -128,6 +128,18 @@
     (with-current-buffer (t3-shell-new env "p1")
       (should-error (t3-shell-settle) :type 'user-error))))
 
+(ert-deftest t3-shell-organize-errors-name-the-way-out ()
+  (t3-organize-unit--with (t3-organize-unit--rows "a")
+    (with-current-buffer (t3-shell-new env "p1")
+      (should (equal "This draft is not a thread yet.  Send its first prompt first" (cadr (should-error (t3-shell-settle) :type 'user-error)))))
+    (cl-letf (((symbol-function 't3-shell-env-ready-p) #'ignore))
+      (dolist (try (list #'t3-shell-settle (lambda () (t3-shell-thread-call env "a" "thread-organize"))))
+        (should (equal "main is not connected.  M-x t3-shell-connections shows why and reconnects"
+                       (cadr (should-error (funcall try) :type 'user-error))))))
+    (setf (t3-shell-env-id env) "other")
+    (should (equal "A different T3 server now answers at main.  Connect to this thread's own server"
+                   (cadr (should-error (t3-shell-settle) :type 'user-error))))))
+
 ;;;; Going on to the next thread
 
 (ert-deftest t3-shell-organize-settle-goes-on-to-the-next-thread ()

@@ -121,7 +121,7 @@ Effort and options are checked only against launch options already cached."
               '(("Change reasoning effort" t3-shell-set-effort)))
             (when (or (null descriptors) (car descriptors))
               '(("Set a model option" t3-shell-set-option)))
-            '(("Change access (permission mode)" t3-shell-set-runtime-mode)
+            '(("Change permissions" t3-shell-set-runtime-mode)
               ("Switch interaction mode: default or plan" t3-shell-set-interaction-mode)))))
 
 (defun t3-shell-actions--organize-choices (row)
@@ -222,7 +222,7 @@ Commands at point are offered only in the shell, where point is on a row."
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
-    ("Destination and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
+    ("Project and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
      t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-git t3-shell-new-on-branch t3-shell-new-thread

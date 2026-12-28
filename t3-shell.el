@@ -1317,7 +1317,7 @@ prompt, this saves the edit."
     (let ((bound (t3-shell-session-env-id session))
           (now (t3-shell-env-id (t3-shell-session-env session))))
       (when (and (not builtin) bound now (not (equal bound now)))
-        (user-error "This draft belongs to a different T3 environment than the one now at %s; message not sent"
+        (user-error "This draft belongs to a different T3 server than the one now at %s; message not sent"
                     (t3-shell-env-url (t3-shell-session-env session)))))
     (when (and (not builtin) t3-shell-lifecycle--changing-ref)
       (user-error "Still changing checkout; message not sent"))

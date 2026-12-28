@@ -801,7 +801,7 @@
                          (t3-shell-requests-secret-card '((label . "Tok") (secretStatus . "pending")) "inherited")))
   (should (string-search "Tok · Saved securely and kept private" (t3-shell-requests-secret-card '((label . "Tok") (secretStatus . "saved")) "local")))
   (should (string-search "[ Choose machine… (y) ]" (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending")) nil)))
-  (should (string-search "Link https://peer.example:8443 to this environment"
+  (should (string-search "Link https://peer.example:8443 to this server"
                          (t3-shell-requests-link-card '((id . "l") (linkStatus . "pending") (url . "https://peer.example:8443/x")) nil)))
   (should (string-search "Linked vps · Supervised"
                          (t3-shell-requests-link-card '((linkStatus . "linked") (linkedLabel . "vps") (linkedAccess . "approval-required")) nil)))

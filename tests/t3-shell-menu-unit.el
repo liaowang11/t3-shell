@@ -60,7 +60,7 @@
      (goto-char (point-max))
      (let* ((menu (t3-shell-menu-context (make-sparse-keymap) `(mouse-3 (,(selected-window) 3 (0 . 0) 0)))) names)
        (map-keymap (lambda (_e item) (push (nth 1 item) names)) menu)
-       (should (member "Destination and model" names))
+       (should (member "Project and model" names))
        (should (= (point) (point-max)))))))
 
 (provide 't3-shell-menu-unit)

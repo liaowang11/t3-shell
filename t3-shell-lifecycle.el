@@ -69,7 +69,7 @@
 
 (defun t3-shell-lifecycle--live-session ()
   (let ((session (t3-shell-lifecycle--session)))
-    (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+    (unless (t3-shell-session-thread-id session) (user-error "This draft is not a thread yet.  Send its first prompt first"))
     session))
 
 (defvar t3-shell-row-override nil
@@ -447,13 +447,13 @@ usually on the thread before this one."
   (and session (t3-shell-string (alist-get 'archivedAt (t3-shell-session-thread session)))))
 
 (defun t3-shell-unarchive ()
-  "Restore this archived thread."
+  "Unarchive this thread."
   (interactive nil t3-shell-mode t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
   (let ((session (t3-shell-lifecycle--live-session)))
     (t3-shell-session-call session "thread-organize" '((action . "restore"))
                            (lambda (_r failure)
                              (if failure (message "T3: %s" failure)
-                               (message "Restored “%s”" (t3-shell-session-title session)))))))
+                               (message "Unarchived “%s”" (t3-shell-session-title session)))))))
 
 (defun t3-shell-delete ()
   "Delete this thread after confirmation; offer to remove a worktree only it used.
@@ -881,7 +881,7 @@ Report a failure to CALLBACK if the draft moved before the reply."
            (if (and (buffer-live-p shell) (not (t3-shell-session-thread-id session))
                     (equal before (t3-shell-lifecycle--draft-checkout session)))
                (funcall callback result failure)
-             (funcall callback nil "The draft's destination changed while changing checkout"))))
+             (funcall callback nil "The draft's project or checkout changed meanwhile"))))
       ((error quit)
        (when (buffer-live-p shell)
          (with-current-buffer shell (setq t3-shell-lifecycle--changing-ref nil)))
@@ -968,7 +968,7 @@ it.  CALLBACK, when given, receives (BRANCH FAILURE)."
     session))
 
 (defun t3-shell-lifecycle--read-branch ()
-  "Read a new branch name for this draft, refusing a change of destination."
+  "Read a new branch name for this draft, refusing once the draft has moved."
   (let ((before (t3-shell-lifecycle--draft-checkout (t3-shell-lifecycle--branchable-draft))))
     (prog1 (read-string "New branch: ")
       (t3-shell-lifecycle--draft-session before))))
@@ -1006,24 +1006,24 @@ worktree and a planned new worktree with the worktree glyph."
         ("existing_worktree" (concat "⑂ " (or branch (file-name-nondirectory (directory-file-name (alist-get 'worktreePath strategy))))))
         ("root" branch)))))
 
-;;;; A draft's destination
+;;;; A draft's project and checkout
 
 (defun t3-shell-lifecycle--movable-draft (&optional before)
   "Return the unsent draft here, still at BEFORE if given, or say why not."
   (let* ((session (t3-shell-current-session))
          (shell (t3-shell-session-buffer session)))
     (when (t3-shell-session-thread-id session)
-      (user-error "This thread has started; its destination is fixed.  Start a new thread to send elsewhere"))
+      (user-error "This thread has started and stays in its checkout.  Start a new thread to work elsewhere"))
     (when (plist-get (t3-shell-session-draft session) :side-parent)
       (user-error "A side chat runs in its parent's checkout"))
     (unless (buffer-live-p shell) (user-error "This draft's shell is closed"))
     (when (and before (not (equal before (t3-shell-lifecycle--draft-checkout session))))
-      (user-error "The draft's destination changed while choosing a checkout"))
+      (user-error "The draft's project or checkout changed meanwhile"))
     (with-current-buffer shell
       (when t3-shell-lifecycle--changing-ref (user-error "Wait for the checkout to change"))
       (when t3-shell-compose--editing (user-error "Finish editing the queued prompt first"))
       (when (> t3-shell-compose--sending 0)
-        (user-error "This draft is being sent; its destination can no longer change")))
+        (user-error "This draft is being sent; it stays in its checkout")))
     session))
 
 (defun t3-shell-lifecycle--draft-checkout (session)
@@ -1102,7 +1102,7 @@ Shell rows leave the archive out, so this reads it from T3."
 
 (defun t3-shell-show-archived (env &optional project-id)
   "Pick one of ENV's archived threads (in PROJECT-ID when given) and open it.
-\\[t3-shell-unarchive] in its shell restores it.  Interactively, ENV is the
+\\[t3-shell-unarchive] in its shell unarchives it.  Interactively, ENV is the
 current buffer's server when it has one; with a prefix argument, choose it."
   (interactive (list (t3-shell-read-context-environment "T3 server: " current-prefix-arg t) nil))
   (let* ((rows (or (t3-shell-lifecycle-archived-rows env project-id) (user-error "No archived threads")))

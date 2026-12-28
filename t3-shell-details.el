@@ -150,7 +150,7 @@
         (t3-shell-redraw #'t3-shell-details--row-key
           (erase-buffer)
           (insert (propertize (t3-shell--one-line title) 'face 'bold) "\n")
-          (t3-shell-details--field "Host" (t3-shell-env-label env))
+          (t3-shell-details--field "Server" (t3-shell-env-label env))
           (t3-shell-details--field "Project" project)
           (t3-shell-details--field "Group" group)
           (t3-shell-details--field "Checkout" workspace)

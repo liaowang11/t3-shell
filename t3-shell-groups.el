@@ -17,7 +17,7 @@
 (defun t3-shell-sidebar--set-thread-group (targets group)
   "Change TARGETS to GROUP, or remove them from their groups if nil."
   (unless (seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canGroup (cdr e)))) targets)
-    (user-error "Thread groups must be enabled on every target host. Select top-level threads"))
+    (user-error "Thread groups must be enabled on every target server. Select top-level threads"))
   (let ((changed (seq-remove (lambda (e) (equal (alist-get 'group (cdr e)) group)) targets)))
     (unless changed (user-error "No membership changes"))
     (t3-shell-sidebar--apply
@@ -77,7 +77,7 @@ On a named group heading, choose an operation for the group instead."
     (t3-shell-new (car checkout) (cdr checkout) (list :group group) t)))
 
 (defun t3-shell-sidebar-group-menu ()
-  "Choose an operation for the named group under point, across connected hosts.
+  "Choose an operation for the named group under point, across connected servers.
 Only ungrouping asks for confirmation; the other operations are undone the
 same way they are done."
   (interactive nil t3-shell-sidebar-mode)
@@ -95,7 +95,7 @@ same way they are done."
     (unless group (user-error "Group disappeared. Refresh the sidebar"))
     (let* ((choices (delq nil (list "New thread in group" "Rename group" "Ungroup threads"
                                     (if loose "Pin group" "Unpin group")
-                                    (if (equal targets settled) "Reopen group" "Settle group")
+                                    (if (equal targets settled) "Un-settle group" "Settle group")
                                     (cond (sleeping "Wake group")
                                           ((seq-every-p (lambda (e) (t3-shell-truthy (alist-get 'canSnooze (cdr e)))) targets)
                                            "Snooze group")))))
@@ -120,7 +120,7 @@ same way they are done."
         ("Ungroup threads" (t3-shell-sidebar--set-thread-group targets nil))
         ("Pin group" (t3-shell-sidebar--apply "Pinned" "pin" affected))
         ("Unpin group" (t3-shell-sidebar--apply "Unpinned" "unpin" affected))
-        ("Reopen group" (t3-shell-sidebar--apply "Reopened" "unsettle" affected))
+        ("Un-settle group" (t3-shell-sidebar--apply "Un-settled" "unsettle" affected))
         ("Settle group" (t3-shell-sidebar--apply "Settled" "settle" affected))
         ("Wake group" (t3-shell-sidebar--apply "Woke" "wake" affected))
         ("Snooze group" (t3-shell-sidebar--apply "Snoozed" "snooze" affected

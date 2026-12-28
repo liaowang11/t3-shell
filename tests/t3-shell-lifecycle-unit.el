@@ -311,7 +311,7 @@
             (t3-shell-archive)
             (t3-shell-unarchive)
             (should (string-prefix-p "Archived “Old work”" (car (last said))))
-            (should (equal "Restored “Old work”" (car said)))))
+            (should (equal "Unarchived “Old work”" (car said)))))
       (kill-buffer buffer))))
 
 (ert-deftest t3-shell-lifecycle-show-archived-uses-the-buffer-server ()

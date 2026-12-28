@@ -830,13 +830,18 @@ A close queued while offline reaches the helper only after replay."
         (cl-pushnew id (gethash env t3-shell--closes-after-reconnect) :test #'equal))))
   (t3-shell--emit "clean-up" session))
 
+(defun t3-shell-not-connected (env)
+  "Signal that ENV cannot take a command now, and say what to do."
+  (user-error (substitute-command-keys "%s is not connected.  \\[t3-shell-connections] shows why and reconnects")
+              (t3-shell-env-label env)))
+
 (defun t3-shell-thread-call (env thread-id method &optional params callback)
   "Call thread METHOD on ENV for THREAD-ID with PARAMS; no open buffer is needed.
 For row-level actions (thread-organize, thread-link, search) from lists and
 pickers. CALLBACK gets (RESULT FAILURE); without one, a failure is reported as
 a message."
   (unless (t3-shell-env-ready-p env)
-    (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
+    (t3-shell-not-connected env))
   (t3-shell-request env method `((threadId . ,thread-id) ,@params)
                     (or callback (lambda (_result failure) (when failure (message "T3: %s" failure))))))
 
@@ -844,15 +849,15 @@ a message."
   "Return SESSION's server; signal a `user-error' unless it can take a command."
   (let ((env (t3-shell-session-env session)))
     (unless (t3-shell-env-ready-p env)
-      (user-error "T3 environment %s is not ready" (t3-shell-env-label env)))
+      (t3-shell-not-connected env))
     (when (and (t3-shell-session-env-id session) (t3-shell-env-id env)
                (not (equal (t3-shell-session-env-id session) (t3-shell-env-id env))))
-      (user-error "This thread belongs to a different T3 environment at %s" (t3-shell-env-url env)))
+      (user-error "A different T3 server now answers at %s.  Connect to this thread's own server" (t3-shell-env-url env)))
     env))
 
 (defun t3-shell-session-call (session method &optional params callback)
   "Call thread METHOD for SESSION with PARAMS plus its threadId."
-  (unless (t3-shell-session-thread-id session) (user-error "This thread has not been launched yet"))
+  (unless (t3-shell-session-thread-id session) (user-error "This draft is not a thread yet.  Send its first prompt first"))
   (let ((env (t3-shell-session-check-server session)))
     (t3-shell-request env method
                       `((threadId . ,(t3-shell-session-thread-id session)) ,@params)
@@ -991,7 +996,7 @@ Its thread was deleted."
           ;; Its own server may be back after the next reconnect.
           (setf (t3-shell-session-lost session) (or (t3-shell-session-opened session) (t3-shell-session-lost session))
                 (t3-shell-session-opened session) nil
-                (t3-shell-session-failure session) "A different T3 environment now answers at this URL.")
+                (t3-shell-session-failure session) "A different T3 server now answers at this URL.")
           (t3-shell--emit "error" session (list :message (t3-shell-session-failure session))))
          ;; A restarted helper holds no subscriptions (a reconnected one replays its own), and a
          ;; stream that broke with the socket is gone: reopen once per connect generation.

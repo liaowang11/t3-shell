@@ -297,7 +297,7 @@
     "Copy this thread's link" "New draft on this thread's branch"))
 
 (defconst t3-actions-test--model-labels
-  '("Change model" "Change reasoning effort" "Set a model option" "Change access (permission mode)"
+  '("Change model" "Change reasoning effort" "Set a model option" "Change permissions"
     "Switch interaction mode: default or plan"))
 
 (defun t3-actions-test--completed-response (session)
@@ -317,12 +317,12 @@
       (should (equal "Rename this thread" (funcall group "Rename this thread" t)))
       (should-not (memq nil groups))
       ;; Each heading once, contiguous, in this order.
-      (should (equal '("This turn" "This thread" "Destination and model" "Workspace" "Copy and link" "Go elsewhere")
+      (should (equal '("This turn" "This thread" "Project and model" "Workspace" "Copy and link" "Go elsewhere")
                      (seq-uniq groups)))
       (should (equal (length (seq-uniq groups))
                      (1+ (seq-count #'null (cl-mapcar #'equal groups (cdr groups))))))
       (dolist (case '(("Go to this thread's prompt" . "This turn") ("Rename this thread" . "This thread")
-                      ("Change model" . "Destination and model") ("Open terminal in checkout" . "Workspace")
+                      ("Change model" . "Project and model") ("Open terminal in checkout" . "Workspace")
                       ("Copy this thread's link" . "Copy and link") ("Connect to a server" . "Go elsewhere")))
         (should (equal (cdr case) (funcall group (car case) nil)))))))
 

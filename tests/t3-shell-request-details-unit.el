@@ -39,7 +39,7 @@
               (with-current-buffer first
                 (should buffer-read-only)
                 (should (derived-mode-p 'special-mode))
-                (dolist (line '("Environment: same label" "Origin: https://one" "Environment ID: env1"
+                (dolist (line '("Server: same label" "Origin: https://one" "Server ID: env1"
                                 "Thread: th1" "Request: rq1" "Command env1/th1/rq1" "Please review."))
                   (should (member line (split-string original "\n")))))
               (with-current-buffer (car shells)
@@ -176,7 +176,7 @@
               (search-forward "Thread: ")
               (funcall (nth 2 (car asked)) `((item . ((diffStr . "@@ -1 +1 @@\n-old line\n+new line\n") ,@change))) nil)
               (goto-char (point-min))
-              (should (search-forward "+new line\n\nEnvironment:" nil t))
+              (should (search-forward "+new line\n\nServer:" nil t))
               (should-not (string-search "Loading" (buffer-string)))))
         (when view (kill-buffer view))
         (kill-buffer shell)))))
