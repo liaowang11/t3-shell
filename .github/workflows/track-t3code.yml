@@ -24,6 +24,7 @@ jobs:
         # A nightly only warns: the pin follows stable releases.
         channel: [stable, nightly]
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Check latest upstream t3code release
