@@ -2555,7 +2555,7 @@ the new project offers it.  Nothing is sent or checked out."
       (with-current-buffer buffer
         ;; Completion caches are keyed by a scope that does not name the server.
         (setq t3-shell-compose--file-cache nil t3-shell-compose--commands nil
-              t3-shell-compose--cache-checkout nil)
+              t3-shell-compose--item-cache nil t3-shell-compose--cache-checkout nil)
         (t3-shell--follow-directory)
         (when moved
           (setq t3-shell--launch-options nil t3-shell--options-requested nil

@@ -6,6 +6,7 @@ on:
     paths:
       - "helper.ts"
       - "browser-watch.ts"
+      - "composer-items.ts"
       - "dpop-auth.ts"
       - "protocol-state.ts"
       - "pull-requests.ts"

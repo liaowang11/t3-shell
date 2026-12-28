@@ -363,10 +363,17 @@ A nil POSITION means the end."
   "!?\\[\\([^]\n]*\\)\\](t3-context://v1/\\([a-z-]+\\)/\\([^)\n]+\\))"
   "A context reference in the input: [LABEL](t3-context://v1/KIND/ID).")
 
+(defun t3-shell-links--record-label (record label)
+  "What the chip of context RECORD reads; LABEL is its reference's own."
+  (if-let* ((pull (alist-get 'pullRequest record)))
+      (format "#%s %s" (alist-get 'number pull) (alist-get 'title pull))
+    (concat "@" (or (alist-get 'title record) label))))
+
 (defun t3-shell-links--input-chips (start end records)
   "Show the context references between START and END as stock's composer chips.
-A reference RECORDS resolve reads @TITLE; any other is stock's dashed
-\"Unavailable context\" chip.  The text itself, which is what is sent, is kept."
+A reference RECORDS resolve reads @TITLE or #NUMBER TITLE; any other is
+stock's dashed \"Unavailable context\" chip.  The text itself, which is what is
+sent, is kept."
   (save-excursion
     (goto-char start)
     (while (re-search-forward t3-shell-links--input-reference-regexp end t)
@@ -378,7 +385,7 @@ A reference RECORDS resolve reads @TITLE; any other is stock's dashed
          ;; Typing after the chip must not extend it.
          `(rear-nonsticky (t3-shell-links-records display help-echo)
            ,@(if record
-               `(display ,(propertize (concat "@" (or (alist-get 'title record) label)) 'face 't3-shell-mention)
+               `(display ,(propertize (t3-shell-links--record-label record label) 'face 't3-shell-mention)
                          help-echo ,(format "%s reference: %s" (alist-get 'kind record) label))
                `(display ,(propertize (concat "◌ " label) 'face 't3-shell-dim)
                          help-echo ,(format "Unavailable context, %s" label)))))))))
@@ -394,7 +401,7 @@ A reference RECORDS resolve reads @TITLE; any other is stock's dashed
     (nreverse records)))
 
 (defun t3-shell-links--references-params (composition)
-  "Params for the thread and response references COMPOSITION's text carries."
+  "Params for the context references COMPOSITION's text carries."
   (when-let* ((records (t3-shell-links-records (or (plist-get composition :string) ""))))
     `((threadReferences . ,(vconcat (mapcar #'t3-shell-json-ready records))))))
 
@@ -793,7 +800,8 @@ the last kill is the default."
 
 (defun t3-shell-links-open-reference (record &optional callback)
   "Open context RECORD.
-A thread reference shows its thread, a response reference its response.
+A thread reference shows its thread, a response reference its response and a
+pull request its page on the web.
 CALLBACK receives (RESULT FAILURE)."
   (let ((fail (lambda (failure) (if callback (funcall callback nil failure) (t3-shell-links--report failure)))))
     (pcase (alist-get 'kind record)
@@ -808,7 +816,9 @@ CALLBACK receives (RESULT FAILURE)."
          (if (not env) (funcall fail (t3-shell--not-connected (alist-get 'environmentId citation)))
            (let ((buffer (t3-shell-open-thread env (alist-get 'threadId citation) t)))
              (t3-shell-links-goto-message buffer (alist-get 'messageId citation) callback)))))
-      (kind (funcall fail (format "Cannot open a %s reference" kind))))))
+      ((guard (alist-get 'pullRequest record))
+       (browse-url (alist-get 'url (alist-get 'pullRequest record))))
+      (_ (funcall fail "This reference has nothing to open")))))
 
 (defconst t3-shell-links--link-regexp
   (concat "\\(?:t3-citation://\\|t3-thread://\\|t3code://\\|https://app\\.t3\\.codes/\\)[^] \t\n)<>`\"]+")
@@ -926,9 +936,9 @@ The value is an alist like stock's parseAssistantCitationHref."
   (apply #'propertize text 'mouse-face 'highlight 'keymap t3-shell-links-chip-map 'follow-link t
          'help-echo help props))
 
-(defun t3-shell-links--thread-chip (label record)
-  (t3-shell-links--chip (concat "@" (or (alist-get 'title record) label))
-                        "Open this thread" 'face 't3-shell-mention 't3-shell-links-record record))
+(defun t3-shell-links--record-chip (label record)
+  (t3-shell-links--chip (t3-shell-links--record-label record label)
+                        (if (alist-get 'pullRequest record) "Open this pull request" "Open this thread") 'face 't3-shell-mention 't3-shell-links-record record))
 
 (defun t3-shell-links--reply-card (record)
   "The card a reply shows for the response RECORD it replies to, a line of its own."
@@ -961,8 +971,8 @@ The value is an alist like stock's parseAssistantCitationHref."
 
 (defconst t3-shell-links--prompt-reference-regexp
   (concat "\\[Assistant quote\\](\\(t3-citation://v1/[^ \t\n)]+\\))"
-          "\\|\\[\\([^]\n]*\\)\\](t3-context://v1/\\(thread\\|response\\)/\\([^)\n]+\\)) ?")
-  "An assistant quote, or a thread or response reference, in prompt text.")
+          "\\|\\[\\([^]\n]*\\)\\](t3-context://v1/\\(thread\\|response\\|review-comment\\)/\\([^)\n]+\\)) ?")
+  "An assistant quote, or a reference that opens something, in prompt text.")
 
 (defun t3-shell-links--block-start (out)
   "OUT (reversed pieces) ended at a line start.
@@ -992,8 +1002,8 @@ context records; other references are left as they are."
          (citation (setq out (cons (t3-shell-links--quote-card href citation) (t3-shell-links--block-start out))))
          ((and record (equal kind "response"))
           (setq out (cons (t3-shell-links--reply-card record) (t3-shell-links--block-start out))))
-         ((and record (equal kind "thread"))
-          (push (t3-shell-links--thread-chip label record) out)
+         ((and record (or (equal kind "thread") (alist-get 'pullRequest record)))
+          (push (t3-shell-links--record-chip label record) out)
           (when (string-suffix-p " " whole) (push " " out)))
          (t (push whole out)))
         (setq pos end)))

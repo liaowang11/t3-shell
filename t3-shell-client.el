@@ -76,6 +76,7 @@ manually."
 (defconst t3-shell--helper-source-files
   '("browser-watch.ts"
     "build.mjs"
+    "composer-items.ts"
     "dpop-auth.ts"
     "helper.ts"
     "inbox-order.ts"

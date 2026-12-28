@@ -10,6 +10,7 @@ export const HELPER_PROTOCOL = 6;
 export const HELPER_SOURCE_FILES = [
   'browser-watch.ts',
   'build.mjs',
+  'composer-items.ts',
   'dpop-auth.ts',
   'helper.ts',
   'inbox-order.ts',

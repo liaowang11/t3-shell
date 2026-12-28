@@ -1,6 +1,7 @@
 import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { isPullRequestMethod, pullRequestLink, resolvePullRequestLink, pullRequestPage, pullRequestRequest } from "./pull-requests.ts";
+import { mentionItems, pullRequestItems, threadItems, type ComposerItemAccess } from "./composer-items.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
 import { modelPlaces } from "./model-preferences.ts";
@@ -138,7 +139,9 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2ThreadStreamItem,
+  EnvironmentContextRecord,
   ResponseContextRecord,
+  ReviewCommentContextRecord,
   ThreadContextRecord,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -2006,12 +2009,26 @@ async function readableThreadEnvironments(session: ConnectedSession, ids: Iterab
   return allowed;
 }
 
+const decodeMachines = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ environmentId: EnvironmentId, label: Schema.String })));
+
+const composerItemAccess = (session: ConnectedSession): ComposerItemAccess => ({
+  client: session.client, environmentId: session.environmentId!, config: () => readServerConfig(session),
+  run: (request) => runRpc(session, request, "T3 could not read what this prompt can name."),
+});
+
+const composerQuery = ({ query }: Params) => typeof query === "string" ? query.trim().slice(0, 256) : "";
+
+const composerShells = (session: ConnectedSession) =>
+  [...session.rows.values()].map(({ row }) => presentThreadShell(session.environmentId!, row));
+
 const decodeThreadContext = Schema.decodeUnknownSync(ThreadContextRecord);
 const decodeResponseContext = Schema.decodeUnknownSync(ResponseContextRecord);
-// Draft records Emacs keeps beside the text: thread chips, and the response a reply answers.
-const decodeDraftContext = (value: unknown) =>
-  typeof value === "object" && value !== null && (value as { kind?: unknown }).kind === "response"
-    ? decodeResponseContext(value) : decodeThreadContext(value);
+// Draft records Emacs keeps beside the text: the chips for threads, machines and pull requests,
+// and the response a reply answers.
+const DraftContextRecord = Schema.Union([ThreadContextRecord, ResponseContextRecord, EnvironmentContextRecord, ReviewCommentContextRecord]);
+type DraftContextRecord = typeof DraftContextRecord.Type;
+const decodeDraftContext = Schema.decodeUnknownSync(DraftContextRecord);
+const isDraftContext = Schema.is(DraftContextRecord);
 
 async function pastedThreadContext(session: ConnectedSession, params: Params) {
   const text = stringParam(params, "text");
@@ -2047,15 +2064,14 @@ async function pastedThreadContext(session: ConnectedSession, params: Params) {
 
 async function submittedThreadContext(session: ConnectedSession, text: string, raw: unknown) {
   if (!Array.isArray(raw) || !raw.length) return [];
-  const used = new Set(collectComposerContextReferences(text).filter(({ kind }) => kind === "thread" || kind === "response")
-    .map(({ kind, contextId }) => `${kind}:${contextId}`));
-  const records = new Map<string, typeof ThreadContextRecord.Type | typeof ResponseContextRecord.Type>();
+  const used = new Set(collectComposerContextReferences(text).map(({ kind, contextId }) => `${kind}:${contextId}`));
+  const records = new Map<string, DraftContextRecord>();
   for (const value of raw) {
     const record = decodeDraftContext(value);
     if (used.has(`${record.kind}:${record.contextId}`)) records.set(record.contextId, record);
   }
-  const environments = [...records.values()]
-    .map((record) => record.kind === "thread" ? record.environmentId : record.citation.environmentId);
+  const environments = [...records.values()].flatMap((record) => record.kind === "thread" ? [record.environmentId]
+    : record.kind === "response" ? [record.citation.environmentId] : []);
   const allowed = await readableThreadEnvironments(session, environments);
   if (environments.some((environmentId) => !allowed.has(environmentId))) {
     throw new HelperError("Remove references to T3 environments this draft can no longer read.");
@@ -2952,8 +2968,7 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
     if (!isAbsolute(directory)) throw new HelperError("T3 needs a local directory for recalled attachments.");
     const files = await recallRewindFiles(session, item.attachments, directory, signal);
     const resolved = item.context ? { text: item.text, records: item.context.records } : upgradeLegacyContextMessage(item.text);
-    const records = resolved.records.filter((record) => (record.kind === "thread" && "threadId" in record) ||
-      (record.kind === "response" && "citation" in record) || (record.kind === "mention" && "path" in record));
+    const records = resolved.records.filter((record) => isDraftContext(record) || (record.kind === "mention" && "path" in record));
     const mentions = records.filter((record) => record.kind === "mention" && "path" in record);
     const mentionWorkspace = mentions.length ? selectedThreadWorkspace(session, detail.id) : null;
     for (const mention of mentions) checkMentionPath(mention.path);
@@ -4151,6 +4166,30 @@ async function handle(method: unknown, params: Params) {
       const result = await runRpc(session, session.client[WS_METHODS.projectsSearchEntries]({ cwd, query, limit: 100, kind: "file" }),
         "T3 could not search files in this workspace. Check filesystem:read access.");
       return { cwd, paths: result.entries.map(({ path }) => path), truncated: result.truncated };
+    }
+    case "composer-mentions": {
+      const session = attached();
+      const query = composerQuery(params);
+      const { scratchWorkspaceRoot } = await readProjectConfig(session);
+      return mentionItems(composerItemAccess(session), {
+        query, threadId: params.threadId === undefined ? null : ThreadId.make(stringParam(params, "threadId")),
+        machines: decodeMachines(params.machines ?? []), shells: composerShells(session),
+        projects: [...session.projects.values()].map((project) => ({ ...project, ...(scratchProject(project, scratchWorkspaceRoot) ? { isScratch: true as const } : {}) })),
+      });
+    }
+    case "composer-linked-threads": {
+      const session = attached();
+      return { items: threadItems({ query: composerQuery(params), shells: composerShells(session),
+        environmentId: session.environmentId!, home: EnvironmentId.make(stringParam(params, "home")), machine: stringParam(params, "machine") }) };
+    }
+    case "composer-pull-requests": {
+      const session = attached();
+      const row = params.threadId === undefined ? undefined : session.rows.get(ThreadId.make(stringParam(params, "threadId")))?.row;
+      const projectId = row?.projectId ?? optionalProjectId(params);
+      if (!session.pullRequests || projectId === undefined) return { items: [] };
+      const items = await pullRequestItems(composerItemAccess(session), composerQuery(params),
+        requireProject(session, projectId), row?.pullRequests ?? []);
+      return items === null ? { items: [], superseded: true } : { items };
     }
     case "draft-list-refs":
     case "draft-switch-ref": {
@@ -5361,7 +5400,7 @@ async function handle(method: unknown, params: Params) {
         text = `${formatComposerContextReference(replyTo)} ${text}`;
       }
       const references = [...(Array.isArray(params.threadReferences) ? params.threadReferences : []), ...(replyTo ? [replyTo] : [])];
-      const records = new Map<string, typeof ThreadContextRecord.Type | typeof ResponseContextRecord.Type | MentionContextRecord>(
+      const records = new Map<string, DraftContextRecord | MentionContextRecord>(
         (await submittedThreadContext(session, text, references)).map((record) => [record.contextId, record]),
       );
       if (children.length) {
