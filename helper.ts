@@ -1565,11 +1565,15 @@ const previewForwards = new Map<string, Promise<Forward>>();
 const localOrigin = (port: number) => `http://127.0.0.1:${port}`;
 const sshError = (error: unknown) => error instanceof SshError ? new HelperError(error.message, error.code) : error;
 
+function closePreviews(): void {
+  for (const forward of previewForwards.values()) void forward.then((opened) => opened.close(), () => {});
+  previewForwards.clear();
+}
+
 function closeTunnel(): void {
   tunnel?.close();
   tunnel = undefined;
-  for (const forward of previewForwards.values()) void forward.then((opened) => opened.close(), () => {});
-  previewForwards.clear();
+  closePreviews();
 }
 
 async function answersAsT3(port: number): Promise<boolean> {
@@ -1607,6 +1611,8 @@ async function connectOverSsh(url: string, params: Params) {
   let code: string | undefined;
   if (pair || !previous?.open() || !await answersAsT3(previous.port)) {
     previous?.close();
+    // What broke the tunnel broke these too, though their ssh may not have noticed yet.
+    closePreviews();
     const reached = await reachServer(host, {
       pair,
       install: params.install === true,
@@ -3660,6 +3666,7 @@ async function handle(method: unknown, params: Params) {
       const thumbprint = session?.auth.kind === "dpop" ? session.auth.record.thumbprint : undefined;
       const removed = await deleteAuthRecord(authDir, origin, thumbprint);
       if (session) disconnect(session, "Unpaired from T3.", "unpaired");
+      if (tunnel?.address === origin) closeTunnel();
       savedThreads = savedThreads.filter((cursor) => cursor.origin !== origin);
       return { origin, removed };
     }
