@@ -2755,6 +2755,11 @@ Return the id of the thread it opened."
         (let ((command (alist-get (cons map key) bound nil nil #'equal)))
           (should command)
           (should (eq command (or (lookup-key map (kbd key)) 'quit-window)))))
+      ;; Commands whose key Evil keeps are under g.
+      (when (eq map t3-shell-sidebar-mode-map)
+        (dolist (key '("G" "V" "w"))
+          (should-not (alist-get (cons map key) bound nil nil #'equal))
+          (should (eq (lookup-key map key) (alist-get (cons map (concat "g " key)) bound nil nil #'equal)))))
       (dolist (key (append '("j" "k" "h" "l" "/" "G" "v") (unless (eq map t3-shell-sidebar-peek-mode-map) '("y"))))
         (should-not (alist-get (cons map key) bound nil nil #'equal))))))
 

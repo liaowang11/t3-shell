@@ -2823,6 +2823,9 @@ INTERACTIVE."
         (kbd "g c") #'t3-shell-sidebar-new
         (kbd "g s") #'t3-shell-sidebar-search
         (kbd "g f") #'t3-shell-sidebar-filter
+        (kbd "g G") #'t3-shell-sidebar-group-threads
+        (kbd "g V") #'t3-shell-sidebar-toggle-layout
+        (kbd "g w") #'t3-shell-sidebar-copy-path
         (kbd "g U") #'t3-shell-sidebar-undo))))
 
 (with-eval-after-load 'evil
