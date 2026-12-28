@@ -8,6 +8,7 @@ import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { type AdminAccess, adminRequest, isAdminMethod, providerPrograms } from "./server-admin.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
+import { preferencePatch, preferenceRows } from "./preferences.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
@@ -3022,41 +3023,6 @@ async function rewindPrompt(session: ConnectedSession, params: Params, method: s
   }
 }
 
-// Only these settings may cross the helper boundary. Provider environments,
-// driver configuration and credential maps stay on the T3 side of the editor.
-const preferences = [
-  ["New threads", "defaultModelSelection", "Default model", "model"],
-  ["New threads", "fallbackModelSelection", "Fallback model", "model"],
-  ["New threads", "defaultRuntimeMode", "Permissions", "choice", RuntimeMode.literals],
-  ["New threads", "defaultThreadEnvMode", "Checkout", "nullable", ["local", "worktree"]],
-  ["New threads", "responseStreamingMode", "Streaming", "choice", ["turn", "paragraph"]],
-  ["New threads", "promptSuggestionsEnabled", "Prompt suggestions"],
-  ["Sidebar", "threadGroupsEnabled", "Named thread groups"],
-  ["Sidebar", "sidebarAutoSettleAfterDays", "Auto-settle after days", "days"],
-  ["Sidebar", "sidebarAutoSettleOnMerge", "Settle on merge"],
-  ["Sidebar", "sidebarAutoSettleKeepPullRequests", "Keep open pull requests"],
-  ["Sidebar", "snoozeLimitedThreads", "Snooze rate-limited threads"],
-  ["Sidebar", "autoResumeLimitedThreads", "Resume after a rate limit"],
-  ["Source control", "newWorktreesStartFromOrigin", "Start worktrees from origin"],
-  ["Source control", "worktreeSubmodules", "Worktree submodules", "nullable", ["recursive", "top-level", "none"]],
-  ["Source control", "defaultAutoPull", "Auto-pull"],
-  ["Source control", "pullRequestMergeMethod", "Merge method", "nullable", ["merge", "squash", "rebase", "fast-forward"]],
-  ["Source control", "reviewGuidesEnabled", "Review guides"],
-  ["Server", "enableProviderUpdateChecks", "Check for provider updates"],
-  ["Server", "continueThreadsAfterServerUpdate", "Continue after server updates"],
-  ["Server", "keepAwakeWhileAgentsWork", "Stay awake while agents work"],
-] as const;
-
-type PreferencesConfig = Awaited<ReturnType<typeof readServerConfig>>;
-function preferenceRows(config: PreferencesConfig, groups: boolean) {
-  const settings: Record<string, unknown> = config.settings;
-  return preferences.flatMap(([section, key, label, kind = "toggle", choices]) => {
-    if (!Object.hasOwn(settings, key) || (key === "threadGroupsEnabled" && !groups)) return [];
-    const value = settings[key];
-    return [{ section, key, label, value, revision: JSON.stringify(value), kind, choices }];
-  });
-}
-
 /** One step of a provider's sign-in as Emacs shows it. A terminal's output is left out: it cannot be used there. */
 function providerAuthView(state: ProviderAuthState) {
   const interaction = state.interaction ?? null;
@@ -3542,7 +3508,7 @@ async function handle(method: unknown, params: Params) {
     case "provider-enable": {
       const session = attached();
       const config = await readServerConfig(session);
-      const settings = preferenceRows(config, session.threadGroups === true);
+      const settings = preferenceRows(config.settings, { ...session.capabilities, threadGroups: session.threadGroups === true });
       const places = modelPlaces(config.settings, config.providers as readonly ServerProvider[]);
       if (method === "preferences") {
         const programs = await providerPrograms(adminAccess(session), config.providers as readonly ServerProvider[], config.settings.providerInstances);
@@ -3595,7 +3561,7 @@ async function handle(method: unknown, params: Params) {
         if (params.value === undefined) throw new HelperError("Missing preference value.");
         let patch;
         try {
-          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)({ [row.key]: params.value }, { onExcessProperty: "error" });
+          patch = Schema.decodeUnknownSync(ClientServerSettingsPatch)(preferencePatch(config.settings, row.key, params.value), { onExcessProperty: "error" });
         } catch {
           throw new HelperError("Invalid value for " + row.label + ".");
         }

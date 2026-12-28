@@ -317,3 +317,38 @@ const providers = [catalog("codex", behind(true)), catalog("grok", behind(false)
     assert.match((await ask("access")).unavailable, /does not have permission/);
   }, { permissions, http, descriptor: { ...environment, capabilities: { ...environment.capabilities, peerLinks: true } } });
 }
+
+await scenario("Settings have the web's headings and words, and only what the server supports.", {
+  "server.updateSettings": (_, { reply }) => reply({ settings: {} }),
+}, async ({ ask, helper, calls }) => {
+  const read = async () => (await ask("preferences")).settings;
+  const rows = await read();
+  const row = (key, from = rows) => from.find((item) => item.key === key);
+  assert.deepEqual([...new Set(rows.map(({ section }) => section))],
+    ["Providers", "Threads", "Source control & issues", "Worktrees", "Environments", "Maintenance", "Labs"]);
+  assert.equal(row("workflowsEnabled").section, "Labs");
+  assert.equal(row("deleteOldToolCalls"), undefined, "this server does not know it");
+  assert.equal(row("fastWorktreeCheckout").label, "Fast worktree checkout");
+  assert.deepEqual(row("branchNamingMode").choices, [{ value: "static", label: "Static prefix" },
+    { value: "semantic", label: "Semantic prefix" }, { value: "custom", label: "Custom instructions" }]);
+  assert.equal(row("branchNamePrefix").kind, "text");
+  assert.equal(row("branchNameInstructions"), undefined, "only custom naming reads instructions");
+  assert.equal(row("compactIdleThreads").value, "onReturn");
+  const age = row("storageCleanup.worktreeSettledAfterDays");
+  assert.deepEqual([age.kind, age.minimum, age.maximum, age.value], ["days", 0, 3650, 14]);
+  const save = async (key, value) => {
+    await ask("preference-save", { key, value, revision: row(key).revision });
+    return calls.at(-1)[1].patch;
+  };
+  assert.deepEqual(await save("storageCleanup.worktreeSettledAfterDays", null), { storageCleanup: { worktreeSettledAfterDays: null } });
+  assert.deepEqual(await save("storageCleanup.worktreeKeepWhen", "tracked-changes"), { storageCleanup: { worktreeKeepWhen: "tracked-changes" } });
+  assert.deepEqual(await save("compactIdleThreads", "off"), { idleCompaction: "off" });
+  assert.deepEqual(await save("environmentName", "Build box"), { environmentName: "Build box" });
+  assert.deepEqual(await save("autoUpdateProviders", true), { autoUpdateProviders: true });
+  const refused = await helper.request("preference-save", { key: "storageCleanup.logsAfterDays", value: 9999,
+    revision: row("storageCleanup.logsAfterDays").revision });
+  assert.equal(refused.error, "Invalid value for Delete old rotated logs.");
+}, { permissions: ["settings:write", "providers:manage"],
+  descriptor: { ...environment, capabilities: { ...environment.capabilities, environmentName: true, fastWorktreeCheckout: true,
+    worktreesDirectory: true, storageCleanup: true, storageCleanupRun: true, settledWorktreeCleanup: true } },
+  settings: { idleCompaction: "onReturn", storageCleanup: { worktreeSettledAfterDays: 14 } } });

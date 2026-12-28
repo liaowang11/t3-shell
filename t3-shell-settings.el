@@ -14,6 +14,7 @@
   "Alist of provider instance id to the last step of its sign-in from here.")
 (defvar-local t3-shell-settings--installs nil
   "Alist of provider instance id to the last step of an installation that runs.")
+(defvar-local t3-shell-settings--refused nil "What the server did not save, by setting.")
 (defvar-local t3-shell-settings--wanted nil "The provider to show once the view has loaded.")
 
 (defun t3-shell-settings--value (value)
@@ -21,6 +22,16 @@
         ((memq value '(nil :null)) "Unset")
         ((consp value) (format "%s / %s" (alist-get 'instanceId value) (alist-get 'model value)))
         (t (format "%s" value))))
+
+(defun t3-shell-settings--shown (row value)
+  "VALUE of the preference ROW in words."
+  (let ((unset (memq value '(nil :null))))
+    (cond ((and unset (equal "days" (alist-get 'kind row))) "Off")
+          ((or unset (equal value "")) (or (alist-get 'empty row) "Unset"))
+          ((equal "days" (alist-get 'kind row)) (format (if (eql 1 value) "%s day" "%s days") value))
+          ((seq-some (lambda (choice) (and (equal value (alist-get 'value choice)) (alist-get 'label choice)))
+                     (alist-get 'choices row)))
+          (t (t3-shell--one-line (t3-shell-settings--value value))))))
 
 (defun t3-shell-settings--render (result)
   (setq t3-shell-settings--providers (alist-get 'providers result)
@@ -34,7 +45,7 @@
 
 (defun t3-shell-settings--insert (settings)
   "Insert the providers, then SETTINGS by section."
-  (let (section)
+  (let ((section "Providers"))
     (insert (propertize (substitute-command-keys
                          "\\<t3-shell-settings-mode-map>\\[t3-shell-settings-edit] change   \\[t3-shell-settings-refresh-provider] refresh provider   \\[t3-shell-settings-sign-in] sign in   \\[t3-shell-settings-update-provider] update or install   \\[t3-shell-settings-customize] customize Emacs\n\n")
                         'face 'shadow)
@@ -62,7 +73,7 @@
         (setq section (alist-get 'section row))
         (insert "\n" (propertize section 'face 'bold) "\n"))
       (let ((start (point)))
-        (insert (format "  %-34s %s\n" (alist-get 'label row) (t3-shell-settings--value (alist-get 'value row))))
+        (insert (format "  %-34s %s\n" (alist-get 'label row) (t3-shell-settings--shown row (alist-get 'value row))))
         (put-text-property start (point) 't3-shell-setting row)))))
 
 ;;;; Signing in to a provider
@@ -483,7 +494,7 @@ T3 checks them for some seconds after it starts, and says little until then."
   "Read a new value for setting ROW, offering its current value as the default."
   (let ((label (alist-get 'label row)) (value (alist-get 'value row)))
     (pcase (alist-get 'kind row)
-      ("model"
+      ((or "model" "required-model")
        (let ((model (t3-shell-read-model
                      label
                      (cl-loop for provider in t3-shell-settings--providers
@@ -492,20 +503,28 @@ T3 checks them for some seconds after it starts, and says little until then."
                               append (cl-loop for model in (alist-get 'models provider)
                                               collect `((label . ,(format "%s / %s [%s]" id (alist-get 'name model) (alist-get 'model model)))
                                                         (instanceId . ,id) ,@model)))
-                     (or value :null) '(("Unset" . :null)))))
+                     (or value :null)
+                     (and (equal (alist-get 'kind row) "model") `((,(or (alist-get 'empty row) "Unset") . :null))))))
          (if (eq model :null) :null
            `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))))))
       ("days"
-       (let ((days (read-number "Auto-settle after days (1–90, 0 disables): " (or value 0))))
-         (cond ((zerop days) :null) ((<= 1 days 90) days) (t (user-error "Enter 1–90 days or 0")))))
+       (let* ((minimum (alist-get 'minimum row)) (maximum (alist-get 'maximum row))
+              (default (if (numberp value) (number-to-string value) "off"))
+              (text (string-trim (read-string (format-prompt "%s, in days (%d–%d, or off)" default label minimum maximum) nil nil default)))
+              (days (and (string-match-p "\\`[0-9]+\\'" text) (string-to-number text))))
+         (cond ((or (equal "off" (downcase text)) (and (eql 0 days) (> minimum 0))) :null)
+               ((and days (<= minimum days maximum)) days)
+               (t (user-error "Enter %d–%d days or off" minimum maximum)))))
+      ("text"
+       (let ((refused (assoc (alist-get 'key row) t3-shell-settings--refused)))
+         (string-trim (read-string (concat label (and (alist-get 'empty row) (format " (empty: %s)" (alist-get 'empty row))) ": ")
+                                   (if refused (cdr refused) value)))))
       ((or "choice" "nullable")
-       (let* ((options (alist-get 'choices row))
-              (current (if (memq value '(nil :null)) (and (equal (alist-get 'kind row) "nullable") "Unset")
-                         (format "%s" value)))
-              (choice (t3-shell-read-choice (format-prompt label current)
-                                            (if (equal (alist-get 'kind row) "nullable") (cons "Unset" options) options)
-                                            nil current)))
-         (if (equal choice "Unset") :null choice)))
+       (let* ((choices (mapcar (lambda (choice) (cons (alist-get 'label choice) (alist-get 'value choice))) (alist-get 'choices row)))
+              (options (if (equal (alist-get 'kind row) "nullable") (cons '("Unset" . :null) choices) choices))
+              (current (t3-shell-settings--shown row value))
+              (choice (t3-shell-read-choice (format-prompt label current) options nil (and (assoc current options) current))))
+         (cdr (assoc choice options))))
       ("toggle" (if (t3-shell-truthy value) :false t)))))
 
 (defun t3-shell-settings--forget-options (env)
@@ -527,6 +546,8 @@ T3 checks them for some seconds after it starts, and says little until then."
        (when (buffer-live-p buffer)
          (with-current-buffer buffer
            (setq t3-shell-settings--saving nil)
+           (when-let* ((key (alist-get 'key params)))
+             (setf (alist-get key t3-shell-settings--refused nil t #'equal) (and failure (alist-get 'value params))))
            (when (and (not failure) (eq env t3-shell-dashboard--env) (equal host (t3-shell-env-id env)))
              (t3-shell-settings--refresh))))
        (when failure (message "T3: %s" failure))))))
@@ -553,10 +574,10 @@ On an MCP server or provider that needs a sign-in, sign in."
          (old (alist-get (if id 'enabled 'value) row)))
     (when t3-shell-settings--saving (user-error "Wait for the previous change"))
     (let ((new (if id (if (t3-shell-truthy old) :false t) (t3-shell-settings--read row))))
-      (when (equal (t3-shell-settings--value old) (t3-shell-settings--value new)) (user-error "No change"))
+      (when (equal (t3-shell-settings--shown row old) (t3-shell-settings--shown row new)) (user-error "No change"))
       (unless (y-or-n-p (format "Change %s from %s to %s for all clients? "
-                                   (if id (format "provider %s" id) (alist-get 'label row))
-                                   (t3-shell-settings--value old) (t3-shell-settings--value new)))
+                                (if id (format "provider %s" id) (alist-get 'label row))
+                                (t3-shell-settings--shown row old) (t3-shell-settings--shown row new)))
         (user-error "Cancelled"))
       (unless (and (eq env (t3-shell-dashboard-host)) (eq row (get-text-property (point) 't3-shell-setting)))
         (user-error "The selected setting changed. Review it again"))

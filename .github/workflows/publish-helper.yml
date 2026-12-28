@@ -12,6 +12,7 @@ on:
       - "server-admin.ts"
       - "mcp-servers.ts"
       - "server-access.ts"
+      - "preferences.ts"
       - "server-methods.ts"
       - "thread-history.ts"
       - "thread-workspace.ts"

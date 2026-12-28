@@ -22,6 +22,7 @@ export const HELPER_SOURCE_FILES = [
   'server-admin.ts',
   'mcp-servers.ts',
   'server-access.ts',
+  'preferences.ts',
   'server-methods.ts',
   'source-aliases.mjs',
   't3code.lock.json',
