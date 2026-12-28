@@ -3320,6 +3320,8 @@ async function switchThreadBranch(session: ConnectedSession, threadId: ThreadId,
   if (moves && row && threadRuntimeIsActive(shellRuntime(row))) throw new HelperError("Stop the current turn to switch worktrees.");
   still();
   if (reused) {
+    // Nothing changes in that worktree, and nothing may until the thread is there.
+    using _there = startIn(session, next ?? root);
     await updateThread(session, threadId, { branch: ref.name, worktreePath: next, expectedBranch: thread.branch });
     return { refName: ref.name, worktreePath: next };
   }
@@ -4274,7 +4276,7 @@ async function handle(method: unknown, params: Params) {
       stillThere();
       if (reused) return { refName: ref.name, worktreePath: next };
       using _here = changeCheckout(session, next ?? cwd);
-      return { refName: await switchBranch(session, next ?? cwd, refName), worktreePath: next };
+      return await gitWrite(session, next ?? cwd, async () => ({ refName: await switchBranch(session, next ?? cwd, refName), worktreePath: next }));
     }
     case "draft-create-ref": {
       const session = attached();
@@ -4283,7 +4285,7 @@ async function handle(method: unknown, params: Params) {
       const worktreePath = params.worktreePath === undefined ? undefined : stringParam(params, "worktreePath");
       const cwd = worktreePath ?? project.workspaceRoot;
       using _here = changeCheckout(session, cwd);
-      return await createBranch(session, cwd, stringParam(params, "refName"));
+      return await gitWrite(session, cwd, () => createBranch(session, cwd, stringParam(params, "refName")));
     }
     case "launch-options":
       return launchOptions(attached(), optionalProjectId(params));
@@ -4880,7 +4882,11 @@ async function handle(method: unknown, params: Params) {
       const cwd = selectedThreadWorkspace(session, threadId);
       if (cwd !== params.checkout) throw new HelperError("The checkout changed. Open this again.");
       if (method === "git-status") return checkoutStatus(session, threadId, cwd);
-      if (method === "git-action") return gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      if (method === "git-action") {
+        // A pull puts other files in the checkout; the other actions leave them, and may take minutes.
+        using _here = params.action === "pull" ? changeCheckout(session, cwd) : undefined;
+        return await gitWrite(session, cwd, () => runGitAction(session, threadId, cwd, params));
+      }
       if ((method === "restore-branch" || method === "thread-switch-ref" || method === "thread-create-ref") &&
           selectedThread(session, threadId).projection.thread.archivedAt !== null) {
         throw new HelperError("Unarchive this thread before changing its branch.");
@@ -5526,7 +5532,10 @@ async function handle(method: unknown, params: Params) {
       // Stock useComposerResume: it goes on as a new prompt would, on this branch, in the default mode, with the model it shows.
       const modelSelection = params.modelSelection == null ? projection.thread.modelSelection : decodeModelSelection(params.modelSelection);
       await adoptBranch(session, id, params, start);
-      if (projection.thread.interactionMode !== "default") await dispatch(session, threadSettingCommand(id, "interactionMode", "default"));
+      if (projection.thread.interactionMode !== "default") {
+        start.sameBranch(params.branch ?? undefined);
+        await dispatch(session, threadSettingCommand(id, "interactionMode", "default"));
+      }
       start.sameBranch(params.branch ?? undefined);
       const result = await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
         messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId, modelSelection,
@@ -5716,6 +5725,8 @@ async function handle(method: unknown, params: Params) {
       }
       const item = projection.turnItems.findLast((entry) => entry.type === "user_input_request" && entry.requestId === requestId);
       if (item?.type !== "user_input_request") throw new HelperError("The active T3 question could not be loaded.");
+      // The turn that asked has ended: this answer starts another.
+      using start = request.responseCapability.type === "message" ? startTurn(session, id) : undefined;
       const answers = new Map<string, string | string[]>();
       const filesByQuestionId = new Map<string, readonly unknown[]>();
       const input = params.answers;
@@ -5738,13 +5749,12 @@ async function handle(method: unknown, params: Params) {
         for (const [questionId, files] of filesByQuestionId) {
           attachments.set(questionId, await uploadDraftFiles(session, files));
         }
+        start?.sameBranch();
       } catch (error) {
-        const signal = rpcSignal(session);
-        await Promise.allSettled([...attachments.values()].flatMap((entries) => entries.map(({ id: attachmentId }) =>
-          Effect.runPromise(session.client[WS_METHODS.attachmentsDelete]({ attachmentId }), { signal }))));
+        await releaseUploads(session, [...attachments.values()].flat().map((attachment) => attachment.id));
         throw error;
       }
-      return dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
+      return await dispatch(session, { type: "runtime-request.respond", commandId: CommandId.make(randomUUID()), threadId: id,
         requestId, answers: Object.fromEntries(answers),
         ...(attachments.size ? { attachmentsByQuestionId: Object.fromEntries(attachments) } : {}),
       });
