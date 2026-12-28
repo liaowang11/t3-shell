@@ -3,6 +3,7 @@
 ;;; Code:
 (require 't3-shell-dashboard)
 (require 't3-shell-terminal)
+(require 't3-shell-ssh)
 (require 'compile)
 (require 'shell)
 (require 'browse-url)
@@ -131,6 +132,12 @@ Uses Ghostel bridged to T3 Code's server PTY when available and enabled via
       (user-error "Enter an HTTP or HTTPS address without embedded credentials"))
     url))
 
+(defun t3-shell-tools--open-preview (session address)
+  "Open ADDRESS of SESSION's host in the system browser."
+  (let ((env (t3-shell-tools--host session)))
+    (if (t3-shell-ssh-page-p env address) (t3-shell-ssh-browse env address)
+      (browse-url-default-browser (t3-shell-tools--preview-url session address)))))
+
 ;;;###autoload
 (defun t3-shell-browser (&optional manual)
   "Open a project preview in the system browser.
@@ -147,7 +154,7 @@ With a prefix argument (MANUAL), enter a URL instead of choosing a preview."
          (choice (and choices (t3-shell-read-choice "Preview: "
                                                      (append (mapcar #'car choices) '("Enter URL…")))))
          (url (or (cdr (assoc choice choices)) (read-string "Preview URL: "))))
-    (browse-url-default-browser (t3-shell-tools--preview-url session url))))
+    (t3-shell-tools--open-preview session url)))
 
 (provide 't3-shell-tools)
 ;;; t3-shell-tools.el ends here

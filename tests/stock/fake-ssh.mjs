@@ -55,6 +55,8 @@ const shell = join(dir, "bash");
 if (!existsSync(shell)) writeFileSync(shell, '#!/bin/sh\nshift\nexec /bin/sh "$@"\n', { mode: 0o755 });
 const child = spawn("/bin/sh", ["-c", command.join(" ")], {
   stdio: "inherit",
+  // As sshd: each login is a session of its own, which the end of the local program does not kill.
+  detached: true,
   env: { ...process.env, HOME: join(dir, "home"), SHELL: shell, PATH: `${join(dir, "home", "bin")}:/usr/bin:/bin:/usr/sbin:/sbin` },
 });
 child.on("exit", (code, signal) => process.exit(signal ? 255 : code));

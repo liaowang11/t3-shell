@@ -286,7 +286,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
-     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect t3-shell-connect-ssh
      t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
@@ -523,7 +523,7 @@ identifies the targets.
      ("Inspect usage and account limits" t3-shell-usage)
      ("Manage providers and server settings" t3-shell-settings))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))
-   '(("Connect to a server" t3-shell-connect))
+   '(("Connect to a server" t3-shell-connect) ("Connect to a host over SSH" t3-shell-connect-ssh))
    (when (t3-shell--environments-on) '(("Disconnect a server" t3-shell-disconnect)))))
 
 ;;;###autoload

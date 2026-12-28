@@ -278,7 +278,8 @@ server.  A project has no `:output' or `:agent'."
               collect (list (list 'connection url)
                             (vector (t3-shell-connections--name url) "" status ""
                                     (if error (replace-regexp-in-string "[[:cntrl:]]+" " " error) "RET: server actions"))))
-     (when empty (list (list '(connection nil) ["Connect or pair…" "" "" "" "RET: choose server"]))))))
+     (when empty (list (list '(connection nil) ["Connect or pair…" "" "" "" "RET: choose server"])
+                       (list '(connection ssh) ["Connect over SSH…" "" "" "" "RET: choose host"]))))))
 
 (defun t3-shell-projects--render ()
   (let* ((rows (t3-shell-projects--rows))
@@ -440,7 +441,7 @@ With SEVERAL (a prefix), choose several groups and list their threads together."
   (let ((id (tabulated-list-get-id)))
     (if (and (not several) (eq (car-safe id) 'connection))
         (let* ((url (cadr id))
-               (env (and url (t3-shell-env-by-url url)))
+               (env (and (stringp url) (t3-shell-env-by-url url)))
                (host (cl-find env t3-shell-projects--hosts :key #'t3-shell-projects--host-env))
                (error (and host (t3-shell-projects--host-error host))))
           (t3-shell-connections--act url error (when error (lambda () (t3-shell-projects--sync env)))))

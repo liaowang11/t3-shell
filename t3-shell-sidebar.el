@@ -1071,7 +1071,8 @@ Other buffers, such as a file or the sidebar itself, change nothing."
   "The server of the row at point, or nil off a row."
   (if-let* ((entry (t3-shell-sidebar--entry-at-point)))
       (car entry)
-    (when-let* ((url (car (get-text-property (line-beginning-position) 't3-shell-connection-row))))
+    (when-let* ((url (car (get-text-property (line-beginning-position) 't3-shell-connection-row)))
+                ((stringp url)))
       (t3-shell-env-by-url url))))
 
 (defvar t3-shell-sidebar--menu-entry nil

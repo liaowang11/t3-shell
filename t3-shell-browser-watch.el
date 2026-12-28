@@ -421,8 +421,7 @@ Keep its last picture on show unless FORGET is non-nil."
 
 (defun t3-shell-browser-watch--open-page (session tab)
   "Open TAB's page, as SESSION's machine reaches it, in the system browser."
-  (browse-url-default-browser
-   (t3-shell-tools--preview-url session (or (t3-shell-string (alist-get 'url tab)) (user-error "This tab has no page yet")))))
+  (t3-shell-tools--open-preview session (or (t3-shell-string (alist-get 'url tab)) (user-error "This tab has no page yet"))))
 
 (defun t3-shell-browser-watch--missing (env)
   "Why ENV cannot stream its browser tabs, or nil."

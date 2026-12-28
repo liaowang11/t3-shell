@@ -136,6 +136,20 @@ Remote servers require HTTPS by default. For a direct Tailscale IP or MagicDNS c
 
 Plain HTTP carries credentials or WebSocket tickets without TLS server identity checks. Use `:allow-http t` only over a trusted encrypted route (such as Tailscale WireGuard). T3 Shell checks `:allow-http t` against the configured origin (scheme, host and port) before every pairing or connection attempt, and pins the server's `environmentId` when paired.
 
+#### A host that you reach over SSH
+
+`M-x t3-shell-connect-ssh` takes a host as you would give it to `ssh`: an alias of `~/.ssh/config`, a host name or `USER@HOST:PORT`. T3 Shell finds the T3 server there or starts the T3 Code that is installed, forwards a local port to it and pairs by itself. If T3 Code is missing, it asks before it downloads it to `~/.t3/runtime` on that host. The connection returns by itself when the network does.
+
+It runs the system's `ssh`, so keys, agents and jump hosts work as in a terminal. It never asks for an SSH password: load your key with `ssh-add`, and accept a new host's key once in a terminal. For a host with a second factor, turn on `ControlMaster` for it in `~/.ssh/config` and sign in once in a terminal.
+
+To have the host in every session, add its address:
+
+```elisp
+(:url "ssh://build-box" :name "build box")
+```
+
+Pages of a development server on that host open through a forwarded port. The server goes on when you disconnect. `M-x t3-shell-ssh-stop-server` stops one that T3 Shell started.
+
 ### 2 · Get the Node helper
 
 By default, T3 Shell looks for the helper in this order:
@@ -234,7 +248,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-subagents` | Inspect child threads and provider-native tasks. `RET` opens the selected child on its own server, `s` asks before stopping a running agent. |
 | `M-x t3-shell-scheduled-tasks` | List tasks, with times in the server’s time zone. `c` creates a disabled draft, `RET` edits JSON, `C-c C-c` confirms a save. Toggle with `e`, run now with `r`, delete with `D` or open the task’s thread with `o`. |
 | `M-x t3-shell-project-scripts` | Add or edit scripts for the selected project. Confirm the displayed command and checkout to run a script in an Emacs compilation buffer. |
-| `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL. `C-u` skips discovery. |
+| `M-x t3-shell-browser` | Open a script preview or discovered development server in the system browser. For a remote loopback address, supply a reachable or forwarded URL; a host connected over SSH needs none. `C-u` skips discovery. |
 | `M-x t3-shell-browser-watch` | Watch the browser tab that the thread's agent has open, as a live picture in a buffer. The header names the page, its address, the connection and who has control. It only watches: nothing you do there reaches the page. `t` switches tabs, `g` reconnects, `o` opens the page in the system browser, `w` copies its address, `q` closes. It follows a popup and returns when that closes. Pictures stop while no window shows the buffer. `t3-shell-browser-watch-frame-rate` (10 a second) and `t3-shell-browser-watch-max-size` (2560 pixels) limit them. In a terminal frame it opens the page in the system browser. Works with T3 Code 0.1.11 and later; versions up to 0.1.14 do not say what opened a popup, so choose it with `t`. |
 | `M-x t3-shell-terminal` | Open or reuse a Ghostel buffer bridged to T3 Code's server PTY for the current thread (`C-u` opens another terminal; `t3-shell-terminal-clear`, `-restart`, and `-close` via `M-x` or `C-c .`), falling back to an Emacs `shell` when Ghostel or bridge support is unavailable (`t3-shell-terminal-backend`). When an installed Ghostel is too old or lacks its module, the echo area says so. Fallback shells use `t3-shell-remote-file-name-function` with path `.`. |
 | `M-x t3-shell-find-file`, `t3-shell-search-files` | Find a file of the thread's or project's checkout, or search the text of its files (`C-u` for a regexp). A checkout that Emacs can reach uses Emacs's own project commands. On another server T3 completes and searches there; `next-error` visits the matches, and the file opens as [below](#files-on-another-server). |
@@ -245,6 +259,7 @@ Optional integrations (opt-in):
 | `M-x t3-shell-sidebar-jump-to-attention` | Open the thread that most needs you: waiting on an answer first, then an unread finished turn. Skips the thread you are in, so repeating it moves on; `C-u` shows it in another window. |
 | `M-x t3-shell-recall`, `t3-shell-recall-read` | Search message history across threads and servers; read a thread without opening its shell. |
 | `M-x t3-shell-pair`, `t3-shell-unpair` | Pair (or re-pair) a server using a one-time pairing link or code; remove stored pairing credentials after a confirmation (only paired servers are offered). |
+| `M-x t3-shell-connect-ssh` | Connect to the T3 server on an SSH host, starting it if need be. |
 | `M-x t3-shell-connections` | Check each server, connect, retry, pair, disconnect, unpair or inspect diagnostics. `RET` lists the row's actions, `n`/`p` move, `g` refreshes. |
 | `M-x t3-shell-actions` | Discover the available actions for this view (`C-c .`), grouped as This turn, This thread, This pull request, Project and model, Workspace, Copy and link, and Go elsewhere. The sidebar lists bulk actions separately under Marked threads. Entries show their keys when bound here. |
 | `M-x t3-shell-git` | Review Git status on the thread’s server. `d` or `RET` shows the diff from the file at point on, `m`, `u`, `U` and `t` mark, unmark, unmark all and toggle marks as in Dired, `b` opens the pull request in the browser, `a` chooses an action. A commit message is written in a buffer: `C-c C-c` commits, `C-c C-k` cancels. Confirm the selected action, including any combined commit, push and PR steps. Push alone publishes existing commits and keeps uncommitted changes in the checkout. |

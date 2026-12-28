@@ -18,6 +18,7 @@
 (require 't3-shell-util)
 (require 't3-shell-context)
 (require 't3-shell-markdown)
+(require 't3-shell-ssh)
 
 (defvar t3-shell-remote-file-name-function)
 (defvar t3-shell-remote-file-edit-mode)
@@ -63,7 +64,7 @@
 
 (defun t3-shell-file--host-identity (env owner-id)
   "Return host identity string for ENV and OWNER-ID without secrets."
-  (let ((origin (and env (t3-shell--url-origin (t3-shell-env-url env)))))
+  (let ((origin (and env (or (t3-shell--ssh-address (t3-shell-env-url env)) (t3-shell--url-origin (t3-shell-env-url env))))))
     ;; Never copy credentials, query strings or display names as a host identity.
     (cond ((and origin owner-id) (format "%s [%s]" origin owner-id))
           (owner-id)
@@ -85,7 +86,7 @@ Includes optional WORKSPACE, SOURCE thread id, PATH and SUFFIX."
   (and (stringp url)
        (not (string-match-p "[[:space:][:cntrl:]]" url))
        (when-let* ((origin (t3-shell--url-origin url))
-                   (env-origin (t3-shell--url-origin (t3-shell-env-url env)))
+                   (env-origin (or (t3-shell-env-web-origin env) (t3-shell--url-origin (t3-shell-env-url env))))
                    ((equal origin env-origin))
                    (parsed (url-generic-parse-url url))
                    (path (car (url-path-and-query parsed))))
@@ -593,7 +594,7 @@ Relativizes strict in-workspace absolute paths before consulting
 read-only remote viewing via the helper when OWN-SESSION or SOURCE
 provides scope, and prompts when PROMPT-CHOICE is non-nil."
   (if (string-match-p "\\`\\(https?\\|mailto\\):" dest)
-      (browse-url dest)
+      (if (and (t3-shell-env-p env) (t3-shell-ssh-page-p env dest)) (t3-shell-ssh-browse env dest) (browse-url dest))
     (pcase-let* ((pos (t3-shell-markdown-file-position dest t))
                  (`(,path ,line ,column ,end ,suffix)
                   (or pos (user-error "Remote file links must be relative to the T3 workspace")))
