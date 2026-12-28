@@ -604,6 +604,14 @@
       (t3-shell-items-test--has "I tried. API Error: 400 No")
       (t3-shell-items-test--has "✗ Error"))))
 
+(ert-deftest t3-shell-items-keep-an-answer-that-only-matches-the-end-of-an-error ()
+  (dolist (failure '("Unexpected state: Done" "Claude Code: DONE" "DONE"))
+    (t3-shell-items-test--with (`(((id . "a") (type . "assistant_message") (runId . "r") (status . "completed") (text . "Done"))
+                                 ((id . "x") (type . "error") (runId . "r") (status . "failed") (failure . ((message . ,failure))))))
+      (let ((case-fold-search nil))
+        (should (equal (if (string-search "Done" failure) 3 2)
+                       (length (split-string (t3-shell-items-test--text) "Done"))))))))
+
 (ert-deftest t3-shell-items-compaction-keeps-its-summary-folded ()
   (t3-shell-items-test--with ('(((id . "c") (type . "compaction") (status . "completed") (summary . "We fixed the parser.\nNext: tests."))))
     (t3-shell-items-test--has "Conversation compacted")

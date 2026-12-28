@@ -1837,11 +1837,10 @@ Claude Code gives an API error as its answer and as the turn's failure."
         (when (and (t3-shell-string message)
                    (equal (alist-get 'type before) "assistant_message")
                    (equal (alist-get 'runId before) (alist-get 'runId item))
-                   ;; T3 0.1.19 puts the provider's name before it.
-                   (string-match-p (concat "\\`\\(?:[^:\n]+: \\)?"
-                                           (regexp-quote (string-trim (or (t3-shell-string (alist-get 'text before)) "")))
-                                           "\\'")
-                                   (string-trim message))
+                   ;; T3 0.1.19 prefixes this failure with the provider name.
+                   (let ((answer (string-trim (or (t3-shell-string (alist-get 'text before)) "")))
+                         (failure (string-trim message)))
+                     (or (equal failure answer) (equal failure (concat "Claude Code: " answer))))
                    ;; Someone jumped to it from a search.
                    (not (and t3-shell-ui-revealed-message
                              (member t3-shell-ui-revealed-message (list (alist-get 'id before) (alist-get 'messageId before))))))
