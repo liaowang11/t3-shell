@@ -1162,7 +1162,8 @@ See `t3-shell-markdown-preview-mode'."
 (defun t3-shell-viewport--submit-hints (request)
   "Name the submit and cancel keys, including the action on a pending REQUEST.
 While the agent works, name what each submit key does: steer or queue."
-  (let* ((actions (and (not request) (buffer-live-p t3-shell-viewport--shell)
+  (let* ((resumes (and (not request) (t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session)))
+         (actions (and (not request) (not resumes) (buffer-live-p t3-shell-viewport--shell)
                        (not (t3-shell--slash-input-p))
                        (with-current-buffer t3-shell-viewport--shell
                          (t3-shell--busy-key-actions))))
@@ -1170,7 +1171,10 @@ While the agent works, name what each submit key does: steer or queue."
                     `((t3-shell-viewport-compose-submit . ,(symbol-name (car actions)))
                       (t3-shell-viewport-compose-alternate-submit . ,(symbol-name (cdr actions))))
                   `((t3-shell-viewport-compose-submit
-                     . ,(or request (if (t3-shell-viewport--fresh-p) "submit to a fresh session" "submit")))))))
+                     . ,(or request
+                            (cond ((t3-shell-viewport--fresh-p) "submit to a fresh session")
+                                  (resumes "resume the stopped turn")
+                                  (t "submit"))))))))
     (mapcar #'t3-shell-viewport--hint-string
             (t3-shell-viewport--resolve-hints (cons 'submit (mapcar #'cdr specs))
                                               (append specs '((t3-shell-viewport-compose-cancel . "cancel")))))))
@@ -1356,7 +1360,10 @@ The draft is the parked one and what the shell's prompt holds."
 (defun t3-shell-viewport-compose-submit ()
   "Submit with the primary key action, as RET at the shell prompt."
   (interactive (t3-shell-viewport--ensure-compose) t3-shell-viewport-compose-mode)
-  (t3-shell-viewport--submit-key nil))
+  (if (not (t3-shell-agent-empty-prompt-resumes-p t3-shell-viewport--session))
+      (t3-shell-viewport--submit-key nil)
+    (t3-shell-resume-turn)
+    (t3-shell-viewport--enter-view 'remembered)))
 
 (defun t3-shell-viewport-compose-alternate-submit ()
   "Submit with the alternate key action, as M-RET in the shell."

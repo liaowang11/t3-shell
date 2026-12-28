@@ -125,7 +125,8 @@ Effort and options are checked only against launch options already cached."
                            (with-current-buffer shell
                              (and t3-shell--launch-options
                                   (list (cdr (t3-shell--descriptors t3-shell--launch-options))))))))
-    (append '(("Change model" t3-shell-set-model))
+    (append '(("Change model" t3-shell-set-model)
+              ("Add or remove a favorite model" t3-shell-toggle-favorite-model))
             (when (or (null descriptors) (seq-find #'t3-shell--reasoning-descriptor-p (car descriptors)))
               '(("Change reasoning effort" t3-shell-set-effort)))
             (when (or (null descriptors) (car descriptors))
@@ -186,7 +187,8 @@ Commands at point are offered in the shell and on a view page."
            '(("Merge this fork back into its source" t3-shell-merge-back)
              ("Put a summary of this fork in its source's draft" t3-shell-summarize-to-parent)))
          '(("Rename this thread" t3-shell-rename)
-           ("Regenerate this thread's title" t3-shell-regenerate-title))
+           ("Regenerate this thread's title" t3-shell-regenerate-title)
+           ("Restart the agent session" t3-shell-restart-agent))
          (if (t3-shell-string (alist-get 'archivedAt thread))
              '(("Unarchive this thread" t3-shell-unarchive t3-shell-undo))
            (t3-shell-actions--organize-choices s))
@@ -231,19 +233,19 @@ Commands at point are offered in the shell and on a view page."
 (defconst t3-shell-actions--groups
   '(("This turn" t3-shell-send-input t3-shell-queue-input t3-shell-viewport-compose-send t3-shell-viewport-compose-queue
      t3-shell-jump-to-request t3-shell-goto-prompt t3-shell-dictate t3-shell-stash
-     t3-shell-limit-resume t3-shell-limit-snooze
+     t3-shell-limit-resume t3-shell-limit-snooze t3-shell-resume-turn t3-shell-goal-resume t3-shell-goal-clear
      t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-help t3-shell-viewport-help t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
      t3-shell-rename t3-shell-regenerate-title t3-shell-undo-last t3-shell-settle t3-shell-snooze t3-shell-pin
      t3-shell-mark-unread t3-shell-set-thread-group t3-shell-set-auto-settle t3-shell-archive t3-shell-unarchive
-     t3-shell-move-thread t3-shell-delete
+     t3-shell-restart-agent t3-shell-move-thread t3-shell-delete
      t3-shell-rewind-at-point t3-shell-checkpoint-patch t3-shell-open-row-thread t3-shell-sidebar-activate t3-shell-sidebar-peek
      t3-shell-sidebar-group-menu)
     ("Marked threads")
     ("Project and model" t3-shell-set-destination t3-shell-set-checkout t3-shell-set-model
-     t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
+     t3-shell-toggle-favorite-model t3-shell-set-effort t3-shell-set-option t3-shell-set-runtime-mode t3-shell-set-interaction-mode)
     ("Workspace" t3-shell-terminal-clear t3-shell-terminal-restart t3-shell-terminal-close t3-shell-project-scripts
      t3-shell-terminal t3-shell-browser t3-shell-browser-watch t3-shell-git t3-shell-new-on-branch t3-shell-new-thread
      t3-shell-projects-open t3-shell-projects-new-thread t3-shell-projects-search t3-shell-sidebar-new t3-shell-sidebar-search)
@@ -387,6 +389,15 @@ identifies the targets.
              (unless (plist-get limit :passed)
                `((,(if (plist-get limit :snoozed) "Wake this thread" "Snooze until the usage limit resets")
                   t3-shell-limit-snooze)))))
+   ;; The last element names what is acted on: a choice made for one goal or turn
+   ;; does not go to the next.
+   (when-let* ((run (and s (t3-shell-agent-resumable-run s))))
+     `(("Resume the stopped turn" t3-shell-resume-turn nil nil ,run)))
+   (when-let* ((goal (and s (t3-shell-agent-goal s))) (objective (alist-get 'objective goal)))
+     (append (when (t3-shell-agent-goal-can-p s 'canResume)
+               `(("Resume the agent's goal" t3-shell-goal-resume nil nil ,objective)))
+             (when (t3-shell-agent-goal-can-p s 'canClear)
+               `(("Clear the agent's goal" t3-shell-goal-clear nil nil ,objective)))))
    (when (and s (t3-shell--movable-draft-p s))
      '(("Change this draft's project" t3-shell-set-destination)))
    (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-actions--undo-choices))

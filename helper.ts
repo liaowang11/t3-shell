@@ -2,7 +2,10 @@ import { buildTerminalAttachInput } from "./terminal-attach.ts";
 import { type BrowserWatch, watchBrowserTab } from "./browser-watch.ts";
 import { checkpointBefore, enrichedProject, finishQueuedEdit, retainProjectIdentity, RewindLease } from "./protocol-state.ts";
 import { inboxOrder } from "./inbox-order.ts";
+import { modelPlaces } from "./model-preferences.ts";
+import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods } from "./server-methods.ts";
+import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
 import { deriveLatestContextWindowSnapshot, latestProviderTurnTokenUsage } from "@t3tools/client-runtime/state/context-window";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { T3_MCP_TOOL_NAMES, resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
@@ -135,6 +138,7 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { sanitizeNewRefName } from "@t3tools/shared/git";
+import { modelFavoriteChanges, resolveModelPreferences } from "@t3tools/shared/serverSettings";
 import { resolveNewThreadEnvMode, resolveProjectSettings, resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
@@ -1035,6 +1039,8 @@ function runSocket(session: Session, url: string) {
         } else if (event.type === "settingsUpdated" || event.type === "settingsPatched") {
           session.projectConfig = undefined;
           rowsChanged(session);
+          // The model pickers follow the favorites and hidden models of the settings.
+          if (active === session) emit({ event: "settings-changed" });
           // The event carries no settings.  The read is shared with the next one for the projects.
           if (session.details.size) void readProjectConfig(session).catch(() => {});
         } else if (event.type === "discoveryUpdated") session.projectConfig = undefined;
@@ -1149,7 +1155,7 @@ async function writeDetail(session: Session, detail: Detail): Promise<void> {
   // T3 Shell reads the transcript from visibleTurnItems; turnItems would send its text again.
   const line = frame({ event: "thread", threadId: detail.id, environmentId: session.environmentId,
     projection: { ...jsonObject(encodeProjection({ ...projection, turnItems: [], visibleTurnItems: shownTurnItems(projection.visibleTurnItems) })), turnItems: undefined,
-      ...projectedToolDisplay(projection), ...threadProgress(projection) }, history: detail.history });
+      ...projectedToolDisplay(projection), ...threadProgress(projection), ...threadNotices(projection) }, history: detail.history });
   const { promise, resolve } = Promise.withResolvers<void>();
   stdout.write(line, () => resolve());
   offerSuggestion(session, detail);
@@ -1798,10 +1804,16 @@ async function launchOptions(
   const { settings } = projectSettings;
   const catalog = config.providers.filter((provider) => provider.enabled &&
     resolveProjectProviderInstanceEnabled(config.settings, id ?? null, provider.instanceId));
+  const places = modelPlaces(config.settings, catalog as readonly ServerProvider[]);
+  const label = (provider: typeof catalog[number], model: typeof provider.models[number]) =>
+    `${provider.displayName ?? provider.instanceId} / ${model.name}`;
+  // Two providers can go by one name; their models are chosen by label, so it must tell them apart.
+  const labels = catalog.flatMap((provider) => provider.models.map((model) => label(provider, model)));
+  const unique = (text: string) => labels.indexOf(text) === labels.lastIndexOf(text);
   const models = catalog.flatMap((provider) => provider.models.map((model) => ({
     instanceId: provider.instanceId,
     model: model.slug,
-    label: `${provider.displayName ?? provider.instanceId} / ${model.name}`,
+    label: unique(label(provider, model)) ? label(provider, model) : `${label(provider, model)} (${provider.instanceId}, ${model.slug})`,
     // Stock's composer trigger names: the provider, and the model's short name within its family.
     providerName: provider.displayName ?? STOCK_PROVIDER_LABELS[provider.driver] ?? provider.instanceId,
     name: model.name,
@@ -1813,6 +1825,7 @@ async function launchOptions(
     driver: provider.driver,
     supportedRuntimeModes: provider.supportedRuntimeModes?.filter(Schema.is(RuntimeMode)),
     showInteractionModeToggle: provider.showInteractionModeToggle,
+    ...places.get(model),
   })));
   const current = session.focus === undefined ? undefined : session.details.get(session.focus)?.projection?.thread;
   const carried = current?.modelSelection;
@@ -2065,6 +2078,11 @@ function attachmentContextRecords(attachments: readonly (ChatFileAttachment | Ch
   });
 }
 
+/** The id Emacs gave this prompt, by which it knows the row that arrives, or a new one. */
+function newMessageId(params: Record<string, unknown>) {
+  return MessageId.make(typeof params.messageId === "string" && params.messageId ? params.messageId : randomUUID());
+}
+
 function checkContextCount(references: number, uploads: number) {
   if (references + uploads > COMPOSER_CONTEXT_MAX_RECORDS) throw new HelperError("Too many T3 context references.");
 }
@@ -2133,6 +2151,10 @@ function draftWorkspace(session: Session, params: Params): string {
   return strategy && typeof strategy === "object" && "type" in strategy && strategy.type === "existing_worktree" &&
     "worktreePath" in strategy && typeof strategy.worktreePath === "string" ? strategy.worktreePath : project.workspaceRoot;
 }
+
+/** Whether the thread's agent works on a turn, as opposed to one that waits in the queue. */
+const isActiveRun = ({ status }: { readonly status: string }) => ["preparing", "starting", "running", "waiting"].includes(status);
+const hasActiveRun = ({ runs }: { readonly runs: readonly { readonly status: string }[] }) => runs.some(isActiveRun);
 
 function selectedThreadWorkspace(session: Session, expectedThreadId: unknown): string {
   const { id, projection: { thread } } = selectedThread(session, expectedThreadId);
@@ -2270,7 +2292,7 @@ async function launchThread(session: ConnectedSession, params: Params) {
       runtimeMode: params.runtimeMode ?? defaults.runtimeMode,
       interactionMode: params.interactionMode ?? defaults.interactionMode,
       workspaceStrategy,
-      ...(hasMessage ? { initialMessage: { messageId: MessageId.make(randomUUID()), text: initialText, attachments: [],
+      ...(hasMessage ? { initialMessage: { messageId: newMessageId(params), text: initialText, attachments: [],
         ...messageContext(records),
       } } : {}),
     });
@@ -2764,7 +2786,7 @@ async function rewindTarget(session: ConnectedSession, detail: Detail & { projec
     run = projection.runs.find(({ id }) => id === item.runId);
   }
   if (!run || run.userMessageId !== item.messageId || !rewindSettled(run)) throw new HelperError(stale);
-  if (projection.runs.some(({ status }) => ["preparing", "starting", "running", "waiting"].includes(status))) {
+  if (hasActiveRun(projection)) {
     throw new HelperError("Stop the active turn before rewinding.");
   }
   const provider = projection.providerThreads.find(({ id }) => id === projection.thread.activeProviderThreadId);
@@ -3221,13 +3243,14 @@ async function handle(method: unknown, params: Params) {
       const session = attached();
       const config = await readServerConfig(session);
       const settings = preferenceRows(config, session.threadGroups === true);
+      const places = modelPlaces(config.settings, config.providers as readonly ServerProvider[]);
       if (method === "preferences") return {
         settings,
         providers: config.providers.map(provider => ({
           instanceId: provider.instanceId, displayName: provider.displayName, enabled: provider.enabled,
           installed: provider.installed, version: provider.version, status: provider.status, auth: provider.auth.status,
           revision: providerRevision(provider),
-          models: provider.models.map(model => ({ name: model.name, model: model.slug })),
+          models: provider.models.map(model => ({ name: model.name, model: model.slug, ...places.get(model) })),
           mcpFailures: mcpFailures(provider, config.settings),
           canSignIn: provider.enabled && provider.installed && provider.setup?.canAuthenticate === true,
           canSignOut: provider.auth.status === "authenticated" && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true,
@@ -3277,6 +3300,22 @@ async function handle(method: unknown, params: Params) {
         }
         await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }), failure);
       }
+      return null;
+    }
+    case "model-favorite": {
+      const session = attached();
+      const { providers, settings } = await readServerConfig(session);
+      const provider = providers.find(({ instanceId }) => instanceId === params.instanceId);
+      const model = provider?.models.find(({ slug }) => slug === params.model);
+      if (!provider || !model) throw new HelperError("T3 no longer lists this model.");
+      const patch = { setModelFavorites: modelFavoriteChanges(providers as readonly ServerProvider[], resolveModelPreferences(settings).favorites,
+        { provider: provider.instanceId, model: model.slug }, params.favorite === true) };
+      const auth = await readAuthSession(session);
+      if (!auth || requiredScopesForServerSettingsPatch(patch).some((scope) => !sessionGrantsScope(auth, scope))) {
+        throw new HelperError("This session lacks permission to change favorite models.");
+      }
+      await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }),
+        "T3 did not confirm the change. Check the model list before retrying.");
       return null;
     }
     case "provider-auth": return providerAuth(attached(), params);
@@ -4898,7 +4937,7 @@ async function handle(method: unknown, params: Params) {
       try {
         for (const setting of settings) await dispatch(session, setting);
         await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
-          threadId, messageId: MessageId.make(randomUUID()), text, attachments,
+          threadId, messageId: newMessageId(params), text, attachments,
           ...messageContext([...mentions, ...references], attachments),
           createdBy: "user",
           creationSource: "web", dispatchMode: { type: "start_immediately" } });
@@ -5095,7 +5134,7 @@ async function handle(method: unknown, params: Params) {
       return dispatch(session, {
         type: "message.dispatch",
         commandId: CommandId.make(randomUUID()),
-        messageId: MessageId.make(randomUUID()),
+        messageId: newMessageId(params),
         threadId: id,
         text,
         ...messageContext(records.values(), attachments),
@@ -5106,6 +5145,41 @@ async function handle(method: unknown, params: Params) {
         ...(mode === "queue" ? {} : { deliveryIntent: mode ?? "auto" }),
         dispatchMode: { type: mode === "queue" ? "queue_after_active" : "start_immediately" },
       });
+    }
+    case "resume-turn": {
+      // As the web client's Resume: go on with the stopped turn, then let the queue behind it follow.
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const runId = resumableRun(projection);
+      if (runId === undefined || runId !== params.runId) throw new HelperError("This turn can no longer be resumed.");
+      const result = await dispatch(session, { type: "message.dispatch", commandId: CommandId.make(randomUUID()),
+        messageId: MessageId.make(randomUUID()), threadId: id, manualContinuationOfRunId: runId,
+        // Only a server that cannot continue a turn itself reads the text.
+        text: "Continue where you left off.", attachments: [], createdBy: "user", creationSource: "web",
+        dispatchMode: { type: "start_immediately" } });
+      return queueHeld(projection)
+        ? dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id }) : result;
+    }
+    case "restart-agent": {
+      // As the web client's Restart agent session: the next message starts a new process for the same conversation.
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      // The user agreed to stop these runs, not one that started since.
+      const agreed = Array.isArray(params.runs) ? params.runs : [];
+      if (projection.runs.some((run) => isActiveRun(run) && !agreed.includes(run.id))) {
+        throw new HelperError("The agent has started to work. Restart it again to stop that.");
+      }
+      for (const { id: providerSessionId } of projection.providerSessions) {
+        await dispatch(session, { type: "provider-session.detach", commandId: CommandId.make(randomUUID()), threadId: id,
+          providerSessionId, reason: "client-requested" });
+      }
+      const instanceId = deriveThreadStructureRuntime(projection)?.providerInstanceId ?? projection.thread.modelSelection.instanceId;
+      // The agent restarts even when its skills cannot be listed again now.
+      const refreshed = await runRpc(session, session.client[WS_METHODS.serverRefreshProviders]({
+        instanceId, cwd: selectedThreadWorkspace(session, id), fresh: true }), "").then(() => true, () => false);
+      return { refreshed };
     }
     case "queued-prompt-edit":
     case "save-queued-prompt": {
@@ -5165,7 +5239,7 @@ async function handle(method: unknown, params: Params) {
           throw new HelperError("Queued prompts can only be started here while the thread is idle and not archived.");
         }
         if (method === "resume-queue") {
-          if (!projection.runs.some(({ status, queueHeld }) => status === "queued" && queueHeld === true)) {
+          if (!queueHeld(projection)) {
             throw new HelperError("This T3 thread has no held queue to resume.");
           }
           return dispatch(session, { type: "queue.resume", commandId: CommandId.make(randomUUID()), threadId: id });
@@ -5207,6 +5281,18 @@ async function handle(method: unknown, params: Params) {
           return params.forEdit === true && (!message || message.context?.guest !== undefined)
             ? [] : [queuedPromptChoice(run.id, message)];
         });
+    }
+    case "reorder-queued-prompt": {
+      const session = attached();
+      const { id, projection, rewind } = selectedThread(session, params.openThreadId ?? params.threadId);
+      if (rewind.busy) throw new HelperError("Wait for T3 to finish rewinding this thread.");
+      const queued = new Set(getUserQueuedThreadRuns(projection).map((run) => run.id));
+      const runId = RunId.make(stringParam(params, "runId"));
+      if (!queued.has(runId)) throw new HelperError("That T3 prompt is no longer queued.");
+      // Null moves the prompt to the end.
+      const beforeRunId = params.beforeRunId === null ? null : RunId.make(stringParam(params, "beforeRunId"));
+      if (beforeRunId !== null && !queued.has(beforeRunId)) throw new HelperError("The queue changed; check it again.");
+      return dispatch(session, { type: "queued-run.reorder", commandId: CommandId.make(randomUUID()), threadId: id, runId, beforeRunId });
     }
     case "stop-subagent": {
       const session = attached();

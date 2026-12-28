@@ -320,18 +320,17 @@ T3 checks them for some seconds after it starts, and says little until then."
   (let ((label (alist-get 'label row)) (value (alist-get 'value row)))
     (pcase (alist-get 'kind row)
       ("model"
-       (let ((choices (cons '("Unset" . :null)
-                            (cl-loop for provider in t3-shell-settings--providers
-                                     when (t3-shell-truthy (alist-get 'enabled provider))
-                                     append (cl-loop for model in (alist-get 'models provider)
-                                                     for id = (alist-get 'instanceId provider)
-                                                     for slug = (alist-get 'model model)
-                                                     collect (cons (format "%s / %s [%s]" id (alist-get 'name model) slug)
-                                                                   `((instanceId . ,id) (model . ,slug))))))))
-         (let ((current (car (seq-find (lambda (choice) (equal (t3-shell-settings--value (cdr choice))
-                                                               (t3-shell-settings--value value)))
-                                       choices))))
-           (cdr (assoc (t3-shell-read-choice (format-prompt label current) choices nil current) choices)))))
+       (let ((model (t3-shell-read-model
+                     label
+                     (cl-loop for provider in t3-shell-settings--providers
+                              for id = (alist-get 'instanceId provider)
+                              when (t3-shell-truthy (alist-get 'enabled provider))
+                              append (cl-loop for model in (alist-get 'models provider)
+                                              collect `((label . ,(format "%s / %s [%s]" id (alist-get 'name model) (alist-get 'model model)))
+                                                        (instanceId . ,id) ,@model)))
+                     (or value :null) '(("Unset" . :null)))))
+         (if (eq model :null) :null
+           `((instanceId . ,(alist-get 'instanceId model)) (model . ,(alist-get 'model model))))))
       ("days"
        (let ((days (read-number "Auto-settle after days (1–90, 0 disables): " (or value 0))))
          (cond ((zerop days) :null) ((<= 1 days 90) days) (t (user-error "Enter 1–90 days or 0")))))

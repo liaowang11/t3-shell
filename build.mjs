@@ -13,6 +13,7 @@ export const HELPER_SOURCE_FILES = [
   'dpop-auth.ts',
   'helper.ts',
   'inbox-order.ts',
+  'model-preferences.ts',
   'package-lock.json',
   'package.json',
   'prompt-links.ts',
@@ -22,6 +23,7 @@ export const HELPER_SOURCE_FILES = [
   't3code.lock.json',
   'terminal-attach.ts',
   'thread-history.ts',
+  'thread-notices.ts',
 ];
 
 export function computeHelperSourceHash(here = import.meta.dirname) {
