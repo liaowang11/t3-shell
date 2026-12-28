@@ -13,6 +13,7 @@ on:
       - "ssh-host.ts"
       - "thread-history.ts"
       - "thread-workspace.ts"
+      - "workflow-runs.ts"
       - "workspace-files.ts"
       - "thread-notices.ts"
       - "inbox-order.ts"

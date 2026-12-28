@@ -95,6 +95,7 @@ manually."
     "thread-history.ts"
     "thread-notices.ts"
     "thread-workspace.ts"
+    "workflow-runs.ts"
     "workspace-files.ts")
   "Sorted list of helper build input files hashed into `helperSourceHash'.")
 

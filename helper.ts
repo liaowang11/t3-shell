@@ -7,6 +7,7 @@ import { modelPlaces } from "./model-preferences.ts";
 import { queueHeld, resumableRun, threadNotices } from "./thread-notices.ts";
 import { guardClient, missingMessage, missingMethods, serverAtLeast } from "./server-methods.ts";
 import { editRefusal, findFiles, saveDownload, saveFile, searchFiles } from "./workspace-files.ts";
+import { workflowRunView, workflowsView } from "./workflow-runs.ts";
 import { type Forward, forwardPort, reachServer, SshError, sshAddress, sshHost, stopRemoteServer } from "./ssh-host.ts";
 import { missingWorkspace, sameFolder, type SetupReport, setupReport, workingIn } from "./thread-workspace.ts";
 import { deriveThreadStructureRuntime } from "@t3tools/client-runtime/state/thread-execution";
@@ -50,6 +51,7 @@ import {
   AuthSourceControlWriteScope,
   AuthWebSocketTicketResult,
   type ChatAttachment,
+  WorkflowRequestError,
   ChatFileAttachment,
   ChatImageAttachment,
   ClientServerSettingsPatch,
@@ -1084,6 +1086,17 @@ function runSocket(session: Session, url: string) {
       })),
       Effect.forkScoped,
     );
+    // Runs that wait on a person need attention as threads do.  T3 sends zeros while workflows are off.
+    if (!missingMethods(session.serverVersion ?? "").has(WS_METHODS.workflowsCounts)) {
+      yield* client[WS_METHODS.workflowsCounts]({}).pipe(
+        Stream.runForEach((counts) => Effect.sync(() => {
+          if (active === session) emit({ event: "workflow-counts", needsYou: counts.needsYou, active: counts.active });
+        })),
+        // Only the count is lost with it; the page still reads the runs itself.
+        Effect.catchCause(() => Effect.void),
+        Effect.forkScoped,
+      );
+    }
     yield* client[rpc.subscribeShell](session.shellOlderSettled ? { omitOlderSettled: true } : {}).pipe(
       Stream.runForEach((item) => Effect.sync(() => applyShell(session, item))),
       Effect.mapError((error) => subscriptionError(error, "Could not subscribe to the T3 thread list.")),
@@ -3448,6 +3461,20 @@ const updateThread = (session: ConnectedSession, threadId: ThreadId,
   fields: Partial<Extract<OrchestrationV2Command, { type: "thread.metadata.update" }>>) =>
   dispatch(session, { type: "thread.metadata.update", commandId: CommandId.make(randomUUID()), threadId, ...fields });
 
+async function workflowRuns(session: ConnectedSession) {
+  const snapshot = await runRpc(session, session.client[WS_METHODS.workflowsSubscribe]({}).pipe(Stream.runHead),
+    "T3 could not list the workflow runs. Check the server and session permissions.");
+  if (Option.isNone(snapshot) || "_tag" in snapshot.value) throw new HelperError("The list of workflow runs ended before its first update.");
+  return snapshot.value;
+}
+
+/** Run REQUEST; T3 words its refusals of workflow requests for people. */
+function workflowRequest<A, E>(session: ConnectedSession, request: Effect.Effect<A, E>, failure: string): Promise<A> {
+  return runRpc(session, request).catch((error: unknown) => {
+    throw new HelperError(error instanceof WorkflowRequestError ? error.message : failure);
+  });
+}
+
 async function scheduledTasks(session: ConnectedSession) {
   const snapshot = await runRpc(session, session.client[WS_METHODS.scheduledTasksSubscribe]({}).pipe(Stream.runHead),
     "T3 could not list scheduled tasks. Check the server and session permissions.");
@@ -3740,6 +3767,39 @@ async function handle(method: unknown, params: Params) {
       await runRpc(session, session.client[WS_METHODS.serverUpdateSettings]({ patch }), "T3 could not save project scripts.");
       return null;
     }
+    case "workflows": {
+      const session = attached();
+      const { settings } = await readServerConfig(session);
+      if (settings.workflowsEnabled !== true) return { enabled: false };
+      const [snapshot, definitions] = await Promise.all([workflowRuns(session),
+        // The folder needs filesystem:read, which the runs do not.
+        runRpc(session, session.client[WS_METHODS.workflowsGetDefinition]({})).catch(() => null)]);
+      return { enabled: true, ...workflowsView(snapshot, definitions) };
+    }
+    case "workflow-run": {
+      const session = attached();
+      const runId = stringParam(params, "runId");
+      const [snapshot, detail] = await Promise.all([workflowRuns(session),
+        workflowRequest(session, session.client[WS_METHODS.workflowsGet]({ runId }), "T3 could not read this workflow run.")]);
+      return workflowRunView(snapshot, detail);
+    }
+    case "workflow-answer": {
+      const session = attached();
+      const reason = typeof params.reason === "string" ? params.reason.trim() : "";
+      await workflowRequest(session, session.client[WS_METHODS.workflowsAnswer]({ runId: stringParam(params, "runId"),
+        name: stringParam(params, "name"), choice: stringParam(params, "choice"), ...(reason ? { reason } : {}) }),
+        "T3 could not confirm the answer. Refresh the run before you answer again.");
+      return null;
+    }
+    case "workflow-resume":
+    case "workflow-cancel": {
+      const session = attached();
+      const runId = stringParam(params, "runId");
+      await workflowRequest(session, session.client[method === "workflow-resume" ? WS_METHODS.workflowsResume : WS_METHODS.workflowsCancel]({ runId }),
+        `T3 could not confirm the ${method === "workflow-resume" ? "resume" : "cancellation"}. Refresh the run before you try again.`);
+      return null;
+    }
+
     case "scheduled-tasks": {
       const result = await scheduledTasks(attached());
       return { tasks: result.tasks.map(scheduledView), timeZone: result.timeZone };

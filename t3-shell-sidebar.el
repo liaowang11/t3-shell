@@ -21,6 +21,7 @@
 (require 't3-shell)
 (require 't3-shell-connections)
 (require 't3-shell-recall)
+(autoload 't3-shell-workflows "t3-shell-workflows" nil t)
 (autoload 't3-shell-links-copy-values "t3-shell-links")
 (autoload 't3-shell-links-copy-value "t3-shell-links")
 (autoload 't3-shell-links-copy-thread-link-of "t3-shell-links")
@@ -2814,6 +2815,10 @@ TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
   (let ((t3-shell-sidebar--scope nil) (t3-shell-sidebar--filter nil) (t3-shell-sidebar--older nil))
     (seq-count #'t3-shell-sidebar--counts-p (t3-shell-sidebar--entries))))
 
+(defun t3-shell-sidebar--workflow-envs ()
+  "The connected servers where workflow runs wait for you."
+  (seq-filter (lambda (env) (> (t3-shell-workflow-needs env) 0)) (t3-shell-connected-environments)))
+
 (defvar t3-shell-sidebar--mode-line-cache nil
   "Cached (ROWS-VERSION . STRING) for `t3-shell-sidebar--mode-line-text'.")
 
@@ -2821,7 +2826,8 @@ TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
   (if (and t3-shell-sidebar--mode-line-cache
            (eql (car t3-shell-sidebar--mode-line-cache) t3-shell--rows-version))
       (cdr t3-shell-sidebar--mode-line-cache)
-    (let* ((count (t3-shell-sidebar-need-you-count))
+    (let* ((count (+ (t3-shell-sidebar-need-you-count)
+                     (apply #'+ (mapcar #'t3-shell-workflow-needs (t3-shell-sidebar--workflow-envs)))))
            (offline (t3-shell-sidebar--offline-count
                      (let ((t3-shell-sidebar--scope nil)) (t3-shell-sidebar--offline-urls))))
            (text (if (and (zerop count) (zerop offline)) ""
@@ -2829,7 +2835,7 @@ TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
                                        (if (and (> count 0) (> offline 0)) " ·" "")
                                        (if (> offline 0) (format " %d offline" offline) ""))
                                'face 'warning
-                               'help-echo "mouse-1: jump to the first thread that needs you"
+                               'help-echo "mouse-1: jump to the first thread or workflow run that needs you"
                                'mouse-face 'mode-line-highlight
                                'local-map (let ((map (make-sparse-keymap)))
                                             (define-key map [mode-line mouse-1] #'t3-shell-sidebar-jump-to-attention)
@@ -2846,7 +2852,7 @@ TARGET is an (ENV . PROJECT-ID) already chosen, on the server with SERVER-ID."
 
 ;;;###autoload
 (define-minor-mode t3-shell-sidebar-mode-line-mode
-  "Show in every mode line how many T3 threads need you.
+  "Show in every mode line how many T3 threads and workflow runs need you.
 This works whether or not the sidebar is open."
   :global t
   (if t3-shell-sidebar-mode-line-mode
@@ -2862,29 +2868,35 @@ This works whether or not the sidebar is open."
 ;;;###autoload
 (defun t3-shell-sidebar-jump-to-attention (&optional other-window)
   "Show the thread that most needs you.
-Threads waiting on an answer come first, then threads with a finished turn
-you have not read (outside Snoozed and Settled), each in the sidebar's order,
-whatever its filter hides.  From one of them, go to the next, so repeating the
-command visits them all.
+Threads waiting on an answer come first, then the workflow runs of a server
+where some wait, then threads with a finished turn you have not read (outside
+Snoozed and Settled), each in the sidebar's order, whatever its filter hides.
+From one of them, go to the next, so repeating the command visits them all.
 With a prefix argument (OTHER-WINDOW), show it in another window."
   (interactive "P")
   (let* ((order (t3-shell-sidebar--display-order t))
          (unread (lambda (e) (and (not (t3-shell-sidebar--quiet-p (cdr e)))
                                   (t3-shell-truthy (alist-get 'unread (cdr e))))))
          (candidates (append (seq-filter (lambda (e) (t3-shell-sidebar-needs-you-p (cdr e))) order)
+                             (mapcar (lambda (env) (cons env 'workflows)) (t3-shell-sidebar--workflow-envs))
                              (seq-filter (lambda (e) (and (not (t3-shell-sidebar-needs-you-p (cdr e)))
                                                           (funcall unread e)))
                                          order)))
          (here (with-current-buffer (window-buffer (selected-window))
-                 (ignore-errors (t3-shell-current-session))))
+                 (if (derived-mode-p 't3-shell-workflows-mode 't3-shell-workflow-run-mode)
+                     (cons (t3-shell-context-environment) 'workflows)
+                   (when-let* ((session (ignore-errors (t3-shell-current-session))))
+                     (cons (t3-shell-session-env session) (t3-shell-session-thread-id session))))))
          (position (and here (seq-position candidates here
-                                           (lambda (e session)
-                                             (and (eq (car e) (t3-shell-session-env session))
-                                                  (equal (alist-get 'id (cdr e))
-                                                         (t3-shell-session-thread-id session)))))))
+                                           (lambda (e here)
+                                             (and (eq (car e) (car here))
+                                                  (equal (if (consp (cdr e)) (alist-get 'id (cdr e)) (cdr e)) (cdr here)))))))
          (target (if position (or (nth (1+ position) candidates) (and (> position 0) (car candidates)))
                    (car candidates))))
-    (cond (target (t3-shell-sidebar--open-entry target (and other-window t)))
+    (cond ((eq 'workflows (cdr target))
+           (let ((display-buffer-overriding-action (if other-window '(nil (inhibit-same-window . t)) display-buffer-overriding-action)))
+             (t3-shell-workflows (car target))))
+          (target (t3-shell-sidebar--open-entry target (and other-window t)))
           (candidates (user-error "No other thread needs you"))
           (t (user-error "No thread needs you")))))
 

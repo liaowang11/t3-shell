@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "node typecheck.mjs",
-    "test:helper": "node --test tests/protocol-review.test.mjs tests/contracts-entry.test.mjs tests/server-methods.test.mjs && node tests/model-option-role.mjs && node tests/dpop-auth.mjs && node tests/pairing-lifecycle.mjs && node tests/http-opt-in-pairing.mjs && node tests/terminal-bridge.mjs && node tests/browser-watch.mjs && node tests/pull-requests.mjs && node tests/remote-file.mjs && node tests/connect-and-copy.mjs && node tests/helper-streams.mjs && node tests/thread-workspace.mjs && node tests/thread-state.mjs && node tests/workspace-files.mjs && node tests/ssh-host.mjs"
+    "test:helper": "node --test tests/protocol-review.test.mjs tests/contracts-entry.test.mjs tests/server-methods.test.mjs && node tests/model-option-role.mjs && node tests/dpop-auth.mjs && node tests/pairing-lifecycle.mjs && node tests/http-opt-in-pairing.mjs && node tests/terminal-bridge.mjs && node tests/browser-watch.mjs && node tests/pull-requests.mjs && node tests/remote-file.mjs && node tests/connect-and-copy.mjs && node tests/helper-streams.mjs && node tests/thread-workspace.mjs && node tests/thread-state.mjs && node tests/workspace-files.mjs && node tests/ssh-host.mjs && node tests/workflow-runs.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.10.0",

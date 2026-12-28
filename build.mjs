@@ -27,6 +27,7 @@ export const HELPER_SOURCE_FILES = [
   'thread-history.ts',
   'thread-notices.ts',
   'thread-workspace.ts',
+  'workflow-runs.ts',
   'workspace-files.ts',
 ];
 

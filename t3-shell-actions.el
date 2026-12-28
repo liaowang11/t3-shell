@@ -20,6 +20,7 @@
 (autoload 't3-shell-pull-request-choices "t3-shell-pull-request")
 (autoload 't3-shell-thread-pull-requests "t3-shell-pull-request" nil t)
 (autoload 't3-shell-scheduled-tasks "t3-shell-scheduled" nil t)
+(autoload 't3-shell-workflows "t3-shell-workflows" nil t)
 (autoload 't3-shell-project-scripts "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal "t3-shell-tools" nil t)
 (autoload 't3-shell-terminal-clear "t3-shell-terminal" nil t)
@@ -286,7 +287,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-export-plan)
     ("Go elsewhere" t3-shell-choose-project t3-shell-switch t3-shell-recall t3-shell-recall-read t3-shell-show-archived
      t3-shell-sidebar-jump-to-attention t3-shell-projects-index t3-shell-pull-requests t3-shell-issues
-     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect t3-shell-connect-ssh
+     t3-shell-scheduled-tasks t3-shell-usage t3-shell-settings t3-shell-connections t3-shell-connect t3-shell-connect-ssh t3-shell-workflows
      t3-shell-disconnect))
   "Menu headings in display order, each with the commands it holds.")
 
@@ -520,6 +521,7 @@ identifies the targets.
      ("Browse pull requests" t3-shell-pull-requests)
      ("Browse issues" t3-shell-issues)
      ("Manage scheduled tasks" t3-shell-scheduled-tasks)
+     ("Browse workflow runs" t3-shell-workflows)
      ("Inspect usage and account limits" t3-shell-usage)
      ("Manage providers and server settings" t3-shell-settings))
    (when (fboundp 't3-shell-connections) '(("Inspect server connections" t3-shell-connections)))

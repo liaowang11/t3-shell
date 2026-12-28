@@ -35,6 +35,7 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 | Work on a pull request | `t3-shell-pull-request-unit.el`, `pull-requests.mjs`, `shell-pull-work` | Check out, ask, fix and resolve conflicts, each in an unsent draft with the web client's prompt; what the web attaches is quoted in the text. Auto-merge, update, revert, branch deletion, workflow approval, reviewers, labels and texts, as T3 allows for that pull request. |
 | Pull requests of a thread | `t3-shell-pull-request-unit.el`, `pull-requests.mjs`, `shell-pull-work` | List, link by URL or number, unlink, and watch where the server can. The header says when the shown one is watched. |
 | Scheduled tasks | Scheduled tasks ERT, helper fixture | Review the schedule in server time. New drafts start disabled. Save, enable, run and delete require confirmation. `shell-thread-actions` creates and edits one on a stock server. |
+| Workflow runs | Workflows ERT, `workflow-runs.mjs`, `shell-workflows` | Runs that wait come first and count with the threads that need you: in the mode line, the jump and notices. One run shows its steps, agent threads, open questions and what it touched. Answer, resume and cancel. Definitions are listed and open as files. Filters by kind and tag, the counts on issues and pull requests, and starting a run stay in T3 Code or its command line. |
 | Scripts, terminals and previews | Tools, terminal & file ERT, helper fixtures, `shell-terminal`, `shell-tramp`, `shell-browser-watch` | Bridge Ghostel to T3 server PTYs when available, or fall back to an Emacs `shell`. Run scripts in the mapped checkout, open browser-previewable files via signed `/api/assets/...` URLs (or remote URLs in the system browser), open unmapped remote text files via `projects.readFile` (`C-u RET` to choose), and block unsafe paths. |
 | Files of a checkout on a server | Files ERT, `workspace-files.mjs`, `shell-files` | Find a file with completion on the server, search the contents with `next-error`, open, edit, save with a check that the file did not change there, comment on lines in the draft, and download. A checkout that Emacs can reach uses `project-find-file` and `project-find-regexp`. T3 has no way to make, rename or delete a file; those stay with the agent and the terminal. |
 | T3 on an SSH host | SSH ERT, `ssh-host.mjs`, `shell-ssh` | As the desktop app's SSH environments: find or start the server, forward a port, pair, reconnect, stop on request. Both tests use a stand-in for `ssh` that runs the commands on the same machine. Installing T3 Code on a host asks first and was not run in a test. Passwords and second factors stay in the terminal. |
@@ -176,8 +177,8 @@ The default sidebar is now Inbox. Older screenshots show the optional split view
 
 ## Outside T3 Shell's scope
 
-T3's own workflow runs (their page, definitions and questions) are off by default in T3 and have no
-view here. Which files of a pull request were viewed stays in T3 Code.
+Which files of a pull request were viewed stays in T3 Code. Workflow definitions open as files; T3's
+editor for them is not here.
 
 Emacs manages appearance and keybindings. T3 Code handles provider installation,
 secret stores, devices, guest links, mobile notifications, background service and updates.
