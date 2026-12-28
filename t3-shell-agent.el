@@ -127,7 +127,8 @@ A usage limit that resets has a notice with its own way to resume."
 The shell and its viewport share one prompt, so neither may hold any."
   (and session (t3-shell-agent-resume-shown-p session)
        (not (t3-shell-workspace-missing session)) (not (t3-shell-workspace-changing-p session))
-       (not (memq (t3-shell-session-status session) '(working blocked)))
+       ;; The thread itself says so: its row can be a moment behind after a stop.
+       (not (t3-shell-agent--running-p session))
        (t3-shell-agent--nothing-to-send-p (t3-shell-session-buffer session))))
 
 (defun t3-shell-agent--resume-failed (session run)
@@ -161,12 +162,16 @@ Prompts held in the queue behind it follow."
 
 ;;;; Restarting the agent
 
+(defun t3-shell-agent--running-p (session)
+  "Non-nil when SESSION's open thread has a run at work."
+  (seq-some (lambda (run) (member (alist-get 'status run) '("preparing" "starting" "running" "waiting")))
+            (alist-get 'runs (t3-shell-session-projection session))))
+
 (defun t3-shell-agent--working-p (session)
   "Non-nil when SESSION's agent has work that a restart would stop."
   (or (memq (t3-shell-session-status session) '(working blocked background))
       ;; The thread can say so before its row does.
-      (seq-some (lambda (run) (member (alist-get 'status run) '("preparing" "starting" "running" "waiting")))
-                (alist-get 'runs (t3-shell-session-projection session)))))
+      (t3-shell-agent--running-p session)))
 
 ;;;###autoload
 (defun t3-shell-restart-agent ()
