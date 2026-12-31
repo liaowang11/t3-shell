@@ -88,8 +88,7 @@ T3. The sidebar reads and writes them through the helper; there is no local stat
 - **Other keys (shell map):** `TAB`/`n` and `S-TAB`/`p` next/previous item and
   `r` reply or quote region, above the prompt only (in it they type, and `TAB` completes at
   `@`, `/` and `$`),
-  `C-c C-o` other buffer (shell ↔ viewport), `C-c C-w` copy, quote and link menu (`C-c C-k` cancels a queued-prompt edit or keeps the session after `/clear`), `C-c ?` help
-  (also `?` on a viewport reading page).
+  `C-c C-o` other buffer (shell ↔ viewport), `C-c C-w` copy, quote and link menu (`C-c C-k` cancels a queued-prompt edit or keeps the session after `/clear`)
 
 ## Sessions and threads
 

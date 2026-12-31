@@ -25,7 +25,6 @@
 (require 'subr-x)
 (require 'ring)
 (require 'project)
-(require 'transient)
 (require 't3-shell-util)
 (require 't3-shell-client)
 (require 't3-shell-session)
@@ -244,7 +243,6 @@ This is the shell's `t3-shell-context-environment-function'."
     (define-key map (kbd "C-c C-x") (cons "thread" t3-shell-thread-map))
     (define-key map (kbd "C-c /") #'t3-shell-find)
     (define-key map (kbd "C-c .") #'t3-shell-actions)
-    (define-key map (kbd "C-c ?") #'t3-shell-help)
     map)
   "Keymap for `t3-shell-mode'.")
 
@@ -3320,59 +3318,6 @@ Refuse to submit an existing draft or answer a pending request.  For a
 reviewable draft, use `t3-shell-stage-region' instead."
   (interactive "r\nsPrompt (optional): ")
   (t3-shell--put-editor-context (lambda (root) (t3-shell-context-region beg end root)) target t prompt))
-
-(transient-define-prefix t3-shell-help-menu ()
-    "T3 Shell keybindings."
-    ;; At most 80 columns wide: Transient cuts wider rows.
-    [["Compose"
-      ("RET" "Submit" t3-shell-return)
-      ("M-RET" "Submit the other way" t3-shell-alternate-return)
-      ("C-c C-f" "Attach file" t3-shell-attach-file)
-      ("C-c C-y" "Paste image" t3-shell-paste-image)
-      ("C-c M-p" "Screenshot" t3-shell-attach-screenshot)
-      ("C-c C-d" "Detach" t3-shell-detach)
-      ("C-c C-k" "Cancel edit" t3-shell-cancel-edit)
-      ("M-p" "Previous prompt" t3-shell-previous-input)
-      ("M-n" "Next prompt" t3-shell-next-input)
-      ("M-r" "Search prompts…" t3-shell-recall-input)
-      ("C-c M-s" "Stash…" t3-shell-stash)]
-     ["Move"
-      ("C-c C-n" "Next item" t3-shell-ui-next-item)
-      ("C-c C-p" "Previous item" t3-shell-ui-previous-item)
-      ("C-c C-a" "Pending request" t3-shell-jump-to-request)
-      ("C-c /" "Search this thread" t3-shell-find)
-      ("C-c C-e" "Load earlier" t3-shell-load-earlier)
-      ("C-c C-o" "Viewport" t3-shell-viewport-toggle)
-      ("C-c C-i" "Thread details" t3-shell-details)]
-     ["Agent"
-      ("C-c C-c" "Stop / reject" t3-shell-interrupt)
-      ("C-c C-q" "Queue" t3-shell-queue)
-      ("C-c C-v" "Model" t3-shell-set-model)
-      ("C-c C-t" "Effort" t3-shell-set-effort)
-      ("C-c C-s" "Model option" t3-shell-set-option)
-      ("C-c C-m" "Mode" t3-shell-set-interaction-mode)
-      ("C-<tab>" "Next mode" t3-shell-cycle-interaction-mode)
-      ("C-c C-r" "Permissions" t3-shell-set-runtime-mode)]]
-    [["Copy"
-      ("C-c M-w" "Copy message" t3-shell-links-copy-message)
-      ("C-c M-c" "Copy block" t3-shell-copy-block)
-      ("C-c C-u" "Command output" t3-shell-command-output)]
-     ["Show"
-      ("C-c M-v" "Tool visibility" t3-shell-set-tool-visibility)
-      ("C-c M-f" "Figures" t3-shell-figures-toggle)
-      ("C-c C-l" "Redraw" t3-shell-rerender)]
-     ["More"
-      ("C-c ." "All actions" t3-shell-actions)
-      ("C-c C-x" "Thread…" t3-shell-thread-commands)
-      ("C-c C-w" "Links…" t3-shell-links-menu)]])
-
-(defun t3-shell-help (&optional raw)
-  "Show T3 Shell's key menu.
-With a prefix argument, describe the whole shell keymap instead."
-  (interactive "P" t3-shell-mode)
-  (t3-shell--require-shell)
-  (if raw (describe-keymap 't3-shell-mode-map)
-    (call-interactively #'t3-shell-help-menu)))
 
 (provide 't3-shell)
 ;;; t3-shell.el ends here

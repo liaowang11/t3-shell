@@ -637,6 +637,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "r" #'t3-shell-viewport-reply
   "R" #'t3-shell-viewport-quote-reply
   "F" #'t3-shell-viewport-follow-up
+  "a" #'t3-shell-viewport-draft-reply
   "q" #'quit-window
   "C-c C-c" #'t3-shell-viewport-interrupt
   "C-c C-a" #'t3-shell-jump-to-request
@@ -644,7 +645,6 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "C-c C-w" #'t3-shell-links-menu
   "C-c M-w" #'t3-shell-links-copy-message
   "C-c M-c" #'t3-shell-copy-block
-  "C-c ?" #'t3-shell-viewport-help
   "C-c M-f" #'t3-shell-figures-toggle
   "C-c C-o" #'t3-shell-viewport-toggle
   "C-c C-v" #'t3-shell-set-model
@@ -655,8 +655,7 @@ in `t3-shell-viewport-prompt'.  Modifies TEXT, a copy made for this page."
   "C-<tab>" #'t3-shell-cycle-interaction-mode
   "C-c C-x" #'t3-shell-viewport-thread-commands
   "C-c ." #'t3-shell-actions
-  "C-c C-i" #'t3-shell-details
-  "?" #'t3-shell-viewport-help)
+  "C-c C-i" #'t3-shell-details)
 
 (define-derived-mode t3-shell-viewport-view-mode special-mode "T3 Viewport"
   "Read a T3 Shell conversation one interaction per page.
@@ -771,8 +770,7 @@ every key still runs its command, so a rebinding shows at once."
         (append (when (eq state 'running)
                   '((t3-shell-viewport-compose-queue . "queue")))
                 '((t3-shell-viewport-compose-previous-input . "history")
-                  (t3-shell-viewport-previous-page . "view")
-                  (t3-shell-viewport-help . "help")))
+                  (t3-shell-viewport-previous-page . "view")))
       (append
        (pcase state
          ('pending '((t3-shell-jump-to-request . "request")
@@ -786,8 +784,7 @@ every key still runs its command, so a rebinding shows at once."
        (when earlier '((t3-shell-viewport-last-page . "latest")))
        (unless (memq state '(pending running))
          '((t3-shell-viewport-follow-up . "follow up")))
-       '((t3-shell-viewport-reply . "reply")
-         (t3-shell-viewport-help . "help"))))))
+       '((t3-shell-viewport-reply . "reply"))))))
 
 (defun t3-shell-viewport--header-width ()
   "Columns for the header of the window showing it, or nil."
@@ -1053,95 +1050,6 @@ With mouse EVENT, run the button at the click."
       (with-current-buffer shell
         (save-excursion (goto-char (point-max)) (call-interactively #'t3-shell-interrupt))))))
 
-(defconst t3-shell-viewport--help-commands
-  '((view
-     (t3-shell-ui-next-item . "Next item; past the last, the next page")
-     (t3-shell-ui-previous-item . "Previous item; past the first, the previous page")
-     (t3-shell-viewport-next-page . "Next page")
-     (t3-shell-viewport-previous-page . "Previous page; on the first, load earlier history")
-     (t3-shell-viewport-first-page . "First loaded page")
-     (t3-shell-viewport-last-page . "Newest page, and follow it")
-     (t3-shell-viewport-return . "Act on the button, fold or link at point")
-     (t3-shell-viewport-reply . "Compose a reply; with a region, quote it")
-     (t3-shell-viewport-quote-reply . "Compose a reply quoting the region or response")
-     (t3-shell-viewport-follow-up . "Follow up from the minibuffer")
-     (t3-shell-jump-to-request . "Go to the pending request")
-     (t3-shell-find . "Search this thread")
-     (t3-shell-links-menu . "Copy, quote or open a link at point")
-     (t3-shell-links-copy-message . "Copy the message at point")
-     (t3-shell-copy-block . "Copy the code block or table at point")
-     (t3-shell-figures-toggle . "Toggle the image or diagram at point")
-     (t3-shell-request-accept . "Accept the request at point")
-     (t3-shell-request-decline . "Decline the request at point")
-     (t3-shell-viewport-interrupt . "Reject the permission at point or stop the turn")
-     (t3-shell-viewport-refresh . "Redraw the page")
-     (t3-shell-set-model . "Model")
-     (t3-shell-set-effort . "Reasoning effort")
-     (t3-shell-set-option . "Another model option")
-     (t3-shell-set-runtime-mode . "Permissions")
-     (t3-shell-set-interaction-mode . "Interaction mode: default or plan")
-     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, project, checkout…")
-     (t3-shell-viewport-toggle . "Switch to the shell")
-     (t3-shell-actions . "Actions")
-     (t3-shell-details . "Thread details"))
-    (compose
-     (t3-shell-viewport-compose-submit . "Submit, as RET at the shell prompt")
-     (t3-shell-viewport-compose-alternate-submit . "Submit with the alternate action")
-     (t3-shell-viewport-compose-queue . "Queue behind the running turn")
-     (t3-shell-viewport-compose-cancel . "Discard the draft")
-     (t3-shell-jump-to-request . "Go to the pending request; the draft is kept")
-     (t3-shell-stash . "Stash the draft or restore a stashed one")
-     (t3-shell-viewport-compose-previous-input . "Previous prompt; the draft is kept")
-     (t3-shell-viewport-compose-next-input . "Next prompt, back to the draft")
-     (t3-shell-recall-input . "Search earlier prompts")
-     (t3-shell-viewport-previous-page . "Back to reading; the draft is kept")
-     (t3-shell-attach-file . "Attach a file")
-     (t3-shell-paste-image . "Paste an image")
-     (t3-shell-attach-screenshot . "Attach a screenshot")
-     (t3-shell-detach . "Remove an attachment")
-     (t3-shell-dictate . "Dictate into the draft")
-     (t3-shell-set-model . "Model")
-     (t3-shell-set-effort . "Reasoning effort")
-     (t3-shell-set-option . "Another model option")
-     (t3-shell-set-runtime-mode . "Permissions")
-     (t3-shell-set-interaction-mode . "Interaction mode: default or plan")
-     (t3-shell-viewport-thread-commands . "Thread commands: fork, rename, project, checkout…")
-     (t3-shell-viewport-toggle . "Switch to the shell")
-     (t3-shell-actions . "Actions")
-     (t3-shell-details . "Thread details")))
-  "Commands `t3-shell-viewport-help' describes, per page kind.")
-
-(defun t3-shell-viewport-help (&optional raw)
-  "Describe the keys of this viewport page as they are bound here.
-Keys that Evil or your own bindings shadow are left out; commands with no
-key are listed last.  With a prefix argument (RAW), describe the mode's keymap
-instead."
-  (interactive (progn (t3-shell-viewport--ensure) (list current-prefix-arg))
-               t3-shell-viewport-view-mode t3-shell-viewport-compose-mode)
-  (let ((compose (derived-mode-p 't3-shell-viewport-compose-mode)))
-    (if raw
-        (describe-keymap (if compose 't3-shell-viewport-compose-mode-map 't3-shell-viewport-view-mode-map))
-      (let* ((maps (t3-shell-viewport--header-maps))
-             (rows (mapcar (lambda (entry)
-                             (cons (mapconcat #'key-description (where-is-internal (car entry) maps) ", ")
-                                   (cdr entry)))
-                           (alist-get (if compose 'compose 'view) t3-shell-viewport--help-commands)))
-             (width (apply #'max 0 (mapcar (lambda (row) (string-width (car row))) rows)))
-             (help-key (where-is-internal #'t3-shell-viewport-help maps t))
-             (footer (if help-key
-                         (format "C-u %s describes the whole keymap.\n" (key-description help-key))
-                       "")))
-        (with-help-window (help-buffer)
-          (with-current-buffer standard-output
-            (insert (if compose "Compose page" "View page") " keys, as bound here\n\n")
-            (dolist (row (append (seq-remove (lambda (row) (string-empty-p (car row))) rows)
-                                 (seq-filter (lambda (row) (string-empty-p (car row))) rows)))
-              (insert (if (string-empty-p (car row))
-                          (propertize (string-pad "(no key)" width) 'face 't3-shell-dim)
-                        (propertize (string-pad (car row) width) 'face 'help-key-binding))
-                      "  " (cdr row) "\n"))
-            (insert "\n" footer)))))))
-
 ;;;; Compose mode
 
 (defcustom t3-shell-viewport-markdown-preview t
@@ -1218,7 +1126,6 @@ While the agent works, name what each submit key does: steer or queue."
     (t3-shell-compose-bind-attachment-keys map)
     (define-key map (kbd "C-c .") #'t3-shell-actions)
     (define-key map (kbd "C-c C-i") #'t3-shell-details)
-    (define-key map (kbd "C-c ?") #'t3-shell-viewport-help)
     map)
   "Keymap for `t3-shell-viewport-compose-mode'.")
 
@@ -1499,10 +1406,8 @@ On a view page with an active region, quote the region in the draft."
       (t3-shell-viewport-quote-reply)
     (t3-shell-viewport--enter-compose)))
 
-(defun t3-shell-viewport-quote-reply ()
-  "Write a prompt that quotes the region, or this page's response."
-  (interactive nil t3-shell-viewport-view-mode)
-  (t3-shell-viewport--ensure-view)
+(defun t3-shell-viewport--quotable ()
+  "The region, or this page's response; signal when that is blank."
   (let ((text (if (use-region-p)
                   (buffer-substring-no-properties (region-beginning) (region-end))
                 (let* ((pages (t3-shell-viewport-pages t3-shell-viewport--session))
@@ -1516,7 +1421,13 @@ On a view page with an active region, quote the region in the draft."
                                    "")))
                              (alist-get 'visibleTurnItems (t3-shell-session-projection t3-shell-viewport--session)))))))
     (when (string-blank-p text) (user-error "Nothing to quote"))
-    (t3-shell-viewport--enter-compose text)))
+    text))
+
+(defun t3-shell-viewport-quote-reply ()
+  "Write a prompt that quotes the region, or this page's response."
+  (interactive nil t3-shell-viewport-view-mode)
+  (t3-shell-viewport--ensure-view)
+  (t3-shell-viewport--enter-compose (t3-shell-viewport--quotable)))
 
 ;;;; Prompt history on the compose page
 
@@ -1600,6 +1511,109 @@ is.  A refusal restores TEXT to an empty draft or saves it separately."
         (quit (funcall recover) (signal (car err) (cdr err)))
         (error (user-error "%s; %s" (error-message-string err)
                            (or (funcall recover) "the follow-up is kept on the compose page")))))))
+
+;;;; Adding to the draft from the minibuffer
+
+(defvar t3-shell-viewport--draft-reply-send nil
+  "How the reply being read asked to send the draft: nil, `primary' or `alternate'.")
+
+(defun t3-shell-viewport-draft-reply-send ()
+  "Add this reply to the draft and submit the draft, as on the compose page."
+  (interactive)
+  (setq t3-shell-viewport--draft-reply-send 'primary)
+  (exit-minibuffer))
+
+(defun t3-shell-viewport-draft-reply-alternate-send ()
+  "Add this reply to the draft and submit the draft with the alternate action."
+  (interactive)
+  (setq t3-shell-viewport--draft-reply-send 'alternate)
+  (exit-minibuffer))
+
+(defvar-keymap t3-shell-viewport-draft-reply-map
+  :doc "Keymap while `t3-shell-viewport-draft-reply' reads a reply.
+RET adds the reply to the draft; these keys submit the draft too, and are
+the compose page's."
+  :parent minibuffer-local-map
+  "C-c C-c" #'t3-shell-viewport-draft-reply-send
+  "M-RET" #'t3-shell-viewport-draft-reply-alternate-send
+  "M-<return>" #'t3-shell-viewport-draft-reply-alternate-send)
+
+(defun t3-shell-viewport--draft-reply-target (shell)
+  "What submitting in SHELL would answer: its thread and any requests.
+A turn that starts or ends meanwhile does not change that."
+  (let ((target (t3-shell-viewport--follow-up-target shell)))
+    (if (memq (car target) '(answer decline)) target (cdr target))))
+
+(defun t3-shell-viewport--draft-reply-prompt (shell)
+  "The minibuffer prompt for a reply in SHELL, naming what sending would do."
+  (format "%s (%s: %s): "
+          (if (or t3-shell-viewport--compose-snapshot
+                  (not (string-blank-p (with-current-buffer shell (t3-shell--input))))
+                  (buffer-local-value 't3-shell-compose--files shell))
+              "Add to draft" "Reply")
+          (substitute-command-keys
+           "\\<t3-shell-viewport-draft-reply-map>\\[t3-shell-viewport-draft-reply-send]")
+          (pcase (car (t3-shell-viewport--follow-up-target shell))
+            ('answer "answer")
+            ('decline "decline and send")
+            (action (symbol-name action)))))
+
+(defun t3-shell-viewport-draft-reply (&optional quote)
+  "Add a reply, read in the minibuffer, to the thread's draft; stay on this page.
+With an active region, quote it above the reply.  With a prefix argument
+\\(QUOTE), quote the region or this page's response.
+
+RET only adds the reply.  The keys in `t3-shell-viewport-draft-reply-map'
+also submit the draft, attachments included, as the same keys do on the
+compose page.  When the send is refused, or the request it would answer
+changed while you typed, the draft keeps the reply."
+  (interactive "P" t3-shell-viewport-view-mode)
+  (t3-shell-viewport--ensure-view)
+  (let* ((shell (t3-shell-viewport--live-shell))
+         (viewport (current-buffer))
+         (page t3-shell-viewport--page)
+         ;; Now: the page can be redrawn while the reply is typed.
+         (quoted (and (or quote (use-region-p)) (t3-shell-viewport--quotable)))
+         (target (t3-shell-viewport--draft-reply-target shell))
+         (t3-shell-viewport--draft-reply-send nil)
+         reply)
+    (t3-shell-viewport--check-no-edit shell)
+    (let ((t3-shell-viewport--follow-up-history (t3-shell-compose-prompt-history t3-shell-viewport--session)))
+      (setq reply (string-trim (read-from-minibuffer (t3-shell-viewport--draft-reply-prompt shell) nil
+                                                     t3-shell-viewport-draft-reply-map nil
+                                                     't3-shell-viewport--follow-up-history))))
+    (deactivate-mark)
+    (if (not (and (buffer-live-p viewport) (buffer-live-p shell)))
+        (unless (string-empty-p reply)
+          (user-error "The page was closed; %s"
+                      (or (t3-shell-compose-recover
+                           shell (list :string (if quoted (concat (t3-shell-viewport--block-quote quoted) "\n\n" reply)
+                                                 reply)))
+                          "the reply is in the shell's prompt")))
+      (with-current-buffer viewport
+        (let ((composing (derived-mode-p 't3-shell-viewport-compose-mode))
+              (send t3-shell-viewport--draft-reply-send))
+          (unless (and (string-empty-p reply) (null quoted) (null send))
+            (t3-shell-viewport--enter-compose quoted)
+            (goto-char (point-max))
+            (unless (string-empty-p reply)
+              (unless (or (bobp) quoted) (insert "\n\n"))
+              (insert reply))
+            (unwind-protect
+                (cond
+                 ((null send) (message "Added to the draft"))
+                 ((and (string-blank-p (t3-shell-prompt-text)) (null t3-shell-compose--files))
+                  (user-error "Nothing to send"))
+                 ((not (equal target (t3-shell-viewport--draft-reply-target shell)))
+                  (user-error "The pending request changed while you were typing; the draft is kept"))
+                 ((eq send 'alternate) (t3-shell-viewport-compose-alternate-submit))
+                 (t (t3-shell-viewport-compose-submit)))
+              (when (buffer-live-p viewport)
+                (with-current-buffer viewport
+                  (unless composing
+                    (t3-shell-viewport--park-draft)
+                    (setq t3-shell-viewport--page page)
+                    (t3-shell-viewport--enter-view 'remembered)))))))))))
 
 ;;;; Shell commands, run from the viewport
 

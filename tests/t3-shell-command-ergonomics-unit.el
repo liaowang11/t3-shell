@@ -73,7 +73,7 @@
     t3-shell-jump-to-request t3-shell-rerender t3-shell-return t3-shell-alternate-return t3-shell-send-input
     t3-shell-set-model t3-shell-set-effort t3-shell-set-option t3-shell-set-interaction-mode
     t3-shell-cycle-interaction-mode t3-shell-set-runtime-mode t3-shell-set-tool-visibility
-    t3-shell-open-pull-request t3-shell-goto-prompt t3-shell-help
+    t3-shell-open-pull-request t3-shell-goto-prompt
     t3-shell-attach-file t3-shell-paste-image t3-shell-detach t3-shell-cancel-edit
     t3-shell-stash t3-shell-stash-prompt t3-shell-stash-restore
     t3-shell-dictate t3-shell-insert-transcript t3-shell-command-output
@@ -230,42 +230,6 @@
     (should (eq 't3-shell-find-previous (lookup-key find "p")))
     (should (eq find (symbol-value (get 't3-shell-find-next 'repeat-map))))
     (should (eq 't3-shell-find (lookup-key t3-shell-mode-map (kbd "C-c /"))))))
-
-(ert-deftest t3-shell-ergo-help-menu-keys-are-the-live-keys ()
-  "Every key the help menu shows runs its command in the shell."
-  (let (suffixes)
-    ;; Any list holding :key and :command, whatever shape this transient
-    ;; version gives its layout.
-    (named-let walk ((node (get 't3-shell-help-menu 'transient--layout)))
-      (cond ((vectorp node) (mapc #'walk node))
-            ((and (proper-list-p node) (memq :command node) (memq :key node))
-             (push (cons (cadr (memq :key node)) (cadr (memq :command node))) suffixes))
-            ((consp node) (walk (car node)) (walk (cdr node)))))
-    (should (rassq 't3-shell-set-option suffixes))
-    (should (rassq 't3-shell-set-effort suffixes))
-    (dolist (command '(t3-shell-previous-input t3-shell-recall-input t3-shell-links-copy-message t3-shell-copy-block
-                       t3-shell-cycle-interaction-mode t3-shell-figures-toggle))
-      (should (rassq command suffixes)))
-    (pcase-dolist (`(,key . ,command) suffixes)
-      (ert-info (key)
-        (let ((binding (lookup-key t3-shell-mode-map (kbd key))))
-          (if (eq command 't3-shell-thread-commands)
-              (should (eq binding t3-shell-thread-map))
-            (should (eq command binding))))))))
-
-;; Transient breaks a row that is wider than the frame into an unreadable one.
-(ert-deftest t3-shell-ergo-help-menu-fits-80-columns ()
-  (t3-ergo-test--with-shell
-    (save-window-excursion
-      (switch-to-buffer shell)
-      (unwind-protect
-          (progn
-            (t3-shell-help-menu)
-            (with-current-buffer transient--buffer-name
-              (should (string-search "All actions" (buffer-string)))
-              (dolist (line (split-string (buffer-string) "\n"))
-                (should (<= (string-width line) 80)))))
-        (transient--emergency-exit)))))
 
 ;;;; Details panel
 
@@ -501,22 +465,11 @@
       (t3-shell-reconnect-now 'all))
     (should (equal '("a" "b" "refused") (sort tried #'string<)))))
 
-(ert-deftest t3-shell-ergo-permissions-and-search-use-the-same-names-on-both-pages ()
+(ert-deftest t3-shell-ergo-permissions-tooltip-names-its-key ()
   (t3-ergo-test--with-shell
     (let* ((segment (alist-get 'access (t3-shell--header-settings session)))
            (tooltip (funcall (get-text-property 0 'help-echo segment))))
-      (should (equal "Permissions (C-c C-r)" (substring-no-properties tooltip))))
-    (save-window-excursion
-      (switch-to-buffer shell)
-      (t3-shell-viewport-view)
-      (dolist (page (list #'ignore #'t3-shell-viewport-reply))
-        (funcall page)
-        (let ((compose (derived-mode-p 't3-shell-viewport-compose-mode)))
-          (t3-shell-viewport-help)
-          (with-current-buffer (help-buffer)
-            (should (string-match-p "C-c C-r +Permissions" (buffer-string)))
-            (unless compose (should (string-match-p "C-c / +Search this thread" (buffer-string))))
-            (should-not (string-search "destination" (buffer-string)))))))))
+      (should (equal "Permissions (C-c C-r)" (substring-no-properties tooltip))))))
 
 (ert-deftest t3-shell-ergo-choosing-a-server-uses-its-name ()
   (t3-ergo-test--with-shell

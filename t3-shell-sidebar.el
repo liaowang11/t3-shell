@@ -45,6 +45,14 @@ The pinned threads and the Inbox have no heading, so they never fold."
   "Width of the sidebar window."
   :type 'integer)
 
+(defcustom t3-shell-sidebar-lock-width t
+  "Non-nil keeps the sidebar at its width while other windows come and go.
+You cannot drag its edge then; set `t3-shell-sidebar-width' instead.  With
+nil you can, but Emacs may resize the sidebar too, for example when a window
+closes after a workspace package restored the layout.  A change takes effect
+when the sidebar is next shown."
+  :type 'boolean)
+
 (defcustom t3-shell-sidebar-side 'left
   "Frame side of the sidebar window."
   :type '(choice (const left) (const right)))
@@ -1123,7 +1131,10 @@ Point goes to the thread you are in, if the sidebar lists it.
 For a TEMPORARY jump, leave a reused window's size and deletion policy alone."
   (let ((buffer (get-buffer-create t3-shell-sidebar--buffer-name)))
     (with-current-buffer buffer
-      (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode)))
+      (unless (derived-mode-p 't3-shell-sidebar-mode) (t3-shell-sidebar-mode))
+      ;; `preserve-size' below lives in a window parameter, which layouts saved
+      ;; with `window-state-get' leave out.  This belongs to the buffer.
+      (setq-local window-size-fixed (and t3-shell-sidebar-lock-width 'width)))
     (t3-shell-sidebar--watch)
     (t3-shell-sidebar--follow (selected-frame))
     (let ((window (or (display-buffer-in-side-window

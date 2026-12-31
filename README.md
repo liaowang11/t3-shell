@@ -318,8 +318,8 @@ The status and position stay visible when the window is narrow: the title is
 cut first, and a view page hides the project before its settings. Set
 `t3-shell-viewport-key-hints` to t to add key hints that follow the page
 (reading, composing, a pending request, a running turn) and show the keys as
-your bindings and Evil leave them; they are off by default, and `?` lists the
-keys. The compose page names its submit key while there is room.
+your bindings and Evil leave them; they are off by default. The compose page
+names its submit key while there is room.
 
 Tables fit the narrowest window showing the buffer. Very narrow windows show
 each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to
@@ -424,7 +424,7 @@ the text under it.
 
 ### In a shell
 
-`C-c .` opens Actions; `C-c ?` opens help.
+`C-c .` opens Actions, which shows the key of each; `C-h m` lists every key.
 
 | Key | Action |
 | --- | --- |
@@ -521,7 +521,7 @@ The shell prompt and the viewport compose page use the same attachment controls:
 attaches a picture of the part of the screen that you select, and `C-c C-d`
 removes a staged attachment. A newline (`C-j`) after a list item starts the
 next one; after an empty item it ends the list. You can also drop local files onto
-either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
+either composer. Attachments are staged, not sent.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses one the agent does not wait for). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
@@ -571,12 +571,13 @@ you send one. On a view page:
 | `f`, `b`, `<`, `>` | Next, previous, first and newest page. |
 | `RET` | Act on the button, fold or link at point. |
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
+| `a` | Add a reply to the thread's draft from the minibuffer, so you can answer a response point by point without leaving it. An active region is quoted above the reply; `C-u a` quotes the response. `RET` only adds. `C-c C-c` and `M-RET` also submit the whole draft, attachments included, as on the compose page. If the send is refused or the pending request changes while you type, the draft keeps the reply. |
 | `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or request changes while you type, the follow-up returns to an empty draft or goes to the stash. |
 | `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page. `C-c C-c` rejects the permission at point or, elsewhere, stops the running turn. |
 | `C-c /` | Search this thread and show the matching page. |
 | `C-c C-w`, `C-c M-w`, `C-c M-c` | Link actions, copy the message, or copy the code block or table at point. |
 | `C-c .`, `C-c C-x` | Actions, including review work and queued prompts, or thread commands with their keys. |
-| `?`, `C-c ?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
+| `?` | Describe the page's mode and its keys, as `C-h m` does. |
 | `g`, `q` | Redraw the page; quit the window. |
 
 `t3-shell-links-map` holds the link commands on one key each. It is not bound:
@@ -591,7 +592,7 @@ discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 past the newest prompt brings it back. `M-r` searches the prompts of all open
 shells and inserts one at point. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
-request on its page. `C-c ?` lists the keys. When a request is waiting, the
+request on its page. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
 feedback, or declines and sends a new message. Files you attach go with your
 answer; with several questions on the card, with the one at point. A question that
@@ -610,7 +611,7 @@ With Evil, a card's letters stay Evil's in normal state: `g y`, `g !`, `g n` and
 
 ### Sidebar
 
-The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. Pinned threads come first and show `⚲`; they and the active threads have no heading. Snoozed and Settled start folded (`t3-shell-sidebar-folded-sections`), and a filter shows its matches in them too. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded.
+The sidebar opens on the thread you came from and marks its row. Child rows start collapsed. Press `TAB` on a parent to show or hide its children, one level at a time. Each level adds two spaces. Pinned threads come first and show `⚲`; they and the active threads have no heading. Snoozed and Settled start folded (`t3-shell-sidebar-folded-sections`), and a filter shows its matches in them too. On a heading, `TAB` toggles that section, project or named group. `Shift-TAB` folds all sections or projects and expands them on the next press. It preserves which families and named groups you expanded. The sidebar keeps its width (`t3-shell-sidebar-width`) when other windows open, close or are balanced; set `t3-shell-sidebar-lock-width` to `nil` to drag its edge instead.
 
 **Settled** combines all connected servers, most recently settled first. The displayed age measures time since the last user message or thread update. Both Settled and the project index include older threads outside the loaded page and count each family once. Settled starts with ten parents. Press `]` or `RET` on **Show 25 more** to see the next page. Expanding children keeps every parent on the page.
 

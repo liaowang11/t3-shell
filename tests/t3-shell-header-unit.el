@@ -159,9 +159,9 @@ With DRAFT non-nil the session is an unsent draft with the same settings."
   (should-not (default-value 't3-shell-viewport-key-hints))
   (t3-header-test--with-shell nil
     (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
-      (should-not (string-search "help" (substring-no-properties (t3-shell-viewport--header-line))))
+      (should-not (string-search "r: reply" (substring-no-properties (t3-shell-viewport--header-line))))
       (let ((t3-shell-viewport-key-hints t))
-        (should (string-search "?: help" (substring-no-properties (t3-shell-viewport--header-line)))))
+        (should (string-search "r: reply" (substring-no-properties (t3-shell-viewport--header-line)))))
       ;; The compose page's submit key is not a hint to hide.
       (t3-shell-viewport-reply)
       (let ((header (substring-no-properties (t3-shell-viewport--header-line))))
@@ -287,16 +287,6 @@ With DRAFT non-nil the session is an unsent draft with the same settings."
         (with-current-buffer (t3-shell-viewport-compose)
           (should-error (call-interactively (lookup-key (t3-shell-viewport--thread-map) "w")) :type 'user-error)
           (should-not seen))))))
-
-(ert-deftest t3-shell-viewport-help-lists-the-setting-keys ()
-  (t3-header-test--with-shell nil
-    (dolist (viewport (list (t3-shell-viewport-view) (t3-shell-viewport-compose)))
-      (save-window-excursion
-        (with-current-buffer viewport
-          (t3-shell-viewport-help)
-          (let ((text (with-current-buffer (help-buffer) (buffer-string))))
-            (dolist (key '("C-c C-v" "C-c C-r" "C-c C-x"))
-              (should (string-search key text)))))))))
 
 (defconst t3-header-test--picker-keys
   '(("C-c C-v" . t3-shell-set-model) ("C-c C-t" . t3-shell-set-effort) ("C-c C-s" . t3-shell-set-option)
