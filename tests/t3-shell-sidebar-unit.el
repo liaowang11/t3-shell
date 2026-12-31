@@ -1017,6 +1017,43 @@ Return the id of the thread it opened."
         (kill-buffer file)
         (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
 
+;; Workspace packages save layouts with `window-state-get', which drops the
+;; window parameter that `preserve-size' sets.
+(ert-deftest t3-shell-sidebar-keeps-its-width-in-a-restored-layout ()
+  (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First"))
+    (let ((t3-shell-sidebar--buffer-name " *t3 sidebar width*")
+          (t3-shell-sidebar-side 'left) (t3-shell-sidebar-width 25)
+          (window-combination-resize t)
+          (window-selection-change-functions nil) (window-buffer-change-functions nil)
+          (t3-shell-client-state-functions nil)
+          (popup (generate-new-buffer "popup")))
+      (unwind-protect
+          (save-window-excursion
+            (let* ((width (lambda () (window-total-width (get-buffer-window t3-shell-sidebar--buffer-name))))
+                   (open (lambda ()
+                           (let ((ignore-window-parameters t)) (delete-other-windows))
+                           (switch-to-buffer "*scratch*")
+                           (when (get-buffer t3-shell-sidebar--buffer-name)
+                             (kill-buffer t3-shell-sidebar--buffer-name))
+                           (t3-shell-sidebar--show)
+                           (window-state-put (window-state-get (frame-root-window) t) (frame-root-window) t)
+                           (should (= 25 (funcall width)))))
+                   (popup-and-close (lambda ()
+                                      (delete-window (display-buffer-in-side-window
+                                                      popup '((side . right) (window-width . 20)))))))
+              (funcall open)
+              (dotimes (_ 3) (funcall popup-and-close))
+              (should (= 25 (funcall width)))
+              (balance-windows)
+              (should (= 25 (funcall width)))
+              ;; Without the lock you can resize it, and so can Emacs.
+              (let ((t3-shell-sidebar-lock-width nil))
+                (funcall open)
+                (window-resize (get-buffer-window t3-shell-sidebar--buffer-name) 5 t)
+                (should (= 30 (funcall width))))))
+        (kill-buffer popup)
+        (when (get-buffer t3-shell-sidebar--buffer-name) (kill-buffer t3-shell-sidebar--buffer-name))))))
+
 (ert-deftest t3-shell-sidebar-jump-restores-another-side-window ()
   (t3-shell-sidebar-unit--with-rows (list (t3-shell-sidebar-unit--row "a" "First"))
     (let ((t3-shell-sidebar--buffer-name " *t3 sidebar jump*")
