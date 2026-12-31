@@ -499,25 +499,25 @@
     (should (equal '(("b" . "settle") ("c" . "settle")) (sort calls (lambda (x y) (string< (car x) (car y))))))
     (should-not t3-shell-sidebar--marks)))
 
+(defun t3-actions-test--menu-choose (label position)
+  "Run the item LABEL of the menu for POSITION."
+  (let (command)
+    (dolist (group (t3-shell-menu--items position))
+      (map-keymap (lambda (_event item) (when (equal label (nth 1 item)) (setq command (nth 2 item)))) (cdr group)))
+    (call-interactively command)))
+
 (ert-deftest t3-shell-menu-tells-the-row-from-the-marks ()
   "The menu bar and the context menu act on what their headings say."
   (t3-actions-test--with-sidebar
     (setq t3-shell-sidebar--marks (mapcar (lambda (id) (cons (t3-shell-env-url env) id)) '("b" "c")))
     (dolist (position (list nil (point)))
-      (cl-flet ((choose (label)
-                  (eval (aref (seq-find (lambda (item) (equal label (aref item 0)))
-                                        (mapcan (lambda (group) (copy-sequence (cdr group)))
-                                                (t3-shell-menu--items position)))
-                              1)
-                        t)))
+      (cl-flet ((choose (label) (t3-actions-test--menu-choose label position)))
         (setq calls nil)
         (choose "Settle this thread")
         (should (equal '(("a" . "settle")) calls))
         (should (= 2 (length t3-shell-sidebar--marks)))))
     (setq calls nil)
-    (let ((marked (seq-find (lambda (item) (equal "Settle the 2 marked threads" (aref item 0)))
-                            (mapcan (lambda (group) (copy-sequence (cdr group))) (t3-shell-menu--items)))))
-      (eval (aref marked 1) t))
+    (t3-actions-test--menu-choose "Settle the 2 marked threads" nil)
     (should (equal '("b" "c") (sort (mapcar #'car calls) #'string<)))))
 
 (ert-deftest t3-shell-actions-viewport-offers-what-acts-on-the-message-at-point ()
