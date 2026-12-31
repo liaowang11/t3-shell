@@ -1489,8 +1489,7 @@
         (t3-shell-viewport-previous-page)
         (let ((header (t3-viewport-unit--header)))
           (should (string-search "f: next page" header))
-          (should (string-search "r: reply" header))
-          (should (string-search "?: help" header)))
+          (should (string-search "r: reply" header)))
         ;; Rebinding in place, after the header was drawn, shows the new key.
         (let ((map (make-sparse-keymap)))
           (set-keymap-parent map t3-shell-viewport-view-mode-map)
@@ -1506,12 +1505,12 @@
         (let* ((emulation (make-sparse-keymap))
                (t3-viewport-unit--emulating t)
                (emulation-mode-map-alists (list (list (cons 't3-viewport-unit--emulating emulation)))))
-          (define-key emulation "?" #'ignore)
-          (define-key emulation (kbd "g ?") #'t3-shell-viewport-help)
+          (define-key emulation "r" #'ignore)
+          (define-key emulation (kbd "g r") #'t3-shell-viewport-reply)
           (define-key emulation (kbd "g l") #'t3-shell-viewport-last-page)
           (let ((header (t3-viewport-unit--header)))
-            (should (string-search "g ?: help" header))
-            (should-not (string-search "· ?: help" header))
+            (should (string-search "g r: reply" header))
+            (should-not (string-search "· r: reply" header))
             (should (string-search "g l: latest" header))))
         ;; Point on a card or link does not change them.
         (let ((at-min (progn (goto-char (point-min)) (t3-viewport-unit--header))))
@@ -1541,7 +1540,6 @@
         (let ((header (t3-viewport-unit--header)))
           (should (string-search "C-c C-c: submit" header))
           (should (string-search "M-p: history" header))
-          (should (string-search "C-c ?: help" header))
           (should-not (string-search "next page" header)))
         ;; The option turns the extra hints off.
         (let ((t3-shell-viewport-key-hints nil))
@@ -1601,26 +1599,6 @@
           (should (equal (length keys) (length (delete-dups (copy-sequence keys)))))
           (should-not (seq-find (lambda (k) (string-match-p " \\(?:TAB\\|<tab>\\|RET\\)\\'" k)) keys)))))))
 
-(ert-deftest t3-shell-viewport-help-lists-the-keys-bound-here ()
-  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "first prompt" "r1")))
-    (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
-      (save-window-excursion
-        (with-current-buffer viewport
-          (let ((map (make-sparse-keymap)))
-            (set-keymap-parent map t3-shell-viewport-view-mode-map)
-            (use-local-map map)
-            (define-key map "f" #'ignore)
-            (define-key map (kbd "C-j") #'t3-shell-viewport-next-page)
-            (t3-shell-viewport-help)))
-        (with-current-buffer (help-buffer)
-          (setq-local case-fold-search nil)
-          (goto-char (point-min))
-          (should (re-search-forward "^C-j +Next page$" nil t))
-          (goto-char (point-min))
-          (should-not (re-search-forward "^f[ ,]" nil t))
-          (goto-char (point-min))
-          (should (re-search-forward "^n, .*TAB +Next item" nil t)))))))
-
 ;;;; Ergonomics
 
 (ert-deftest t3-shell-viewport-reply-elsewhere-leaves-the-buffer-alone ()
@@ -1640,12 +1618,23 @@
                          t3-shell-viewport-compose-next-input
                          t3-shell-viewport-follow-up t3-shell-viewport-interrupt t3-shell-viewport-thread-commands
                          t3-shell-viewport-toggle-fold t3-shell-viewport-press t3-shell-viewport-return
-                         t3-shell-viewport-help
                          t3-shell-viewport-view t3-shell-viewport-compose t3-shell-viewport-toggle))
         (should (command-modes command))
         (should-error (call-interactively command) :type 'user-error)))
     (should (eq major-mode 'text-mode))
     (should (equal "precious text" (buffer-string)))))
+
+(ert-deftest t3-shell-help-is-the-mode-description ()
+  "T3 Shell has no help command of its own: a page's `?' is `special-mode''s."
+  (t3-viewport-unit--with-shell (session shell (t3-viewport-unit--items '(1 "Ask" "Answer")))
+    (with-current-buffer shell (should-not (key-binding (kbd "C-c ?"))))
+    (with-current-buffer (with-current-buffer shell (t3-shell-viewport-view))
+      (should (eq #'describe-mode (key-binding "?")))
+      (should-not (key-binding (kbd "C-c ?")))
+      (t3-shell-viewport-reply)
+      (should-not (key-binding (kbd "C-c ?")))))
+  (dolist (command '(t3-shell-help t3-shell-help-menu t3-shell-viewport-help))
+    (should-not (fboundp command))))
 
 (ert-deftest t3-shell-viewport-keys-context-and-revert ()
   "Details is C-c C-i, q quits the window, g reverts through the page refresh; the session's server is the context."

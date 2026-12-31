@@ -318,8 +318,8 @@ The status and position stay visible when the window is narrow: the title is
 cut first, and a view page hides the project before its settings. Set
 `t3-shell-viewport-key-hints` to t to add key hints that follow the page
 (reading, composing, a pending request, a running turn) and show the keys as
-your bindings and Evil leave them; they are off by default, and `?` lists the
-keys. The compose page names its submit key while there is room.
+your bindings and Evil leave them; they are off by default. The compose page
+names its submit key while there is room.
 
 Tables fit the narrowest window showing the buffer. Very narrow windows show
 each row as labeled values. Use `M-x t3-shell-copy-block` inside a table to
@@ -424,7 +424,7 @@ the text under it.
 
 ### In a shell
 
-`C-c .` opens Actions; `C-c ?` opens help.
+`C-c .` opens Actions, which shows the key of each; `C-h m` lists every key.
 
 | Key | Action |
 | --- | --- |
@@ -521,7 +521,7 @@ The shell prompt and the viewport compose page use the same attachment controls:
 attaches a picture of the part of the screen that you select, and `C-c C-d`
 removes a staged attachment. A newline (`C-j`) after a list item starts the
 next one; after an empty item it ends the list. You can also drop local files onto
-either composer. Attachments are staged, not sent; `C-c ?` lists the keys.
+either composer. Attachments are staged, not sent.
 
 Approvals, questions and queued prompts show their keys inline (approvals: `y`, `!` to always allow, `+` to allow for good when a request offers that beside this session, `n`, `v` to view; questions: digits choose, `y` submits a card with several questions or answers and asks for what you left open, `d` dismisses one the agent does not wait for). `C-h .` on the first line of a prompt or an answer tells when it was sent or finished.
 At a usage limit the thread shows a card with the reset time: **Resume at reset**, **Snooze until reset**, and **Resume now** once it has passed.
@@ -576,7 +576,7 @@ you send one. On a view page:
 | `C-c /` | Search this thread and show the matching page. |
 | `C-c C-w`, `C-c M-w`, `C-c M-c` | Link actions, copy the message, or copy the code block or table at point. |
 | `C-c .`, `C-c C-x` | Actions, including review work and queued prompts, or thread commands with their keys. |
-| `?`, `C-c ?` | The page's keys as bound in this buffer (`C-u ?` shows the whole keymap). |
+| `?` | Describe the page's mode and its keys, as `C-h m` does. |
 | `g`, `q` | Redraw the page; quit the window. |
 
 `t3-shell-links-map` holds the link commands on one key each. It is not bound:
@@ -591,7 +591,7 @@ discards and `C-c C-p` goes back to reading with the draft kept. `M-p` and
 past the newest prompt brings it back. `M-r` searches the prompts of all open
 shells and inserts one at point. `C-c M-s`
 stashes or restores the draft. `C-c C-a` keeps it and shows the latest pending
-request on its page. `C-c ?` lists the keys. When a request is waiting, the
+request on its page. When a request is waiting, the
 header says whether `C-c C-c` answers a question, declines a permission with
 feedback, or declines and sends a new message. Files you attach go with your
 answer; with several questions on the card, with the one at point. A question that
