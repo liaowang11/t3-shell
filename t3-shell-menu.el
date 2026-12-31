@@ -12,7 +12,6 @@
 
 ;;; Code:
 
-(require 'easymenu)
 (require 't3-shell-actions)
 
 (autoload 't3-shell-sidebar "t3-shell-sidebar" nil t)
@@ -44,25 +43,40 @@ ABOUT is that of `t3-shell-actions--choices'."
   (when position (goto-char position))
   (t3-shell-actions--run command about))
 
+(defun t3-shell-menu--key (command buffer position)
+  "COMMAND's key at POSITION of BUFFER as a menu shows it, or \"\"."
+  ;; An error here would keep the menu from opening.
+  (or (ignore-errors
+        (with-current-buffer buffer
+          (save-excursion
+            (when position (goto-char position))
+            (when-let* ((key (t3-shell-actions--key command))) (key-description key)))))
+      ""))
+
+(defun t3-shell-menu--item (choice position)
+  "The menu item of CHOICE, one of `t3-shell-actions--choices', at POSITION."
+  (pcase-let ((`(,label ,command ,shortcut ,about) choice) (buffer (current-buffer)))
+    `(,(intern label) menu-item ,label ,(lambda () (interactive) (t3-shell-menu--run command position about))
+      ;; Emacs calls this when it shows the item.  Finding every key is too slow for
+      ;; each update of the menu bar, and `easy-menu' takes only strings here.
+      :keys ,(lambda () (t3-shell-menu--key (or shortcut command) buffer position)))))
+
 (defun t3-shell-menu--items (&optional position)
-  "The current buffer's actions as `easy-menu' submenus, one per heading.
-Each runs at POSITION when it is non-nil."
+  "The current buffer's actions as (HEADING . MENU) pairs.
+Each action runs at POSITION when it is non-nil."
   (mapcar (lambda (group)
             (cons (or (car group) "Other")
-                  (mapcar (pcase-lambda (`(,label ,command ,shortcut ,about))
-                            (vector label `(t3-shell-menu--run ',command ,position ',about)
-                                    :keys (if-let* ((key (t3-shell-actions--key (or shortcut command))))
-                                              (key-description key)
-                                            "")))
-                          (cdr group))))
+                  `(keymap ,@(mapcar (lambda (choice) (t3-shell-menu--item choice position)) (cdr group)))))
           (seq-group-by #'t3-shell-actions--group (t3-shell-actions--choices))))
 
 (defun t3-shell-menu--filter (_map)
-  "Build the T3 menu for the current buffer when it opens."
-  (easy-menu-filter-return
-   ;; An error here would break the whole menu bar.
-   (condition-case err (t3-shell-menu--items)
-     (error (list (vector (format "Not available: %s" (error-message-string err)) #'ignore :active nil))))))
+  "Build the T3 menu for the current buffer.
+Emacs calls this at every update of the menu bar, not only when the menu opens."
+  ;; An error here would break the whole menu bar.
+  (condition-case err
+      `(keymap ,@(mapcar (pcase-lambda (`(,heading . ,menu)) `(,(intern heading) menu-item ,heading ,menu))
+                         (t3-shell-menu--items)))
+    (error `(keymap (error menu-item ,(format "Not available: %s" (error-message-string err)) ignore :enable nil)))))
 
 (defun t3-shell-menu-context (menu click)
   "Add the T3 actions for the text at CLICK to the context MENU."
@@ -72,9 +86,9 @@ Each runs at POSITION when it is non-nil."
         (save-excursion
           (goto-char position)
           (define-key-after menu [t3-shell-separator] menu-bar-separator)
-          (dolist (group (t3-shell-menu--items position))
-            (define-key-after menu (vector (intern (concat "t3-shell-" (car group))))
-              `(menu-item ,(car group) ,(easy-menu-create-menu (car group) (cdr group)))))))))
+          (pcase-dolist (`(,heading . ,submenu) (t3-shell-menu--items position))
+            (define-key-after menu (vector (intern (concat "t3-shell-" heading)))
+              `(menu-item ,heading ,submenu)))))))
   menu)
 
 (defun t3-shell-menu--setup ()
