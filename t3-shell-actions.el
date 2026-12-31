@@ -302,7 +302,7 @@ Commands at point are offered in the shell and on a view page."
      t3-shell-send-to-models t3-shell-jump-to-request t3-shell-guest-send t3-shell-guest-dismiss t3-shell-goto-prompt t3-shell-dictate t3-shell-add-secret t3-shell-stash
      t3-shell-limit-resume t3-shell-limit-snooze t3-shell-resume-turn t3-shell-goal-resume t3-shell-goal-clear
      t3-shell-cancel-setup t3-shell-choose-folder t3-shell-leave-project t3-shell-check-folder
-     t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
+     t3-shell-queue t3-shell-viewport-reply t3-shell-viewport-draft-reply t3-shell-viewport-follow-up t3-shell-open-waiting-child)
     ("This thread" t3-shell-details t3-shell-subagents t3-shell-recall-reader
      t3-shell-diff-set-base t3-shell-diff-toggle-whitespace t3-shell-diff-toggle-tests t3-shell-find t3-shell-review-work t3-shell-viewport-toggle t3-shell-set-tool-visibility t3-shell-fork t3-shell-fork-at-point
      t3-shell-side-chat t3-shell-side-chats t3-shell-parent t3-shell-merge-back t3-shell-summarize-to-parent
@@ -528,6 +528,7 @@ For Undo and plan export it identifies the targets.
     ((and s (derived-mode-p 't3-shell-viewport-view-mode 't3-shell-viewport-compose-mode))
      (append (when (derived-mode-p 't3-shell-viewport-view-mode)
                '(("Compose a reply to this thread" t3-shell-viewport-reply)
+                 ("Add a reply to the draft from the minibuffer" t3-shell-viewport-draft-reply)
                  ("Follow up from the minibuffer" t3-shell-viewport-follow-up)
                  ("Show or hide tool calls" t3-shell-set-tool-visibility)))
              '(("Return to this thread's shell" t3-shell-viewport-toggle))))

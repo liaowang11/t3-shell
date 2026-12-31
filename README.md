@@ -571,6 +571,7 @@ you send one. On a view page:
 | `f`, `b`, `<`, `>` | Next, previous, first and newest page. |
 | `RET` | Act on the button, fold or link at point. |
 | `r`, `R` | Compose a reply; `r` with an active region, and `R`, quote the region (`R` without one quotes the response). |
+| `a` | Add a reply to the thread's draft from the minibuffer, so you can answer a response point by point without leaving it. An active region is quoted above the reply; `C-u a` quotes the response. `RET` only adds. `C-c C-c` and `M-RET` also submit the whole draft, attachments included, as on the compose page. If the send is refused or the pending request changes while you type, the draft keeps the reply. |
 | `F` | Follow up from the minibuffer while the page stays in view. It submits like the compose page's `C-c C-c`: steer or queue while the agent works, or answer a pending question or approval (the prompt says which). The thread's draft stays as it is. If the action or request changes while you type, the follow-up returns to an empty draft or goes to the stash. |
 | `C-c C-a`, `C-c C-c` | Go to the latest pending request, even on another page. `C-c C-c` rejects the permission at point or, elsewhere, stops the running turn. |
 | `C-c /` | Search this thread and show the matching page. |

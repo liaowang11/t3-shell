@@ -1466,6 +1466,159 @@
           (should-not prompts))
         (with-current-buffer shell (setq t3-shell-compose--editing nil))))))
 
+;;;; Replies added to the draft from the minibuffer
+
+(defun t3-viewport-unit--type (keys)
+  "Run `t3-shell-viewport-draft-reply' from the selected window and type KEYS there."
+  (let ((unread-command-events nil))
+    (execute-kbd-macro (kbd (concat "a " keys)))))
+
+(defmacro t3-viewport-unit--on-page (&rest body)
+  "Run BODY on the first of two pages, shown, with VIEWPORT, SHELL and SESSION bound."
+  (declare (indent 0))
+  `(t3-viewport-unit--with-shell
+       (session shell (t3-viewport-unit--items '(1 "first prompt" "r1 one\n\nr1 two") '(2 "second prompt" "r2")))
+     (setf (t3-shell-session-status session) 'done)
+     (save-window-excursion
+       (let ((viewport (with-current-buffer shell (t3-shell-viewport-view))))
+         (switch-to-buffer viewport)
+         (t3-shell-viewport-previous-page)
+         (setq t3-viewport-unit--requests nil)
+         ,@body))))
+
+(defun t3-viewport-unit--sent ()
+  "The (METHOD TEXT MODE FILE-COUNT) of each request, oldest first."
+  (mapcar (pcase-lambda (`(,method . ,params))
+            (list method (or (alist-get 'text params) (alist-get 'feedback params)
+                             (cdar (alist-get 'answers params)))
+                  (alist-get 'mode params) (length (alist-get 'files params))))
+          t3-viewport-unit--requests))
+
+(defun t3-viewport-unit--draft () (plist-get t3-shell-viewport--compose-snapshot :string))
+
+(ert-deftest t3-shell-viewport-draft-reply-adds-or-sends ()
+  (t3-viewport-unit--on-page
+    (t3-viewport-unit--type "o n e RET")
+    (should-not t3-viewport-unit--requests)
+    (should (equal "one" (t3-viewport-unit--draft)))
+    (should (equal '(1 . 2) (t3-shell-viewport-position)))
+    ;; The draft in progress goes too, attachments included.
+    (setq t3-shell-viewport--compose-snapshot
+          (plist-put t3-shell-viewport--compose-snapshot :files (list '(:path "/tmp/a.png" :mime "image/png"))))
+    (t3-viewport-unit--type "t w o C-c C-c")
+    (should (equal '(("send" "one\n\ntwo" nil 1)) (t3-viewport-unit--sent)))
+    (should-not (t3-viewport-unit--draft))
+    (should (derived-mode-p 't3-shell-viewport-view-mode))
+    (should (equal '(1 . 2) (t3-shell-viewport-position)))))
+
+(ert-deftest t3-shell-viewport-draft-reply-takes-the-shell-draft-along ()
+  (t3-viewport-unit--on-page
+    (with-current-buffer shell (t3-shell--set-input "from the shell"))
+    (t3-viewport-unit--type "x C-c C-c")
+    (should (equal '(("send" "from the shell\n\nx" nil 0)) (t3-viewport-unit--sent)))
+    (should (equal "" (with-current-buffer shell (t3-shell--input))))))
+
+(ert-deftest t3-shell-viewport-draft-reply-quotes ()
+  (t3-viewport-unit--on-page
+    (let ((transient-mark-mode t))
+      (goto-char (point-min))
+      (search-forward "r1 one")
+      (set-mark (match-beginning 0))
+      (activate-mark)
+      (t3-viewport-unit--type "x C-c C-c")
+      (should-not (region-active-p))
+      (execute-kbd-macro (kbd "C-u a y C-c C-c"))
+      ;; An empty reply still adds what was quoted.
+      (execute-kbd-macro (kbd "C-u a RET")))
+    (should (equal '(("send" "> r1 one\n\nx" nil 0) ("send" "> r1 one\n> \n> r1 two\n\ny" nil 0))
+                   (t3-viewport-unit--sent)))
+    (should (equal "> r1 one\n> \n> r1 two\n\n" (t3-viewport-unit--draft)))))
+
+(ert-deftest t3-shell-viewport-draft-reply-uses-the-busy-keys ()
+  (dolist (profile '(t3-shell agent-shell))
+    (t3-viewport-unit--on-page
+      (setf (t3-shell-session-status session) 'working)
+      (with-current-buffer shell (setq-local t3-shell-busy-key-profile profile))
+      (t3-viewport-unit--type "x C-c C-c")
+      (t3-viewport-unit--type "y M-RET")
+      (should (equal (if (eq profile 'agent-shell) '("queue" "steer") '("steer" "queue"))
+                     (mapcar (lambda (sent) (nth 2 sent)) (t3-viewport-unit--sent))))
+      (should (equal '(1 . 2) (t3-shell-viewport-position))))))
+
+(ert-deftest t3-shell-viewport-draft-reply-empty ()
+  (t3-viewport-unit--on-page
+    (t3-viewport-unit--type "RET")
+    (should-not (t3-viewport-unit--draft))
+    (should (string-search "Nothing to send" (cadr (should-error (t3-viewport-unit--type "C-c C-c") :type 'user-error))))
+    (should (derived-mode-p 't3-shell-viewport-view-mode))
+    (should-not t3-viewport-unit--requests)
+    ;; With a draft, it is what goes.
+    (t3-viewport-unit--type "x RET")
+    (t3-viewport-unit--type "C-c C-c")
+    (should (equal '(("send" "x" nil 0)) (t3-viewport-unit--sent)))))
+
+(ert-deftest t3-shell-viewport-draft-reply-answers-requests ()
+  (pcase-dolist (`(,request ,method)
+                 '((((id . "a") (kind . "command") (status . "pending")
+                     (responseCapability . ((type . "live") (supportsFeedback . t)))) "respond")
+                   (((id . "q") (kind . "user_input") (status . "pending")) "answer-questions")))
+    (t3-viewport-unit--on-page
+      (push '((sourceItemId . "q") (item . ((id . "q") (type . "user_input_request") (requestId . "q")
+                                            (questions . (((id . "answer") (question . "Which?")))))))
+            (alist-get 'visibleTurnItems (t3-shell-session-projection session)))
+      (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) (list request))
+      (t3-viewport-unit--type "x C-c C-c")
+      (should (equal (list (list method "x" nil 0)) (t3-viewport-unit--sent))))))
+
+(ert-deftest t3-shell-viewport-draft-reply-keeps-the-draft-when-not-sent ()
+  (let ((approval '((id . "a") (kind . "command") (status . "pending") (responseCapability . ((type . "live"))))))
+    ;; The request changed while the reply was typed.
+    (t3-viewport-unit--on-page
+      (t3-viewport-unit--type "d r a f t RET")
+      (cl-letf* ((read (symbol-function 'read-from-minibuffer))
+                 ((symbol-function 'read-from-minibuffer)
+                  (lambda (&rest args)
+                    (prog1 (apply read args)
+                      (setf (alist-get 'runtimeRequests (t3-shell-session-projection session)) (list approval))))))
+        (should-error (t3-viewport-unit--type "x C-c C-c") :type 'user-error))
+      (should-not t3-viewport-unit--requests)
+      (should (equal "draft\n\nx" (t3-viewport-unit--draft)))
+      (should (equal '(1 . 2) (t3-shell-viewport-position))))
+    ;; The turn ended meanwhile: that only changes how the prompt goes.
+    (t3-viewport-unit--on-page
+      (setf (t3-shell-session-status session) 'working)
+      (cl-letf* ((read (symbol-function 'read-from-minibuffer))
+                 ((symbol-function 'read-from-minibuffer)
+                  (lambda (&rest args) (prog1 (apply read args) (setf (t3-shell-session-status session) 'done)))))
+        (t3-viewport-unit--type "x C-c C-c"))
+      (should (equal '(("send" "x" nil 0)) (t3-viewport-unit--sent)))))
+  ;; Refused before it leaves, by the server at once, and by the server later.
+  (dolist (when-refused '(before now later))
+    (ert-info ((symbol-name when-refused))
+      (t3-viewport-unit--on-page
+        (let ((files (list '(:path "/tmp/a.png" :mime "image/png"))) reply)
+          (t3-viewport-unit--type "d r a f t RET")
+          (setq t3-shell-viewport--compose-snapshot (plist-put t3-shell-viewport--compose-snapshot :files files))
+          (cl-letf (((symbol-function 't3-shell-request)
+                     (lambda (_env method _params &optional callback _timeout)
+                       (when (equal method "send")
+                         (if (eq when-refused 'now) (funcall callback nil "Refused") (setq reply callback))))))
+            (if (not (eq when-refused 'before)) (t3-viewport-unit--type "x C-c C-c")
+              (setf (t3-shell-env-state (t3-shell-session-env session)) 'disconnected)
+              (should-error (t3-viewport-unit--type "x C-c C-c") :type 'user-error))
+            (when (eq when-refused 'later)
+              (should-not (t3-viewport-unit--draft))
+              (funcall reply nil "Refused")))
+          (should (derived-mode-p 't3-shell-viewport-view-mode))
+          (should (equal "draft\n\nx" (t3-viewport-unit--draft)))
+          (should (equal files (plist-get t3-shell-viewport--compose-snapshot :files))))))))
+
+(ert-deftest t3-shell-viewport-draft-reply-quit-changes-nothing ()
+  (t3-viewport-unit--on-page
+    (condition-case nil (t3-viewport-unit--type "x C-g") (quit nil))
+    (should-not (t3-viewport-unit--draft))
+    (should (derived-mode-p 't3-shell-viewport-view-mode))))
+
 ;;;; Header
 
 (defvar t3-viewport-unit--emulating nil)
