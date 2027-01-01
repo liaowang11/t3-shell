@@ -13,12 +13,16 @@
   (window-buffer))
 
 (defun t3-pull-stock--config (change)
-  "Read the fake GitHub's state, call CHANGE with it and write the result if any."
+  "Read the fake GitHub's state and call CHANGE with it; write the state only if it changed."
   (let* ((file (getenv "T3_TEST_GITHUB_CONFIG"))
          (config (with-temp-buffer (insert-file-contents file) (json-parse-buffer :object-type 'hash-table)))
-         (pull (aref (gethash "example/fixture" (gethash "pulls" config)) 0)))
+         (pull (aref (gethash "example/fixture" (gethash "pulls" config)) 0))
+         (old (json-serialize config)))
     (prog1 (funcall change pull)
-      (with-temp-file file (insert (json-serialize config))))))
+      ;; The fake GitHub reads and writes it too: replace it at once, and not when only reading.
+      (unless (equal old (json-serialize config))
+        (with-temp-file (concat file ".new") (insert (json-serialize config)))
+        (rename-file (concat file ".new") file t)))))
 
 (defun t3-pull-stock--sent (test)
   "The last request the fake GitHub received for which TEST is non-nil."
@@ -35,6 +39,8 @@
   "Choose LABEL in Actions in BUFFER and give ANSWERS to the questions that follow.
 Return what each question offered."
   (let ((answers (cons label answers)) offered)
+    ;; GitHub has a change before the page knows, and the page takes one at a time.
+    (t3-shell-test-wait "the last change" (lambda () (not (buffer-local-value 't3-shell-forge--writing buffer))) 40)
     (switch-to-buffer buffer)
     (cl-letf (((symbol-function 'completing-read)
                (lambda (prompt table &rest _)

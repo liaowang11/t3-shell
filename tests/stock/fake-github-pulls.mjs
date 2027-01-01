@@ -17,7 +17,7 @@ function comment(pr, value, i) {
 }
 
 function node(pr, repo, login, permission) {
-  const checks = (pr.checks ?? []).map((check) => ({ __typename: "CheckRun", name: check.name, status: "COMPLETED", conclusion: check.conclusion,
+  const checks = (pr.checks ?? []).map((check, i) => ({ __typename: "CheckRun", id: `CR_${pr.number}_${i}`, name: check.name, status: "COMPLETED", conclusion: check.conclusion,
     startedAt: at(0), completedAt: at(1), detailsUrl: check.url ?? null, checkSuite: { workflowRun: null }, isRequired: check.required ?? false, pendingDeploymentRequest: null }));
   const statuses = checks.length ? { state: checks.some((c) => c.conclusion === "FAILURE") ? "FAILURE" : "SUCCESS", contexts: page(checks) } : null;
   const threads = (pr.threads ?? []).map((thread) => ({ id: thread.id, isResolved: thread.isResolved ?? false, isOutdated: thread.isOutdated ?? false,
@@ -90,6 +90,8 @@ const ACTIONS = {
   EnablePullRequestAutoMerge: ["enablePullRequestAutoMerge", (pr) => { pr.autoMerge = true; }],
   DisablePullRequestAutoMerge: ["disablePullRequestAutoMerge", (pr) => { pr.autoMerge = false; }],
   UpdatePullRequestBranch: ["updatePullRequestBranch", (pr) => { pr.behindBy = 0; }],
+  // T3 v0.1.18 edits the title and body this way; later versions PATCH the pull request.
+  UpdatePullRequest: ["updatePullRequest", (pr, { title, body }) => Object.assign(pr, title != null && { title }, body != null && { body })],
   ClosePullRequest: ["closePullRequest", (pr) => { pr.state = "CLOSED"; }],
   ReopenPullRequest: ["reopenPullRequest", (pr) => { pr.state = "OPEN"; }],
   ConvertPullRequestToDraft: ["convertPullRequestToDraft", (pr) => { pr.isDraft = true; }],
@@ -109,14 +111,14 @@ export function answerPulls(operation, variables, config, save) {
   if (ACTIONS[name]) {
     const [field, change] = ACTIONS[name], id = variables.pullRequestId ?? variables.input?.pullRequestId;
     const { pr, repo } = every.find((entry) => `PR_${entry.pr.number}` === id);
-    change(pr); touch(every, save, config);
+    change(pr, variables); touch(every, save, config);
     return { [field]: { pullRequest: node(pr, repo, login, permission) } };
   }
   if (/^PullRequestSearch/.test(name)) {
     const found = page(every.filter(({ pr }) => matches(pr, variables.q)).map(({ pr, repo }) => node(pr, repo, login, permission)));
     return { search: found, moved: found };
   }
-  const read = /^(PullRequest(Core|Overview|MergeState|CheckContexts|Preview|Activity|NodeId|Subject|Stats|ActionState|MergeMessage|BranchToDelete|FilesViewed|FileStats|WatchFingerprint|Conversation|BaseMergeRules|StackMembership)|ReviewThreads|ReviewThreadComments|ViewerPermissions|SubjectPermissions|ReviewerCandidates|LabelCandidates|RepositoryLabels|RepositoryAuthors)$/;
+  const read = /^(PullRequest(Core|Overview|MergeState|Checks|CheckContexts|Preview|Activity|NodeId|Subject|Stats|ActionState|MergeMessage|BranchToDelete|FilesViewed|FileStats|WatchFingerprint|Conversation|BaseMergeRules|StackMembership)|ReviewThreads|ReviewThreadComments|ViewerPermissions|SubjectPermissions|ReviewerCandidates|LabelCandidates|RepositoryLabels|RepositoryAuthors)$/;
   if (name === "ReactorNames" || name === "PullRequestCommitStats" || name === "ActorAvatars" || name === "PullRequestMergeability") return { viewer, nodes: [] };
   if (name === "RoutingIdentityViewer") return { viewer };
   if (!read.test(name)) return null;

@@ -62,7 +62,11 @@
      (princ "One compaction worked, one failed.\n")
      ;; The first turn found that an MCP server of Claude's own wants a sign-in; only the settings say so.
      (let ((settings (save-window-excursion (t3-shell-settings env) (current-buffer))) page)
-       (t3-shell-test-wait "the MCP row" (lambda () (t3-shell-test-text settings "MCP server wiki (errors-app) needs a sign-in")) 60)
+       ;; The server is set up for every project; until T3 v0.1.19 the row named the one that reported it.
+       (t3-shell-test-wait "the MCP row"
+                           (lambda () (with-current-buffer settings
+                                        (string-match-p "MCP server wiki\\(?: (errors-app)\\)? needs a sign-in" (buffer-string))))
+                           60)
        (switch-to-buffer settings)
        (t3-stock-snap "06-mcp-sign-in")
        (cl-letf (((symbol-function 'browse-url) (lambda (url &rest _) (setq page url)))

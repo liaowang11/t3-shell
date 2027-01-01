@@ -19,7 +19,9 @@
     t3-shell-disconnect t3-shell-unpair t3-shell-update-token t3-shell-pair t3-shell-connect
     t3-shell-connect-configured t3-shell-setup
     ;; It archives the sweep's own project; `shell-projects-manage' covers it.
-    t3-shell-projects-toggle-archive))
+    t3-shell-projects-toggle-archive
+    ;; They leave the minibuffer that `t3-shell-viewport-draft-reply' reads in.
+    t3-shell-viewport-draft-reply-send t3-shell-viewport-draft-reply-alternate-send))
 
 (defvar t3-sweep-answer nil "Whether prompts are answered rather than quit.")
 (defvar t3-sweep-now nil "The (CONTEXT . COMMAND) being called.")

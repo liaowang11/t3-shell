@@ -18,7 +18,7 @@
 // FIXTURE.json: { "login": "...", "repos": { "o/n": {...} }, "pulls": { "o/n": [ {PullRequestNode}... ] },
 //   "issues": { "o/n": [ { number, title, body, state, comments: [text...], labels: [name...], assignees: [login...], closedBy: [pull number...] }... ] } }
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { answerPullRest, answerPulls } from "./fake-github-pulls.mjs";
 
@@ -34,7 +34,8 @@ const send = (res, status, body) => {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
 };
-const save = (value) => writeFileSync(args.config, JSON.stringify(value));
+// A scenario reads the file meanwhile, so replace it at once.
+const save = (value) => { writeFileSync(`${args.config}.saved`, JSON.stringify(value)); renameSync(`${args.config}.saved`, args.config); };
 const notFound = { message: "Not Found", documentation_url: "https://docs.github.com/rest" };
 
 // The PullRequestNode fields stock selects (sourceControlProvider.graphql).
@@ -126,7 +127,7 @@ function writeIssue(method, path, body) {
   if (comments) (issue.comments ??= []).push(body.body);
   else if (!body.state) for (const key of ["title", "body", "labels", "assignees"]) { if (key in body) issue[key] = body[key]; }
   else { issue.state = body.state.toUpperCase(); issue.stateReason = body.state_reason?.toUpperCase() ?? null; }
-  writeFileSync(args.config, JSON.stringify(c));
+  save(c);
   return { number: issue.number, id: 1, html_url: `https://github.com/${repo}/issues/${number}`, state: body.state ?? "open",
     labels: (issue.labels ?? []).map(label), assignees: (issue.assignees ?? []).map(actor) };
 }
