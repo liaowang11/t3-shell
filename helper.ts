@@ -5136,7 +5136,8 @@ async function handle(method: unknown, params: Params) {
         if (pr !== null) {
           const visible = findPromptLinkPullRequestThread(
             Array.from(session.rows.values()).filter(({ location }) => location === "active")
-              .map(({ row }) => ({ ...row, updatedAt: DateTime.formatIso(row.updatedAt) })), pr);
+              .map(({ row }) => ({ ...row, updatedAt: DateTime.formatIso(row.updatedAt),
+                archivedAt: row.archivedAt === null ? null : DateTime.formatIso(row.archivedAt) })), pr);
           if (visible) return { threadId: visible.id, prompt: link.prompt };
         }
         const candidates = findPromptLinkProjects([...session.projects.values()], repository)

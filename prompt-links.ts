@@ -1,4 +1,4 @@
-import { parseNewThreadLink as parse, promptLinkSourceControl } from "@t3tools/client-runtime/prompt-links";
+import { parseNewThreadLink as parse } from "@t3tools/client-runtime/prompt-links";
 import type { PromptLinkPullRequest, PromptLinkRepository } from "@t3tools/shared/promptLinks";
 
 // The Emacs clone/PR confirmation and thread-linking flows currently
@@ -12,8 +12,10 @@ export function parseNewThreadLink(query: string): ReturnType<typeof parse> {
   }
   return result;
 }
-export function parsePromptLinkRepository(path: string) {
-  return promptLinkSourceControl.repository(`https://github.com/${path}`);
+// Not every T3 version exports a reader for a repository alone, so read it from a link.
+export function parsePromptLinkRepository(path: string): PromptLinkRepository | null {
+  const result = parse(new URLSearchParams({ prompt: "-", repo: `https://github.com/${path}` }).toString());
+  return result.ok && result.value.kind === "new" ? result.value.repository : null;
 }
 export function promptLinkPullRequestUrl(pr: PromptLinkPullRequest): string { return pr.url; }
 export function pullRequestRepository(pr: PromptLinkPullRequest): PromptLinkRepository { return pr.repository; }
